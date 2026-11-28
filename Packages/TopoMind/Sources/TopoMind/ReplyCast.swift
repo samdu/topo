@@ -18,7 +18,10 @@ import TopoCore
 /// nowhere else, under the marks of the reply it was made in, for a phone that asks for it by
 /// the call's id (`step`): past the reply's end, for the last `keepReplies` replies and no more
 /// than `budget` characters across them, the oldest going first and never the reply being
-/// written, and all of it gone when the mind stops (`forget`). In memory alone: a command or what
+/// written, which is held to the budget on its own: a call that would take it past is not kept,
+/// nor one whose result would, so the phone hears the Mac no longer has it. A call with no result
+/// yet (running, or cut off before one) is kept with no outcome. All of it is gone when the mind
+/// stops (`forget`). Each reply's size is counted as it grows, so fitting is a count, not a walk. In memory alone: a command or what
 /// it printed can hold a connection's token.
 public final class ReplyCast: @unchecked Sendable {
     public typealias Hand = @Sendable (ReplyFrame) -> Void
@@ -39,7 +42,9 @@ public final class ReplyCast: @unchecked Sendable {
     public static let budget = 4_000_000
 
     /// The calls of each reply, newest last, by their id, with the marks of the turns it answers.
-    private var kept: [(marks: Set<String>, steps: [String: StepContent])] = []
+    private var kept: [(marks: Set<String>, steps: [String: StepContent], size: Int)] = []
+    /// The characters of every call kept, the sum of `kept`'s sizes.
+    private var keptSize = 0
     /// Whether the newest of `kept` is the reply being written.
     private var keeping = false
 
@@ -51,7 +56,7 @@ public final class ReplyCast: @unchecked Sendable {
             let marks = Set(answering.map { HubMind.mark(of: $0.nonce) })
             let turn = ReplyFrame.turn(answering.map(\.ref))
             current = (marks, turn, [], false)
-            kept.append((marks, [:]))
+            kept.append((marks, [:], 0))
             keeping = true
             fit()
             for follower in followers.values where marks.contains(follower.mark) { follower.hand(turn) }
@@ -100,16 +105,29 @@ public final class ReplyCast: @unchecked Sendable {
     func keep(_ part: Kept) {
         lock.withLock {
             guard keeping, var reply = kept.last else { return }
+            let before = reply.size
             switch part {
             case .call(let id, let input):
-                reply.steps[id] = StepContent(input: input)
+                let step = StepContent(input: input)
+                let had = reply.steps[id]?.size ?? 0
+                guard reply.size - had + step.size <= Self.budget else { return }
+                reply.steps[id] = step
+                reply.size += step.size - had
             case .result(let id, let ok, let text):
                 guard var step = reply.steps[id] else { return }
+                let had = step.size
                 step.output = text
                 step.ok = ok
-                reply.steps[id] = step
+                if reply.size - had + step.size > Self.budget {
+                    reply.steps[id] = nil
+                    reply.size -= had
+                } else {
+                    reply.steps[id] = step
+                    reply.size += step.size - had
+                }
             }
             kept[kept.count - 1] = reply
+            keptSize += reply.size - before
             fit()
         }
     }
@@ -127,6 +145,7 @@ public final class ReplyCast: @unchecked Sendable {
     func forget() {
         lock.withLock {
             kept = []
+            keptSize = 0
             keeping = false
         }
     }
@@ -134,10 +153,9 @@ public final class ReplyCast: @unchecked Sendable {
     /// The oldest replies let go past `keepReplies` and `budget`; the reply being written is
     /// never let go.
     private func fit() {
-        func size() -> Int { kept.reduce(0) { $0 + $1.steps.values.reduce(0) { $0 + $1.size } } }
         let floor = keeping ? 1 : 0
-        while kept.count > floor, kept.count > Self.keepReplies || size() > Self.budget {
-            kept.removeFirst()
+        while kept.count > floor, kept.count > Self.keepReplies || keptSize > Self.budget {
+            keptSize -= kept.removeFirst().size
         }
     }
 

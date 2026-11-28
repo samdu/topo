@@ -39,10 +39,17 @@ import TopoCore
         }
         #expect(cast.step(HubMind.mark(of: turns[0].nonce), "c") == nil, "the oldest past the count")
         #expect(cast.step(HubMind.mark(of: turns[1].nonce), "c") != nil)
-        let big = turn(100)
+        let big = turn(100), mark = HubMind.mark(of: big.nonce)
         cast.begin([big])
-        cast.keep(.call(id: "huge", input: String(repeating: "a", count: ReplyCast.budget + 1)))
-        #expect(cast.step(HubMind.mark(of: big.nonce), "huge") != nil, "the reply being written is kept over the budget")
-        #expect(cast.step(HubMind.mark(of: turns.last!.nonce), "c") == nil, "older replies go to make room")
+        cast.keep(.call(id: "large", input: String(repeating: "a", count: ReplyCast.budget - 10)))
+        #expect(cast.step(mark, "large") != nil, "the reply being written is kept, up to the budget")
+        #expect(cast.step(HubMind.mark(of: turns[1].nonce), "c") == nil, "older replies go to make room, the oldest first")
+        cast.keep(.call(id: "more", input: String(repeating: "b", count: 11)))
+        #expect(cast.step(mark, "more") == nil, "a call past the budget is not kept")
+        cast.keep(.call(id: "small", input: "i"))
+        cast.keep(.result(id: "small", ok: true, text: String(repeating: "c", count: 20)))
+        #expect(cast.step(mark, "small") == nil, "nor one whose result takes it past")
+        cast.keep(.call(id: "tiny", input: "j"))
+        #expect(cast.step(mark, "tiny") == StepContent(input: "j", output: "", ok: nil), "a call with no result has no outcome")
     }
 }

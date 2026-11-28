@@ -155,8 +155,9 @@ public actor NativeBrain: Brain {
     private var epoch = 0
     private var wanted = ClaudeModel.default
     /// Told each piece of a turn's reply as Claude Code writes it, once the turn is its own: a
-    /// message begun, its words, a tool call begun, that it is thinking, a tool call's name and the file it writes, a result
-    /// gone back (`ReplyCast`). Never a tool's input past that file, or what it thought.
+    /// message begun, its words, a tool call begun, that it is thinking, a tool call's name, the
+    /// file it writes, its id and one-line summary, and each result's outcome and size
+    /// (`ReplyCast`). Never a call's input or output (those go to `keeps` alone), or what it thought.
     private var writes: (@Sendable (ReplyFrame) -> Void)?
     /// Told each tool call of a turn's own in full as it is made and as its result comes back,
     /// for a phone that asks for one (`ReplyCast.keep`). Nowhere else: not a mark, the log or the
