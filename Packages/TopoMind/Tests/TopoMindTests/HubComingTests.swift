@@ -39,6 +39,14 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
                        comingBound: bound)
     }
 
+    /// Whether the heads-up's pass has read the log: a read mark after its trigger's, since the
+    /// pass before it left a read mark of its own. A turn saved before that read is one the pass
+    /// may find in the feed and answer without waiting.
+    static func comingRead(_ marks: [String]) -> Bool {
+        guard let trigger = marks.lastIndex(of: "hub.pass.trigger coming") else { return false }
+        return marks[trigger...].contains { $0.hasPrefix("hub.pass.read") }
+    }
+
     func started(_ hub: HubMind) async -> Bool {
         await eventually { let s = await hub.snapshot(); return s.holds && s.passes == 1 && s.lastPass != nil }
     }
@@ -64,7 +72,7 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
             let ticket = try #require(await hub.headsUp(holder: lease.holder, epoch: lease.epoch, mark: "AB12cd34"))
             // A second heads-up while the first's pass is asked for or waits is no.
             #expect(await hub.headsUp(holder: lease.holder, epoch: lease.epoch, mark: "ff00ff00") == nil)
-            #expect(await eventually { marks.all.contains { $0.hasPrefix("hub.pass.read") } })
+            #expect(await eventually { Self.comingRead(marks.all) })
             let person = try await phoneSays("hello", h, nonce: "ab12cd34-0000-4000-8000-000000000000", hiddenFrom: feed)
             ticket.saved(person.ref)
             // The nudge down the heads-up's connection is the waiting pass's to answer.
@@ -139,7 +147,7 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
                 let lease = try #require(await h.lease())
                 let ticket = try #require(await hub.headsUp(holder: lease.holder, epoch: lease.epoch, mark: "ab12cd34"))
                 let nudge = Task { await hub.nudge(holder: lease.holder, epoch: lease.epoch, mark: "ab12cd34") }
-                #expect(await eventually { marks.all.contains("hub.pass.trigger coming") && marks.all.contains { $0.hasPrefix("hub.pass.read") } })
+                #expect(await eventually { Self.comingRead(marks.all) })
                 let began = Date()
                 if sleeping { await hub.willSleep() } else { await hub.turnOff() }
                 // Mutant: neither the stop nor the cancelled pass ends the wait, which then waits out the 30 s bound.
@@ -181,7 +189,7 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
             #expect(await started(hub))
             let lease = try #require(await h.lease())
             _ = try #require(await hub.headsUp(holder: lease.holder, epoch: lease.epoch, mark: "ab12cd34"))
-            #expect(await eventually { marks.all.contains("hub.pass.trigger coming") && marks.all.contains { $0.hasPrefix("hub.pass.read") } })
+            #expect(await eventually { Self.comingRead(marks.all) })
             let log = TurnLog(database: h.db)
             _ = try await log.writer(for: DeviceID("pad-99887766")).append(.person, "from the pad", continuing: try await log.read())
             let pushed = Date()
@@ -207,7 +215,7 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
             #expect(await started(hub))
             let lease = try #require(await h.lease())
             _ = try #require(await hub.headsUp(holder: lease.holder, epoch: lease.epoch, mark: "ab12cd34"))
-            #expect(await eventually { marks.all.contains("hub.pass.trigger coming") && marks.all.contains { $0.hasPrefix("hub.pass.read") } })
+            #expect(await eventually { Self.comingRead(marks.all) })
             let log = TurnLog(database: h.db)
             let pad = try await log.writer(for: DeviceID("pad-99887766")).append(.person, "from the pad", continuing: try await log.read())
             feed.hide(pad.ref)
@@ -237,7 +245,7 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
             #expect(await started(hub))
             let lease = try #require(await h.lease())
             let ticket = try #require(await hub.headsUp(holder: lease.holder, epoch: lease.epoch, mark: "ab12cd34"))
-            #expect(await eventually { marks.all.contains("hub.pass.trigger coming") && marks.all.contains { $0.hasPrefix("hub.pass.read") } })
+            #expect(await eventually { Self.comingRead(marks.all) })
             let person = try await phoneSays("hello", h, nonce: "ab12cd34-0000-4000-8000-000000000000", hiddenFrom: feed)
             await hub.trigger(.push)
             #expect(await eventually { marks.all.contains { $0.hasPrefix("hub.pass.waited") && $0.hasSuffix(" other") } })
@@ -260,7 +268,7 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
             #expect(await started(hub))
             let lease = try #require(await h.lease())
             let ticket = try #require(await hub.headsUp(holder: lease.holder, epoch: lease.epoch, mark: "ab12cd34"))
-            #expect(await eventually { marks.all.contains("hub.pass.trigger coming") && marks.all.contains { $0.hasPrefix("hub.pass.read") } })
+            #expect(await eventually { Self.comingRead(marks.all) })
             // The phone takes the lease, and the hub's heartbeat meets the claim.
             let phone = PrimaryLease(database: h.db, device: h.phoneID, endpoint: nil, probe: NoSocketProbe(), timing: fast)
             _ = try await phone.takeOver()

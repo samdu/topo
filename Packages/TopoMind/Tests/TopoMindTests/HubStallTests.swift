@@ -212,6 +212,8 @@ func defaults(_ arguments: String...) throws -> Int32 {
         #expect(await eventually { await hub.snapshot().holds })
         try await h.phoneSays("octarine is the colour of magic")
         #expect(try await eventually { try await h.replies().count == 1 })
+        // The reply is in the log before its pass has ended, and the status says the last pass ended.
+        #expect(await eventually { await hub.snapshot().lastPass?.outcome == .answered })
         let root = h.rig.root.appending(path: "status")
         try HubStatus(pid: getpid(), store: .memory, on: true, snapshot: await hub.snapshot(),
                       leaseHolder: h.hubID.rawValue).write(in: root)
