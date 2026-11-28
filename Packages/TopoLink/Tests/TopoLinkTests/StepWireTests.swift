@@ -15,6 +15,16 @@ import TopoCoreTesting
         Lease(holder: hub, endpoint: "127.0.0.1:\(port)", epoch: epoch, expiresAt: Date().addingTimeInterval(60))
     }
 
+    /// A step is fetched over the LAN alone: the key's public endpoint, which a nudge also tries,
+    /// is never a step's candidate.
+    @Test func aStepNeverGoesToThePublicEndpoint() {
+        let key = NudgeKey(hub: hub, identity: "k", secret: Data(repeating: 7, count: 32), port: 4100,
+                           publicEndpoint: "203.0.113.9:4100")
+        #expect(HubNudge.candidates(lease: lease(4000), key: key, lan: true).map(\.name) == ["lan", "public"])
+        #expect(HubNudge.candidates(lease: lease(4000), key: key, lan: true, offLAN: false).map(\.name) == ["lan"])
+        #expect(HubNudge.candidates(lease: lease(4000), key: key, lan: false, offLAN: false).isEmpty)
+    }
+
     @Test func aStepRequestIsParsedOnlyWhole() {
         #expect(ProbeWire.parse("step mac-hub 3 ab12cd34 toolu_01AB\n") == .step(hub, 3, mark: "ab12cd34", id: "toolu_01AB"))
         for line in ["step mac-hub 3 ab12cd34", "step mac-hub x ab12cd34 toolu_1", "step mac-hub 3 ab-12 toolu_1",

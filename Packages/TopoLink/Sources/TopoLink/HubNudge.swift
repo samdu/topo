@@ -97,9 +97,9 @@ public enum HubNudge {
                             reachable: @Sendable (_ host: String, _ port: UInt16) async -> Bool = { _, _ in true }) async -> StepAnswer {
         guard let endpoint = lease.endpoint, let (host, _) = hostAndPort(endpoint) else { return .unreached("noEndpoint") }
         guard case .key(let key, _) = await keys.key(for: lease, in: database) else { return .unreached("noKey") }
-        let lanAllowed = await reachable(host, key.port)
-        guard lanAllowed || key.publicEndpoint != nil else { return .unreached("gated") }
-        let answer = await step(for: lease, mark: mark, id: id, key: key, lan: lanAllowed)
+        // A step goes over the LAN alone: never to the key's public endpoint.
+        guard await reachable(host, key.port) else { return .unreached("gated") }
+        let answer = await step(for: lease, mark: mark, id: id, key: key)
         if case .unreached(let kind) = answer, dropsKey(kind) { await keys.failed(key) }
         return answer
     }
@@ -108,7 +108,7 @@ public enum HubNudge {
                      answerBound: TimeInterval = stepBound, lan: Bool = true) async -> StepAnswer {
         guard ProbeWire.isMark(Substring(mark)), StepLine.isID(id) else { return .unreached("badRequest") }
         let connection: NWConnection
-        switch await connect(lease: lease, key: key, lan: lan, connectBound: connectBound,
+        switch await connect(lease: lease, key: key, lan: lan, offLAN: false, connectBound: connectBound,
                              label: "zone.hexagon.topo.link.step", made: { _ in true }) {
         case .failure(let failure): return .unreached(failure.kind)
         case .success(let made): connection = made
@@ -201,13 +201,14 @@ public enum HubNudge {
     /// Where a hub's channel may be: the lease's host at the key's port (the LAN, while `lan`
     /// says the local network may be asked) and the key's public endpoint (the hub's router's
     /// mapping), each with a name for marks.
-    static func candidates(lease: Lease, key: NudgeKey, lan: Bool) -> [(name: String, endpoint: String, host: NWEndpoint.Host, port: NWEndpoint.Port)] {
+    /// With `offLAN` false, the LAN host alone: a step's fetch is never sent to the public endpoint.
+    static func candidates(lease: Lease, key: NudgeKey, lan: Bool, offLAN: Bool = true) -> [(name: String, endpoint: String, host: NWEndpoint.Host, port: NWEndpoint.Port)] {
         var out: [(name: String, endpoint: String, host: NWEndpoint.Host, port: NWEndpoint.Port)] = []
         if lan, let endpoint = lease.endpoint, let (host, _) = SocketLeaseProbe.parse(endpoint),
            let port = NWEndpoint.Port(rawValue: key.port), key.port != 0 {
             out.append(("lan", endpoint, host, port))
         }
-        if let endpoint = key.publicEndpoint, let (host, port) = SocketLeaseProbe.parse(endpoint) {
+        if offLAN, let endpoint = key.publicEndpoint, let (host, port) = SocketLeaseProbe.parse(endpoint) {
             out.append(("public", endpoint, host, port))
         }
         return out
@@ -220,10 +221,10 @@ public enum HubNudge {
     /// says false once its caller is cancelled. With every candidate failed, the failure is a
     /// handshake's or an agreement's if any (the hub was reached and refused the key), else the
     /// last candidate's.
-    static func connect(lease: Lease, key: NudgeKey, lan: Bool, connectBound: TimeInterval, label: String,
+    static func connect(lease: Lease, key: NudgeKey, lan: Bool, offLAN: Bool = true, connectBound: TimeInterval, label: String,
                         made: @escaping @Sendable (NWConnection) -> Bool) async -> Result<NWConnection, ConnectFailure> {
         guard key.hub == lease.holder, key.port != 0 else { return .failure(ConnectFailure(kind: "noKey")) }
-        let all = candidates(lease: lease, key: key, lan: lan)
+        let all = candidates(lease: lease, key: key, lan: lan, offLAN: offLAN)
         guard !all.isEmpty else { return .failure(ConnectFailure(kind: "noEndpoint")) }
         let tried = all.filter { !Unreached.shared.recently($0.endpoint) }
         guard !tried.isEmpty else { return .failure(ConnectFailure(kind: "recently")) }
