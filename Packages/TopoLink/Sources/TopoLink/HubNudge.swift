@@ -75,6 +75,77 @@ public enum HubNudge {
         return answer
     }
 
+    /// What a hub answered to a `step` request.
+    public enum StepAnswer: Equatable, Sendable {
+        /// The call in full.
+        case step(StepContent)
+        /// The hub keeps no such call: let go, another reply's, a mind stopped or asleep since, a
+        /// lease it no longer holds, streaming turned off, or a hub built before the steps.
+        case no
+        /// No answer, as for a nudge (`Answer.unreached`).
+        case unreached(String)
+    }
+
+    /// How long a step's answer is waited for, from the moment the request is sent: the hub
+    /// answers from memory.
+    public static let stepBound: TimeInterval = 10
+
+    /// Asks the holder of `lease` for one tool call in full, by its `id`, of the reply it streamed
+    /// for the turn under `mark` (`ProbeWire`'s `step`, `StepLine`), over the channel the key
+    /// opens, read and kept as a nudge's is.
+    public static func step(for lease: Lease, mark: String, id: String, keys: NudgeKeys, in database: any RecordDatabase,
+                            reachable: @Sendable (_ host: String, _ port: UInt16) async -> Bool = { _, _ in true }) async -> StepAnswer {
+        guard let endpoint = lease.endpoint, let (host, _) = hostAndPort(endpoint) else { return .unreached("noEndpoint") }
+        guard case .key(let key, _) = await keys.key(for: lease, in: database) else { return .unreached("noKey") }
+        let lanAllowed = await reachable(host, key.port)
+        guard lanAllowed || key.publicEndpoint != nil else { return .unreached("gated") }
+        let answer = await step(for: lease, mark: mark, id: id, key: key, lan: lanAllowed)
+        if case .unreached(let kind) = answer, dropsKey(kind) { await keys.failed(key) }
+        return answer
+    }
+
+    static func step(for lease: Lease, mark: String, id: String, key: NudgeKey, connectBound: TimeInterval = connectBound,
+                     answerBound: TimeInterval = stepBound, lan: Bool = true) async -> StepAnswer {
+        guard ProbeWire.isMark(Substring(mark)), StepLine.isID(id) else { return .unreached("badRequest") }
+        let connection: NWConnection
+        switch await connect(lease: lease, key: key, lan: lan, connectBound: connectBound,
+                             label: "zone.hexagon.topo.link.step", made: { _ in true }) {
+        case .failure(let failure): return .unreached(failure.kind)
+        case .success(let made): connection = made
+        }
+        var answering: Task<Void, Never>?
+        defer {
+            answering?.cancel()
+            connection.cancel()
+        }
+        return await withTaskCancellationHandler {
+            do {
+                try await connection.send(ProbeWire.step(lease, mark: mark, id: id))
+            } catch {
+                return .unreached("send")
+            }
+            answering = Task {
+                try? await Task.sleep(for: .seconds(answerBound))
+                connection.cancel()
+            }
+            let lines = NWConnection.Lines(connection)
+            var reading = StepContent.Reading()
+            while true {
+                guard let next = try? await lines.next(maximum: frameMaximum) else { return .unreached("answer") }
+                let line = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line == "no" { return .no }
+                guard let part = StepLine(line: line) else { return .unreached("answer") }
+                switch reading.take(part) {
+                case .more: continue
+                case .done(let step): return .step(step)
+                case .refused: return .unreached("answer")
+                }
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+    }
+
     /// Whether a connection that failed this way drops the phone's copy of the key: a handshake
     /// the hub refused or that did not agree (a hub launched since minted another), one still under
     /// way at the bound, and a connect that failed or ran out (a hub launched since listens on

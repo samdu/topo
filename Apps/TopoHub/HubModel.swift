@@ -403,6 +403,9 @@ final class HubModel {
             }, coming: { [weak self] holder, epoch, mark in
                 guard let self else { return nil }
                 return await self.headsUp(holder, epoch: epoch, mark: mark)
+            }, stepped: { [weak self] holder, epoch, mark, id in
+                guard let self else { return nil }
+                return await self.stepped(holder, epoch: epoch, mark: mark, id: id)
             })
             port = try await server.start()
             nudgeKey = key.on(port: await server.securePort ?? 0)
@@ -576,6 +579,14 @@ final class HubModel {
         guard let mind = await hubMind else { return false }
         let gated = Self.streamsNow ? stream.map { ReplyCast.gated($0, while: { Self.streamsNow }) } : nil
         return await mind.nudge(holder: holder, epoch: epoch, mark: mark, stream: gated)
+    }
+
+    /// A phone's request for one tool call in full of a reply streamed to it (`HubMind.step`):
+    /// answered only while "Stream replies to the phone" is on, the owner's choice of whether
+    /// anything of a reply crosses the network this way.
+    private nonisolated func stepped(_ holder: DeviceID, epoch: Int64, mark: String, id: String) async -> StepContent? {
+        guard Self.streamsNow, let mind = await hubMind else { return nil }
+        return await mind.step(holder: holder, epoch: epoch, mark: mark, id: id)
     }
 
     /// A phone's heads-up that its turn is being saved (`HubNudge.Coming`): the mind's pass gets
