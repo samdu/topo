@@ -77,7 +77,7 @@ struct WorkRow: View {
             // A hub's call is asked for as it opens, or once it ends if it opened while running.
             WorkStepDetail(step: step, live: live)
                 .task(id: step.outcome != nil || !live) {
-                    if step.remote == .waiting { ask?(step.id) }
+                    if step.remote == .waiting || step.remote == .unreached { ask?(step.id) }
                 }
         } label: {
             summary(step)
@@ -148,6 +148,7 @@ struct WorkStepDetail: View {
             case .call where step.remote != nil:
                 switch step.remote {
                 case .gone(let why)?: note(why)
+                case .unreached?: note("The Mac could not be reached for this step. Close and open it to ask again.")
                 case .waiting? where live && step.outcome == nil: note("running…")
                 default:
                     HStack(spacing: look.work.lineSpacing) {

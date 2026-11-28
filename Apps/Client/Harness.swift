@@ -1442,11 +1442,13 @@ final class Harness {
             }
             guard let self else { return }
             self.nudges[id] = nil
+            // The work row hears the hub's work on the turn is over however the nudge ended,
+            // cancelled included, so its calls can be opened; a sign-out has emptied it already.
+            self.onHubWork?(nonce, .ended)
             guard self.login == login, !Task.isCancelled else { return }
             Perf.mark("turn.nudge.end \(mark) \(read ? "read" : "no")")
             // The hub's pass on the turn is over, whatever it came to.
             self.onHub?(.gone(answering: [ref]))
-            self.onHubWork?(nonce, .ended)
             // A nudge that streamed nothing leaves nothing to draw; one that streamed words keeps
             // them until the log has the turn's reply or goes on from it some other way.
             self.streamed.removeAll { $0.ref == ref && $0.answering == nil }

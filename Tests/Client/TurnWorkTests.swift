@@ -210,6 +210,26 @@ final class TurnWorkHubTests: XCTestCase {
         XCTAssertEqual(work.steps["n1"]?.first?.kind, .call(name: "Bash", summary: "List files", input: ""))
     }
 
+    func testAMacNotReachedIsAskedAgainWhenTheLineOpensAgain() async {
+        let work = TurnWork(), gate = Gate()
+        work.fetch = { await gate.fetch($0, $1) }
+        handed(work)
+        work.follow(hub: .ended, for: "n1")
+        gate.answer = .unreached
+        work.ask("toolu_a", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(work.steps["n1"]?.first?.remote, .unreached)
+        gate.answer = .step(StepContent(input: "command: ls", output: "x", ok: true))
+        work.ask("toolu_a", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(gate.pending.count, 2)
+        XCTAssertNil(work.steps["n1"]?.first?.remote)
+    }
+
     func testAStepThatLandsAfterTheSignOutIsKeptNowhere() async {
         let login = LoginLife()
         let work = TurnWork(), gate = Gate()

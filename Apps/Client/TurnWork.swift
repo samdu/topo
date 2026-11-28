@@ -25,6 +25,8 @@ struct WorkStep: Identifiable, Equatable, Sendable {
     enum Remote: Equatable, Sendable {
         case waiting
         case asking
+        /// The hub could not be reached: opening the line again asks again.
+        case unreached
         case gone(String)
     }
     let id: String
@@ -172,7 +174,7 @@ final class TurnWork {
     /// or for a step let go meanwhile, keeps nothing.
     func ask(_ id: String, of nonce: String) {
         guard let fetch, let i = steps[nonce]?.firstIndex(where: { $0.id == id }), let step = steps[nonce]?[i],
-              step.remote == .waiting, step.outcome != nil || live != nonce else { return }
+              step.remote == .waiting || step.remote == .unreached, step.outcome != nil || live != nonce else { return }
         steps[nonce]?[i].remote = .asking
         let epoch = login.epoch
         Task { @MainActor [weak self] in
@@ -192,7 +194,7 @@ final class TurnWork {
             case .gone:
                 self.steps[nonce]?[i].remote = .gone("The Mac no longer has this step.")
             case .unreached:
-                self.steps[nonce]?[i].remote = .gone("The Mac could not be reached for this step.")
+                self.steps[nonce]?[i].remote = .unreached
             }
         }
     }
