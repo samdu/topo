@@ -874,6 +874,9 @@ extension Look {
     /// The work row (`WorkRow`): closed, one line of a glyph per step and the count of calls;
     /// open, a line per step; a line opened, that step in full.
     struct Work: Equatable, Sendable {
+        /// Whether the row is drawn at all: off, no turn's work is drawn, scrolled to or kept
+        /// in view, on this device or wherever the look says so (`work.shown`).
+        var shown = true
         /// The closed line, and each step's line.
         var font: Font = .system(size: 11, weight: .medium, design: .monospaced)
         /// A glyph on the closed line.

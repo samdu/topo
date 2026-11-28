@@ -341,8 +341,9 @@ final class Tuning {
     }
 }
 
-/// The settings sheet's Topo section, its first: where Topo sits, with the pin a drag left, and the
-/// Reset for everything this device wears over the vault's look.
+/// The settings sheet's Topo section, its first: where Topo sits, with the pin a drag left, whether
+/// the row of Topo's steps is drawn under a turn (`work.shown`), and the Reset for everything this
+/// device wears over the vault's look.
 /// What it shows is read off the look in the environment, which is the tuned one, so what it says
 /// is what is drawn.
 struct PlacementSection: View {
@@ -360,10 +361,13 @@ struct PlacementSection: View {
                                                           look.mascot.pin.x * 100, look.mascot.pin.y * 100))
                     .accessibilityIdentifier("tuning-pin")
             }
+            Toggle("Show Topo's steps", isOn: Binding(get: { look.work.shown },
+                                                      set: { _ = tuning.set(["work", "shown"], to: $0, over: look) }))
+                .accessibilityIdentifier("tuning-steps")
             Button("Reset", role: .destructive) { tuning.reset() }
                 .disabled(tuning.isEmpty)
         } footer: {
-            Text("Drag Topo to pin him. Worn over the vault's look on this device until reset.")
+            Text("Drag Topo to pin him. Topo's steps are the row under your message of what he searched, ran and read before answering. Worn over the vault's look on this device until reset.")
         }
     }
 }

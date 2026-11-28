@@ -154,6 +154,7 @@ enum LookDocument {
     }
 
     private static func work(_ value: inout Look.Work, _ r: Reader) {
+        r.flag("shown", &value.shown)
         r.font("font", &value.font)
         r.font("glyphFont", &value.glyphFont)
         r.font("chevronFont", &value.chevronFont)
@@ -841,6 +842,17 @@ enum LookDocument {
             else { return note(key, "is not a name of 1 to \(Look.Mind.longest) characters on one line") }
             took(key)
             value = trimmed
+        }
+
+        /// A switch: `true` or `false` and nothing else, so a `1` or a `"no"` is a note and not a
+        /// guess at what was meant.
+        func flag(_ key: String, _ value: inout Bool) {
+            guard let raw = take(key) else { return }
+            guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                return note(key, "is not true or false")
+            }
+            took(key)
+            value = number.boolValue
         }
 
         func surface(_ key: String, _ value: inout Look.Surface) { named(key, &value) }

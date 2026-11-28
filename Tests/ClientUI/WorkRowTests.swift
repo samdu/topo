@@ -47,4 +47,13 @@ final class WorkRowTests: XCTestCase {
                       "the sheet holds the result's last line")
         ChatReading.attach(app, "5 the whole result", to: self)
     }
+
+    /// With the look's `work.shown` false the row is not drawn: the same fixture, no count of calls.
+    func testALookWithTheStepsHiddenDrawsNoRow() throws {
+        let app = ChatReading.launch(transcript: "long", tuning: "", look: #"{"work": {"shown": false}}"#,
+                                     environment: ["TOPO_DEBUG_WORK": "steps"])
+        XCTAssertTrue(app.staticTexts["Any time."].waitForExistence(timeout: 60), "the transcript's last reply was not drawn")
+        XCTAssertFalse(app.buttons["4 calls"].exists, "the row was drawn with the steps hidden")
+        ChatReading.attach(app, "hidden", to: self)
+    }
 }

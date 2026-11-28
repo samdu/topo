@@ -582,7 +582,7 @@ struct ChatView: View {
                                   actions: turnActions,
                                   draft: draft, queued: queued, line: lineActions, stopped: harness.repliesStopped,
                                   answer: row.answer(in: harness), cue: speaker.cue,
-                                  work: shownWork, liveWork: work?.live, rowNonce: row.sent)
+                                  work: shownWork, liveWork: look.work.shown ? work?.live : nil, rowNonce: row.sent)
             // Until the first read of the log returns, the empty page says it is being read. A
             // read that failed says so in the bar, and the loop's next pass reads again.
             .overlay {
@@ -716,6 +716,7 @@ struct ChatView: View {
     /// in a debug build launched with `TOPO_DEBUG_WORK` the fixture's steps under the fixture
     /// transcript's last turn of the person's.
     private var shownWork: [String: [WorkStep]] {
+        guard look.work.shown else { return [:] }
         #if DEBUG
         if let fixture = DebugRun.work(), let last = shownTurns.last(where: { $0.role == .person }) {
             return [last.nonce: fixture]

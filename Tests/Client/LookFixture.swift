@@ -12,7 +12,7 @@ enum LookFixture {
     /// three fields of the look and not one, since the badge's slab and the composer's open one
     /// are stones of their own. It is the count the reader answers with, so a compound — a
     /// shadow, a size, a font — is one.
-    static let fields = 292
+    static let fields = 293
 
     static let full = """
     {
@@ -242,7 +242,7 @@ enum LookFixture {
                "slider": { "width": 150, "height": 30, "padding": 9, "drop": 4, "inset": 20, "track": 2, "stop": 5, "knob": 12,
                            "restOpacity": 0.5, "restLabelOpacity": 0.6,
                            "labelFont": { "style": "caption", "weight": "bold" }, "labelSpacing": 4 } },
-      "work": { "font": { "style": "footnote", "weight": "bold" }, "glyphFont": { "style": "body", "weight": "regular" },
+      "work": { "shown": false, "font": { "style": "footnote", "weight": "bold" }, "glyphFont": { "style": "body", "weight": "regular" },
                 "chevronFont": { "style": "caption2", "weight": "heavy" }, "detailFont": { "style": "callout", "weight": "light" },
                 "headingFont": { "style": "caption", "weight": "black" },
                 "ink": ["#304050", "#D0C0B0"], "failed": ["#C02010", "#FF8070"], "accent": ["#106070", "#80D0E0"],
