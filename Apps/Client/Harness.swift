@@ -210,6 +210,30 @@ final class Harness {
     /// (`ReplyFrame`): begun, thinking, a tool's name and file, a result gone back, and gone. For
     /// Topo on the glass alone; nothing of the guest's listens.
     var onHub: (@MainActor (GuestActivity) -> Void)?
+    /// The tool calls a hub's mind makes on a turn this phone handed it, for the transcript's
+    /// work row (`TurnWork`), by the person's nonce of the turn the stream is for: the reply
+    /// begun, each call's name and summary, each outcome and size, and the stream's end. The
+    /// calls in full stay on the hub until asked for (`askHubStep`).
+    var onHubWork: (@MainActor (_ nonce: String, _ work: HubWork) -> Void)?
+    /// What a hub's stream says of its mind's work on a turn (`onHubWork`).
+    enum HubWork: Equatable, Sendable {
+        case began
+        case call(id: String, name: String, summary: String)
+        case result(id: String, ok: Bool, size: Int)
+        case ended
+    }
+    /// What a hub answered when asked for one call in full (`askHubStep`).
+    enum HubStepAnswer: Equatable, Sendable {
+        case step(StepContent)
+        /// The hub keeps no such call: let go, its mind stopped or slept since, another lease, its
+        /// streaming turned off, a hub built before the steps, or no hub to ask.
+        case gone
+        /// No answer: the hub could not be reached.
+        case unreached
+    }
+    /// Asks the hub holding `lease` for one call in full of the reply it streamed for the turn
+    /// under `mark` (`HubNudge.step`; the app sets it). Nil: no hub is asked.
+    var askStep: (@Sendable (_ lease: Lease, _ mark: String, _ id: String) async -> HubStepAnswer)?
     /// The replies to spoken turns that no handler has taken, oldest first: what a relaunch finds
     /// owed, and what the install above reads the newest of.
     private var owedAloud: [Turn] {
@@ -1359,6 +1383,17 @@ final class Harness {
         }
     }
 
+    /// One tool call in full, by its id, of the reply a hub streamed for this phone's turn under
+    /// `nonce`, asked of the hub that holds the lease as this phone last found it (`hubLease`):
+    /// the hub keeps it in its memory, and this asks once per call opened. `.gone` with no hub
+    /// lease or no way to ask.
+    func askHubStep(nonce: String, id: String) async -> HubStepAnswer {
+        guard let lease = hubLease, let askStep else { return .gone }
+        let wire = String(Self.turnMark(nonce).dropFirst("turn=".count))
+        guard !wire.isEmpty else { return .gone }
+        return await askStep(lease, wire, id)
+    }
+
     /// A limb's turn is in the log for a hub to answer: the hub is told so over the LAN, and once
     /// its pass has ended the log is read now rather than at the loop's next pass. Only a hub's
     /// lease that names an endpoint is nudged, and nothing waits on it: what it carries is the
@@ -1392,7 +1427,7 @@ final class Harness {
         let ahead = coming.flatMap { $0.lease.holder == lease.holder && $0.lease.epoch == lease.epoch ? $0 : nil }
         if ahead != nil { coming = nil }
         limbTurns[person.ref] = mark
-        let login = self.login, id = UUID(), ref = person.ref
+        let login = self.login, id = UUID(), ref = person.ref, nonce = person.nonce
         streamed.append(Streamed(nonce: person.nonce, ref: ref, mark: mark, login: login))
         Perf.mark("turn.nudge.begin \(mark)")
         nudges[id] = Task { [weak self] in
@@ -1411,6 +1446,7 @@ final class Harness {
             Perf.mark("turn.nudge.end \(mark) \(read ? "read" : "no")")
             // The hub's pass on the turn is over, whatever it came to.
             self.onHub?(.gone(answering: [ref]))
+            self.onHubWork?(nonce, .ended)
             // A nudge that streamed nothing leaves nothing to draw; one that streamed words keeps
             // them until the log has the turn's reply or goes on from it some other way.
             self.streamed.removeAll { $0.ref == ref && $0.answering == nil }
@@ -1475,6 +1511,7 @@ final class Harness {
             entry.handed = nil
             entry.spoken = spokenNonces.contains(entry.nonce)
             onHub?(.began(pid: nil, answering: refs))
+            onHubWork?(entry.nonce, .began)
         case .message:
             guard entry.answering != nil else { return }
             entry.words.begin()
@@ -1490,12 +1527,14 @@ final class Harness {
         case .thinking:
             guard entry.answering != nil else { return }
             onHub?(.update(.event(.thinking)))
-        case .using(let name, let path):
+        case .using(let name, let path, let callID, let summary):
             guard entry.answering != nil else { return }
             onHub?(.update(.event(.toolUse(name: name, path: path))))
-        case .used:
+            if let callID { onHubWork?(entry.nonce, .call(id: callID, name: name, summary: summary ?? "")) }
+        case .used(let callID, let ok, let size):
             guard entry.answering != nil else { return }
-            onHub?(.update(.event(.toolResult(isError: false, text: ""))))
+            onHub?(.update(.event(.toolResult(isError: ok == false, text: ""))))
+            if let callID { onHubWork?(entry.nonce, .result(id: callID, ok: ok ?? true, size: size ?? 0)) }
         case .cut:
             // The hub's mind was cut off on the reply, and none is to come from it: the row goes,
             // and so does the spoken wait, as for a turn that failed here.
@@ -1503,6 +1542,7 @@ final class Harness {
             streamed.remove(at: i)
             Perf.mark("turn.stream.cut \(entry.mark)")
             onHub?(.gone(answering: entry.answering ?? []))
+            onHubWork?(entry.nonce, .ended)
             onTurnFailure?(entry.nonce)
             if entry.handed != nil { onWriting?(nil, entry.nonce) }
             onTurnFailed?(entry.nonce)

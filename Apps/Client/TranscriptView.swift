@@ -39,6 +39,8 @@ struct TranscriptView: View {
     var work: [String: [WorkStep]] = [:]
     /// The nonce of the turn the guest is answering now, whose row is live.
     var liveWork: String?
+    /// Asks for a hub's call in full as its line opens, by the turn's nonce and the call's id.
+    var askStep: ((_ nonce: String, _ id: String) -> Void)?
     /// The nonce of the turn the row holds, whose work is drawn between the row and its answer
     /// until the log has the turn (`rowWork`).
     var rowNonce: String?
@@ -354,7 +356,7 @@ extension TranscriptView {
     @ViewBuilder fileprivate func workRow(_ nonce: String) -> some View {
         #if os(iOS)
         if let steps = work[nonce], !steps.isEmpty {
-            WorkRow(steps: steps, live: liveWork == nonce).mascotObstacle().id(Self.workID(nonce))
+            WorkRow(steps: steps, live: liveWork == nonce, ask: askStep.map { ask in { ask(nonce, $0) } }).mascotObstacle().id(Self.workID(nonce))
         }
         #endif
     }

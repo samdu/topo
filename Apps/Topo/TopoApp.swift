@@ -157,6 +157,21 @@ struct TopoApp: App {
             if case .unreached(let why) = answer, why != "gated" { Perf.mark("nudge.unreached \(why)") }
             return answer == .read
         }
+        // A call of a hub's reply opened in the work row is asked of the hub in full, over the same
+        // channel, with the access the nudge already has (`HubNudge.step`).
+        harness.askStep = { lease, mark, id in
+            guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return .gone }
+            let answer = await HubNudge.step(for: lease, mark: mark, id: id, keys: .shared, in: nudgeRecords, reachable: { host, _ in
+                await LocalNetworkAccess.shared.askForHub(host: host, port: port) == .allowed
+            })
+            switch answer {
+            case .step(let step): return .step(step)
+            case .no: return .gone
+            case .unreached(let why):
+                Perf.mark("step.unreached \(why)")
+                return .unreached
+            }
+        }
         // As the words of a turn for that hub go on the line, the hub is told the turn is being
         // saved (`HubNudge.Coming`), on the same channel and with the key kept for the lease's
         // epoch, only once local network access is allowed: nothing here reads the zone or asks

@@ -17,6 +17,8 @@ import SwiftUI
 struct WorkRow: View {
     let steps: [WorkStep]
     let live: Bool
+    /// Asks for a hub's call in full as its line opens (`TurnWork.ask`), by the step's id.
+    var ask: ((String) -> Void)? = nil
     @Environment(\.look) private var look
     @State private var open = false
     @State private var opened: Set<String> = []
@@ -68,9 +70,15 @@ struct WorkRow: View {
     private func line(_ step: WorkStep) -> some View {
         DisclosureGroup(isExpanded: Binding(
             get: { opened.contains(step.id) },
-            set: { now in withAnimation(.easeOut(duration: look.work.opening)) { if now { opened.insert(step.id) } else { opened.remove(step.id) } } }
+            set: { now in
+                withAnimation(.easeOut(duration: look.work.opening)) { if now { opened.insert(step.id) } else { opened.remove(step.id) } }
+            }
         )) {
+            // A hub's call is asked for as it opens, or once it ends if it opened while running.
             WorkStepDetail(step: step, live: live)
+                .task(id: step.outcome != nil || !live) {
+                    if step.remote == .waiting { ask?(step.id) }
+                }
         } label: {
             summary(step)
         }
@@ -137,6 +145,16 @@ struct WorkStepDetail: View {
             case .thought(let text):
                 if let text { part("thought", text) }
                 else { note("The model thought here and kept no words of it.") }
+            case .call where step.remote != nil:
+                switch step.remote {
+                case .gone(let why)?: note(why)
+                case .waiting? where live && step.outcome == nil: note("running…")
+                default:
+                    HStack(spacing: look.work.lineSpacing) {
+                        ProgressView().controlSize(.mini)
+                        note("Asking the Mac…")
+                    }
+                }
             case .call(_, _, let input):
                 part("input", input.isEmpty ? "(none)" : input)
                 if let outcome = step.outcome {
