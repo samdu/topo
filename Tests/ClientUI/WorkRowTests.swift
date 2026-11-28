@@ -48,6 +48,34 @@ final class WorkRowTests: XCTestCase {
         ChatReading.attach(app, "5 the whole result", to: self)
     }
 
+    /// The settings sheet's `Show Topo's steps` turned off takes the row away from the chat at
+    /// once, and turned on again brings it back.
+    func testTheSettingsSwitchHidesTheRowAndShowsItAgain() throws {
+        let app = ChatReading.launch(transcript: "long", tuning: "", environment: ["TOPO_DEBUG_WORK": "steps"])
+        XCTAssertTrue(app.buttons["4 calls"].waitForExistence(timeout: 60), "the closed row and its count")
+        flip(app)
+        XCTAssertTrue(app.buttons["4 calls"].waitForNonExistence(timeout: 10), "the row is still drawn with the switch off")
+        ChatReading.attach(app, "switched off", to: self)
+        flip(app)
+        XCTAssertTrue(app.buttons["4 calls"].waitForExistence(timeout: 10), "the row did not come back with the switch on")
+    }
+
+    /// Opens the settings from the badge, flips `Show Topo's steps` and closes them with Done.
+    private func flip(_ app: TopoApplication) {
+        app.buttons["topo-debug-chat"].tap()
+        let settings = app.navigationBars["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10), "the tap did not open the settings")
+        let toggle = app.switches["tuning-steps"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "the settings have no switch for the steps")
+        let before = toggle.value as? String
+        toggle.switches.firstMatch.exists ? toggle.switches.firstMatch.tap() : toggle.tap()
+        XCTAssertTrue(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", before ?? ""),
+                                                                      object: toggle)], timeout: 5) == .completed,
+                      "the switch did not change")
+        settings.buttons["Done"].tap()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 10), "Done did not close the settings")
+    }
+
     /// With the look's `work.shown` false the row is not drawn: the same fixture, no count of calls.
     func testALookWithTheStepsHiddenDrawsNoRow() throws {
         let app = ChatReading.launch(transcript: "long", tuning: "", look: #"{"work": {"shown": false}}"#,
