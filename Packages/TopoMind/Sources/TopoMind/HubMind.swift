@@ -121,7 +121,7 @@ public actor HubMind {
     private let timed: TimedBrain
     private let clock = PassClock()
     /// The reply being written, for the phones whose nudge asked for it (`nudge`).
-    private let cast = ReplyCast()
+    nonisolated let cast = ReplyCast()
     /// Told each reply once it is in the log.
     private let replied: @Sendable (Turn) async -> Void
     /// Internal for the suites, which read what it holds after a stop.
@@ -356,6 +356,25 @@ public actor HubMind {
         return await withCheckedContinuation { nudged.append((mark.lowercased(), $0)) }
     }
 
+    /// One tool call in full, its input and what came back, of a reply this mind wrote for the
+    /// turn `mark` names (`ReplyCast.step`), for a phone that asks for it over the channel: only
+    /// while the mind answers under the lease `holder` at `epoch`, and nil otherwise, or for a call
+    /// not kept. Asks nothing of the log or the process.
+    public func step(holder: DeviceID, epoch: Int64, mark: String, id: String) async -> StepContent? {
+        guard on, !asleep, session != nil, phase == .answering else { return nil }
+        let g = generation
+        guard await holds(holder, epoch: epoch) else { return nil }
+        await stepHeld?()
+        // The mind may have stopped or slept while the lease was asked after, and been started
+        // again: a stop moves the generation, so the session this was asked under is gone.
+        guard current(g), on, !asleep, session != nil, phase == .answering else { return nil }
+        return cast.step(mark, id)
+    }
+
+    /// For the suites: run once a step's lease has been found held, before it is answered.
+    var stepHeld: (@Sendable () async -> Void)?
+    func onStepHeld(_ run: (@Sendable () async -> Void)?) { stepHeld = run }
+
     /// What the mind is told that no device's person typed (the hub's inbox): a turn of the log's
     /// like any other, under `Inbox.heading`, so the next pass answers it, its reply is in the
     /// transcript, and a phone sees both. Only while this Mac answers; false with nothing written
@@ -450,6 +469,7 @@ public actor HubMind {
         await running?.value
         await lease.settled()
         releaseNudges()
+        cast.forget()
     }
 
     private func current(_ g: Int) -> Bool { g == generation && !Task.isCancelled }
@@ -481,6 +501,7 @@ public actor HubMind {
             // What the mind writes of a reply goes to the phones that follow its turn.
             // and to the pass's marks, with where the process has the turn.
             await brain.writes(to: { [cast, clock] in clock.wrote($0); cast.write($0) })
+            await brain.keeps(to: { [cast] in cast.keep($0) })
             await brain.stages(to: { [clock] in clock.brain($0) })
             // The process starts with the model the next turn most likely asks for.
             await brain.use(model: await startingModel())
@@ -746,6 +767,7 @@ public actor HubMind {
         if stop == .signedOut { loginState = .signedOut }
         phase = .stopped(stop)
         releaseNudges()
+        cast.forget()
         session = nil
         Perf.mark("hub.mind.stopped \(Self.name(of: stop))")
         await publish()

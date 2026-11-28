@@ -125,6 +125,10 @@ def turn(line):
         emit({"type": "assistant", "message": {"id": first, "model": model, "role": "assistant",
               "content": [{"type": "text", "text": "One. Two."}, {"type": "tool_use", "id": tool, "name": "Bash", "input": {"command": "ls SECRET"}}]},
               "session_id": session, "parent_tool_use_id": None})
+        emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool,
+              "content": "file-a\nSECRET-OUT", "is_error": False}]}, "session_id": session, "parent_tool_use_id": None})
+        emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_sub",
+              "content": "SUBAGENT-OUT"}]}, "session_id": session, "parent_tool_use_id": tool})
         event({"type": "message_start", "message": {"model": model, "id": "sub", "type": "message", "role": "assistant", "content": []}}, tool)
         event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "SUBAGENT"}}, tool)
         time.sleep(0.2)

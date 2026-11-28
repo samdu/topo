@@ -19,9 +19,25 @@ struct WorkStep: Identifiable, Equatable, Sendable {
         let bytes: Int
         let text: String
     }
+    /// Where a hub's call in full is, for a call a hub's mind made. Nil for a call this device
+    /// ran, and for a hub's call once it has come whole.
+    enum Remote: Equatable, Sendable {
+        /// On the hub until its line is opened.
+        case waiting
+        /// Asked for; the line says "Asking the Mac…".
+        case asking
+        /// The hub could not be reached, or was busy: opening the line again asks again.
+        case unreached
+        /// Its input came and the hub had no result for it yet (still running, or cut off before
+        /// one): the line shows the input and "No result yet.", and opening it again asks again.
+        case pending
+        /// The hub does not have it: let go, its mind stopped, its streaming turned off.
+        case gone(String)
+    }
     let id: String
-    let kind: Kind
+    var kind: Kind
     var outcome: Outcome?
+    var remote: Remote?
 
     /// The glyph the closed row draws for the step: the web and the shell, then the keeper's own
     /// kinds of tool (`KeeperSounds.tone(forTool:)`), the glyphs the Discord strip and Daphne's
@@ -52,8 +68,11 @@ struct WorkStep: Identifiable, Equatable, Sendable {
     var isCall: Bool { if case .call = kind { true } else { false } }
 }
 
-/// What the guest did between the words of each turn this device ran: the steps of the turn in
-/// flight, and of the last few that ended, by the nonce of the person's turn they answer.
+/// What the guest did between the words of each turn this device ran, and what a hub's mind did
+/// on each turn this device handed it (`Harness.onHubWork`): the steps of the turn in flight,
+/// and of the last few that ended, by the nonce of the person's turn they answer. A hub's call
+/// comes as its name, summary and outcome; its input and result are asked of the hub when its
+/// line is opened (`ask`), and kept here like the guest's once they come.
 ///
 /// A step in full — a command, what it printed — can hold a connection's token, so the work is
 /// this device's alone, kept in memory and never in the log, the disk or a line of the
@@ -71,9 +90,13 @@ final class TurnWork {
     /// The most characters of steps kept across every turn: past it the oldest turns go, never
     /// the newest, since a turn can make any number of steps of up to 96K characters each.
     static let budget = 4_000_000
-    private var sizes: [String: Int] = [:]
+    private(set) var sizes: [String: Int] = [:]
+    /// The login the work is kept under, whose epoch a hub's answer is checked against.
+    var login: LoginLife = .shared
 
     #if os(iOS)
+    /// Asks the hub for a call in full (`Harness.askHubStep`); nil, nothing is asked.
+    var fetch: (@MainActor (_ nonce: String, _ id: String) async -> Harness.HubStepAnswer)?
     /// Which turn a guest turn answers, by the refs it names: the harness's turns know their
     /// nonces.
     private var nonceOf: (TurnRef) -> String? = { _ in nil }
@@ -87,6 +110,13 @@ final class TurnWork {
             before?(activity)
             self?.follow(activity)
         }
+        let hubBefore = harness.onHubWork
+        harness.onHubWork = { [weak self] nonce, work in
+            hubBefore?(nonce, work)
+            self?.follow(hub: work, for: nonce)
+        }
+        fetch = { [weak harness] nonce, id in await harness?.askHubStep(nonce: nonce, id: id) ?? .unreached }
+        self.login = login
         login.onEnd { [weak self] in self?.forget() }
     }
 
@@ -123,7 +153,74 @@ final class TurnWork {
             break
         }
     }
+
+    /// What a hub's stream says its mind did on the turn under `nonce`.
+    func follow(hub work: Harness.HubWork, for nonce: String) {
+        switch work {
+        case .began:
+            live = nonce
+            begin(nonce)
+        case .call(let id, let name, let summary):
+            guard steps[nonce] != nil, steps[nonce]?.contains(where: { $0.id == id }) == false else { return }
+            steps[nonce]?.append(WorkStep(id: id, kind: .call(name: name, summary: summary, input: ""), remote: .waiting))
+            grew(nonce, by: summary.count)
+        case .result(let id, let ok, let size):
+            guard var list = steps[nonce], let i = list.firstIndex(where: { $0.id == id && $0.isCall }) else { return }
+            list[i].outcome = .init(ok: ok, bytes: size, text: "")
+            steps[nonce] = list
+        case .ended:
+            if live == nonce { live = nil }
+            grew(nil, by: 0)
+        }
+    }
+
+    /// A hub's call opened: its input and result asked of the hub once, and kept as they come.
+    /// One asked while it runs waits for its result; an answer that lands after the login ended,
+    /// or for a step let go meanwhile, keeps nothing.
+    func ask(_ id: String, of nonce: String) {
+        guard let fetch, let i = steps[nonce]?.firstIndex(where: { $0.id == id }), let step = steps[nonce]?[i],
+              Self.askable(step), step.outcome != nil || live != nonce else { return }
+        steps[nonce]?[i].remote = .asking
+        let epoch = login.epoch
+        Task { @MainActor [weak self] in
+            let answer = await fetch(nonce, id)
+            guard let self, epoch.isCurrent, let i = self.steps[nonce]?.firstIndex(where: { $0.id == id }),
+                  self.steps[nonce]?[i].remote == .asking, var step = self.steps[nonce]?[i] else { return }
+            switch answer {
+            case .step(let content):
+                // What the step already held is counted already: only the change is counted now,
+                // so a step asked again (one with no result yet) is not counted twice.
+                func stored(_ step: WorkStep) -> Int {
+                    guard case .call(_, _, let input) = step.kind else { return 0 }
+                    return input.count + (step.outcome?.text.count ?? 0)
+                }
+                let before = stored(step)
+                if case .call(let name, let summary, _) = step.kind {
+                    step.kind = .call(name: name, summary: summary, input: ToolStep.cap(content.input, ToolStep.inputMax).text)
+                }
+                let text = ToolStep.cap(content.output, ToolStep.resultMax).text
+                if let ok = content.ok {
+                    step.outcome = .init(ok: ok, bytes: max(step.outcome?.bytes ?? 0, content.output.utf8.count), text: text)
+                    step.remote = nil
+                } else {
+                    // No result yet is no success with nothing printed: the outcome stays unsaid.
+                    step.remote = .pending
+                }
+                self.steps[nonce]?[i] = step
+                self.grew(nonce, by: stored(step) - before)
+            case .gone:
+                self.steps[nonce]?[i].remote = .gone("The Mac no longer has this step.")
+            case .unreached:
+                self.steps[nonce]?[i].remote = .unreached
+            }
+        }
+    }
     #endif
+
+    /// Whether opening a hub's call asks the hub for it.
+    static func askable(_ step: WorkStep) -> Bool {
+        [.waiting, .unreached, .pending].contains(step.remote)
+    }
 
     /// A turn begun again (an answer asked for again) starts its steps again.
     func begin(_ nonce: String) {

@@ -582,7 +582,8 @@ struct ChatView: View {
                                   actions: turnActions,
                                   draft: draft, queued: queued, line: lineActions, stopped: harness.repliesStopped,
                                   answer: row.answer(in: harness), cue: speaker.cue,
-                                  work: shownWork, liveWork: look.work.shown ? work?.live : nil, rowNonce: row.sent)
+                                  work: shownWork, liveWork: look.work.shown ? work?.live : nil,
+                                  askStep: look.work.shown ? work.map { work in { work.ask($1, of: $0) } } : nil, rowNonce: row.sent)
             // Until the first read of the log returns, the empty page says it is being read. A
             // read that failed says so in the bar, and the loop's next pass reads again.
             .overlay {

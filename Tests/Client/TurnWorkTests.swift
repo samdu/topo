@@ -139,3 +139,139 @@ extension TurnWorkTests {
         return UserDefaults(suiteName: name)!
     }
 }
+
+/// A hub's calls on a turn this phone handed it: a line per call with its outcome and size and no
+/// words, the words asked of the hub as the line opens and kept once they come, the Mac's "no"
+/// said, and an answer that lands after the login has ended kept nowhere.
+@MainActor
+final class TurnWorkHubTests: XCTestCase {
+    @MainActor private final class Gate {
+        var pending: [(String, String)] = []
+        var answer: Harness.HubStepAnswer = .gone
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        func fetch(_ nonce: String, _ id: String) async -> Harness.HubStepAnswer {
+            pending.append((nonce, id))
+            await withCheckedContinuation { waiting.append($0) }
+            return answer
+        }
+        func release() { waiting.forEach { $0.resume() }; waiting = [] }
+    }
+
+    private func handed(_ work: TurnWork) {
+        work.follow(hub: .began, for: "n1")
+        work.follow(hub: .call(id: "toolu_a", name: "Bash", summary: "List files"), for: "n1")
+        work.follow(hub: .call(id: "toolu_a", name: "Bash", summary: "again"), for: "n1")
+        work.follow(hub: .result(id: "toolu_a", ok: false, size: 1_234), for: "n1")
+        work.follow(hub: .result(id: "toolu_x", ok: true, size: 1), for: "n1")
+    }
+
+    func testAHubsCallIsALineWithItsOutcomeAndNoWordsUntilAsked() async {
+        let work = TurnWork(), gate = Gate()
+        work.fetch = { await gate.fetch($0, $1) }
+        handed(work)
+        XCTAssertEqual(work.live, "n1")
+        let step = work.steps["n1"]?.first
+        XCTAssertEqual(work.steps["n1"]?.count, 1, "a call told twice is one line; a result of no call is none")
+        XCTAssertEqual(step?.kind, .call(name: "Bash", summary: "List files", input: ""))
+        XCTAssertEqual(step?.outcome, .init(ok: false, bytes: 1_234, text: ""))
+        XCTAssertEqual(step?.remote, .waiting)
+
+        // A call opened while it runs is not asked yet: the hub's mind is still at it.
+        work.follow(hub: .call(id: "toolu_b", name: "Read", summary: "a.txt"), for: "n1")
+        work.ask("toolu_b", of: "n1")
+        await SigningOut.settle()
+        XCTAssertTrue(gate.pending.isEmpty)
+        work.follow(hub: .ended, for: "n1")
+        XCTAssertNil(work.live)
+
+        gate.answer = .step(StepContent(input: "command: ls", output: "nope", ok: false))
+        work.ask("toolu_a", of: "n1")
+        work.ask("toolu_a", of: "n1")
+        await SigningOut.settle()
+        XCTAssertEqual(gate.pending.map(\.1), ["toolu_a"], "asked once however often it is opened")
+        XCTAssertEqual(work.steps["n1"]?.first?.remote, .asking)
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(work.steps["n1"]?.first?.kind, .call(name: "Bash", summary: "List files", input: "command: ls"))
+        XCTAssertEqual(work.steps["n1"]?.first?.outcome, .init(ok: false, bytes: 1_234, text: "nope"))
+        XCTAssertNil(work.steps["n1"]?.first?.remote)
+    }
+
+    func testTheMacsNoIsSaidOnTheLine() async {
+        let work = TurnWork(), gate = Gate()
+        work.fetch = { await gate.fetch($0, $1) }
+        handed(work)
+        work.follow(hub: .ended, for: "n1")
+        work.ask("toolu_a", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(work.steps["n1"]?.first?.remote, .gone("The Mac no longer has this step."))
+        XCTAssertEqual(work.steps["n1"]?.first?.kind, .call(name: "Bash", summary: "List files", input: ""))
+    }
+
+    func testAMacNotReachedIsAskedAgainWhenTheLineOpensAgain() async {
+        let work = TurnWork(), gate = Gate()
+        work.fetch = { await gate.fetch($0, $1) }
+        handed(work)
+        work.follow(hub: .ended, for: "n1")
+        gate.answer = .unreached
+        work.ask("toolu_a", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(work.steps["n1"]?.first?.remote, .unreached)
+        gate.answer = .step(StepContent(input: "command: ls", output: "x", ok: true))
+        work.ask("toolu_a", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(gate.pending.count, 2)
+        XCTAssertNil(work.steps["n1"]?.first?.remote)
+    }
+
+    func testACallWithNoResultYetShowsItsInputAndIsAskedAgain() async {
+        let work = TurnWork(), gate = Gate()
+        work.fetch = { await gate.fetch($0, $1) }
+        work.follow(hub: .began, for: "n1")
+        work.follow(hub: .call(id: "toolu_c", name: "Bash", summary: "Wait"), for: "n1")
+        work.follow(hub: .ended, for: "n1")
+        gate.answer = .step(StepContent(input: "command: sleep 9", ok: nil))
+        work.ask("toolu_c", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        let step = work.steps["n1"]?.first
+        XCTAssertEqual(step?.kind, .call(name: "Bash", summary: "Wait", input: "command: sleep 9"))
+        XCTAssertNil(step?.outcome, "no result yet is no success with nothing printed")
+        XCTAssertEqual(step?.remote, .pending)
+        work.ask("toolu_c", of: "n1")
+        await SigningOut.settle()
+        XCTAssertEqual(gate.pending.count, 2, "opened again, it is asked again")
+        gate.release()
+        await SigningOut.settle()
+        let once = work.sizes["n1"]
+        work.ask("toolu_c", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(gate.pending.count, 3)
+        XCTAssertEqual(work.steps["n1"]?.first?.remote, .pending)
+        XCTAssertEqual(work.sizes["n1"], once, "a step asked again three times is counted once")
+        XCTAssertEqual(once, "Wait".count + "command: sleep 9".count)
+    }
+
+    func testAStepThatLandsAfterTheSignOutIsKeptNowhere() async {
+        let login = LoginLife()
+        let work = TurnWork(), gate = Gate()
+        work.login = login
+        work.fetch = { await gate.fetch($0, $1) }
+        gate.answer = .step(StepContent(input: "command: cat token", output: "SECRET", ok: true))
+        handed(work)
+        work.follow(hub: .ended, for: "n1")
+        work.ask("toolu_a", of: "n1")
+        await SigningOut.midFlight(login, reached: { gate.pending.count == 1 }) { gate.release() }
+        XCTAssertEqual(work.steps["n1"]?.first?.kind, .call(name: "Bash", summary: "List files", input: ""))
+        XCTAssertEqual(work.steps["n1"]?.first?.outcome?.text, "")
+    }
+}

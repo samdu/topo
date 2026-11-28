@@ -27,6 +27,10 @@ public enum TopoService {
 /// `saved <device>/<sequence> stream`, the turn's ref: from there it is the `moved` nudge of the
 /// same lease and mark, answered as one. No line carries a word of the turn. On the plain port, and
 /// as a connection's first line, `coming` and `saved` are answered `no` and run nothing.
+/// `step <device> <epoch> <mark> <id>` asks the holder of that lease for one tool call in full of
+/// the reply it streamed for the turn under that mark (`StepLine`), taken on the channel alone and
+/// answered from what the hub keeps: `no` for a call it does not have (or the switch off), and
+/// `busy` when every step's place is taken or the lookup ran past its bound.
 enum ProbeWire {
     static func request(_ lease: Lease) -> Data {
         Data("hold \(lease.holder.rawValue) \(lease.epoch)\n".utf8)
@@ -40,6 +44,10 @@ enum ProbeWire {
         Data("coming \(lease.holder.rawValue) \(lease.epoch) \(mark)\n".utf8)
     }
 
+    static func step(_ lease: Lease, mark: String, id: String) -> Data {
+        Data("step \(lease.holder.rawValue) \(lease.epoch) \(mark) \(id)\n".utf8)
+    }
+
     static func saved(_ ref: TurnRef, stream: Bool) -> Data {
         Data("saved \(ref.device.rawValue)/\(ref.sequence)\(stream ? " stream" : "")\n".utf8)
     }
@@ -49,6 +57,7 @@ enum ProbeWire {
         case moved(DeviceID, Int64, mark: String, stream: Bool)
         case coming(DeviceID, Int64, mark: String)
         case saved(TurnRef, stream: Bool)
+        case step(DeviceID, Int64, mark: String, id: String)
     }
 
     static func parse(_ line: String) -> Request? {
@@ -62,6 +71,9 @@ enum ProbeWire {
         }
         if parts.count == 4, parts[0] == "coming", let epoch = Int64(parts[2]), isMark(parts[3]) {
             return .coming(DeviceID(String(parts[1])), epoch, mark: String(parts[3]))
+        }
+        if parts.count == 5, parts[0] == "step", let epoch = Int64(parts[2]), isMark(parts[3]), StepLine.isID(parts[4]) {
+            return .step(DeviceID(String(parts[1])), epoch, mark: String(parts[3]), id: String(parts[4]))
         }
         if (parts.count == 2 || (parts.count == 3 && parts[2] == "stream")), parts[0] == "saved", let ref = ref(parts[1]) {
             return .saved(ref, stream: parts.count == 3)
@@ -91,6 +103,8 @@ enum ProbeWire {
     static let no = Data("no\n".utf8)
     static let read = Data("read\n".utf8)
     static let ready = Data("ready\n".utf8)
+    /// A step the hub could not look up now (`LeaseProbeServer.stepsAtOnce`, `requestBound`).
+    static let busy = Data("busy\n".utf8)
 
     struct LineTooLong: Error {}
 }
@@ -119,6 +133,10 @@ public actor LeaseProbeServer {
     /// ticket the turn's ref when the phone's `saved` line comes, and that the heads-up has ended
     /// on every other way out: the bound passed, the connection closed, a line that is not one.
     public typealias Coming = @Sendable (DeviceID, Int64, String) async -> ComingTicket?
+    /// One tool call in full for the lease `device` at `epoch`, of the reply to the turn under the
+    /// mark, by the call's id: what the owner keeps, or nil. Answered from memory, never by
+    /// asking the mind for anything; only a request that came over the channel is handed here.
+    public typealias Stepped = @Sendable (DeviceID, Int64, String, String) async -> StepContent?
 
     /// What the listener tells the pass getting ready for a heads-up's turn: one of the two, once.
     public struct ComingTicket: Sendable {
@@ -133,6 +151,12 @@ public actor LeaseProbeServer {
     /// The most nudges answered at once. One more is answered `no` with no pass asked: as many as
     /// this already wait for a pass that will read after them, and a pass's end answers them all.
     public static let nudgesAtOnce = 8
+    /// The most `step` requests answered at once, apart from the nudges' places: one more is
+    /// answered `busy`, which the phone may ask again.
+    public static let stepsAtOnce = 4
+    /// How long a step's answer is given to be sent once found, apart from the lookup's
+    /// `requestBound`: 96K characters at most, which the LAN carries in milliseconds.
+    public static let stepSendBound: TimeInterval = 5
     /// How long a nudge is held for its pass's end before it is answered `no`: a pass is a model's
     /// whole turn, and the phone gives up waiting after `HubNudge.answerBound` anyway.
     public static let nudgeBound: TimeInterval = 600
@@ -148,6 +172,11 @@ public actor LeaseProbeServer {
     private let holds: Holds
     private let nudged: Nudged?
     private let coming: Coming?
+    private let stepped: Stepped?
+    /// Whether a step may be answered, read before the lookup and before each line sent: the
+    /// owner's switch.
+    private let stepsAllowed: @Sendable () -> Bool
+    private var stepping = 0
     /// Nudges waiting for their pass, heads-ups waiting for their `saved` line among them: one
     /// place each, from the first line to the answer.
     private var nudging = 0
@@ -166,15 +195,17 @@ public actor LeaseProbeServer {
     ///   - key: the hub's key, for the channel's listener on a free port of its own; nil, no
     ///     channel, and so no nudge is taken.
     public init(advertising device: DeviceID?, port: UInt16 = 0, key: NudgeKey? = nil,
-                holds: @escaping Holds, nudged: Nudged? = nil, coming: Coming? = nil) throws {
+                holds: @escaping Holds, nudged: Nudged? = nil, coming: Coming? = nil, stepped: Stepped? = nil,
+                stepsAllowed: @escaping @Sendable () -> Bool = { true }) throws {
         try self.init(advertising: device, port: port, key: key, suites: [NudgeTLS.suite], holds: holds, nudged: nudged,
-                      coming: coming)
+                      coming: coming, stepped: stepped, stepsAllowed: stepsAllowed)
     }
 
     /// `suites` is what the channel's listener offers: the one suite but in the suites, which see
     /// a listener that agrees to another refused.
     init(advertising device: DeviceID?, port: UInt16 = 0, key: NudgeKey?, suites: [UInt16],
-         holds: @escaping Holds, nudged: Nudged? = nil, coming: Coming? = nil) throws {
+         holds: @escaping Holds, nudged: Nudged? = nil, coming: Coming? = nil, stepped: Stepped? = nil,
+         stepsAllowed: @escaping @Sendable () -> Bool = { true }) throws {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         let listener = try NWListener(using: parameters, on: port == 0 ? .any : NWEndpoint.Port(rawValue: port)!)
@@ -186,6 +217,8 @@ public actor LeaseProbeServer {
         self.holds = holds
         self.nudged = nudged
         self.coming = coming
+        self.stepped = stepped
+        self.stepsAllowed = stepsAllowed
     }
 
     /// Starts listening, the channel too. Returns the probe's port once both are bound.
@@ -292,6 +325,42 @@ public actor LeaseProbeServer {
             await nudge(connection, device, epoch, mark, stream: stream)
         case .saved:
             try? await connection.send(ProbeWire.no)
+        case .step(let device, let epoch, let mark, let id):
+            // A step in the clear is nobody's. One that is taken has a place of its own, apart
+            // from the nudges': with all of them taken, or a lookup past the request's bound, the
+            // hub is busy, which the phone may ask again; `no` is a step the hub does not have.
+            guard secure, let stepped, stepsAllowed() else {
+                try? await connection.send(ProbeWire.no)
+                return
+            }
+            guard stepping < Self.stepsAtOnce else {
+                try? await connection.send(ProbeWire.busy)
+                return
+            }
+            stepping += 1
+            defer { stepping -= 1 }
+            guard let found = await Self.within(Self.requestBound, { await stepped(device, epoch, mark, id) }) else {
+                try? await connection.send(ProbeWire.busy)
+                return
+            }
+            guard let step = found else {
+                try? await connection.send(ProbeWire.no)
+                return
+            }
+            // The switch is read again before each line, and the whole answer has a bound of its
+            // own: a phone that reads slowly is closed on, holding nothing of the hub's.
+            let lines = StepLine.lines(for: step, within: Self.frameLine)
+            let allowed = stepsAllowed
+            let sent = await Self.within(Self.stepSendBound) {
+                for line in lines {
+                    guard allowed() else { return false }
+                    try await connection.send(line)
+                }
+                return true
+            }
+            // Cut short (the switch turned off, the bound run out): what is buffered is dropped,
+            // not sent after.
+            if sent != true { connection.forceCancel() }
         }
     }
 

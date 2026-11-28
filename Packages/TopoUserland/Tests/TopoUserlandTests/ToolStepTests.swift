@@ -1,3 +1,4 @@
+import TopoCore
 import XCTest
 @testable import TopoUserland
 

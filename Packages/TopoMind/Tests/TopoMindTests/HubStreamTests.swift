@@ -68,8 +68,19 @@ final class Frames: @unchecked Sendable {
             }
         }
         #expect(pieces == [.turn([person.ref]), .message, .text("One. "), .text("Two."), .tool, .message, .text("Three.")])
-        // The tool call is told by its name alone: Bash writes no file, so no path.
-        #expect(frames.frames.filter { !pieces.contains($0) } == [.using(name: "Bash", path: nil)])
+        // The tool call is told by its name and id alone (Bash writes no file, so no path, and
+        // this call has no description, so no summary), then its outcome and size.
+        let told = frames.frames.filter { !pieces.contains($0) }
+        guard case .using("Bash", nil, let id?, nil)? = told.first else { Issue.record("no call told: \(told)"); return }
+        #expect(told == [.using(name: "Bash", path: nil, id: id), .used(id: id, ok: true, size: "file-a\nSECRET-OUT".utf8.count)])
+        // The call in full is kept for the phone that asks, by the turn's mark and the call's id,
+        // and for no other turn's mark; nothing of a sub-agent's is kept.
+        let mark = HubMind.mark(of: person.nonce)
+        let step = await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id)
+        #expect(step == StepContent(input: "command: ls SECRET", output: "file-a\nSECRET-OUT", ok: true))
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: "00000000", id: id) == nil)
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch + 1, mark: mark, id: id) == nil)
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: "toolu_sub") == nil)
         // Nothing of the tool call's input or of the sub-agent's words is handed.
         #expect(!frames.frames.contains { if case .text(let t) = $0 { t.contains("SECRET") || t.contains("SUBAGENT") } else { false } })
         try Data().write(to: h.rig.log.appending(path: "release"))
@@ -77,7 +88,60 @@ final class Frames: @unchecked Sendable {
         // What was streamed is the reply the log holds, byte for byte, and no `cut` ends it.
         #expect(try await h.replies().map(\.text) == [frames.words])
         #expect(!frames.frames.contains(.cut))
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) != nil)
+        // A step whose lease was found held while the mind turned off answers nothing.
+        #expect(await stepRaced(hub, lease, mark, id) { await hub.turnOff() } == nil)
+        // A mind stopped keeps no step.
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) == nil)
+    }
+
+    @Test func aStepAskedAsTheMindSleepsAnswersNothing() async throws {
+        let h = try HubRig()
+        let hub = quiet(h)
+        await hub.turnOn()
+        #expect(await started(hub))
+        let lease = try #require(await h.lease())
+        let person = try await h.phoneSays("STREAM please")
+        let mark = HubMind.mark(of: person.nonce), frames = Frames()
+        let answered = AnswerBox<Bool>()
+        Task {
+            let read = await hub.nudge(holder: lease.holder, epoch: lease.epoch, mark: mark, stream: frames.hand)
+            answered.lock.withLock { answered.value = read }
+        }
+        #expect(await eventually { frames.frames.contains { if case .used = $0 { true } else { false } } })
+        guard case .used(let id?, _, _)? = frames.frames.first(where: { if case .used = $0 { true } else { false } }) else {
+            Issue.record("no call"); return
+        }
+        try Data().write(to: h.rig.log.appending(path: "release"))
+        #expect(await eventually { answered.lock.withLock { answered.value } == true })
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) != nil)
+        #expect(await stepRaced(hub, lease, mark, id) { await hub.willSleep() } == nil)
+        await hub.didWake()
         await hub.turnOff()
+    }
+
+    /// A step asked for, held once its lease is found held until `stop` has run.
+    private func stepRaced(_ hub: HubMind, _ lease: Lease, _ mark: String, _ id: String,
+                           stop: () async -> Void) async -> StepContent? {
+        let (held, heldGo) = AsyncStream<Void>.makeStream()
+        let (release, releaseGo) = AsyncStream<Void>.makeStream()
+        await hub.onStepHeld {
+            heldGo.yield()
+            for await _ in release { break }
+        }
+        let asked = Task { await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) }
+        for await _ in held { break }
+        await stop()
+        // The cast holds the call again, so only the guard read after the lease answers nothing.
+        let turn = Turn(ref: TurnRef(device: DeviceID("ios-1"), sequence: 1), parents: [], role: .person, text: "t",
+                        at: Date(), nonce: mark + "-0000")
+        hub.cast.begin([turn])
+        hub.cast.keep(.call(id: id, input: "again"))
+        #expect(hub.cast.step(mark, id) != nil)
+        releaseGo.yield()
+        let answer = await asked.value
+        await hub.onStepHeld(nil)
+        return answer
     }
 
     @Test func aNudgeForAnotherTurnIsHandedNothing() async throws {

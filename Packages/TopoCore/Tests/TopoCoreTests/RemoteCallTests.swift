@@ -74,10 +74,65 @@ private actor Counter {
 
 @Suite struct ReplyFrameActivityTests {
     @Test func activityFramesRoundTrip() {
-        for frame in [ReplyFrame.thinking, .using(name: "Write", path: "/a b/c.md"), .using(name: "Bash", path: nil), .used] {
+        for frame in [ReplyFrame.thinking, .using(name: "Write", path: "/a b/c.md"), .using(name: "Bash", path: nil), .used(),
+                      .using(name: "Bash", path: nil, id: "toolu_01AB", summary: "List the files"),
+                      .used(id: "toolu_01AB", ok: false, size: 412)] {
             let line = String(decoding: frame.line, as: UTF8.self).trimmingCharacters(in: .newlines)
             #expect(ReplyFrame(line: line) == frame)
         }
+    }
+
+    /// A hub built before the steps sends the old shapes, and a phone built before them reads the
+    /// new ones as the old: the keys it does not know are passed over.
+    @Test func theOldShapesStillParseAndTheNewOnesReadAsThemWithoutTheirKeys() {
+        #expect(ReplyFrame(line: #"{"k":"using","n":"Read","p":"/a.md"}"#) == .using(name: "Read", path: "/a.md"))
+        #expect(ReplyFrame(line: #"{"k":"used"}"#) == .used())
+        // An id that is not one, a size that is a boolean and an ok that is a number are none.
+        #expect(ReplyFrame(line: #"{"k":"used","i":"../x","ok":1,"z":true}"#) == .used())
+        let long = String(repeating: "s", count: ToolStep.summaryMax + 20)
+        guard case .using(_, _, _, let summary)? = ReplyFrame(line: #"{"k":"using","n":"Bash","s":"\#(long)"}"#) else {
+            Issue.record("no using"); return
+        }
+        #expect(summary?.count == ToolStep.summaryMax)
+    }
+
+    @Test func aStepsAnswerRoundTripsInLinesWithinTheirLimit() {
+        let step = StepContent(input: "command: ls\n" + String(repeating: "é\"", count: 3_000),
+                               output: String(repeating: "line\n", count: 4_000), ok: false)
+        let lines = StepLine.lines(for: step, within: 1_024)
+        #expect(lines.count > 2)
+        #expect(lines.allSatisfy { $0.count <= 1_024 })
+        var reading = StepContent.Reading()
+        var got: StepContent?
+        for data in lines {
+            let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
+            guard let line = StepLine(line: text) else { Issue.record("a line that is not one"); return }
+            if case .done(let step) = reading.take(line) { got = step }
+        }
+        #expect(got == step)
+        #expect(reading.take(.input("more")) == .refused)
+        var backwards = StepContent.Reading()
+        _ = backwards.take(.output("x"))
+        #expect(backwards.take(.input("y")) == .refused)
+        #expect(StepLine.isID("toolu_01ABC-x"))
+        #expect(!StepLine.isID("a b") && !StepLine.isID("") && !StepLine.isID(String(repeating: "a", count: 65)))
+    }
+
+    @Test func aCallWithNoResultEndsWithNoOutcomeAndALineOfAnotherKindIsPassedOver() {
+        let running = StepContent(input: "command: sleep 9")
+        #expect(running.ok == nil)
+        let lines = StepLine.lines(for: running, within: 1_024).map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .newlines) }
+        #expect(lines.last == #"{"k":"end"}"#)
+        #expect(StepLine(line: #"{"k":"end"}"#) == .end(ok: nil))
+        #expect(StepLine(line: #"{"k":"end","ok":1}"#) == .end(ok: nil), "an ok that is no boolean is no outcome")
+        #expect(StepLine(line: #"{"k":"end","ok":false}"#) == .end(ok: false))
+        #expect(StepLine(line: #"{"k":"meta","x":1}"#) == .other("meta"))
+        var reading = StepContent.Reading()
+        #expect(reading.take(.input("i")) == .more)
+        #expect(reading.take(.other("meta")) == .more)
+        #expect(reading.take(.output("o")) == .more)
+        #expect(reading.take(.other("later")) == .more)
+        #expect(reading.take(.end(ok: true)) == .done(StepContent(input: "i", output: "o", ok: true)))
     }
 }
 

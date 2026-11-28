@@ -75,6 +75,81 @@ public enum HubNudge {
         return answer
     }
 
+    /// What a hub answered to a `step` request.
+    public enum StepAnswer: Equatable, Sendable {
+        /// The call in full.
+        case step(StepContent)
+        /// The hub keeps no such call: let go, another reply's, a mind stopped or asleep since, a
+        /// lease it no longer holds, streaming turned off, or a hub built before the steps.
+        case no
+        /// No answer, as for a nudge (`Answer.unreached`), or the hub busy (`busy`): one to ask again.
+        case unreached(String)
+    }
+
+    /// How long a step's answer is waited for, from the moment the request is sent: the hub
+    /// answers from memory.
+    public static let stepBound: TimeInterval = 10
+
+    /// Asks the holder of `lease` for one tool call in full, by its `id`, of the reply it streamed
+    /// for the turn under `mark` (`ProbeWire`'s `step`, `StepLine`), over the channel the key
+    /// opens, to the LAN host alone, with the key read as a nudge reads it. A step that fails
+    /// leaves the kept key alone: only the nudge's failures drop it.
+    public static func step(for lease: Lease, mark: String, id: String, keys: NudgeKeys, in database: any RecordDatabase,
+                            reachable: @Sendable (_ host: String, _ port: UInt16) async -> Bool = { _, _ in true }) async -> StepAnswer {
+        guard let endpoint = lease.endpoint, let (host, _) = hostAndPort(endpoint) else { return .unreached("noEndpoint") }
+        guard case .key(let key, _) = await keys.key(for: lease, in: database) else { return .unreached("noKey") }
+        // A step goes over the LAN alone: never to the key's public endpoint.
+        guard await reachable(host, key.port) else { return .unreached("gated") }
+        // A step that fails leaves the kept key alone: the nudge's failures are what drop it.
+        return await step(for: lease, mark: mark, id: id, key: key)
+    }
+
+    static func step(for lease: Lease, mark: String, id: String, key: NudgeKey, connectBound: TimeInterval = connectBound,
+                     answerBound: TimeInterval = stepBound, lan: Bool = true) async -> StepAnswer {
+        guard ProbeWire.isMark(Substring(mark)), StepLine.isID(id) else { return .unreached("badRequest") }
+        let connection: NWConnection
+        switch await connect(lease: lease, key: key, lan: lan, offLAN: false, connectBound: connectBound,
+                             label: "zone.hexagon.topo.link.step", made: { _ in true }) {
+        case .failure(let failure): return .unreached(failure.kind)
+        case .success(let made): connection = made
+        }
+        var answering: Task<Void, Never>?
+        defer {
+            answering?.cancel()
+            connection.cancel()
+        }
+        return await withTaskCancellationHandler {
+            do {
+                try await connection.send(ProbeWire.step(lease, mark: mark, id: id))
+            } catch {
+                return .unreached("send")
+            }
+            answering = Task {
+                try? await Task.sleep(for: .seconds(answerBound))
+                connection.cancel()
+            }
+            let lines = NWConnection.Lines(connection)
+            var reading = StepContent.Reading()
+            while true {
+                guard let next = try? await lines.next(maximum: frameMaximum) else { return .unreached("answer") }
+                let line = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Only `no` is a step the hub does not have; `busy`, and any other line that is no
+                // answer's, is one to ask again. An answer's line of a kind this build does not
+                // know is passed over (`StepLine.other`).
+                if line == "no" { return .no }
+                if line == "busy" { return .unreached("busy") }
+                guard let part = StepLine(line: line) else { return .unreached("answer") }
+                switch reading.take(part) {
+                case .more: continue
+                case .done(let step): return .step(step)
+                case .refused: return .unreached("answer")
+                }
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+    }
+
     /// Whether a connection that failed this way drops the phone's copy of the key: a handshake
     /// the hub refused or that did not agree (a hub launched since minted another), one still under
     /// way at the bound, and a connect that failed or ran out (a hub launched since listens on
@@ -130,13 +205,14 @@ public enum HubNudge {
     /// Where a hub's channel may be: the lease's host at the key's port (the LAN, while `lan`
     /// says the local network may be asked) and the key's public endpoint (the hub's router's
     /// mapping), each with a name for marks.
-    static func candidates(lease: Lease, key: NudgeKey, lan: Bool) -> [(name: String, endpoint: String, host: NWEndpoint.Host, port: NWEndpoint.Port)] {
+    /// With `offLAN` false, the LAN host alone: a step's fetch is never sent to the public endpoint.
+    static func candidates(lease: Lease, key: NudgeKey, lan: Bool, offLAN: Bool = true) -> [(name: String, endpoint: String, host: NWEndpoint.Host, port: NWEndpoint.Port)] {
         var out: [(name: String, endpoint: String, host: NWEndpoint.Host, port: NWEndpoint.Port)] = []
         if lan, let endpoint = lease.endpoint, let (host, _) = SocketLeaseProbe.parse(endpoint),
            let port = NWEndpoint.Port(rawValue: key.port), key.port != 0 {
             out.append(("lan", endpoint, host, port))
         }
-        if let endpoint = key.publicEndpoint, let (host, port) = SocketLeaseProbe.parse(endpoint) {
+        if offLAN, let endpoint = key.publicEndpoint, let (host, port) = SocketLeaseProbe.parse(endpoint) {
             out.append(("public", endpoint, host, port))
         }
         return out
@@ -149,10 +225,10 @@ public enum HubNudge {
     /// says false once its caller is cancelled. With every candidate failed, the failure is a
     /// handshake's or an agreement's if any (the hub was reached and refused the key), else the
     /// last candidate's.
-    static func connect(lease: Lease, key: NudgeKey, lan: Bool, connectBound: TimeInterval, label: String,
+    static func connect(lease: Lease, key: NudgeKey, lan: Bool, offLAN: Bool = true, connectBound: TimeInterval, label: String,
                         made: @escaping @Sendable (NWConnection) -> Bool) async -> Result<NWConnection, ConnectFailure> {
         guard key.hub == lease.holder, key.port != 0 else { return .failure(ConnectFailure(kind: "noKey")) }
-        let all = candidates(lease: lease, key: key, lan: lan)
+        let all = candidates(lease: lease, key: key, lan: lan, offLAN: offLAN)
         guard !all.isEmpty else { return .failure(ConnectFailure(kind: "noEndpoint")) }
         let tried = all.filter { !Unreached.shared.recently($0.endpoint) }
         guard !tried.isEmpty else { return .failure(ConnectFailure(kind: "recently")) }
