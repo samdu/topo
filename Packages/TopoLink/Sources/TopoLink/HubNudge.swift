@@ -82,7 +82,7 @@ public enum HubNudge {
         /// The hub keeps no such call: let go, another reply's, a mind stopped or asleep since, a
         /// lease it no longer holds, streaming turned off, or a hub built before the steps.
         case no
-        /// No answer, as for a nudge (`Answer.unreached`).
+        /// No answer, as for a nudge (`Answer.unreached`), or the hub busy (`busy`): one to ask again.
         case unreached(String)
     }
 
@@ -99,9 +99,8 @@ public enum HubNudge {
         guard case .key(let key, _) = await keys.key(for: lease, in: database) else { return .unreached("noKey") }
         // A step goes over the LAN alone: never to the key's public endpoint.
         guard await reachable(host, key.port) else { return .unreached("gated") }
-        let answer = await step(for: lease, mark: mark, id: id, key: key)
-        if case .unreached(let kind) = answer, dropsKey(kind) { await keys.failed(key) }
-        return answer
+        // A step that fails leaves the kept key alone: the nudge's failures are what drop it.
+        return await step(for: lease, mark: mark, id: id, key: key)
     }
 
     static func step(for lease: Lease, mark: String, id: String, key: NudgeKey, connectBound: TimeInterval = connectBound,
@@ -133,7 +132,11 @@ public enum HubNudge {
             while true {
                 guard let next = try? await lines.next(maximum: frameMaximum) else { return .unreached("answer") }
                 let line = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Only `no` is a step the hub does not have; `busy`, and any other line that is no
+                // answer's, is one to ask again. An answer's line of a kind this build does not
+                // know is passed over (`StepLine.other`).
                 if line == "no" { return .no }
+                if line == "busy" { return .unreached("busy") }
                 guard let part = StepLine(line: line) else { return .unreached("answer") }
                 switch reading.take(part) {
                 case .more: continue

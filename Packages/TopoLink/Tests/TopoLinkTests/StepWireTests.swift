@@ -57,6 +57,45 @@ import TopoCoreTesting
         #expect(asked.all.count == 3)
     }
 
+    @Test func theSwitchIsReadBeforeTheLookupAndBeforeEachLine() async throws {
+        let big = StepContent(input: "i", output: String(repeating: "x", count: 80_000), ok: true)
+        let reads = StepsAsked()
+        let minted = NudgeKey.mint(hub: hub)
+        // On for the first two reads (the lookup's and the first line's), off after.
+        let server = try LeaseProbeServer(advertising: nil, key: minted, holds: { _, _ in true },
+                                          nudged: { _, _, _, _ in false }, stepped: { _, _, _, _ in big },
+                                          stepsAllowed: { reads.add("r"); return reads.all.count <= 2 })
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+        let real = try #require(await server.securePort.map { minted.on(port: $0) })
+        guard case .unreached = await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "toolu_a", key: real) else {
+            Issue.record("a step sent whole with the switch turned off under it"); return
+        }
+        // Off from the start, the step is not the hub's to give.
+        #expect(await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "toolu_a", key: real) == .no)
+    }
+
+    @Test func aHubWithEveryStepPlaceTakenIsBusyWhichIsNoNo() async throws {
+        let entered = StepsAsked()
+        let minted = NudgeKey.mint(hub: hub)
+        let server = try LeaseProbeServer(advertising: nil, key: minted, holds: { _, _ in true },
+                                          nudged: { _, _, _, _ in false },
+                                          stepped: { _, _, _, _ in
+                                              entered.add("in")
+                                              try? await Task.sleep(for: .seconds(2))
+                                              return StepContent(input: "i", ok: true)
+                                          })
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+        let real = try #require(await server.securePort.map { minted.on(port: $0) })
+        let slow = (0..<LeaseProbeServer.stepsAtOnce).map { _ in
+            Task { await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "toolu_a", key: real) }
+        }
+        for _ in 0..<300 where entered.all.count < LeaseProbeServer.stepsAtOnce { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "toolu_a", key: real) == .unreached("busy"))
+        for task in slow { #expect(await task.value == .step(StepContent(input: "i", ok: true))) }
+    }
+
     @Test func aHubWithNoStepsAnswersNo() async throws {
         let minted = NudgeKey.mint(hub: hub)
         let server = try LeaseProbeServer(advertising: nil, key: minted, holds: { _, _ in true },
