@@ -1,4 +1,5 @@
 import Foundation
+import TopoCore
 
 /// One event of Claude Code's `--output-format stream-json --verbose` output, as far as the app
 /// reads it: what a turn said, that it thought and what, which tools it called with what input
@@ -317,18 +318,7 @@ public enum StreamJSON {
               let content = message["content"] as? [Any] else { return [] }
         return content.compactMap { item -> StreamEvent? in
             guard let block = item as? [String: Any], block["type"] as? String == "tool_result" else { return nil }
-            let text: String
-            switch block["content"] {
-            case let string as String:
-                text = string
-            case let parts as [Any]:
-                text = parts.compactMap { part in
-                    guard let part = part as? [String: Any], part["type"] as? String == "text" else { return nil }
-                    return part["text"] as? String
-                }.joined(separator: "\n")
-            default:
-                text = ""
-            }
+            let text = ToolStep.resultText(block["content"])
             return .toolResult(isError: (block["is_error"] as? Bool) ?? false, text: text,
                                id: block["tool_use_id"] as? String)
         }

@@ -1,10 +1,13 @@
 import Foundation
 
 /// One piece of a reply as a hub's mind writes it, for a phone that asked for its turn's reply to
-/// be streamed over the nudge's connection (`HubNudge`, `HubMind.nudge`). The reply's words and
-/// where its messages and tool calls begin, nothing else: no tool's name, input or output, and
-/// nothing a sub-agent wrote. The log's reply, written under the same nonce, is the truth; this
-/// is what the phone draws and reads aloud while it waits for it.
+/// be streamed over the nudge's connection (`HubNudge`, `HubMind.nudge`). The reply's words, where
+/// its messages and tool calls begin, and each call of the turn's own as the work row's line
+/// draws it: the tool's name, its one-line summary (`ToolStep.summary`, never a command), and
+/// once it lands whether it succeeded and the size of what came back. No call's input or output,
+/// no thought's text, and nothing a sub-agent wrote: a call in full is asked for one at a time
+/// (`StepLine`). The log's reply, written under the same nonce, is the truth; this is what the
+/// phone draws and reads aloud while it waits for it.
 public enum ReplyFrame: Sendable, Equatable {
     /// The mind is answering these person turns, in one reply continuing them all: every frame
     /// after this one, until the next, is that reply's.
@@ -17,11 +20,14 @@ public enum ReplyFrame: Sendable, Equatable {
     case tool
     /// The model is thinking: that it is, and nothing of what.
     case thinking
-    /// A tool call made: the tool's name and, for a tool that writes a file, the file. Nothing
-    /// else of its input.
-    case using(name: String, path: String?)
-    /// A tool's result has gone back to the model: the wait is on the model again.
-    case used
+    /// A tool call made: the tool's name and, for a tool that writes a file, the file; from a hub
+    /// that keeps its steps, the call's id and its summary (at most `ToolStep.summaryMax`
+    /// characters). Nothing else of its input.
+    case using(name: String, path: String?, id: String? = nil, summary: String? = nil)
+    /// A tool's result has gone back to the model: the wait is on the model again. From a hub
+    /// that keeps its steps, the call's id, whether it succeeded and the size of what came back,
+    /// in UTF-8 bytes.
+    case used(id: String? = nil, ok: Bool? = nil, size: Int? = nil)
     /// The mind's answer on the reply ended without one (it threw): its process exited, it
     /// stalled, the turn failed, or the mind stopped or slept under it. What was streamed is no
     /// reply, and goes; the turn may still be answered later, in the log, by a pass that asks it
@@ -37,8 +43,11 @@ public enum ReplyFrame: Sendable, Equatable {
         case .text(let text): ["k": "text", "t": text]
         case .tool: ["k": "tool"]
         case .thinking: ["k": "thinking"]
-        case .using(let name, let path): path.map { ["k": "using", "n": name, "p": $0] } ?? ["k": "using", "n": name]
-        case .used: ["k": "used"]
+        case .using(let name, let path, let id, let summary):
+            ["k": "using", "n": name, "p": path, "i": id, "s": summary.map { String($0.prefix(ToolStep.summaryMax)) }]
+                .compactMapValues { $0 }
+        case .used(let id, let ok, let size):
+            (["k": "used", "i": id, "ok": ok, "z": size] as [String: Any?]).compactMapValues { $0 }
         case .cut: ["k": "cut"]
         }
         var data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
@@ -74,10 +83,118 @@ public enum ReplyFrame: Sendable, Equatable {
         case "thinking": self = .thinking
         case "using":
             guard let name = object["n"] as? String else { return nil }
-            self = .using(name: name, path: object["p"] as? String)
-        case "used": self = .used
+            self = .using(name: name, path: object["p"] as? String, id: Self.id(object["i"]),
+                          summary: (object["s"] as? String).map { String($0.prefix(ToolStep.summaryMax)) })
+        case "used":
+            let ok = (object["ok"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil }
+            let size = (object["z"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue }
+            self = .used(id: Self.id(object["i"]), ok: ok, size: size.map { max(0, $0) })
         case "cut": self = .cut
         default: return nil
+        }
+    }
+
+    /// A call's id as a frame or a `step` request may carry it: 1 to `StepLine.idMaximum`
+    /// letters, digits, `_` or `-` (Claude Code's are `toolu_` and letters and digits), or none.
+    static func id(_ value: Any?) -> String? {
+        guard let id = value as? String, StepLine.isID(id) else { return nil }
+        return id
+    }
+}
+
+/// A hub's answer to a phone's `step` request for one tool call of a reply it streamed
+/// (`docs/hub.md`, *A step asked for*), kept in the hub's memory: one line of JSON each, `in`
+/// and `out` with the next characters of the call's input and of what came back, in that order,
+/// then `end` with whether the call succeeded. The input as `ToolStep.render` writes it and the
+/// result as Claude Code returned it, each within `ToolStep`'s caps.
+public enum StepLine: Sendable, Equatable {
+    case input(String)
+    case output(String)
+    case end(ok: Bool)
+
+    /// The longest id a call may have.
+    public static let idMaximum = 64
+
+    public static func isID<S: StringProtocol>(_ id: S) -> Bool {
+        (1...idMaximum).contains(id.count)
+            && id.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-") }
+    }
+
+    public var line: Data {
+        let object: [String: Any] = switch self {
+        case .input(let text): ["k": "in", "t": text]
+        case .output(let text): ["k": "out", "t": text]
+        case .end(let ok): ["k": "end", "ok": ok]
+        }
+        var data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
+        data.append(UInt8(ascii: "\n"))
+        return data
+    }
+
+    public init?(line: String) {
+        guard line.hasPrefix("{"),
+              let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+              let kind = object["k"] as? String else { return nil }
+        switch kind {
+        case "in": guard let text = object["t"] as? String else { return nil }; self = .input(text)
+        case "out": guard let text = object["t"] as? String else { return nil }; self = .output(text)
+        case "end": guard let ok = object["ok"] as? Bool else { return nil }; self = .end(ok: ok)
+        default: return nil
+        }
+    }
+
+    /// A step's whole answer as lines of no more than `maximum` bytes each, newline included: a
+    /// part whose line would be longer goes as several, split between characters, which run
+    /// together into the same text.
+    public static func lines(for step: StepContent, within maximum: Int) -> [Data] {
+        func split(_ make: (String) -> StepLine, _ text: String) -> [Data] {
+            let whole = make(text).line
+            guard whole.count > maximum, text.count > 1 else { return [whole] }
+            let half = text.index(text.startIndex, offsetBy: text.count / 2)
+            return split(make, String(text[..<half])) + split(make, String(text[half...]))
+        }
+        return split(StepLine.input, step.input) + split(StepLine.output, step.output) + [StepLine.end(ok: step.ok).line]
+    }
+}
+
+/// One tool call of a reply in full, as a hub keeps it and a phone asks for it.
+public struct StepContent: Sendable, Equatable {
+    public var input: String
+    public var output: String
+    public var ok: Bool
+
+    public init(input: String, output: String = "", ok: Bool = true) {
+        self.input = input
+        self.output = output
+        self.ok = ok
+    }
+
+    /// What it holds, in characters, for a budget.
+    public var size: Int { input.count + output.count }
+
+    /// Reads the lines of an answer in order: nil while it goes on, the step at its `end`.
+    /// A line out of order (an `in` after an `out`) is refused, and so is anything after the end.
+    public struct Reading: Sendable {
+        private var input = "", output = "", outputBegun = false, ended = false
+        public init() {}
+
+        public enum Next: Sendable, Equatable { case more, done(StepContent), refused }
+
+        public mutating func take(_ line: StepLine) -> Next {
+            guard !ended else { return .refused }
+            switch line {
+            case .input(let text):
+                guard !outputBegun else { return .refused }
+                input += text
+                return .more
+            case .output(let text):
+                outputBegun = true
+                output += text
+                return .more
+            case .end(let ok):
+                ended = true
+                return .done(StepContent(input: input, output: output, ok: ok))
+            }
         }
     }
 }

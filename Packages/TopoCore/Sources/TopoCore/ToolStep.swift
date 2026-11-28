@@ -7,7 +7,10 @@ import Foundation
 /// The summary never carries a command: a Bash call reads as the description the model wrote
 /// for a person, a file tool as the file's name, a search as its pattern or query, a fetch as its
 /// host, and an MCP tool as `server · tool`. The input in full is the step's alone, on the device
-/// that ran the turn (`docs/chat.md`, *The work row*): a command can carry a connection's token.
+/// that ran the turn (`docs/chat.md`, *The work row*), or, for a turn a hub's mind answered, in
+/// the hub's memory until the phone asks for it (`docs/hub.md`): a command can carry a
+/// connection's token. The phone's guest (`StreamJSON`) and the hub's mind (`MindStream`) read
+/// Claude Code's stream through these same rules, so a step reads the same from either.
 public enum ToolStep {
     /// The most a summary holds, a line of the row.
     public static let summaryMax = 80
@@ -57,6 +60,22 @@ public enum ToolStep {
         let room = Swift.max(0, max - note(count).count)
         let head = room * 3 / 4, tail = room - head
         return ("\(text.prefix(head))\(note(count - room))\(text.suffix(tail))", true)
+    }
+
+    /// The text of a `tool_result` block's `content`: a string as it is, a list's text parts one
+    /// per line, anything else none.
+    public static func resultText(_ content: Any?) -> String {
+        switch content {
+        case let string as String:
+            return string
+        case let parts as [Any]:
+            return parts.compactMap { part in
+                guard let part = part as? [String: Any], part["type"] as? String == "text" else { return nil }
+                return part["text"] as? String
+            }.joined(separator: "\n")
+        default:
+            return ""
+        }
     }
 
     static let leading = ["file_path", "notebook_path", "path", "url", "command", "pattern", "query", "description"]
