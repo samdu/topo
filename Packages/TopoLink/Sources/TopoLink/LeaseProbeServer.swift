@@ -29,7 +29,8 @@ public enum TopoService {
 /// as a connection's first line, `coming` and `saved` are answered `no` and run nothing.
 /// `step <device> <epoch> <mark> <id>` asks the holder of that lease for one tool call in full of
 /// the reply it streamed for the turn under that mark (`StepLine`), taken on the channel alone and
-/// answered from what the hub keeps, or `no`.
+/// answered from what the hub keeps: `no` for a call it does not have (or the switch off), and
+/// `busy` when every step's place is taken or the lookup ran past its bound.
 enum ProbeWire {
     static func request(_ lease: Lease) -> Data {
         Data("hold \(lease.holder.rawValue) \(lease.epoch)\n".utf8)
@@ -151,7 +152,7 @@ public actor LeaseProbeServer {
     /// this already wait for a pass that will read after them, and a pass's end answers them all.
     public static let nudgesAtOnce = 8
     /// The most `step` requests answered at once, apart from the nudges' places: one more is
-    /// answered `no`.
+    /// answered `busy`, which the phone may ask again.
     public static let stepsAtOnce = 4
     /// How long a step's answer is given to be sent once found, apart from the lookup's
     /// `requestBound`: 96K characters at most, which the LAN carries in milliseconds.
@@ -357,7 +358,9 @@ public actor LeaseProbeServer {
                 }
                 return true
             }
-            if sent != true { connection.cancel() }
+            // Cut short (the switch turned off, the bound run out): what is buffered is dropped,
+            // not sent after.
+            if sent != true { connection.forceCancel() }
         }
     }
 

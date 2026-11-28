@@ -90,7 +90,7 @@ final class TurnWork {
     /// The most characters of steps kept across every turn: past it the oldest turns go, never
     /// the newest, since a turn can make any number of steps of up to 96K characters each.
     static let budget = 4_000_000
-    private var sizes: [String: Int] = [:]
+    private(set) var sizes: [String: Int] = [:]
     /// The login the work is kept under, whose epoch a hub's answer is checked against.
     var login: LoginLife = .shared
 
@@ -188,6 +188,13 @@ final class TurnWork {
                   self.steps[nonce]?[i].remote == .asking, var step = self.steps[nonce]?[i] else { return }
             switch answer {
             case .step(let content):
+                // What the step already held is counted already: only the change is counted now,
+                // so a step asked again (one with no result yet) is not counted twice.
+                func stored(_ step: WorkStep) -> Int {
+                    guard case .call(_, _, let input) = step.kind else { return 0 }
+                    return input.count + (step.outcome?.text.count ?? 0)
+                }
+                let before = stored(step)
                 if case .call(let name, let summary, _) = step.kind {
                     step.kind = .call(name: name, summary: summary, input: ToolStep.cap(content.input, ToolStep.inputMax).text)
                 }
@@ -200,7 +207,7 @@ final class TurnWork {
                     step.remote = .pending
                 }
                 self.steps[nonce]?[i] = step
-                self.grew(nonce, by: content.input.count + text.count)
+                self.grew(nonce, by: stored(step) - before)
             case .gone:
                 self.steps[nonce]?[i].remote = .gone("The Mac no longer has this step.")
             case .unreached:

@@ -249,6 +249,16 @@ final class TurnWorkHubTests: XCTestCase {
         await SigningOut.settle()
         XCTAssertEqual(gate.pending.count, 2, "opened again, it is asked again")
         gate.release()
+        await SigningOut.settle()
+        let once = work.sizes["n1"]
+        work.ask("toolu_c", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(gate.pending.count, 3)
+        XCTAssertEqual(work.steps["n1"]?.first?.remote, .pending)
+        XCTAssertEqual(work.sizes["n1"], once, "a step asked again three times is counted once")
+        XCTAssertEqual(once, "Wait".count + "command: sleep 9".count)
     }
 
     func testAStepThatLandsAfterTheSignOutIsKeptNowhere() async {

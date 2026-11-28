@@ -361,11 +361,13 @@ public actor HubMind {
     /// while the mind answers under the lease `holder` at `epoch`, and nil otherwise, or for a call
     /// not kept. Asks nothing of the log or the process.
     public func step(holder: DeviceID, epoch: Int64, mark: String, id: String) async -> StepContent? {
-        guard on, !asleep, session != nil, phase == .answering, await holds(holder, epoch: epoch) else { return nil }
-        await stepHeld?()
-        // The mind may have stopped or slept while the lease was asked after; a stop empties the
-        // cast, and this answers nothing either way.
         guard on, !asleep, session != nil, phase == .answering else { return nil }
+        let g = generation
+        guard await holds(holder, epoch: epoch) else { return nil }
+        await stepHeld?()
+        // The mind may have stopped or slept while the lease was asked after, and been started
+        // again: a stop moves the generation, so the session this was asked under is gone.
+        guard current(g), on, !asleep, session != nil, phase == .answering else { return nil }
         return cast.step(mark, id)
     }
 
