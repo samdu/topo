@@ -110,7 +110,11 @@ public enum ReplyFrame: Sendable, Equatable {
 public enum StepLine: Sendable, Equatable {
     case input(String)
     case output(String)
-    case end(ok: Bool)
+    /// The answer's end, with whether the call succeeded; nil when it has no result yet (still
+    /// running, or cut off before one came).
+    case end(ok: Bool?)
+    /// A line of a kind this build does not know, which a reader passes over.
+    case other(String)
 
     /// The longest id a call may have.
     public static let idMaximum = 64
@@ -124,7 +128,9 @@ public enum StepLine: Sendable, Equatable {
         let object: [String: Any] = switch self {
         case .input(let text): ["k": "in", "t": text]
         case .output(let text): ["k": "out", "t": text]
-        case .end(let ok): ["k": "end", "ok": ok]
+        case .end(let ok?): ["k": "end", "ok": ok]
+        case .end(nil): ["k": "end"]
+        case .other(let kind): ["k": kind]
         }
         var data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
         data.append(UInt8(ascii: "\n"))
@@ -138,8 +144,9 @@ public enum StepLine: Sendable, Equatable {
         switch kind {
         case "in": guard let text = object["t"] as? String else { return nil }; self = .input(text)
         case "out": guard let text = object["t"] as? String else { return nil }; self = .output(text)
-        case "end": guard let ok = object["ok"] as? Bool else { return nil }; self = .end(ok: ok)
-        default: return nil
+        // An `ok` that is absent, or no boolean, is no result yet.
+        case "end": self = .end(ok: (object["ok"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil })
+        default: self = .other(kind)
         }
     }
 
@@ -161,9 +168,10 @@ public enum StepLine: Sendable, Equatable {
 public struct StepContent: Sendable, Equatable {
     public var input: String
     public var output: String
-    public var ok: Bool
+    /// Whether the call succeeded; nil while it has no result (running, or cut off before one).
+    public var ok: Bool?
 
-    public init(input: String, output: String = "", ok: Bool = true) {
+    public init(input: String, output: String = "", ok: Bool? = nil) {
         self.input = input
         self.output = output
         self.ok = ok
@@ -173,7 +181,8 @@ public struct StepContent: Sendable, Equatable {
     public var size: Int { input.count + output.count }
 
     /// Reads the lines of an answer in order: nil while it goes on, the step at its `end`.
-    /// A line out of order (an `in` after an `out`) is refused, and so is anything after the end.
+    /// A line out of order (an `in` after an `out`) is refused, and so is anything after the end;
+    /// a line of a kind it does not know is passed over.
     public struct Reading: Sendable {
         private var input = "", output = "", outputBegun = false, ended = false
         public init() {}
@@ -194,6 +203,8 @@ public struct StepContent: Sendable, Equatable {
             case .end(let ok):
                 ended = true
                 return .done(StepContent(input: input, output: output, ok: ok))
+            case .other:
+                return .more
             }
         }
     }

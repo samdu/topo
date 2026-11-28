@@ -77,7 +77,7 @@ struct WorkRow: View {
             // A hub's call is asked for as it opens, or once it ends if it opened while running.
             WorkStepDetail(step: step, live: live)
                 .task(id: step.outcome != nil || !live) {
-                    if step.remote == .waiting || step.remote == .unreached { ask?(step.id) }
+                    if TurnWork.askable(step) { ask?(step.id) }
                 }
         } label: {
             summary(step)
@@ -145,6 +145,9 @@ struct WorkStepDetail: View {
             case .thought(let text):
                 if let text { part("thought", text) }
                 else { note("The model thought here and kept no words of it.") }
+            case .call(_, _, let input) where step.remote == .pending:
+                part("input", input.isEmpty ? "(none)" : input)
+                note("No result yet.")
             case .call where step.remote != nil:
                 switch step.remote {
                 case .gone(let why)?: note(why)

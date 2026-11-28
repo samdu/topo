@@ -19,14 +19,19 @@ struct WorkStep: Identifiable, Equatable, Sendable {
         let bytes: Int
         let text: String
     }
-    /// Where a hub's call in full is, for a call a hub's mind made: on the hub until it is
-    /// asked for (`waiting`, then `asking`), or not to be had (`gone`, with why). Nil for a
-    /// call this device ran, and for a hub's call once it has come.
+    /// Where a hub's call in full is, for a call a hub's mind made. Nil for a call this device
+    /// ran, and for a hub's call once it has come whole.
     enum Remote: Equatable, Sendable {
+        /// On the hub until its line is opened.
         case waiting
+        /// Asked for; the line says "Asking the Mac…".
         case asking
-        /// The hub could not be reached: opening the line again asks again.
+        /// The hub could not be reached, or was busy: opening the line again asks again.
         case unreached
+        /// Its input came and the hub had no result for it yet (still running, or cut off before
+        /// one): the line shows the input and "No result yet.", and opening it again asks again.
+        case pending
+        /// The hub does not have it: let go, its mind stopped, its streaming turned off.
         case gone(String)
     }
     let id: String
@@ -174,7 +179,7 @@ final class TurnWork {
     /// or for a step let go meanwhile, keeps nothing.
     func ask(_ id: String, of nonce: String) {
         guard let fetch, let i = steps[nonce]?.firstIndex(where: { $0.id == id }), let step = steps[nonce]?[i],
-              step.remote == .waiting || step.remote == .unreached, step.outcome != nil || live != nonce else { return }
+              Self.askable(step), step.outcome != nil || live != nonce else { return }
         steps[nonce]?[i].remote = .asking
         let epoch = login.epoch
         Task { @MainActor [weak self] in
@@ -187,8 +192,13 @@ final class TurnWork {
                     step.kind = .call(name: name, summary: summary, input: ToolStep.cap(content.input, ToolStep.inputMax).text)
                 }
                 let text = ToolStep.cap(content.output, ToolStep.resultMax).text
-                step.outcome = .init(ok: content.ok, bytes: max(step.outcome?.bytes ?? 0, content.output.utf8.count), text: text)
-                step.remote = nil
+                if let ok = content.ok {
+                    step.outcome = .init(ok: ok, bytes: max(step.outcome?.bytes ?? 0, content.output.utf8.count), text: text)
+                    step.remote = nil
+                } else {
+                    // No result yet is no success with nothing printed: the outcome stays unsaid.
+                    step.remote = .pending
+                }
                 self.steps[nonce]?[i] = step
                 self.grew(nonce, by: content.input.count + text.count)
             case .gone:
@@ -199,6 +209,11 @@ final class TurnWork {
         }
     }
     #endif
+
+    /// Whether opening a hub's call asks the hub for it.
+    static func askable(_ step: WorkStep) -> Bool {
+        [.waiting, .unreached, .pending].contains(step.remote)
+    }
 
     /// A turn begun again (an answer asked for again) starts its steps again.
     func begin(_ nonce: String) {

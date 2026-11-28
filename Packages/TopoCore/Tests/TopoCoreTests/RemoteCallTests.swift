@@ -117,6 +117,23 @@ private actor Counter {
         #expect(StepLine.isID("toolu_01ABC-x"))
         #expect(!StepLine.isID("a b") && !StepLine.isID("") && !StepLine.isID(String(repeating: "a", count: 65)))
     }
+
+    @Test func aCallWithNoResultEndsWithNoOutcomeAndALineOfAnotherKindIsPassedOver() {
+        let running = StepContent(input: "command: sleep 9")
+        #expect(running.ok == nil)
+        let lines = StepLine.lines(for: running, within: 1_024).map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .newlines) }
+        #expect(lines.last == #"{"k":"end"}"#)
+        #expect(StepLine(line: #"{"k":"end"}"#) == .end(ok: nil))
+        #expect(StepLine(line: #"{"k":"end","ok":1}"#) == .end(ok: nil), "an ok that is no boolean is no outcome")
+        #expect(StepLine(line: #"{"k":"end","ok":false}"#) == .end(ok: false))
+        #expect(StepLine(line: #"{"k":"meta","x":1}"#) == .other("meta"))
+        var reading = StepContent.Reading()
+        #expect(reading.take(.input("i")) == .more)
+        #expect(reading.take(.other("meta")) == .more)
+        #expect(reading.take(.output("o")) == .more)
+        #expect(reading.take(.other("later")) == .more)
+        #expect(reading.take(.end(ok: true)) == .done(StepContent(input: "i", output: "o", ok: true)))
+    }
 }
 
 @Suite struct InboxTests {

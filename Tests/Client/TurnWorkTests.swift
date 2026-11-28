@@ -230,6 +230,27 @@ final class TurnWorkHubTests: XCTestCase {
         XCTAssertNil(work.steps["n1"]?.first?.remote)
     }
 
+    func testACallWithNoResultYetShowsItsInputAndIsAskedAgain() async {
+        let work = TurnWork(), gate = Gate()
+        work.fetch = { await gate.fetch($0, $1) }
+        work.follow(hub: .began, for: "n1")
+        work.follow(hub: .call(id: "toolu_c", name: "Bash", summary: "Wait"), for: "n1")
+        work.follow(hub: .ended, for: "n1")
+        gate.answer = .step(StepContent(input: "command: sleep 9", ok: nil))
+        work.ask("toolu_c", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        let step = work.steps["n1"]?.first
+        XCTAssertEqual(step?.kind, .call(name: "Bash", summary: "Wait", input: "command: sleep 9"))
+        XCTAssertNil(step?.outcome, "no result yet is no success with nothing printed")
+        XCTAssertEqual(step?.remote, .pending)
+        work.ask("toolu_c", of: "n1")
+        await SigningOut.settle()
+        XCTAssertEqual(gate.pending.count, 2, "opened again, it is asked again")
+        gate.release()
+    }
+
     func testAStepThatLandsAfterTheSignOutIsKeptNowhere() async {
         let login = LoginLife()
         let work = TurnWork(), gate = Gate()
