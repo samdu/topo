@@ -115,7 +115,7 @@ final class TurnWork {
             hubBefore?(nonce, work)
             self?.follow(hub: work, for: nonce)
         }
-        fetch = { [weak harness] nonce, id in await harness?.askHubStep(nonce: nonce, id: id) ?? .gone }
+        fetch = { [weak harness] nonce, id in await harness?.askHubStep(nonce: nonce, id: id) ?? .unreached }
         self.login = login
         login.onEnd { [weak self] in self?.forget() }
     }

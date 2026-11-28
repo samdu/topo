@@ -160,7 +160,7 @@ struct TopoApp: App {
         // A call of a hub's reply opened in the work row is asked of the hub in full, over the same
         // channel, with the access the nudge already has (`HubNudge.step`).
         harness.askStep = { lease, mark, id in
-            guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return .gone }
+            guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return .unreached }
             let answer = await HubNudge.step(for: lease, mark: mark, id: id, keys: .shared, in: nudgeRecords, reachable: { host, _ in
                 await LocalNetworkAccess.shared.askForHub(host: host, port: port) == .allowed
             })

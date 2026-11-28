@@ -1385,12 +1385,13 @@ final class Harness {
 
     /// One tool call in full, by its id, of the reply a hub streamed for this phone's turn under
     /// `nonce`, asked of the hub that holds the lease as this phone last found it (`hubLease`):
-    /// the hub keeps it in its memory, and this asks once per call opened. `.gone` with no hub
-    /// lease or no way to ask.
+    /// the hub keeps it in its memory, and this asks once per call opened. `.unreached` with no
+    /// hub lease or no way to ask; only the hub's `no` is `.gone`.
     func askHubStep(nonce: String, id: String) async -> HubStepAnswer {
-        guard let lease = hubLease, let askStep else { return .gone }
+        // No lease found, or no way to ask, is no answer from the Mac: the line may ask again.
+        guard let lease = hubLease, let askStep else { return .unreached }
         let wire = String(Self.turnMark(nonce).dropFirst("turn=".count))
-        guard !wire.isEmpty else { return .gone }
+        guard !wire.isEmpty else { return .unreached }
         return await askStep(lease, wire, id)
     }
 

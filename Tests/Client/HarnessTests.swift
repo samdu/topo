@@ -1633,6 +1633,9 @@ final class HarnessIntegrationTests: XCTestCase {
         let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
         var work: [String] = []
         phone.onHubWork = { nonce, w in work.append("\(nonce) \(w)") }
+        // With no hub lease found yet there is no Mac to have said no: the line may ask again.
+        let unasked = await phone.askHubStep(nonce: "n1", id: "toolu_a")
+        XCTAssertEqual(unasked, .unreached)
         let nudges = Nudges()
         phone.nudge = { _, _, frames in
             guard let person = try? await newestPerson(db) ?? nil else { return false }
