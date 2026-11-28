@@ -103,7 +103,7 @@ public enum ReplyFrame: Sendable, Equatable {
 }
 
 /// A hub's answer to a phone's `step` request for one tool call of a reply it streamed
-/// (`docs/hub.md`, *A step asked for*), kept in the hub's memory: one line of JSON each, `in`
+/// (`docs/hub.md`, *A step in full*), kept in the hub's memory: one line of JSON each, `in`
 /// and `out` with the next characters of the call's input and of what came back, in that order,
 /// then `end` with whether the call succeeded. The input as `ToolStep.render` writes it and the
 /// result as Claude Code returned it, each within `ToolStep`'s caps.

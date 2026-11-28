@@ -225,10 +225,11 @@ final class Harness {
     /// What a hub answered when asked for one call in full (`askHubStep`).
     enum HubStepAnswer: Equatable, Sendable {
         case step(StepContent)
-        /// The hub keeps no such call: let go, its mind stopped or slept since, another lease, its
-        /// streaming turned off, a hub built before the steps, or no hub to ask.
+        /// The hub answered `no`: it keeps no such call (let go, its mind stopped or slept since,
+        /// another lease, its streaming turned off, a hub built before the steps). For good.
         case gone
-        /// No answer: the hub could not be reached.
+        /// No answer from the hub: not reached, busy, an answer it could not read, or no lease
+        /// or way to ask. The line may ask again.
         case unreached
     }
     /// Asks the hub holding `lease` for one call in full of the reply it streamed for the turn

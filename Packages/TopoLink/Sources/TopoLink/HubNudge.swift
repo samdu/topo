@@ -92,7 +92,8 @@ public enum HubNudge {
 
     /// Asks the holder of `lease` for one tool call in full, by its `id`, of the reply it streamed
     /// for the turn under `mark` (`ProbeWire`'s `step`, `StepLine`), over the channel the key
-    /// opens, read and kept as a nudge's is.
+    /// opens, to the LAN host alone, with the key read as a nudge reads it. A step that fails
+    /// leaves the kept key alone: only the nudge's failures drop it.
     public static func step(for lease: Lease, mark: String, id: String, keys: NudgeKeys, in database: any RecordDatabase,
                             reachable: @Sendable (_ host: String, _ port: UInt16) async -> Bool = { _, _ in true }) async -> StepAnswer {
         guard let endpoint = lease.endpoint, let (host, _) = hostAndPort(endpoint) else { return .unreached("noEndpoint") }
