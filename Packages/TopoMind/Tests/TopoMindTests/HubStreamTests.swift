@@ -68,8 +68,19 @@ final class Frames: @unchecked Sendable {
             }
         }
         #expect(pieces == [.turn([person.ref]), .message, .text("One. "), .text("Two."), .tool, .message, .text("Three.")])
-        // The tool call is told by its name alone: Bash writes no file, so no path.
-        #expect(frames.frames.filter { !pieces.contains($0) } == [.using(name: "Bash", path: nil)])
+        // The tool call is told by its name and id alone (Bash writes no file, so no path, and
+        // this call has no description, so no summary), then its outcome and size.
+        let told = frames.frames.filter { !pieces.contains($0) }
+        guard case .using("Bash", nil, let id?, nil)? = told.first else { Issue.record("no call told: \(told)"); return }
+        #expect(told == [.using(name: "Bash", path: nil, id: id), .used(id: id, ok: true, size: "file-a\nSECRET-OUT".utf8.count)])
+        // The call in full is kept for the phone that asks, by the turn's mark and the call's id,
+        // and for no other turn's mark; nothing of a sub-agent's is kept.
+        let mark = HubMind.mark(of: person.nonce)
+        let step = await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id)
+        #expect(step == StepContent(input: "command: ls SECRET", output: "file-a\nSECRET-OUT", ok: true))
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: "00000000", id: id) == nil)
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch + 1, mark: mark, id: id) == nil)
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: "toolu_sub") == nil)
         // Nothing of the tool call's input or of the sub-agent's words is handed.
         #expect(!frames.frames.contains { if case .text(let t) = $0 { t.contains("SECRET") || t.contains("SUBAGENT") } else { false } })
         try Data().write(to: h.rig.log.appending(path: "release"))
@@ -78,6 +89,8 @@ final class Frames: @unchecked Sendable {
         #expect(try await h.replies().map(\.text) == [frames.words])
         #expect(!frames.frames.contains(.cut))
         await hub.turnOff()
+        // A mind stopped keeps no step.
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) == nil)
     }
 
     @Test func aNudgeForAnotherTurnIsHandedNothing() async throws {

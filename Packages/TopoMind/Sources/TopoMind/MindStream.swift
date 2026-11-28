@@ -1,4 +1,5 @@
 import Foundation
+import TopoCore
 
 /// One event of Claude Code's `--output-format stream-json --verbose` output, as far as the Mac's
 /// mind reads it. The rules are the phone's (`StreamJSON` in TopoUserland, which is iOS-only and so
@@ -19,10 +20,14 @@ enum MindEvent: Sendable, Equatable {
     case toolCallBegan
     /// A thinking block begun or written: that the model thought, and nothing of what.
     case thinking
-    /// A tool call of the turn's own, whole: its name and, for a tool that writes a file, the file.
-    case toolUse(name: String, path: String?)
-    /// A tool's result going back to the model.
-    case toolResult
+    /// A tool call of the turn's own, whole: its name and, for a tool that writes a file, the
+    /// file; its id, its one-line summary and its input as the work row shows it, within
+    /// `ToolStep.inputMax` (`ToolStep`, the phone's rules).
+    case toolUse(name: String, path: String?, id: String? = nil, summary: String = "", input: String = "")
+    /// One tool's result going back to the model, one for each `tool_result` block of the turn's
+    /// own: the call's id, whether it failed, and its text within `ToolStep.resultMax`, with the
+    /// size of the whole of it in UTF-8 bytes.
+    case toolResult(id: String? = nil, isError: Bool = false, text: String = "", size: Int = 0)
     /// An assistant line Claude Code wrote because the login failed (`error: authentication_failed`).
     case signedOut
     /// An assistant message's usage: context tokens (input and cache together) and output tokens.
@@ -88,7 +93,8 @@ enum MindStream {
                     guard let name = block["name"] as? String else { continue }
                     events.append(.toolUse(name: name, path: fileTools[name].flatMap {
                         (block["input"] as? [String: Any])?[$0] as? String
-                    }))
+                    }, id: block["id"] as? String, summary: ToolStep.summary(name: name, input: block["input"]),
+                       input: ToolStep.cap(ToolStep.render(input: block["input"]), ToolStep.inputMax).text))
                 default:
                     break
                 }
@@ -123,12 +129,17 @@ enum MindStream {
             guard let id = object["uuid"] as? String else { return [.other("user/replay")] }
             return [.received(id: id)]
         case ("user", _):
-            // A tool's result, in a message of the turn's own.
-            guard !subagents, let content = (object["message"] as? [String: Any])?["content"] as? [Any],
-                  content.contains(where: { ($0 as? [String: Any])?["type"] as? String == "tool_result" }) else {
+            // A tool's result, in a message of the turn's own: one event a block.
+            guard !subagents, let content = (object["message"] as? [String: Any])?["content"] as? [Any] else {
                 return [.other(type)]
             }
-            return [.toolResult]
+            let results: [MindEvent] = content.compactMap { item in
+                guard let block = item as? [String: Any], block["type"] as? String == "tool_result" else { return nil }
+                let text = ToolStep.resultText(block["content"])
+                return .toolResult(id: block["tool_use_id"] as? String, isError: (block["is_error"] as? Bool) ?? false,
+                                   text: ToolStep.cap(text, ToolStep.resultMax).text, size: text.utf8.count)
+            }
+            return results.isEmpty ? [.other(type)] : results
         case ("control_response", _):
             guard let response = object["response"] as? [String: Any], let id = response["request_id"] as? String else {
                 return [.other(type)]

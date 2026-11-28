@@ -158,6 +158,10 @@ public actor NativeBrain: Brain {
     /// message begun, its words, a tool call begun, that it is thinking, a tool call's name and the file it writes, a result
     /// gone back (`ReplyCast`). Never a tool's input past that file, or what it thought.
     private var writes: (@Sendable (ReplyFrame) -> Void)?
+    /// Told each tool call of a turn's own in full as it is made and as its result comes back,
+    /// for a phone that asks for one (`ReplyCast.keep`). Nowhere else: not a mark, the log or the
+    /// ledger.
+    private var keeps: (@Sendable (ReplyCast.Kept) -> Void)?
     /// Told where a turn asked of this brain stands with Claude Code: its input written to stdin,
     /// and its input's echo. For the hub's pass marks; nothing of the turn.
     private var stages: (@Sendable (Stage) -> Void)?
@@ -283,6 +287,11 @@ public actor NativeBrain: Brain {
     /// Where the pieces of each reply go as they are written (`writes`); nil for nowhere.
     public func writes(to hand: (@Sendable (ReplyFrame) -> Void)?) {
         writes = hand
+    }
+
+    /// Where each tool call in full goes (`keeps`); nil for nowhere.
+    public func keeps(to hand: (@Sendable (ReplyCast.Kept) -> Void)?) {
+        keeps = hand
     }
 
     /// Where each turn's stages go (`Stage`); nil for nowhere.
@@ -599,10 +608,12 @@ public actor NativeBrain: Brain {
                         writes?(.tool)
                     case .thinking:
                         writes?(.thinking)
-                    case .toolUse(let name, let path):
-                        writes?(.using(name: name, path: path))
-                    case .toolResult:
-                        writes?(.used)
+                    case .toolUse(let name, let path, let id, let summary, let input):
+                        if let id { keeps?(.call(id: id, input: input)) }
+                        writes?(.using(name: name, path: path, id: id, summary: id == nil || summary.isEmpty ? nil : summary))
+                    case .toolResult(let id, let isError, let text, let size):
+                        if let id { keeps?(.result(id: id, ok: !isError, text: text)) }
+                        writes?(.used(id: id, ok: id == nil ? nil : !isError, size: id == nil ? nil : size))
                     case .signedOut:
                         signedOut = true
                     case .usage(let context, let output):

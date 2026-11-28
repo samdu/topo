@@ -13,6 +13,13 @@ import TopoCore
 /// words per message, so it draws the same text. Everything is handed under one lock, in the order
 /// it was written, and synchronously: a follower's hand sends and does not wait, so nothing here
 /// waits on a phone.
+///
+/// Each tool call of a reply in full, its input and what came back (`keep`), is kept here and
+/// nowhere else, under the marks of the reply it was made in, for a phone that asks for it by
+/// the call's id (`step`): past the reply's end, for the last `keepReplies` replies and no more
+/// than `budget` characters across them, the oldest going first and never the reply being
+/// written, and all of it gone when the mind stops (`forget`). In memory alone: a command or what
+/// it printed can hold a connection's token.
 public final class ReplyCast: @unchecked Sendable {
     public typealias Hand = @Sendable (ReplyFrame) -> Void
 
@@ -22,6 +29,20 @@ public final class ReplyCast: @unchecked Sendable {
     private var current: (marks: Set<String>, turn: ReplyFrame, frames: [ReplyFrame], handedWords: Bool)?
     private var followers: [UUID: (mark: String, hand: Hand)] = [:]
 
+    /// A tool call of the reply being written, in full (`NativeBrain.keeps`).
+    public enum Kept: Sendable, Equatable {
+        case call(id: String, input: String)
+        case result(id: String, ok: Bool, text: String)
+    }
+
+    public static let keepReplies = 40
+    public static let budget = 4_000_000
+
+    /// The calls of each reply, newest last, by their id, with the marks of the turns it answers.
+    private var kept: [(marks: Set<String>, steps: [String: StepContent])] = []
+    /// Whether the newest of `kept` is the reply being written.
+    private var keeping = false
+
     public init() {}
 
     /// The mind is asked to answer `answering`: what is written from here is that reply's.
@@ -30,6 +51,9 @@ public final class ReplyCast: @unchecked Sendable {
             let marks = Set(answering.map { HubMind.mark(of: $0.nonce) })
             let turn = ReplyFrame.turn(answering.map(\.ref))
             current = (marks, turn, [], false)
+            kept.append((marks, [:]))
+            keeping = true
+            fit()
             for follower in followers.values where marks.contains(follower.mark) { follower.hand(turn) }
         }
     }
@@ -64,7 +88,57 @@ public final class ReplyCast: @unchecked Sendable {
 
     /// The reply's turn is over, answered or not.
     func end() {
-        lock.withLock { current = nil }
+        lock.withLock {
+            current = nil
+            keeping = false
+            fit()
+        }
+    }
+
+    /// A call of the reply being written, or its result, kept for a phone that asks for it.
+    /// Nothing outside a `begin` and its `end`; a result for a call not kept is none.
+    func keep(_ part: Kept) {
+        lock.withLock {
+            guard keeping, var reply = kept.last else { return }
+            switch part {
+            case .call(let id, let input):
+                reply.steps[id] = StepContent(input: input)
+            case .result(let id, let ok, let text):
+                guard var step = reply.steps[id] else { return }
+                step.output = text
+                step.ok = ok
+                reply.steps[id] = step
+            }
+            kept[kept.count - 1] = reply
+            fit()
+        }
+    }
+
+    /// The call `id` of a reply that answers the turn `mark` names, as kept; nil for one of any
+    /// other reply, or one let go.
+    public func step(_ mark: String, _ id: String) -> StepContent? {
+        let mark = mark.lowercased()
+        return lock.withLock {
+            kept.last { $0.marks.contains(mark) && $0.steps[id] != nil }?.steps[id]
+        }
+    }
+
+    /// Every call kept, when the mind stops.
+    func forget() {
+        lock.withLock {
+            kept = []
+            keeping = false
+        }
+    }
+
+    /// The oldest replies let go past `keepReplies` and `budget`; the reply being written is
+    /// never let go.
+    private func fit() {
+        func size() -> Int { kept.reduce(0) { $0 + $1.steps.values.reduce(0) { $0 + $1.size } } }
+        let floor = keeping ? 1 : 0
+        while kept.count > floor, kept.count > Self.keepReplies || size() > Self.budget {
+            kept.removeFirst()
+        }
     }
 
     /// Hands `hand` the reply to the turn `mark` names, from what has been written of it already
