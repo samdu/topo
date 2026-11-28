@@ -121,7 +121,7 @@ public actor HubMind {
     private let timed: TimedBrain
     private let clock = PassClock()
     /// The reply being written, for the phones whose nudge asked for it (`nudge`).
-    private let cast = ReplyCast()
+    nonisolated let cast = ReplyCast()
     /// Told each reply once it is in the log.
     private let replied: @Sendable (Turn) async -> Void
     /// Internal for the suites, which read what it holds after a stop.

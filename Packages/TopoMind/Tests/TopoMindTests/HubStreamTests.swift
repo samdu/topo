@@ -132,6 +132,12 @@ final class Frames: @unchecked Sendable {
         let asked = Task { await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) }
         for await _ in held { break }
         await stop()
+        // The cast holds the call again, so only the guard read after the lease answers nothing.
+        let turn = Turn(ref: TurnRef(device: DeviceID("ios-1"), sequence: 1), parents: [], role: .person, text: "t",
+                        at: Date(), nonce: mark + "-0000")
+        hub.cast.begin([turn])
+        hub.cast.keep(.call(id: id, input: "again"))
+        #expect(hub.cast.step(mark, id) != nil)
         releaseGo.yield()
         let answer = await asked.value
         await hub.onStepHeld(nil)
