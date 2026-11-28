@@ -116,6 +116,7 @@ final class Frames: @unchecked Sendable {
         #expect(await eventually { answered.lock.withLock { answered.value } == true })
         #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) != nil)
         #expect(await stepRaced(hub, lease, mark, id) { await hub.willSleep() } == nil)
+        await hub.didWake()
         await hub.turnOff()
     }
 
