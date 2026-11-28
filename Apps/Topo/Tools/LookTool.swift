@@ -28,6 +28,7 @@ struct LookTool: Tool {
     and a plain word otherwise (glass, roam, #1E8C9E). Lengths are points.
     Examples: topo look set transcript.replyTrailingInset 24 transcript.personLeadingInset 24
               topo look set mascot.scale 1.5
+              topo look set work.shown false        (the row of what you did before a reply, hidden)
               topo look reset mascot.scale
     """
 
@@ -53,6 +54,7 @@ struct LookTool: Tool {
             Field(path: "mind.sonnet", range: "a name, 1–\(Look.Mind.longest) characters") { $0.mind.sonnet },
             Field(path: "mind.opus", range: "a name, 1–\(Look.Mind.longest) characters") { $0.mind.opus },
             Field(path: "mind.fable", range: "a name, 1–\(Look.Mind.longest) characters") { $0.mind.fable },
+            Field(path: "work.shown", range: "true or false") { $0.work.shown ? "true" : "false" },
         ]
     }()
 
