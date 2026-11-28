@@ -406,7 +406,7 @@ final class HubModel {
             }, stepped: { [weak self] holder, epoch, mark, id in
                 guard let self else { return nil }
                 return await self.stepped(holder, epoch: epoch, mark: mark, id: id)
-            })
+            }, stepsAllowed: { Self.streamsNow })
             port = try await server.start()
             nudgeKey = key.on(port: await server.securePort ?? 0)
             // The router's mapping before the key's first save, so a phone that reads this
@@ -586,7 +586,9 @@ final class HubModel {
     /// anything of a reply crosses the network this way.
     private nonisolated func stepped(_ holder: DeviceID, epoch: Int64, mark: String, id: String) async -> StepContent? {
         guard Self.streamsNow, let mind = await hubMind else { return nil }
-        return await mind.step(holder: holder, epoch: epoch, mark: mark, id: id)
+        let step = await mind.step(holder: holder, epoch: epoch, mark: mark, id: id)
+        // The switch turned off while the mind was asked answers nothing.
+        return Self.streamsNow ? step : nil
     }
 
     /// A phone's heads-up that its turn is being saved (`HubNudge.Coming`): the mind's pass gets
