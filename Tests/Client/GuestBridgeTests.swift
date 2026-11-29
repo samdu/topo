@@ -2427,6 +2427,8 @@ extension GuestBridgeTests {
                                answers: true, probe: NoSocketProbe(), sleep: parked)
         guard case .primary = try await hub.takeOver() else { return XCTFail("the hub's claim") }
 
+        // The chat has read the log: a guest with a new session is given no words without a read.
+        await harness.refresh()
         await gate.set(open: false)
         let nonce = harness.willSend("capital of France?")
         await harness.retry()
