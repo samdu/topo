@@ -57,6 +57,22 @@ import TopoCoreTesting
         #expect(asked.all.count == 3)
     }
 
+    /// A thought is asked for by its id as a call is, and comes as its text and a done end.
+    @Test func aThoughtComesOverTheChannelAsItsTextAndADoneEnd() async throws {
+        let thought = StepContent(input: "Weighing whether the 5 pm train still runs on Sundays.", ok: true)
+        #expect(ProbeWire.parse("step mac-hub 3 ab12cd34 thought-2\n") == .step(hub, 3, mark: "ab12cd34", id: "thought-2"))
+        let minted = NudgeKey.mint(hub: hub)
+        let server = try LeaseProbeServer(advertising: nil, key: minted, holds: { _, epoch in epoch == 3 },
+                                          nudged: { _, _, _, _ in false },
+                                          stepped: { _, _, mark, id in mark == "ab12cd34" && id == "thought-2" ? thought : nil })
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+        let real = try #require(await server.securePort.map { minted.on(port: $0) })
+        #expect(await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "thought-2", key: real) == .step(thought))
+        #expect(await HubNudge.step(for: lease(port), mark: "ffffffff", id: "thought-2", key: real) == .no)
+        #expect(try await RawLine.exchange(port, "step mac-hub 3 ab12cd34 thought-2\n") == "no")
+    }
+
     @Test func theSwitchIsReadBeforeTheLookupAndBeforeEachLine() async throws {
         let big = StepContent(input: "i", output: String(repeating: "x", count: 80_000), ok: true)
         let reads = StepsAsked()
