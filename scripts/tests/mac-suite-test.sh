@@ -155,7 +155,7 @@ mkdir -p "$tree/scripts/tests"
 for name in $(sed -n '/^ *for test in /,/; do$/p' "$root/scripts/mac-suite.sh" | tr -d '\\' | sed 's/^ *for test in//; s/; do$//'); do
   fake "$tree/scripts/tests/$name-test.sh" 'exit 0'
 done
-for package in TopoAuth TopoCore TopoLink TopoMascot TopoProxy TopoTurn; do
+for package in TopoAuth TopoCore TopoLink TopoMascot TopoMind TopoProxy TopoTurn; do
   mkdir -p "$tree/Packages/$package" && : > "$tree/Packages/$package/Package.swift"
 done
 

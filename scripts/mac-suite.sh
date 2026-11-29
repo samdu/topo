@@ -816,7 +816,7 @@ suite_others() {
   # of a handful the whole process shares, so anything that blocks one stops every other task
   # too. Pinned, that is a suite that hangs rather than one that is slow on a Mac with cores to
   # hide it, and the bound turns the hang into a failure with a log.
-  for package in TopoAuth TopoCore TopoLink TopoMascot TopoProxy TopoTurn; do
+  for package in TopoAuth TopoCore TopoLink TopoMascot TopoMind TopoProxy TopoTurn; do
     say "swift test ($package)"
     if [ ! -f "Packages/$package/Package.swift" ]; then
       err "Packages/$package/Package.swift is missing."
