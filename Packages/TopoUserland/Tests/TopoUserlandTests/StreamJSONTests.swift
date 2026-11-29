@@ -343,7 +343,8 @@ final class StreamJSONTests: XCTestCase {
     func testClaudeCodesArguments() {
         XCTAssertEqual(ClaudeLauncher.arguments(model: "claude-haiku-4-5-20251001", resume: nil),
                        ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                        "--include-partial-messages", "--replay-user-messages", "--dangerously-skip-permissions",
+                        "--include-partial-messages", "--replay-user-messages", "--thinking-display", "summarized",
+                        "--dangerously-skip-permissions",
                         "--disallowedTools", "SendToProject,SendToProjectContext",
                         "--model", "claude-haiku-4-5-20251001", "--settings", ClaudeLauncher.settings(memory: nil)])
         XCTAssertEqual(ClaudeLauncher.arguments(model: nil, resume: "S1").suffix(2), ["--resume", "S1"])
