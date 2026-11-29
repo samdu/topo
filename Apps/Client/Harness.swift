@@ -222,8 +222,9 @@ final class Harness {
         /// A call begun `at` characters into the reply's words (`WorkStep.at`).
         case call(id: String, name: String, summary: String, at: Int = 0)
         case result(id: String, ok: Bool, size: Int)
-        /// A thought whole, by its id; its text stays on the hub until asked for.
-        case thought(id: String)
+        /// A thought whole, by its id, and where in the reply's words so far it came (as a
+        /// call's `at`); its text stays on the hub until asked for.
+        case thought(id: String, at: Int = 0)
         case ended
     }
     /// What a hub answered when asked for one call in full (`askHubStep`).
@@ -1535,7 +1536,7 @@ final class Harness {
         case .thinking(let thoughtID):
             guard entry.answering != nil else { return }
             onHub?(.update(.event(.thinking)))
-            if let thoughtID { onHubWork?(entry.nonce, .thought(id: thoughtID)) }
+            if let thoughtID { onHubWork?(entry.nonce, .thought(id: thoughtID, at: entry.text.count)) }
         case .using(let name, let path, let callID, let summary):
             guard entry.answering != nil else { return }
             onHub?(.update(.event(.toolUse(name: name, path: path))))

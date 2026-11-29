@@ -194,9 +194,9 @@ final class TurnWork {
             guard var list = steps[nonce], let i = list.firstIndex(where: { $0.id == id && $0.isCall }) else { return }
             list[i].outcome = .init(ok: ok, bytes: size, text: "")
             steps[nonce] = list
-        case .thought(let id):
+        case .thought(let id, let at):
             guard steps[nonce] != nil, steps[nonce]?.contains(where: { $0.id == id }) == false else { return }
-            steps[nonce]?.append(WorkStep(id: id, kind: .thought(text: nil), remote: .waiting))
+            steps[nonce]?.append(WorkStep(id: id, kind: .thought(text: nil), remote: .waiting, at: at))
         case .ended:
             if live == nonce { live = nil }
             grew(nil, by: 0)

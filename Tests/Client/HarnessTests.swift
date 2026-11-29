@@ -1662,6 +1662,40 @@ final class HarnessIntegrationTests: XCTestCase {
         try await eventually("the end told") { work.last == "\(nonce) ended" }
     }
 
+    /// A hub's thought reaches the work row by its id when it is whole, with how much of the reply
+    /// was written by then, as a call does; one begun, with no id, is Topo's pose alone.
+    func testAHubsThoughtAfterTheFirstParagraphIsFiledAtThatOffset() async throws {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        var work: [String] = []
+        phone.onHubWork = { nonce, w in work.append("\(nonce) \(w)") }
+        let nudges = Nudges()
+        phone.nudge = { _, _, frames in
+            guard let person = try? await newestPerson(db) ?? nil else { return false }
+            await frames(.turn([person.ref]))
+            await frames(.thinking())
+            await frames(.thinking(id: "thought-1"))
+            await frames(.message)
+            await frames(.text("Let me check."))
+            await frames(.thinking())
+            await frames(.thinking(id: "thought-2"))
+            await frames(.message)
+            await frames(.text("It runs."))
+            await nudges.hold()
+            try? await hubReplies(db, as: hubID, "Let me check.\n\nIt runs.")
+            return true
+        }
+        let nonce = phone.willSend("does the 5 pm run?")
+        await phone.retry()
+        try await eventually("the thoughts told") { work.count == 3 }
+        // Mutant: the thought filed at 0 whatever was written before it.
+        XCTAssertEqual(work, ["\(nonce) began", "\(nonce) thought(id: \"thought-1\", at: 0)",
+                              "\(nonce) thought(id: \"thought-2\", at: \("Let me check.".count))"])
+        nudges.release()
+        try await eventually("the end told") { work.last == "\(nonce) ended" }
+    }
+
     /// A stream that names another turn draws nothing.
     func testAStreamForAnotherTurnDrawsNothing() async throws {
         let db = InMemoryRecordDatabase()
