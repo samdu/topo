@@ -4,9 +4,9 @@ import Foundation
 /// be streamed over the nudge's connection (`HubNudge`, `HubMind.nudge`). The reply's words, where
 /// its messages and tool calls begin, and each call of the turn's own as the work row's line
 /// draws it: the tool's name, its one-line summary (`ToolStep.summary`, never a command), and
-/// once it lands whether it succeeded and the size of what came back. No call's input or output,
-/// no thought's text, and nothing a sub-agent wrote: a call in full is asked for one at a time
-/// (`StepLine`). The log's reply, written under the same nonce, is the truth; this is what the
+/// once it lands whether it succeeded and the size of what came back; and each thought of the
+/// turn's own by its id. No call's input or output, no thought's text, and nothing a sub-agent
+/// wrote: a call or a thought in full is asked for one at a time (`StepLine`). The log's reply, written under the same nonce, is the truth; this is what the
 /// phone draws and reads aloud while it waits for it.
 public enum ReplyFrame: Sendable, Equatable {
     /// The mind is answering these person turns, in one reply continuing them all: every frame
@@ -18,8 +18,10 @@ public enum ReplyFrame: Sendable, Equatable {
     case text(String)
     /// A tool call begun in the message: its words so far are whole (`StreamEvent.toolCallBegan`).
     case tool
-    /// The model is thinking: that it is, and nothing of what.
-    case thinking
+    /// The model is thinking: that it is, and nothing of what. From a hub that keeps its steps,
+    /// once a thought is whole, its id, by which its text is asked for (`StepLine`); with none, a
+    /// thought begun, for Topo's pose alone.
+    case thinking(id: String? = nil)
     /// A tool call made: the tool's name and, for a tool that writes a file, the file; from a hub
     /// that keeps its steps, the call's id and its summary (at most `ToolStep.summaryMax`
     /// characters). Nothing else of its input.
@@ -42,7 +44,7 @@ public enum ReplyFrame: Sendable, Equatable {
         case .message: ["k": "message"]
         case .text(let text): ["k": "text", "t": text]
         case .tool: ["k": "tool"]
-        case .thinking: ["k": "thinking"]
+        case .thinking(let id): ["k": "thinking", "i": id].compactMapValues { $0 }
         case .using(let name, let path, let id, let summary):
             ["k": "using", "n": name, "p": path, "i": id, "s": summary.map { String($0.prefix(ToolStep.summaryMax)) }]
                 .compactMapValues { $0 }
@@ -80,7 +82,7 @@ public enum ReplyFrame: Sendable, Equatable {
             guard let text = object["t"] as? String else { return nil }
             self = .text(text)
         case "tool": self = .tool
-        case "thinking": self = .thinking
+        case "thinking": self = .thinking(id: Self.id(object["i"]))
         case "using":
             guard let name = object["n"] as? String else { return nil }
             self = .using(name: name, path: object["p"] as? String, id: Self.id(object["i"]),
@@ -106,7 +108,8 @@ public enum ReplyFrame: Sendable, Equatable {
 /// (`docs/hub.md`, *A step in full*), kept in the hub's memory: one line of JSON each, `in`
 /// and `out` with the next characters of the call's input and of what came back, in that order,
 /// then `end` with whether the call succeeded. The input as `ToolStep.render` writes it and the
-/// result as Claude Code returned it, each within `ToolStep`'s caps.
+/// result as Claude Code returned it, each within `ToolStep`'s caps. A thought's answer is its
+/// text as `in`, no `out`, and an `end` that succeeded.
 public enum StepLine: Sendable, Equatable {
     case input(String)
     case output(String)
@@ -164,7 +167,8 @@ public enum StepLine: Sendable, Equatable {
     }
 }
 
-/// One tool call of a reply in full, as a hub keeps it and a phone asks for it.
+/// One tool call of a reply in full, as a hub keeps it and a phone asks for it; or one thought,
+/// its text as `input`, nothing as `output`, and `ok` true.
 public struct StepContent: Sendable, Equatable {
     public var input: String
     public var output: String

@@ -74,9 +74,9 @@ private actor Counter {
 
 @Suite struct ReplyFrameActivityTests {
     @Test func activityFramesRoundTrip() {
-        for frame in [ReplyFrame.thinking, .using(name: "Write", path: "/a b/c.md"), .using(name: "Bash", path: nil), .used(),
+        for frame in [ReplyFrame.thinking(), .using(name: "Write", path: "/a b/c.md"), .using(name: "Bash", path: nil), .used(),
                       .using(name: "Bash", path: nil, id: "toolu_01AB", summary: "List the files"),
-                      .used(id: "toolu_01AB", ok: false, size: 412)] {
+                      .used(id: "toolu_01AB", ok: false, size: 412), .thinking(id: "thought-2")] {
             let line = String(decoding: frame.line, as: UTF8.self).trimmingCharacters(in: .newlines)
             #expect(ReplyFrame(line: line) == frame)
         }
@@ -87,6 +87,11 @@ private actor Counter {
     @Test func theOldShapesStillParseAndTheNewOnesReadAsThemWithoutTheirKeys() {
         #expect(ReplyFrame(line: #"{"k":"using","n":"Read","p":"/a.md"}"#) == .using(name: "Read", path: "/a.md"))
         #expect(ReplyFrame(line: #"{"k":"used"}"#) == .used())
+        // A thought from a hub built before its id is one begun, with none; one whose id is not
+        // one is none either.
+        #expect(ReplyFrame(line: #"{"k":"thinking"}"#) == .thinking())
+        #expect(ReplyFrame(line: #"{"k":"thinking","i":"../x"}"#) == .thinking())
+        #expect(String(decoding: ReplyFrame.thinking().line, as: UTF8.self) == "{\"k\":\"thinking\"}\n")
         // An id that is not one, a size that is a boolean and an ok that is a number are none.
         #expect(ReplyFrame(line: #"{"k":"used","i":"../x","ok":1,"z":true}"#) == .used())
         let long = String(repeating: "s", count: ToolStep.summaryMax + 20)
