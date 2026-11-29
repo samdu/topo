@@ -27,9 +27,9 @@ public enum HubInstance {
     }
 
     /// Whether a hub on this store may register the agent. launchd starts the agent with none of
-    /// the environment a hub on the in-memory store was opened with, so the hub it keeps is one
-    /// on the real store: registered from a run against nothing real, it would take the real
-    /// store's lock, and the lease with the mind's switch on.
+    /// the environment a hub on the in-memory store was opened with, so the hub it keeps is not
+    /// that one: a signed build's is on the real store, and registered from a run against nothing
+    /// real it would take the real store's lock, and the lease with the mind's switch on.
     public static func registers(memory: Bool) -> Bool { !memory }
 
     public enum Settled: Sendable {

@@ -4,7 +4,6 @@ import OSLog
 import ServiceManagement
 import SwiftUI
 import TopoMind
-import os
 
 /// One hub on a store, settled before anything of the hub starts (`HubInstance`): a hub opened
 /// beside a running one exits, and the kept hub asks the other to quit and waits for its lock.
@@ -18,14 +17,22 @@ enum HubSingle {
     /// the start's wait on the keychain) nothing is held but the lock and the quit is the exit;
     /// once it has (`started`), it is the hub's own quit, bounded here. Either way the exit is
     /// 0: a hub ended by the signal's default exits as a crash does and is started again.
-    @MainActor private static var term: (any DispatchSourceSignal)?
-    /// The started hub's quit; nil until the hub has started. Read on the handler's queue.
-    private static let quit = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+    @MainActor private static var source: (any DispatchSourceSignal)?
+    /// What the signal does on each side of the start (`HubTerm`); every ending is an exit 0.
+    private static let term = HubTerm(
+        after: { bound, block in DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(Int(bound.components.seconds)), execute: block) },
+        end: { ending in
+            switch ending {
+            case .beforeStart: log.notice("hub: SIGTERM before the hub started; exiting")
+            case .unfinished: log.error("hub: the quit was not done within 10 s; exiting")
+            }
+            exit(0)
+        })
 
     @MainActor
     private static func hearTerm() {
         signal(SIGTERM, SIG_IGN)
-        term = termSource()
+        source = termSource()
     }
 
     /// Nonisolated, so the handler is not the main actor's: it runs on a global queue, where a
@@ -34,16 +41,8 @@ enum HubSingle {
     private nonisolated static func termSource() -> any DispatchSourceSignal {
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
         source.setEventHandler {
-            guard let quit = quit.withLock({ $0 }) else {
-                log.notice("hub: SIGTERM before the hub started; exiting")
-                exit(0)
-            }
-            log.notice("hub: SIGTERM, quitting")
-            DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
-                log.error("hub: the quit was not done within 10 s; exiting")
-                exit(0)
-            }
-            quit()
+            log.notice("hub: SIGTERM")
+            term.signalled()
         }
         source.resume()
         return source
@@ -52,7 +51,7 @@ enum HubSingle {
     /// The hub has started: from here SIGTERM runs `quit`, which lets the lease go and reaps the
     /// mind's process, and then exits 0.
     static func started(quit: @escaping @Sendable () -> Void) {
-        self.quit.withLock { $0 = quit }
+        term.started(quit: quit)
     }
 
     /// Whether `pid` is a hub's process: the same executable name as this one. The pid is read
@@ -142,7 +141,7 @@ struct KeepingSection: View {
                 .disabled(!keeping.isOn && !HubInstance.registers(memory: hub.store == .memory))
                 .help("macOS opens Topo Hub when you log in and starts it again if it stops unexpectedly. Quit still quits it until the next login. Turning this off quits the hub macOS is keeping.")
             if !HubInstance.registers(memory: hub.store == .memory) {
-                Text("Not from a hub on the in-memory store: macOS would keep one on the real store")
+                Text("Not from a hub on the in-memory store: the hub macOS keeps is not this one")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if keeping.status == .requiresApproval {

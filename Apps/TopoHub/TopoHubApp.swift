@@ -34,6 +34,7 @@ struct TopoHubApp: App {
         HubSingle.started {
             Task { @MainActor in
                 await model.quit()
+                Logger(subsystem: "zone.hexagon.topo.hub", category: "keeping").notice("hub: quit after SIGTERM")
                 exit(0)
             }
         }
