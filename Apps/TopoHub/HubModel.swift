@@ -298,10 +298,14 @@ final class HubModel {
     }
 
     /// Quit: an inbox source's command still running ends with its group, the mind's process
-    /// ends and the lease is let go before the app does.
+    /// ends and the lease is let go before the app does. The mind's stop waits for nothing of
+    /// the inbox's (`HubMind.shutdown(stopping:)`).
     func quit() async {
-        await inbox?.stop()
-        await hubMind?.shutdown()
+        guard let hubMind else {
+            await inbox?.stop()
+            return
+        }
+        await hubMind.shutdown(stopping: inbox)
     }
 
     /// Sleep stops the mind's loop and lets the lease go before the Mac sleeps; wake takes it

@@ -45,6 +45,29 @@ private final class Asks: @unchecked Sendable {
         #expect(gone(process.pid))
     }
 
+    /// Mutant: cancellation asked only once the pipe is full, so a line whose task was cancelled
+    /// while it waited for the queue is written whole to a process with room for it.
+    @Test func aWriteCancelledBeforeItsTurnOnTheQueueWritesNothing() async throws {
+        let (process, _) = try deaf()
+        let held = DispatchSemaphore(value: 0)
+        process.writes.async { held.wait() }
+        let writing = Task { try await process.write("a turn", within: .seconds(60)) }
+        try await Task.sleep(for: .milliseconds(200))
+        writing.cancel()
+        held.signal()
+        await #expect(throws: MindProcessError.self) { try await writing.value }
+        _ = await process.terminate()
+        #expect(gone(process.pid))
+    }
+
+    /// Mutant: the bound asked only once the pipe is full.
+    @Test func aWriteWhoseBoundIsUpIsNotBegun() async throws {
+        let (process, _) = try deaf()
+        await #expect(throws: MindProcessError.self) { try await process.write("a turn", within: .zero) }
+        _ = await process.terminate()
+        #expect(gone(process.pid))
+    }
+
     /// A teardown does not wait behind a write that is waiting on a full pipe.
     @Test func aTeardownEndsAProcessWithAWriteWaiting() async throws {
         let (process, line) = try deaf()
