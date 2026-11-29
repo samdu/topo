@@ -138,7 +138,7 @@ final class HubModel {
         } else {
             // A mind over records that live in memory keeps a home of its own: its ledger names
             // turns no real log has. The controls name the `claude` it runs and its silence bound.
-            mindRoot = MindHome.root.deletingLastPathComponent().appending(path: "Topo Hub (memory store)", directoryHint: .isDirectory)
+            mindRoot = MindHome.root(memory: true)
             var configuration = MindHome.configuration(work: mindRoot.appending(path: "home"),
                                                        config: mindRoot.appending(path: "claude"),
                                                        claude: launch.controls?.claude ?? NativeBrain.Configuration.defaultClaude)
