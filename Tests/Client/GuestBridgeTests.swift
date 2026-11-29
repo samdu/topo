@@ -2430,7 +2430,13 @@ extension GuestBridgeTests {
         await gate.set(open: false)
         let nonce = harness.willSend("capital of France?")
         await harness.retry()
-        try await eventually("the guest's reply, with no zone") { await bridge.unsaved()[nonce] != nil }
+        do {
+            try await eventually("the guest's reply, with no zone") { await bridge.unsaved()[nonce] != nil }
+        } catch {
+            let ledger = await bridge.current
+            XCTFail("inputs \(guest.inputs); error \(harness.error ?? "none"); waiting \(harness.waiting); early \(String(describing: ledger.early)); pending \(String(describing: ledger.pending))")
+            throw error
+        }
         let none = try await log(db)
         XCTAssertTrue(none.isEmpty, "control: something was saved with the zone failing")
 
