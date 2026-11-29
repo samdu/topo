@@ -194,6 +194,8 @@ public actor InboxService {
         }
         for source in document.sources {
             if let last = state.lastRun[source.name], now().timeIntervalSince(last) < source.every { continue }
+            // Asked before each source: a mind that stopped mid-tick runs no more of them.
+            guard await ready() else { break }
             let began = now()
             let ran = await run(source)
             state.lastRun[source.name] = began
@@ -261,32 +263,91 @@ public actor InboxService {
         SHA256.hash(data: Data(line.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Runs `command` with `/bin/sh -c`, and ends it at `runBound`: its status and what it printed.
-    static func shell(_ command: String, in directory: URL, environment: [String: String]) async -> Ran {
+    /// Runs `command` with `/bin/sh -c` in a process group of its own, and ends the whole group at
+    /// `bound` or once it has printed more than `outputLimit`: its status and what it printed. A
+    /// command ended either way has a status that is not zero, so it tells nothing. The wait is on
+    /// the clock and not on the pipe's end, which a child the shell started can hold open after it.
+    static func shell(_ command: String, in directory: URL, environment: [String: String],
+                      bound: TimeInterval = runBound) async -> Ran {
         await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/sh")
-                process.arguments = ["-c", command]
-                process.currentDirectoryURL = directory
-                process.environment = environment
-                let pipe = Pipe()
-                process.standardOutput = pipe
-                process.standardError = FileHandle.nullDevice
-                process.standardInput = FileHandle.nullDevice
-                do { try process.run() } catch {
-                    continuation.resume(returning: Ran(status: 127, output: ""))
-                    return
-                }
-                let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: .now() + runBound, execute: timer)
-                // Read to the end before the wait, so a command that prints more than a pipe holds ends.
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                timer.cancel()
-                continuation.resume(returning: Ran(status: process.terminationStatus,
-                                                   output: String(decoding: data.prefix(outputLimit), as: UTF8.self)))
+                continuation.resume(returning: spawn(command, in: directory, environment: environment, bound: bound))
             }
         }
+    }
+
+    private static func spawn(_ command: String, in directory: URL, environment: [String: String], bound: TimeInterval) -> Ran {
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else { return Ran(status: 127, output: "") }
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&actions, fds[1], 1)
+        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addchdir_np(&actions, directory.path)
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        // Its own group, so the bound reaches what the shell starts; every other descriptor of
+        // this process closed in it; signals at their defaults and none blocked.
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                                    | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        posix_spawnattr_setpgroup(&attributes, 0)
+        var all = sigset_t(), none = sigset_t()
+        sigfillset(&all)
+        sigemptyset(&none)
+        posix_spawnattr_setsigdefault(&attributes, &all)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        let argv = ["/bin/sh", "-c", command].map { strdup($0) } + [nil]
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+        var pid: pid_t = 0
+        let code = posix_spawn(&pid, "/bin/sh", &actions, &attributes, argv, envp)
+        close(fds[1])
+        guard code == 0 else {
+            close(fds[0])
+            return Ran(status: 127, output: "")
+        }
+        let deadline = Date().addingTimeInterval(bound)
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        var cut = false
+        reading: while true {
+            let left = deadline.timeIntervalSinceNow
+            if left <= 0 || data.count > outputLimit {
+                cut = true
+                break
+            }
+            var waiting = pollfd(fd: fds[0], events: Int16(POLLIN), revents: 0)
+            let ready = poll(&waiting, 1, Int32(min(left, 1) * 1000) + 1)
+            if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+            if ready < 0 { break }
+            let got = read(fds[0], &buffer, buffer.count)
+            if got > 0 { data.append(buffer, count: got) } else if got == 0 || errno != EINTR { break reading }
+        }
+        close(fds[0])
+        // The shell may outlive its output's end: it is waited for until the bound and no longer.
+        // It is looked at and not reaped (`WNOWAIT`), so its pid still names its group when the
+        // group is signalled: a reaped pid could be another process's by then.
+        while !cut {
+            var info = siginfo_t()
+            let answer = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+            if answer == 0 && info.si_pid == pid { break }
+            if answer < 0 && errno != EINTR { break }
+            if deadline.timeIntervalSinceNow <= 0 { cut = true; break }
+            usleep(10_000)
+        }
+        // Whatever of the group is left goes, a child the shell left behind included; then the
+        // shell is reaped.
+        kill(-pid, SIGKILL)
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        let exited = status & 0x7f == 0
+        let said = exited ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+        return Ran(status: cut && said == 0 ? 124 : said, output: String(decoding: data.prefix(outputLimit), as: UTF8.self))
     }
 }

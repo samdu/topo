@@ -187,6 +187,15 @@ public actor LeaseProbeServer {
     /// anything but the channel's version and suite, since the listener was made: a count, and
     /// nothing of who they were.
     public private(set) var handshakesFailed = 0
+    /// The most connections held at once that have not yet said a whole first line (on the
+    /// channel, not yet finished the handshake either): one more is closed as it arrives. Both
+    /// ports can be reached from outside the house, and each such connection holds a task, a
+    /// queue and a descriptor for up to `requestBound`. The probe's port and the channel's count
+    /// apart, so connections to the open port take no place from a phone with the key.
+    public static let unprovenAtOnce = 32
+    private var unproven: [Bool: Int] = [:]
+    /// Connections closed as they arrived because `unprovenAtOnce` were already held.
+    public private(set) var turnedAway = 0
 
     /// - Parameters:
     ///   - advertising: the device ID to register under `TopoService.type`,
@@ -262,6 +271,14 @@ public actor LeaseProbeServer {
     }
 
     private func serve(_ connection: NWConnection, secure: Bool) async {
+        guard unproven[secure, default: 0] < Self.unprovenAtOnce else {
+            turnedAway += 1
+            connection.cancel()
+            return
+        }
+        unproven[secure, default: 0] += 1
+        var counted = true
+        defer { if counted { unproven[secure, default: 0] -= 1 } }
         connection.start(queue: DispatchQueue(label: "zone.hexagon.topo.link.serve"))
         defer { connection.cancel() }
         // The channel's handshake, within the request's bound: a connection without the key never
@@ -284,6 +301,9 @@ public actor LeaseProbeServer {
             try? await connection.send(ProbeWire.no)
             return
         }
+        // It has said its line: what it asks for has places of its own (`nudgesAtOnce`, `stepsAtOnce`).
+        counted = false
+        unproven[secure, default: 0] -= 1
         switch parsed {
         case .hold(let device, let epoch):
             let answer = await holds(device, epoch)

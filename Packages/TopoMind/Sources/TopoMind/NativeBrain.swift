@@ -372,6 +372,21 @@ public actor NativeBrain: Brain {
         return confirmed
     }
 
+    /// Ends the process if a turn is in flight in it, as the Mac goes to sleep: left running, it
+    /// would carry the turn on at the wake, tools and all, after the phone has answered it. A turn
+    /// Claude Code had taken up is `unresolved`, as one cut off by the process's exit is, so it is
+    /// not asked again by itself; one not yet echoed is left as sent. True when a process was ended.
+    @discardableResult
+    public func cutTurnInFlight() async -> Bool {
+        guard let state = ledger.pending?.state, state == .sent || state == .received, resident != nil else { return false }
+        if state == .received {
+            ledger.pending?.state = .unresolved
+            try? save()
+        }
+        await shutdown()
+        return true
+    }
+
     /// The resident process's pid, for the hub's diagnostics and the suites.
     public var pid: Int32? { resident.flatMap { $0.process.hasExited ? nil : $0.process.pid } }
 

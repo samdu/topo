@@ -84,6 +84,33 @@ import TopoCore
         #expect(await SocketLeaseProbe(timeout: 2).confirms(lease(hub, epoch: 1, port: port)))
     }
 
+    /// Mutant: every connection given a task and a queue of its own for the bound, however many come.
+    @Test func connectionsThatSayNothingAreHeldToACountAndTheRestTurnedAway() async throws {
+        let hub = DeviceID("mac-" + UUID().uuidString.lowercased())
+        let server = try LeaseProbeServer(advertising: nil) { _, _ in true }
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+        let extra = 8
+        var silent: [NWConnection] = []
+        for _ in 0..<(LeaseProbeServer.unprovenAtOnce + extra) {
+            let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+            connection.start(queue: .global())
+            try await connection.waitUntilReady()
+            silent.append(connection)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await server.turnedAway < extra, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(await server.turnedAway == extra)
+        // Their places come back as they go, and a probe is answered again.
+        silent.forEach { $0.cancel() }
+        var confirmed = false
+        while !confirmed, ContinuousClock.now < deadline {
+            confirmed = await SocketLeaseProbe(timeout: 1).confirms(lease(hub, epoch: 1, port: port))
+            if !confirmed { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        #expect(confirmed)
+    }
+
     /// A line that never ends is not a line.
     @Test func anEndlessLineIsRefused() async throws {
         let server = try LeaseProbeServer(advertising: nil) { _, _ in true }

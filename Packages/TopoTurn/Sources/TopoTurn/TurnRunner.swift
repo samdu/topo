@@ -33,15 +33,20 @@ public struct NoSocketProbe: LeaseProbe {
     public func confirms(_ lease: Lease) async -> Bool { false }
 }
 
-/// The phone's probe: a hub's lease is confirmed without asking the hub, every other holder looks
-/// unreachable as to `NoSocketProbe`. A hub is primary for as long as it is awake and renews its
-/// lease while it is, so a lease of a hub's that has not expired is a hub answering; and the phone
+/// The phone's probe: the lease of a hub that says it answers (`Lease.answers`) is confirmed without
+/// asking the hub, every other holder looks unreachable as to `NoSocketProbe`: a hub with no mind,
+/// which holds the lease and answers nothing, among them. A hub whose mind runs is primary for as
+/// long as it is awake and renews its lease while it is, so such a lease that has not expired is a
+/// hub answering; and the phone
 /// has no socket to ask it by, on the house's network or off it. `PrimaryLease.acquire()` asks a
 /// probe only of a lease that has not expired, by its own clock, and claims an expired one without
 /// asking, so a phone takes over one lease duration after a hub's last renewal.
 public struct HubLeaseProbe: LeaseProbe {
     public init() {}
-    public func confirms(_ lease: Lease) async -> Bool { Self.isHub(lease.holder) }
+    public func confirms(_ lease: Lease) async -> Bool { Self.answers(lease) }
+
+    /// Whether `lease` is a hub's that says it answers: the one lease a phone defers to.
+    public static func answers(_ lease: Lease) -> Bool { isHub(lease.holder) && lease.answers }
 
     /// Whether `device` is a hub: the one place this is decided. A hub names itself `mac-` and a
     /// whole UUID (`HubIdentity` in `Apps/TopoHub`), which no phone, pad, watch or TV mints: those
@@ -97,6 +102,9 @@ public actor TurnRunner {
     /// lease, as far as this device can tell. The person is typing here, so this device answers:
     /// the brain hears every turn at once until a call to the lease gets through.
     private var away = false
+    /// How many times the lease is asked of a hub for a turn the brain has begun on, when
+    /// another writer keeps winning the record.
+    static let takeBacks = 3
 
     /// The log as `run` read it beside the lease when another device turned out to hold it, for
     /// the caller to write the person's turn as a limb's over (`takeRead`).
@@ -219,7 +227,7 @@ public actor TurnRunner {
                 // The log is read while the lease is taken: the read asks nothing of the lease, and
                 // nothing is done with it unless this device holds it.
                 async let reading = log.read()
-                let outcome: LeaseOutcome
+                var outcome: LeaseOutcome
                 do {
                     outcome = try await acquire()
                 } catch {
@@ -229,6 +237,36 @@ public actor TurnRunner {
                     throw error
                 }
                 Perf.mark("turn.lease.acquired")
+                switch outcome {
+                case .held(let by) where HubLeaseProbe.answers(by), .unreachable(let by) where HubLeaseProbe.answers(by):
+                    // Words the brain has already been given are this device's to answer, however
+                    // it came by them (heard while the lease could not be asked, before there was
+                    // a runner, or by a launch before this one): the hub is not asked them too.
+                    // The lease is taken from it for the turn; it finds so at its next renewal.
+                    let heard = await hearing?.value == true
+                    guard heard ? true : await brain.began(nonce: nonce) else { break }
+                    do {
+                        for _ in 0..<Self.takeBacks {
+                            outcome = try await lease.takeOver()
+                            if case .primary = outcome { break }
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        away = true
+                        Perf.mark("turn.lease.tookBack.failed \(Self.kind(of: error))")
+                        throw TurnRunnerError.unsaved(underlying: error)
+                    }
+                    guard case .primary = outcome else {
+                        // The lease could not be had: the turn stays unsaved and is sent again,
+                        // never written as a limb's for the hub to run a second time.
+                        Perf.mark("turn.lease.tookBack.failed")
+                        throw TurnRunnerError.unsaved(underlying: TurnRunnerError.notPrimary(outcome))
+                    }
+                    standing = .mine
+                    Perf.mark("turn.lease.tookBack")
+                default: break
+                }
                 guard case .primary = outcome else {
                     // The read made beside the lease is the one a limb's turn continues: kept for
                     // the caller (`takeRead`), so it does not read the log a second time.
@@ -255,6 +293,7 @@ public actor TurnRunner {
             }
         } catch {
             if case TurnRunnerError.notPrimary = error { throw error }
+            if case TurnRunnerError.unsaved = error { throw error }
             guard !(error is CancellationError), await hearing?.value == true else { throw error }
             Perf.mark("turn.unsaved \(Self.kind(of: error))")
             throw TurnRunnerError.unsaved(underlying: error)
@@ -414,7 +453,7 @@ public actor TurnRunner {
     /// turn asking: the hub answers from here, so nothing is heard ahead of it. A yield to any other
     /// device is left for the next call to the lease to find.
     private func noteYield(to lease: Lease?) {
-        guard standing == .mine, let lease, HubLeaseProbe.isHub(lease.holder) else { return }
+        guard standing == .mine, let lease, HubLeaseProbe.answers(lease) else { return }
         standing = .elsewhere
     }
 
