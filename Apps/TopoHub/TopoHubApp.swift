@@ -29,7 +29,14 @@ struct TopoHubApp: App {
         let model = HubModel()
         HubAppDelegate.hub = model
         model.start()
-        HubSingle.started()
+        // Not NSApplication.terminate: its wait for the quit's reply blocks the queue the quit
+        // runs on. Quit's work, then the exit.
+        HubSingle.started {
+            Task { @MainActor in
+                await model.quit()
+                exit(0)
+            }
+        }
         _hub = State(initialValue: model)
     }
 

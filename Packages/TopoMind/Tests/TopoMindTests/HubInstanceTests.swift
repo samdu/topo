@@ -90,13 +90,70 @@ import Testing
     @Test func theKeptHubGivesUpAtItsPatienceWithTheHolderStillRunning() throws {
         let url = scratch()
         let running = try #require(held(try HubLock.take(at: url, pid: 4242)))
+        let start = ContinuousClock.now
         var slept: Duration = .zero
         let settled = try HubInstance.settle(at: url, kept: true, quit: { _ in },
-                                             patience: .seconds(15), pause: .seconds(1), sleep: { slept += $0 })
+                                             patience: .seconds(15), pause: .seconds(1),
+                                             now: { start + slept }, sleep: { slept += $0 })
         guard case .blocked(let holder) = settled else { Issue.record("the kept hub ran beside a hub that had not gone"); return }
         #expect(holder == 4242)
         #expect(slept == .seconds(15))
         running.release()
+    }
+
+    /// The patience is time on the clock: a pause that took far longer than it asked for (the
+    /// process suspended) is the whole of the wait, not one of a count of pauses.
+    @Test func aPauseThatOutlastsThePatienceIsTheLastOne() throws {
+        let url = scratch()
+        let running = try #require(held(try HubLock.take(at: url, pid: 4242)))
+        let start = ContinuousClock.now
+        var passed: Duration = .zero, pauses = 0
+        let settled = try HubInstance.settle(at: url, kept: true, quit: { _ in },
+                                             patience: .seconds(15), pause: .milliseconds(100),
+                                             now: { start + passed }, sleep: { _ in pauses += 1; passed += .seconds(20) })
+        guard case .blocked = settled else { Issue.record("the kept hub ran beside a hub that had not gone"); return }
+        #expect(pauses == 1)
+        running.release()
+    }
+
+    @Test func onlyAHubOnTheRealStoreRegistersTheAgent() {
+        #expect(HubInstance.registers(memory: false))
+        #expect(!HubInstance.registers(memory: true))
+    }
+
+    /// The agent's property list as it is committed: the keys launchd keeps the hub by.
+    @Test func theCommittedAgentIsTheHubKeptAfterACrashAndNotAfterAQuit() throws {
+        let plist = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appending(path: "../../../../Apps/TopoHubAgent/\(HubInstance.agentPlist)").standardizedFileURL
+        let read = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)
+        let agent = try #require(read as? [String: Any])
+        #expect(agent["Label"] as? String == HubInstance.agentLabel)
+        #expect(agent["BundleProgram"] as? String == "Contents/MacOS/TopoHub")
+        #expect(agent["RunAtLoad"] as? Bool == true)
+        #expect(agent["KeepAlive"] as? [String: Bool] == ["SuccessfulExit": false])
+        #expect(agent["ThrottleInterval"] as? Int == 60)
+        #expect(agent["LimitLoadToSessionType"] as? String == "Aqua")
+        #expect(agent["ProcessType"] as? String == "Interactive")
+        #expect(Set(agent.keys) == ["Label", "BundleProgram", "RunAtLoad", "KeepAlive", "ThrottleInterval", "LimitLoadToSessionType", "ProcessType"])
+    }
+
+    /// Another process's lock keeps this one out, and is let go when that process is killed.
+    @Test func anotherProcesssLockKeepsThisOneOutUntilThatProcessDies() throws {
+        let url = scratch()
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let holder = Process(), out = Pipe()
+        holder.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        holder.arguments = ["-c", "import fcntl,os,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nf.truncate(0);f.write(str(os.getpid()));f.flush()\nprint('held',flush=True)\ntime.sleep(600)", url.path]
+        holder.standardOutput = out
+        try holder.run()
+        defer { if holder.isRunning { kill(holder.processIdentifier, SIGKILL) } }
+        #expect(String(decoding: out.fileHandleForReading.availableData, as: UTF8.self).hasPrefix("held"))
+        guard case .taken(let named) = try HubLock.take(at: url) else { Issue.record("took a lock another process holds"); return }
+        #expect(named == holder.processIdentifier)
+        kill(holder.processIdentifier, SIGKILL)
+        holder.waitUntilExit()
+        guard case .held(let lock) = try HubLock.take(at: url) else { Issue.record("a killed process's lock still stands"); return }
+        lock.release()
     }
 
     @Test func aLockThatCannotBeOpenedThrows() {

@@ -196,13 +196,12 @@ final class HubModel {
 
     /// What another process can ask of a running hub by its pid. SIGUSR1: follow the switch in
     /// the defaults now rather than at the next refresh (`scripts/hub-mind.sh`; idempotent, never
-    /// a flip). SIGTERM: quit as the menu's Quit does, so the lease is let go and the mind's
-    /// process reaped before the hub exits, within 10 s. On the in-memory store alone, SIGUSR2
+    /// a flip). SIGTERM is heard from the hub's first line by `HubSingle`, which runs this hub's
+    /// quit once it has started. On the in-memory store alone, SIGUSR2
     /// posts the workspace's will-sleep, then its did-wake, in turn, to the observers the real
     /// ones reach.
     private func listenForSignals() {
         signal(SIGUSR1, SIG_IGN)
-        signal(SIGTERM, SIG_IGN)
         let follow = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
         follow.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
@@ -211,25 +210,8 @@ final class HubModel {
                 Task { await self.followSwitch() }
             }
         }
-        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        term.setEventHandler { [weak self] in
-            Self.log.notice("hub: SIGTERM, quitting")
-            // Off the main queue, which the quit itself needs.
-            DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
-                Self.log.error("hub: the quit was not done within 10 s; exiting")
-                exit(0)
-            }
-            // Not NSApplication.terminate: called from a main-queue handler, its wait for the
-            // quit's reply blocks the very queue the quit runs on. Quit's work, then the exit.
-            Task { @MainActor in
-                await self?.quit()
-                Self.log.notice("hub: quit after SIGTERM")
-                exit(0)
-            }
-        }
         follow.resume()
-        term.resume()
-        signals = [follow, term]
+        signals = [follow]
         guard launch.controls != nil else { return }
         signal(SIGUSR2, SIG_IGN)
         let sleep = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)

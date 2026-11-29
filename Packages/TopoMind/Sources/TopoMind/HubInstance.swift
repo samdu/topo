@@ -26,6 +26,12 @@ public enum HubInstance {
         environment["XPC_SERVICE_NAME"] == agentLabel
     }
 
+    /// Whether a hub on this store may register the agent. launchd starts the agent with none of
+    /// the environment a hub on the in-memory store was opened with, so the hub it keeps is one
+    /// on the real store: registered from a run against nothing real, it would take the real
+    /// store's lock, and the lease with the mind's switch on.
+    public static func registers(memory: Bool) -> Bool { !memory }
+
     public enum Settled: Sendable {
         /// This process is the one hub, for as long as it keeps the lock.
         case run(HubLock)
@@ -36,9 +42,11 @@ public enum HubInstance {
     }
 
     /// Takes the lock at `url`, or says what this hub does without it. The kept hub asks the
-    /// holder to `quit` once and tries again every `pause` until `patience` is up.
+    /// holder to `quit` once and tries again every `pause` until `patience` has passed on the
+    /// clock, however long the pauses and the asks themselves took.
     public static func settle(at url: URL, kept: Bool, quit: (pid_t) -> Void,
                               patience: Duration = HubInstance.patience, pause: Duration = .milliseconds(100),
+                              now: () -> ContinuousClock.Instant = { .now },
                               sleep: (Duration) -> Void = HubInstance.block) throws -> Settled {
         switch try HubLock.take(at: url) {
         case .held(let lock):
@@ -46,10 +54,9 @@ public enum HubInstance {
         case .taken(let holder):
             guard kept else { return .yield(holder: holder) }
             if let holder { quit(holder) }
-            var waited: Duration = .zero
-            while waited < patience {
+            let deadline = now() + patience
+            while now() < deadline {
                 sleep(pause)
-                waited += pause
                 if case .held(let lock) = try HubLock.take(at: url) { return .run(lock) }
             }
             return .blocked(holder: holder)
