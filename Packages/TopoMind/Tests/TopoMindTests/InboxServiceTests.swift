@@ -216,6 +216,10 @@ private final class InboxRig: @unchecked Sendable {
         // A second source is due behind the slow one, and prints a line.
         try Data(#"{"sources":[{"name":"slow","command":"sleep 37.9","every":"1m"},{"name":"next","command":"echo ran > next-ran; echo line","every":"1m","urgent":true}]}"#.utf8)
             .write(to: root.appending(path: InboxDocument.fileName))
+        // And a batch from before is still to be handed over.
+        var kept = InboxService.State()
+        kept.pending = .init(id: "batch-1", text: "door:\n- knock")
+        try JSONEncoder().encode(kept).write(to: root.appending(path: "inbox-state.json"))
         let told = Ended()
         let inbox = InboxService(root: root, directory: root, environment: ["PATH": "/usr/bin:/bin"],
                                  ready: { true }, deliver: { _, _ in told.set(); return true })
