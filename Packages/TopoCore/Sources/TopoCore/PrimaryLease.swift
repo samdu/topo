@@ -13,8 +13,13 @@ public struct Lease: Hashable, Sendable {
     public let endpoint: String?
     public let epoch: Int64
     public let expiresAt: Date
+    /// Whether the holder says it answers the log's turns while it holds this lease: a hub whose
+    /// mind is running writes it, and a phone defers to a hub's lease only when it is there
+    /// (`HubLeaseProbe`). A hub that holds the lease with no mind writes none, and neither does a phone.
+    public let answers: Bool
 
-    public init(holder: DeviceID, endpoint: String?, epoch: Int64, expiresAt: Date) {
+    public init(holder: DeviceID, endpoint: String?, epoch: Int64, expiresAt: Date, answers: Bool = false) {
+        self.answers = answers
         self.holder = holder
         self.endpoint = endpoint
         self.epoch = epoch
@@ -28,7 +33,8 @@ public struct Lease: Hashable, Sendable {
               let holder = record.string("holder"),
               let epoch = record.int("epoch"),
               let expiresAt = record.date("expiresAt") else { return nil }
-        self.init(holder: DeviceID(holder), endpoint: record.string("endpoint"), epoch: epoch, expiresAt: expiresAt)
+        self.init(holder: DeviceID(holder), endpoint: record.string("endpoint"), epoch: epoch, expiresAt: expiresAt,
+                  answers: record.int("answers") == 1)
     }
 
     /// The record for this lease, carrying `changeTag` so the save is a
@@ -40,6 +46,7 @@ public struct Lease: Hashable, Sendable {
             "expiresAt": .date(expiresAt),
         ]
         if let endpoint { fields["endpoint"] = .string(endpoint) }
+        if answers { fields["answers"] = .int(1) }
         return Record(type: Lease.recordType, id: Lease.recordID, fields: fields, changeTag: changeTag)
     }
 }
@@ -136,14 +143,15 @@ public enum LeaseOutcome: Hashable, Sendable {
 ///
 /// One operation at a time. Every call that reads or writes the record for
 /// this device (`acquire()`, `takeOver()`, both claims, both
-/// heartbeats) waits its turn at one gate and runs alone from its first read
-/// to its last answer, in the order called, so no answer comes back to a
+/// heartbeats, and the read-only `look()`) waits its turn at one gate and
+/// runs alone from its first read to its last answer, in the order called,
+/// so no answer comes back to a
 /// lease another call of this device has moved since it was sent. The one
 /// thing that does not wait is `abandon()`, which has to take effect at
 /// once: it moves `generation`, and an operation takes an answer as the
 /// lease held (`hold`) only while the generation is the one it was called
-/// under, and writes nothing more once it has moved. `isPrimary()` and
-/// `held` only read, and do not wait: a probe is answered while a write is
+/// under, and writes nothing more once it has moved. `isPrimary()`, `held`
+/// and `yielded` only read, and do not wait: a probe is answered while a write is
 /// out. A request that stalls would hold every call behind it, so each is
 /// asked of the database bounded by `timing.patience`
 /// (`RecordDatabase.answering(within:)`), and one that runs out is a
@@ -166,8 +174,10 @@ public actor PrimaryLease {
     private let database: any RecordDatabase
     private let device: DeviceID
     private let endpoint: String?
+    private let answers: Bool
     private let probe: any LeaseProbe
-    private let timing: LeaseTiming
+    /// The lease's durations, for a caller that bounds its own work by them.
+    public nonisolated let timing: LeaseTiming
     private let now: @Sendable () -> Date
     private let monotonic: @Sendable () -> TimeInterval
     private let sleep: @Sendable (TimeInterval) async throws -> Void
@@ -202,6 +212,9 @@ public actor PrimaryLease {
     /// True while an operation is running; the rest wait in `waiting`, in order.
     private var busy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// What the last `look()` answered, and when on the monotonic clock, until a write of the
+    /// lease lands or the lease is forgotten.
+    private var looked: (at: TimeInterval, answer: Result<Lease?, any Error>)?
 
     /// - Parameters:
     ///   - now: the wall clock the record's expiry is written and read in;
@@ -210,7 +223,7 @@ public actor PrimaryLease {
     ///     counting through sleep and ignores clock adjustments; the local
     ///     expiry is judged on it too. The default is `mach_continuous_time`.
     ///   - sleep: how the heartbeat loop waits; tests drive it.
-    public init(database: any RecordDatabase, device: DeviceID, endpoint: String?,
+    public init(database: any RecordDatabase, device: DeviceID, endpoint: String?, answers: Bool = false,
                 probe: any LeaseProbe, timing: LeaseTiming = .standard,
                 now: @escaping @Sendable () -> Date = { Date() },
                 monotonic: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime,
@@ -220,6 +233,7 @@ public actor PrimaryLease {
         self.database = database.answering(within: timing.patience)
         self.device = device
         self.endpoint = endpoint
+        self.answers = answers
         self.probe = probe
         self.timing = timing
         self.now = now
@@ -239,6 +253,11 @@ public actor PrimaryLease {
     /// The lease this device holds, or nil.
     public var held: Lease? { heldRecord.flatMap(Lease.init(record:)) }
 
+    /// The lease that took this device's, from the moment a heartbeat, a batch or a write found
+    /// it in place of its own until this device holds a lease again; nil when it has yielded to
+    /// none since. How a caller that was not asking learns that another device answers.
+    public var yielded: Lease? { yieldedTo }
+
     /// True while this device holds an unexpired lease. Needs no network:
     /// a holder that has not managed a heartbeat inside the duration is not
     /// primary, whatever the server says. Expiry is judged on the wall
@@ -253,10 +272,96 @@ public actor PrimaryLease {
         lease.isExpired(at: now()) || monotonic() >= heldUntil
     }
 
+    /// Who answers instead of this device, as `acquire()` would find it, asked without claiming:
+    /// the record read at the gate, and another device's lease that has not expired put to the
+    /// probe. The lease the probe confirms, or nil: this device holds the lease fresh, or there is
+    /// no record, or it is expired, this device's own, or not confirmed. Writes nothing and
+    /// changes nothing held. For a device that does not hold the lease fresh and was the one
+    /// answering when it last asked, so it learns whether that still stands before it acts on it.
+    ///
+    /// The whole call is bounded by `timing.patience`, the wait at the gate included, since an
+    /// operation ahead of it can take several requests; one that runs out throws `unavailable`, and
+    /// asks nothing once it reaches the gate. An answer, a failure included, is given again to a
+    /// look within one heartbeat interval on the monotonic clock, the window a held lease's
+    /// heartbeats leave before they find a takeover, until a write of the lease lands or the lease
+    /// is forgotten; so the several hears of one send ask once. A cancelled look keeps nothing.
+    public func look() async throws -> Lease? {
+        if let kept = keptLook() { return try kept.get() }
+        let began = generation
+        let looking = Task { try await self.lookAtGate() }
+        let answer = await Self.result(of: looking, within: timing.patience)
+        if Task.isCancelled { throw CancellationError() }
+        if case .failure(let error) = answer, error is CancellationError { throw error }
+        if generation == began, keptLook() == nil { looked = (monotonic(), answer) }
+        return try answer.get()
+    }
+
+    private func keptLook() -> Result<Lease?, any Error>? {
+        guard let looked, monotonic() - looked.at < timing.heartbeat else { return nil }
+        return looked.answer
+    }
+
+    private func lookAtGate() async throws -> Lease? {
+        await enter()
+        defer { leave() }
+        // The look was given up while it waited its turn: it asks nothing.
+        try Task.checkCancellation()
+        if let kept = keptLook() { return try kept.get() }
+        if isPrimary() { return nil }
+        let record = try await database.fetch(Lease.recordID)
+        guard let lease = record.flatMap(Lease.init(record:)), lease.holder != device,
+              !lease.isExpired(at: now()) else { return nil }
+        return await probe.confirms(lease) ? lease : nil
+    }
+
+    private struct LookRanOut: Error {}
+
+    /// True to the first of two racers to ask, and false to the other.
+    private final class FirstAnswer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func first() -> Bool { lock.withLock { defer { done = true }; return !done } }
+    }
+
+    /// `task`'s result, or `unavailable` once `seconds` pass first, when `task` is cancelled and
+    /// left to end on its own; a caller cancelled meanwhile is answered at once, the same way.
+    private nonisolated static func result<T: Sendable>(of task: Task<T, any Error>,
+                                                        within seconds: TimeInterval) async -> Result<T, any Error> {
+        let once = FirstAnswer()
+        let timer = Task { try? await Task.sleep(for: .seconds(seconds)) }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Result<T, any Error>, Never>) in
+                Task {
+                    let result = await task.result
+                    if once.first() { timer.cancel(); continuation.resume(returning: result) }
+                }
+                Task {
+                    await timer.value
+                    if once.first() {
+                        task.cancel()
+                        continuation.resume(returning: .failure(RecordDatabaseError.unavailable(underlying: LookRanOut())))
+                    }
+                }
+            }
+        } onCancel: {
+            timer.cancel()
+        }
+    }
+
+    /// How many times the lease has been abandoned: a mark for a caller whose claims belong to
+    /// something an `abandon()` ends (a mind's session, a pass), taken before it may claim and
+    /// handed to `acquire(since:)` and `takeOver(since:)`, which then claim nothing once the lease
+    /// has been abandoned since. The comparison is the lease's own, made as the call begins, so a
+    /// claim asked for after the abandon is refused however late it reaches the lease.
+    public var abandons: Int { generation }
+
     /// The turn-time path. Returns `.primary` when this device holds the
     /// lease afterwards, whether by keeping, retaking or claiming it.
-    public func acquire() async throws -> LeaseOutcome {
-        let began = generation
+    ///
+    /// With `since`, a mark of `abandons`: `.contended`, with nothing read or written, when the
+    /// lease has been abandoned since the mark was taken.
+    public func acquire(since mark: Int? = nil) async throws -> LeaseOutcome {
+        let began = mark ?? generation
         await enter()
         defer { leave() }
         for _ in 0..<3 {
@@ -328,10 +433,13 @@ public actor PrimaryLease {
     /// The hub's path: takes the lease from whoever holds it, live or not,
     /// without a probe. A hub is primary for as long as it is awake, so a
     /// phone holding the lease when the hub launches or wakes is displaced,
-    /// learns so at its next heartbeat or turn, and yields. Nothing but the
-    /// hub calls this; every other device goes through `acquire()`.
-    public func takeOver() async throws -> LeaseOutcome {
-        let began = generation
+    /// learns so at its next heartbeat or turn, and yields. The hub calls this,
+    /// and a phone's runner for a turn its
+    /// brain has already been given (`Brain.began`); every
+    /// other claim goes through `acquire()`. `since` is as
+    /// `acquire(since:)`'s.
+    public func takeOver(since mark: Int? = nil) async throws -> LeaseOutcome {
+        let began = mark ?? generation
         await enter()
         defer { leave() }
         for _ in 0..<3 {
@@ -388,6 +496,23 @@ public actor PrimaryLease {
         disownedAt = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
+    }
+
+    /// Returns once every operation called before it has ended: for a caller that has abandoned
+    /// the lease and must not return while a write of it is out (the hub's mind stopping). Each
+    /// operation an `abandon()` outlived sends nothing more and ends with the request it has out,
+    /// which the database answers within `timing.patience`; so does this call, waiting at the gate
+    /// as every operation does, and it gives up at that bound and a second more whatever the
+    /// database does. A request that ran out, or one a store ended at once when its task was
+    /// cancelled with the stop, may still be applied by the server: a write built
+    /// before the abandon, which expires within one duration of it. It writes nothing and changes
+    /// nothing held, and `abandon()` itself never waits for it.
+    public func settled() async {
+        let passing = Task { () async throws in
+            await self.enter()
+            self.leave()
+        }
+        _ = await Self.result(of: passing, within: timing.patience + 1)
     }
 
     /// Creates the lease record for this device only if none exists: the
@@ -575,6 +700,7 @@ public actor PrimaryLease {
         lapsedRecord = nil
         yieldedTo = nil
         disownedAt = nil
+        looked = nil
         startHeartbeats()
         return true
     }
@@ -590,6 +716,7 @@ public actor PrimaryLease {
     private func forget() {
         heldRecord = nil
         lapsedRecord = nil
+        looked = nil
     }
 
     /// Another lease stands where this device's was: it is given up, and
@@ -614,7 +741,7 @@ public actor PrimaryLease {
     }
 
     private func holder(epoch: Int64) -> Lease {
-        Lease(holder: device, endpoint: endpoint, epoch: epoch, expiresAt: now() + timing.duration)
+        Lease(holder: device, endpoint: endpoint, epoch: epoch, expiresAt: now() + timing.duration, answers: answers)
     }
 
     /// True when `lease` is the lease held, at whatever version: this device's, at this

@@ -36,6 +36,21 @@ final class LookToolTests: XCTestCase {
         XCTAssertEqual(relaunched.worn(over: vault).transcript.replyTrailingInset, 24)
     }
 
+    /// The step row is hidden by asking: `work.shown false` is worn at once, a value that is not a
+    /// boolean changes nothing and says so, and a reset draws the row again.
+    func testTheStepsAreHiddenAndShownAgainByAsking() async throws {
+        let tuning = Tuning(defaults: defaults())
+        XCTAssertTrue(tuning.worn(over: vault).work.shown, "the row is drawn unless the look says otherwise")
+        let hidden = await tool(tuning).run(["set", "work.shown", "false"])
+        XCTAssertEqual(hidden.status, ToolReply.ok, hidden.text)
+        XCTAssertFalse(tuning.worn(over: vault).work.shown)
+        let one = await tool(tuning).run(["set", "work.shown", "1"])
+        XCTAssertTrue(one.text.contains("work.shown is not true or false"), one.text)
+        XCTAssertFalse(tuning.worn(over: vault).work.shown, "a refused value changed the field")
+        _ = await tool(tuning).run(["reset", "work.shown"])
+        XCTAssertTrue(tuning.worn(over: vault).work.shown)
+    }
+
     /// Review focus 7: a value the reader refuses changes nothing, and the reader's note is the answer.
     func testWhatTheReaderRefusesChangesNothing() async throws {
         let tuning = Tuning(defaults: defaults())

@@ -1695,14 +1695,15 @@ extension GuestBridgeTests {
     // MARK: A turn ready the moment the app is launched
 
     /// A cold launch with a turn already on the line, on a phone that was the one answering, and
-    /// iCloud slow to answer anything: the guest has the words while nothing has been saved or
-    /// even read, and the turn lands when iCloud answers, asked once.
+    /// iCloud slow to answer anything but the lease: the look at the lease names nobody else
+    /// answering, so the guest has the words while nothing has been saved or even read, and the
+    /// turn lands when iCloud answers, asked once.
     func testAColdLaunchWithATurnReadyGivesItToTheGuestBeforeICloudAnswers() async throws {
         let db = Outage()
         let defaults = try await aPhoneThatAnswered(db)
         let guest = ScriptedGuest(home: home, script: [.reply("Shared.")])
         let (harness, _) = harness(db, guest, defaults: defaults)
-        await db.stall(true)
+        await db.stall(true, sparingTheLease: true)
         let nonce = harness.willSend("share this link")
         let sending = Task { await harness.retry() }
         try await eventually("the guest's reply, with iCloud still out") { harness.replies[nonce] == "Shared." }
@@ -1713,6 +1714,52 @@ extension GuestBridgeTests {
         XCTAssertEqual(harness.turns.suffix(2).map(\.text), ["share this link", "Shared."])
         XCTAssertEqual(guest.inputs.count, 1)
         XCTAssertTrue(harness.replies.isEmpty)
+    }
+
+    /// The same launch with iCloud slow to answer anything, the lease included: what the launch
+    /// kept from before is not acted on unseen, so the guest has nothing while iCloud has its
+    /// patience and the words once it has run out.
+    func testAColdLaunchThatWasTheOneAnsweringGivesTheGuestTheWordsOnceTheLookHasHadItsPatience() async throws {
+        let db = Outage()
+        let defaults = try await aPhoneThatAnswered(db)
+        let guest = ScriptedGuest(home: home, script: [.reply("Shared.")])
+        let (harness, _) = harness(db, guest, defaults: defaults, patience: .milliseconds(300))
+        await db.stall(true)
+        let nonce = harness.willSend("share this link")
+        let sending = Task { await harness.retry() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(guest.inputs.isEmpty, "the guest was given the words before the lease was looked at")
+        try await eventually("the guest's reply, once the patience ran out") { harness.replies[nonce] == "Shared." }
+        await db.stall(false)
+        await sending.value
+        XCTAssertEqual(harness.turns.suffix(2).map(\.text), ["share this link", "Shared."])
+        XCTAssertEqual(guest.inputs.count, 1)
+    }
+
+    /// A phone that was the one answering, killed, and launched again while a hub holds a fresh
+    /// lease it took meanwhile: the launch still says `.mine`, the look finds the hub, and the
+    /// words go into the log for the hub with this phone's guest never asked.
+    func testAColdLaunchThatKeptMineAndFindsAHubSendsTheTurnToTheHub() async throws {
+        let db = Outage()
+        let defaults = try await aPhoneThatAnswered(db)
+        XCTAssertEqual(defaults.string(forKey: "topo.harness.standing"), "mine")
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, answers: true,
+                               probe: NoSocketProbe(), sleep: parked)
+        let took = try await hub.takeOver()
+        guard case .primary = took else { return XCTFail("the hub did not take the lease") }
+        let guest = ScriptedGuest(home: home, script: [.reply("never")])
+        let (harness, _) = harness(db, guest, defaults: defaults)
+        // Read as the chat reads on appearing, so both the launch's look and the runner's would
+        // give the guest the words if either let them through.
+        await harness.refresh()
+        XCTAssertTrue(harness.hasRead)
+        await harness.send("share this link")
+        XCTAssertTrue(guest.inputs.isEmpty, "a turn the hub answers ran this phone's guest")
+        XCTAssertEqual(harness.turns.last?.text, "share this link")
+        XCTAssertEqual(harness.turns.last?.ref.device, phone)
+        XCTAssertEqual(harness.info, "Saved. Your Mac will answer here.")
+        XCTAssertTrue(harness.replies.isEmpty)
+        try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "elsewhere" }
     }
 
     /// The same launch with iCloud failing every call: the guest answers, the notice says iCloud
@@ -2302,6 +2349,108 @@ extension GuestBridgeTests {
         XCTAssertEqual(ledger.early, [])
     }
 
+    // MARK: - Words the guest has begun on, and a hub's lease
+
+    /// `began` is the ledger's word: true from the moment an input is recorded for the words,
+    /// to a launch after this one too, and false once their reply is in the log.
+    func testTheLedgerSaysWhichWordsTheGuestHasBegunOn() async throws {
+        let db = Outage()
+        let (runner, bridge, _) = try await launch(db, .reply("Paris."))
+        let before = await bridge.began(nonce: "n1")
+        XCTAssertFalse(before, "words never given were said begun")
+        await db.away(true)
+        _ = try? await runner.run("capital of France?", model: .sonnet, nonce: "n1", known: [])
+        try await eventually("the answer") { await bridge.unsaved()["n1"] != nil }
+        let given = await bridge.began(nonce: "n1"), other = await bridge.began(nonce: "n2")
+        XCTAssertTrue(given)
+        XCTAssertFalse(other)
+
+        let relaunched = GuestBridge(conversation: ScriptedGuest(home: home, script: []), ledger: ledgerFile)
+        let found = await relaunched.began(nonce: "n1")
+        XCTAssertTrue(found, "a relaunch does not find the words the guest was given")
+
+        await db.away(false)
+        _ = try await runner.run("capital of France?", model: .sonnet, nonce: "n1", known: [])
+        let landed = await bridge.began(nonce: "n1")
+        XCTAssertFalse(landed, "words whose reply is in the log are still said begun")
+    }
+
+    /// A ledger that cannot be read says nothing of what the guest has.
+    func testAnUnreadableLedgerSaysNothingOfWhatTheGuestBeganOn() async throws {
+        try FileManager.default.createDirectory(at: ledgerFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not a ledger".utf8).write(to: ledgerFile)
+        let bridge = GuestBridge(conversation: ScriptedGuest(home: home, script: []), ledger: ledgerFile)
+        let began = await bridge.began(nonce: "n1")
+        XCTAssertFalse(began)
+    }
+
+    /// The guest answered words with iCloud away, the app was relaunched, and a hub holds the
+    /// lease when the words are sent again: the phone takes the lease for the turn and writes the
+    /// reply its guest made. Mutant: the turn saved as a limb's, for the hub to run a second time.
+    func testWordsTheGuestAnsweredBeforeARelaunchAreNotHandedToAHub() async throws {
+        let db = Outage()
+        let (runner, bridge, _) = try await launch(db, .reply("Paris."))
+        await db.away(true)
+        _ = try? await runner.run("capital of France?", model: .sonnet, nonce: "n1", known: [])
+        try await eventually("the answer") { await bridge.unsaved()["n1"] != nil }
+        await db.away(false)
+
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil,
+                               answers: true, probe: NoSocketProbe(), sleep: parked)
+        guard case .primary = try await hub.takeOver() else { return XCTFail("the hub's claim") }
+        let guest = ScriptedGuest(home: home, script: [])
+        let relaunched = GuestBridge(conversation: guest, ledger: ledgerFile)
+        let log = TurnLog(database: db)
+        let lease = PrimaryLease(database: db, device: phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked)
+        let again = TurnRunner(log: log, writer: try await log.writer(for: phone), lease: lease, brain: relaunched)
+        let result = try await again.run("capital of France?", model: .sonnet, nonce: "n1", known: nil)
+        XCTAssertEqual(result.assistant.text, "Paris.")
+        XCTAssertTrue(guest.inputs.isEmpty, "the guest was given the words a second time")
+        let hubHolds = try await hub.heartbeat()
+        XCTAssertFalse(hubHolds, "the hub still holds the lease, and would answer the turn too")
+    }
+
+    /// The first turn after a launch, with iCloud failing before there is a runner: the guest
+    /// hears the words from the harness itself. Sent again with a hub holding the lease, the
+    /// phone answers them. Mutant: only words a runner's own attempt heard are kept from the hub.
+    func testWordsTheGuestHeardBeforeThereWasARunnerAreNotHandedToAHub() async throws {
+        let db = InMemoryRecordDatabase()
+        let gate = ZoneGate()
+        let guest = ScriptedGuest(home: home, script: [.reply("Paris.")])
+        let name = "topo.tests.bridge.\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
+        let (bridge, relay) = Harness.guestBrain(guest, ledger: ledgerFile)
+        let harness = Harness(database: db, device: phone, ensureZone: { try await gate.pass() },
+                              defaults: UserDefaults(suiteName: name)!, brain: bridge, relay: relay, leaseSleep: parked,
+                              pause: { _ in throw CancellationError() })
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil,
+                               answers: true, probe: NoSocketProbe(), sleep: parked)
+        guard case .primary = try await hub.takeOver() else { return XCTFail("the hub's claim") }
+
+        // The chat has read the log: a guest with a new session is given no words without a read.
+        await harness.refresh()
+        await gate.set(open: false)
+        let nonce = harness.willSend("capital of France?")
+        await harness.retry()
+        do {
+            try await eventually("the guest's reply, with no zone") { await bridge.unsaved()[nonce] != nil }
+        } catch {
+            let ledger = await bridge.current
+            XCTFail("inputs \(guest.inputs); error \(harness.error ?? "none"); waiting \(harness.waiting); early \(String(describing: ledger.early)); pending \(String(describing: ledger.pending))")
+            throw error
+        }
+        let none = try await log(db)
+        XCTAssertTrue(none.isEmpty, "control: something was saved with the zone failing")
+
+        await gate.set(open: true)
+        await harness.retry()
+        let turns = try await log(db)
+        XCTAssertEqual(turns.map(\.text), ["capital of France?", "Paris."])
+        XCTAssertEqual(guest.inputs, ["capital of France?"], "the guest was given the words a second time")
+        let hubHolds = try await hub.heartbeat()
+        XCTAssertFalse(hubHolds, "the hub still holds the lease, and would answer the turn too")
+    }
+
     func testALedgerWrittenBeforeWordsWereGivenAheadStillReads() throws {
         let old = #"{"seen":{"runs":{}},"pending":{"input":"i","nonce":"n","parents":[],"answering":[],"covers":{"runs":{}},"sentAt":0,"state":"sent","askAgain":false}}"#
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -2743,15 +2892,18 @@ private actor Outage: ForwardingDatabase {
     func refuseReplies(_ on: Bool) { noReplies = on }
 
     /// While stalled every call waits, answered by nothing: iCloud slow rather than failing.
-    func stall(_ on: Bool) {
+    /// `sparingTheLease`, a fetch of the lease record alone is answered all the same.
+    func stall(_ on: Bool, sparingTheLease: Bool = false) {
         stalled = on
+        spared = on && sparingTheLease
         guard !on else { return }
         held.forEach { $0.resume() }
         held = []
     }
+    private var spared = false
 
-    private func reach() async throws {
-        if stalled { await withCheckedContinuation { held.append($0) } }
+    private func reach(_ ids: [RecordID] = []) async throws {
+        if stalled, !(spared && ids == [Lease.recordID]) { await withCheckedContinuation { held.append($0) } }
         if gone { throw RecordDatabaseError.unavailable(underlying: Refused()) }
     }
 
@@ -2762,7 +2914,7 @@ private actor Outage: ForwardingDatabase {
         }
         return try await base.save(records)
     }
-    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] { try await reach(); return try await base.fetch(ids) }
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] { try await reach(ids); return try await base.fetch(ids) }
     func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] { try await reach(); return try await base.query(query) }
     func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] { try await reach(); return try await base.records(ofType: type) }
 }
@@ -5141,5 +5293,14 @@ extension GuestBridgeTests {
         guest.finishHanging(with: "Tonight.")
         try await eventually("the reply drawn") { await MainActor.run { harness.replies[nonce] == "Tonight." } }
         XCTAssertFalse(harness.stoppedOnFailure(nonce), "a turn the guest answered is drawn failed because iCloud is behind")
+    }
+}
+
+/// The zone's check, failing while shut as iCloud does when it is away.
+private actor ZoneGate {
+    private var open = true
+    func set(open: Bool) { self.open = open }
+    func pass() throws {
+        if !open { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
     }
 }

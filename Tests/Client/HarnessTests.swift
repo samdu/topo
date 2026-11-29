@@ -17,6 +17,8 @@ final class HarnessTests: XCTestCase {
         .held(by: Lease(holder: DeviceID("hub"), endpoint: nil, epoch: 2, expiresAt: Date())),
         .unreachable(Lease(holder: DeviceID("hub"), endpoint: nil, epoch: 2, expiresAt: Date())),
         .contended,
+        .held(by: Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date(), answers: true)),
+        .unreachable(Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date(), answers: true)),
     ]
 
     func testNoLeaseOutcomeAsksThePersonToSayItAgain() {
@@ -25,6 +27,21 @@ final class HarnessTests: XCTestCase {
             XCTAssertFalse(line.lowercased().contains("try again"), "\(outcome): \(line)")
             XCTAssertTrue(line.hasSuffix("."), "\(outcome): \(line)")
         }
+    }
+
+    /// A hub's lease is the Mac answering, never a device out of reach, and the bar says so in
+    /// words rather than by the hub's device ID.
+    func testAHubsLeaseSaysTheMacAnswers() {
+        let hub = Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date(), answers: true)
+        for outcome in [LeaseOutcome.held(by: hub), .unreachable(hub)] {
+            let line = Harness.limbInfo(outcome)
+            XCTAssertEqual(line, "Saved. Your Mac will answer here.", "\(outcome)")
+            XCTAssertFalse(line.contains(hub.holder.rawValue), line)
+            XCTAssertFalse(line.contains("out of reach"), line)
+        }
+        let phone = Lease(holder: DeviceID("ios-1A2B3C4D"), endpoint: nil, epoch: 2, expiresAt: Date())
+        XCTAssertEqual(Harness.limbInfo(.held(by: phone)), "Saved. ios-1A2B3C4D will answer here.")
+        XCTAssertEqual(Harness.limbInfo(.unreachable(phone)), "Saved. ios-1A2B3C4D will answer; it's out of reach now.")
     }
 
     func testDisplacementSaysTheWordsAreInTheLog() {
@@ -97,7 +114,8 @@ final class HarnessIntegrationTests: XCTestCase {
 
     /// Another device's lease, claimed over whoever holds it: a hub waking, or a device with no socket.
     fileprivate func claim(_ database: any RecordDatabase, as device: String) async throws -> PrimaryLease {
-        let lease = PrimaryLease(database: database, device: DeviceID(device), endpoint: nil, probe: NoSocketProbe(),
+        let lease = PrimaryLease(database: database, device: DeviceID(device), endpoint: nil,
+                                 answers: HubLeaseProbe.isHub(DeviceID(device)), probe: NoSocketProbe(),
                                  sleep: parked)
         guard case .primary = try await lease.acquire() else {
             XCTFail("\(device) should have claimed the lease")
@@ -1295,6 +1313,651 @@ final class HarnessIntegrationTests: XCTestCase {
 
     // MARK: Not primary
 
+    /// A phone launched while the hub holds a fresh lease has yielded to nothing and has no socket
+    /// to ask it by: its lease takes the hub's word from the lease record (`HubLeaseProbe`), so the
+    /// words go in the log as a limb's, the guest is not asked, the hub keeps the lease, the bar
+    /// says the Mac answers, and the next launch knows where it stands.
+    func testAPhoneDefersToAHubsFreshLeaseWithoutClaimingOverIt() async throws {
+        let db = InMemoryRecordDatabase()
+        let hubID = "mac-" + UUID().uuidString.lowercased()
+        let hubLease = try await claim(db, as: hubID)
+        let defaults = makeDefaults()
+        let phoneTransport = ScriptedTransport((200, reply("from the phone")))
+        let phone = harness(db, defaults: defaults, transport: phoneTransport)
+
+        await phone.send("bins?")
+
+        let turns = try await log(db)
+        XCTAssertEqual(turns.map(\.text), ["bins?"], "the words are in the log for the hub to answer")
+        XCTAssertEqual(turns.first?.ref.device, self.phone)
+        XCTAssertTrue(phoneTransport.sent.isEmpty, "the phone's guest was asked a turn the hub answers")
+        XCTAssertNil(phone.error)
+        XCTAssertEqual(phone.info, "Saved. Your Mac will answer here.")
+        let hubHolds = await hubLease.isPrimary()
+        XCTAssertTrue(hubHolds)
+        let record = try await db.fetch(Lease.recordID)
+        XCTAssertEqual(record.flatMap(Lease.init(record:))?.holder, DeviceID(hubID))
+        for _ in 0..<1000 where defaults.string(forKey: "topo.harness.standing") != "elsewhere" { await Task.yield() }
+        XCTAssertEqual(defaults.string(forKey: "topo.harness.standing"), "elsewhere")
+    }
+
+    /// A hub's fresh lease that names an endpoint, as the hub's own does.
+    private func hubClaim(_ db: any RecordDatabase, endpoint: String?) async throws -> (DeviceID, PrimaryLease) {
+        let hubID = DeviceID("mac-" + UUID().uuidString.lowercased())
+        let lease = PrimaryLease(database: db, device: hubID, endpoint: endpoint, answers: true, probe: NoSocketProbe(), sleep: parked)
+        guard case .primary = try await lease.acquire() else { XCTFail("the hub's claim"); throw Unexpected() }
+        return (hubID, lease)
+    }
+
+    /// What the app's nudge was asked, and when it is answered.
+    private final class Nudges: @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked: [(Lease, String)] = []
+        private var held: CheckedContinuation<Void, Never>?
+        private var released = false
+        var calls: [(Lease, String)] { lock.withLock { asked } }
+        func record(_ lease: Lease, _ mark: String) { lock.withLock { asked.append((lease, mark)) } }
+        func hold() async {
+            await withCheckedContinuation { c in
+                let now = lock.withLock { () -> Bool in if released { return true }; held = c; return false }
+                if now { c.resume() }
+            }
+        }
+        func release() {
+            let c = lock.withLock { () -> CheckedContinuation<Void, Never>? in released = true; defer { held = nil }; return held }
+            c?.resume()
+        }
+    }
+
+    /// A limb's turn for a hub tells the hub over the LAN, with the hub's lease and the turn's mark
+    /// and nothing else; once the hub says its pass has ended the log is read now, so the reply is
+    /// on the screen with no loop's pass and no push.
+    func testALimbsTurnNudgesTheHubAndReadsTheLogWhenItsPassHasEnded() async throws {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nudges = Nudges()
+        phone.nudge = { lease, mark, _ in
+            nudges.record(lease, mark)
+            // The hub's pass: it answers the turn at the log's head.
+            let log = TurnLog(database: db)
+            let transcript = try? await log.read()
+            guard let transcript, let writer = try? await log.writer(for: hubID) else { return false }
+            _ = try? await writer.append(.assistant, "from the Mac", continuing: transcript)
+            return true
+        }
+        let nonce = phone.willSend("bins?")
+        await phone.retry()
+        try await eventually("the reply read") { phone.turns.map(\.text) == ["bins?", "from the Mac"] }
+        XCTAssertEqual(nudges.calls.count, 1)
+        XCTAssertEqual(nudges.calls.first?.0.holder, hubID)
+        XCTAssertEqual(nudges.calls.first?.0.endpoint, "192.168.1.20:50123")
+        XCTAssertEqual(nudges.calls.first?.1, String(Harness.turnMark(nonce).dropFirst("turn=".count)))
+    }
+
+    /// A limb's turn says the person's choice of model before it is saved, so the device that
+    /// answers it reads the choice made here; said once, and again when it changes.
+    func testALimbsTurnSaysTheModelChosenHereBeforeItIsSaved() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        phone.model = .opus
+        await phone.send("bins?")
+        let logged = try await log(db).map(\.text)
+        XCTAssertEqual(logged, ["bins?"])
+        let first = try await ModelChoice.read(from: db)
+        XCTAssertEqual(first, .opus)
+        let by = await db.current(ModelChoice.recordID)?.string("device")
+        XCTAssertEqual(by, self.phone.rawValue)
+        phone.model = .fable
+        await phone.send("and?")
+        let second = try await ModelChoice.read(from: db)
+        XCTAssertEqual(second, .fable)
+    }
+
+    /// A hub's lease that names no endpoint has nowhere to be told: no nudge, and the turn is the
+    /// hub's to find by its poll as before.
+    func testAHubWithNoEndpointIsNotNudged() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nudges = Nudges()
+        phone.nudge = { lease, mark, _ in nudges.record(lease, mark); return true }
+        await phone.send("bins?")
+        let logged = try await log(db).map(\.text)
+        XCTAssertEqual(logged, ["bins?"])
+        XCTAssertEqual(phone.info, "Saved. Your Mac will answer here.")
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertTrue(nudges.calls.isEmpty)
+    }
+
+    /// A nudge the hub answers after a sign-out reads nothing into the next login's screen, and the
+    /// turn's send never waited on it.
+    func testANudgeAnsweredAfterASignOutReadsNothing() async throws {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nudges = Nudges()
+        phone.nudge = { lease, mark, _ in
+            nudges.record(lease, mark)
+            await nudges.hold()
+            return true
+        }
+        await phone.send("bins?")
+        // The send is over while the hub has not answered.
+        XCTAssertEqual(phone.info, "Saved. Your Mac will answer here.")
+        try await eventually("the nudge sent") { nudges.calls.count == 1 }
+        await phone.forget()
+        let log = TurnLog(database: db)
+        let writer = try await log.writer(for: hubID)
+        _ = try await writer.append(.assistant, "from the Mac", continuing: try await log.read())
+        nudges.release()
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertTrue(phone.turns.isEmpty, "a read for the last login reached the screen")
+    }
+
+    /// A heads-up the test's hub was sent, and what its connection carried.
+    private final class FakeHeadsUp: HubHeadsUp, @unchecked Sendable {
+        let lease: Lease
+        let mark: String
+        /// What `saved` answers: nil, the hub did not take the heads-up.
+        let answers: Bool?
+        /// Runs as the saved turn's nudge goes down the connection: the hub's pass.
+        let pass: @Sendable () async -> Void
+        private let lock = NSLock()
+        private var _saved: [TurnRef] = []
+        private var _cancelled = false
+        var savedRefs: [TurnRef] { lock.withLock { _saved } }
+        var cancelled: Bool { lock.withLock { _cancelled } }
+        init(lease: Lease, mark: String, answers: Bool?, pass: @escaping @Sendable () async -> Void) {
+            self.lease = lease; self.mark = mark; self.answers = answers; self.pass = pass
+        }
+        func saved(_ ref: TurnRef, frames: @escaping @Sendable (ReplyFrame) async -> Void) async -> Bool? {
+            lock.withLock { _saved.append(ref) }
+            guard answers != nil else { return nil }
+            await pass()
+            return answers
+        }
+        func cancel() { lock.withLock { _cancelled = true } }
+    }
+
+    /// A phone that has written one limb's turn for a hub holding a lease with an endpoint, which
+    /// the hub answered, and whose app sends heads-ups through `answers`.
+    private func phoneAfterOneLimbTurn(answers: Bool?) async throws
+        -> (InMemoryRecordDatabase, DeviceID, Harness, Nudges, LockedBox<[FakeHeadsUp]>) {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let defaults = makeDefaults()
+        let phone = harness(db, defaults: defaults, transport: ScriptedTransport())
+        let nudges = Nudges()
+        let hubAnswers: @Sendable () async -> Void = {
+            let log = TurnLog(database: db)
+            guard let transcript = try? await log.read(), let writer = try? await log.writer(for: hubID) else { return }
+            _ = try? await writer.append(.assistant, "from the Mac", continuing: transcript)
+        }
+        phone.nudge = { lease, mark, _ in
+            nudges.record(lease, mark)
+            await hubAnswers()
+            return true
+        }
+        let sent = LockedBox<[FakeHeadsUp]>([])
+        phone.headsUp = { lease, mark in
+            let coming = FakeHeadsUp(lease: lease, mark: mark, answers: answers, pass: hubAnswers)
+            sent.with { $0.append(coming) }
+            return coming
+        }
+        await phone.send("bins?")
+        try await eventually("the first reply read") { phone.turns.map(\.text) == ["bins?", "from the Mac"] }
+        try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "elsewhere" }
+        // The first turn found the hub: no heads-up went before it was known.
+        XCTAssertTrue(sent.with { $0 }.isEmpty)
+        XCTAssertEqual(nudges.calls.count, 1)
+        return (db, hubID, phone, nudges, sent)
+    }
+
+    /// Words for a hub that answered the last limb's turn: the heads-up goes as they reach the
+    /// line, with the hub's lease and the turn's mark, before the save; the saved turn's nudge goes
+    /// down its connection naming the turn, and no second nudge is sent.
+    func testAHeadsUpGoesAsTheWordsReachTheLineAndCarriesTheNudge() async throws {
+        let (_, hubID, phone, nudges, sent) = try await phoneAfterOneLimbTurn(answers: true)
+        let nonce = phone.willSend("and the recycling?")
+        XCTAssertEqual(sent.with { $0 }.count, 1, "the heads-up waited on something")
+        let coming = try XCTUnwrap(sent.with { $0 }.first)
+        XCTAssertEqual(coming.lease.holder, hubID)
+        XCTAssertEqual(coming.mark, String(Harness.turnMark(nonce).dropFirst("turn=".count)))
+        await phone.retry()
+        try await eventually("the second reply read") { phone.turns.count == 4 }
+        XCTAssertEqual(coming.savedRefs.map(\.device), [self.phone])
+        // Mutant: the nudge sent beside the heads-up's.
+        XCTAssertEqual(nudges.calls.count, 1, "the nudge went twice")
+    }
+
+    /// A turn the hub takes by the heads-up's connection is the hub's to answer as one told by
+    /// the nudge is: the watch for the mind's calls on this phone starts at the hand-over
+    /// (`onHubTurn`), and stands until the reply is here (`hubAtWork`).
+    /// Mutant: the watch started in the nudge's closure alone, which a heads-up's turn never runs.
+    func testATurnTakenByTheHeadsUpStartsTheWatchForTheHubsCalls() async throws {
+        let (_, _, phone, nudges, _) = try await phoneAfterOneLimbTurn(answers: true)
+        try await eventually("the first turn's work over") { !phone.hubAtWork }
+        let began = LockedBox<[Bool]>([])
+        phone.onHubTurn = { [weak phone] in
+            let atWork = phone?.hubAtWork ?? false
+            began.with { $0.append(atWork) }
+        }
+        _ = phone.willSend("and the recycling?")
+        await phone.retry()
+        try await eventually("the second reply read") { phone.turns.count == 4 }
+        XCTAssertEqual(nudges.calls.count, 1, "the second turn went by the nudge, not the heads-up")
+        XCTAssertEqual(began.with { $0 }, [true])
+        try await eventually("the hub's work over") { !phone.hubAtWork }
+    }
+
+    /// A heads-up the hub did not take leaves the nudge to go the usual way, once.
+    func testAHeadsUpTheHubDidNotTakeLeavesTheNudgeAsEver() async throws {
+        let (_, _, phone, nudges, sent) = try await phoneAfterOneLimbTurn(answers: nil)
+        _ = phone.willSend("and the recycling?")
+        await phone.retry()
+        try await eventually("the second reply read") { phone.turns.count == 4 }
+        XCTAssertEqual(sent.with { $0 }.count, 1)
+        // Mutant: a heads-up's nil answer taken as the nudge sent.
+        XCTAssertEqual(nudges.calls.count, 2)
+    }
+
+    /// At most one heads-up for a turn, and none for words put behind others on the line, whose
+    /// save does not begin now.
+    func testAHeadsUpGoesOnceAndOnlyForWordsSavedNow() async throws {
+        let (_, _, phone, _, sent) = try await phoneAfterOneLimbTurn(answers: true)
+        let nonce = UUID().uuidString
+        XCTAssertTrue(phone.willSend("again", nonce: nonce))
+        XCTAssertTrue(phone.willSend("again", nonce: nonce))
+        _ = phone.willSend("and behind it")
+        // Mutant: a heads-up for every entry the line takes.
+        XCTAssertEqual(sent.with { $0 }.count, 1)
+        await phone.retry()
+        try await eventually("both replies read") { phone.turns.count == 6 }
+        XCTAssertEqual(sent.with { $0 }.count, 1)
+    }
+
+    /// A sign-out closes the heads-up still out, so the hub's wait ends; a heads-up that was not
+    /// taken up by its turn's save is closed as the attempt ends.
+    func testASignOutClosesTheHeadsUpStillOut() async throws {
+        let (_, _, phone, _, sent) = try await phoneAfterOneLimbTurn(answers: true)
+        _ = phone.willSend("and the recycling?")
+        let coming = try XCTUnwrap(sent.with { $0 }.first)
+        await phone.forget()
+        XCTAssertTrue(coming.cancelled)
+        XCTAssertTrue(coming.savedRefs.isEmpty)
+    }
+
+    /// A phone that answers for itself sends no heads-up.
+    func testAPhoneThatAnswersItselfSendsNoHeadsUp() async throws {
+        let db = InMemoryRecordDatabase()
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport((200, reply("one")), (200, reply("two"))))
+        let sent = LockedBox<Int>(0)
+        phone.headsUp = { _, _ in sent.with { $0 += 1 }; return nil }
+        await phone.send("bins?")
+        await phone.send("and?")
+        XCTAssertEqual(sent.with { $0 }, 0)
+    }
+
+    /// What reached the reader and the reply handler, in order, as the speaker would hear it.
+    @MainActor private final class Heard {
+        var events: [String] = []
+        func wire(_ phone: Harness) {
+            phone.onWriting = { [weak self] text, _ in self?.events.append(text.map { "writing \($0)" } ?? "ended") }
+            phone.onReply = { [weak self] reply in self?.events.append("reply \(reply.text)"); return true }
+        }
+    }
+
+    /// A limb's turn whose reply the hub streams: the words are drawn in the reply's row as they
+    /// come and read aloud as they come for a spoken turn, the log's reply replaces them in one
+    /// step, it is offered to the reader before the reader hears the words have ended (so what was
+    /// read as it streamed is not read again), and nothing is drawn twice.
+    func testAStreamedReplyIsDrawnAsItComesAndGivesWayToTheLogsOnce() async throws {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let heard = Heard()
+        heard.wire(phone)
+        let nudges = Nudges()
+        phone.nudge = { lease, mark, frames in
+            nudges.record(lease, mark)
+            guard let person = try? await newestPerson(db) ?? nil else { return false }
+            await frames(.turn([person.ref]))
+            await frames(.message)
+            await frames(.text("Hello "))
+            await frames(.text("there."))
+            await nudges.hold()
+            try? await hubReplies(db, as: hubID, "Hello there.")
+            return true
+        }
+        let nonce = phone.willSend("hi?")
+        phone.markSpoken(nonce)
+        await phone.retry()
+        try await eventually("the stream drawn") { phone.writing == "Hello there." }
+        XCTAssertEqual(phone.turns.map(\.text), ["hi?"], "the streamed words are no turn")
+        XCTAssertNil(phone.guestWriting)
+        nudges.release()
+        try await eventually("the reply read") { phone.turns.map(\.text) == ["hi?", "Hello there."] }
+        // Mutant: the stream left standing under the landed reply, drawn twice.
+        XCTAssertNil(phone.writing)
+        // Mutant: the reader told the words ended before the landed reply was offered, which
+        // reads it again from the top.
+        XCTAssertEqual(heard.events, ["writing Hello ", "writing Hello there.", "reply Hello there.", "ended"])
+    }
+
+    /// A hub's calls reach the work row under the nonce of the person's turn the stream is for,
+    /// and the stream's end with them; a call with no id reaches nothing.
+    func testAHubsCallsReachTheWorkUnderThePersonsNonce() async throws {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        var work: [String] = []
+        phone.onHubWork = { nonce, w in work.append("\(nonce) \(w)") }
+        // With no hub lease found yet there is no Mac to have said no: the line may ask again.
+        let unasked = await phone.askHubStep(nonce: "n1", id: "toolu_a")
+        XCTAssertEqual(unasked, .unreached)
+        let nudges = Nudges()
+        phone.nudge = { _, _, frames in
+            guard let person = try? await newestPerson(db) ?? nil else { return false }
+            await frames(.turn([person.ref]))
+            await frames(.using(name: "Read", path: nil))
+            await frames(.using(name: "Bash", path: nil, id: "toolu_a", summary: "List"))
+            await frames(.used(id: "toolu_a", ok: false, size: 7))
+            await frames(.message)
+            await frames(.text("Done."))
+            await nudges.hold()
+            try? await hubReplies(db, as: hubID, "Done.")
+            return true
+        }
+        let nonce = phone.willSend("hi?")
+        await phone.retry()
+        try await eventually("the calls told") { work.count == 3 }
+        XCTAssertEqual(work, ["\(nonce) began", "\(nonce) call(id: \"toolu_a\", name: \"Bash\", summary: \"List\")",
+                              "\(nonce) result(id: \"toolu_a\", ok: false, size: 7)"])
+        nudges.release()
+        try await eventually("the end told") { work.last == "\(nonce) ended" }
+    }
+
+    /// A stream that names another turn draws nothing.
+    func testAStreamForAnotherTurnDrawsNothing() async throws {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nudges = Nudges()
+        phone.nudge = { _, _, frames in
+            await frames(.turn([TurnRef(device: DeviceID("pad-00000000"), sequence: 3)]))
+            await frames(.message)
+            await frames(.text("not yours"))
+            await nudges.hold()
+            return false
+        }
+        await phone.send("hi?")
+        for _ in 0..<500 { await Task.yield() }
+        // Mutant: frames drawn without the turn's refs checked.
+        XCTAssertNil(phone.writing)
+        nudges.release()
+        _ = hubID
+    }
+
+    /// A stream whose connection drops mid-reply keeps what it drew, and the log brings the reply
+    /// as it always does: the provisional words give way to the log's, which say otherwise.
+    func testAStreamCutOffKeepsItsWordsUntilTheLogsReplyReplacesThem() async throws {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let ended = Nudges()
+        phone.nudge = { _, _, frames in
+            guard let person = try? await newestPerson(db) ?? nil else { return false }
+            await frames(.turn([person.ref]))
+            await frames(.text("Half a"))
+            ended.record(Lease(holder: hubID, endpoint: nil, epoch: 0, expiresAt: Date()), "")
+            // The connection dropped: no answer.
+            return false
+        }
+        await phone.send("hi?")
+        try await eventually("the nudge ended") { ended.calls.count == 1 }
+        try await Task.sleep(for: .milliseconds(300))
+        // Mutant: the row dropped as the connection ends.
+        XCTAssertEqual(phone.writing, "Half a")
+        try await hubReplies(db, as: hubID, "A whole other reply.")
+        await phone.refresh()
+        XCTAssertEqual(phone.turns.map(\.text), ["hi?", "A whole other reply."])
+        // Mutant: the stream left standing once the log has gone on from its turn.
+        XCTAssertNil(phone.writing, "the provisional words outlived the log's reply")
+    }
+
+    /// A hub that says it was cut off on the reply (`ReplyFrame.cut`) takes the row away at once,
+    /// tells the reader the words ended, and ends the turn's spoken wait as a failure does: none
+    /// is coming from it, which a dropped connection does not say.
+    func testAStreamTheHubCutsOffGoesAtOnceWithItsWait() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let heard = Heard()
+        heard.wire(phone)
+        phone.onTurnFailure = { [weak heard] _ in heard?.events.append("failure") }
+        phone.onTurnFailed = { [weak heard] _ in heard?.events.append("failed") }
+        let nudges = Nudges()
+        phone.nudge = { _, _, frames in
+            guard let person = try? await newestPerson(db) ?? nil else { return false }
+            await frames(.turn([person.ref]))
+            await frames(.message)
+            await frames(.text("Half a sentence. "))
+            await nudges.hold()
+            await frames(.cut)
+            return true
+        }
+        let nonce = phone.willSend("hi?")
+        phone.markSpoken(nonce)
+        await phone.retry()
+        try await eventually("the stream drawn") { phone.writing == "Half a sentence. " }
+        nudges.release()
+        // Mutant: `cut` passed over, the words left drawn until the log goes on.
+        try await eventually("the row gone") { phone.writing == nil }
+        XCTAssertEqual(heard.events, ["writing Half a sentence. ", "failure", "ended", "failed"])
+        XCTAssertEqual(phone.turns.map(\.text), ["hi?"])
+    }
+
+    /// A stream whose connection dropped stays behind its turn, and the person says more: the row
+    /// draws the stream of the turn the log has not gone on from, not the one left behind.
+    func testTheRowDrawsTheStreamOfTheTurnStillUnanswered() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nudges = Nudges()
+        let calls = Nudges()
+        phone.nudge = { lease, mark, frames in
+            calls.record(lease, mark)
+            guard let person = try? await newestPerson(db) ?? nil else { return false }
+            await frames(.turn([person.ref]))
+            if calls.calls.count == 1 {
+                await frames(.text("Half a"))
+                // The connection dropped: no answer, and no word of a cut.
+                return false
+            }
+            await frames(.text("The next reply"))
+            await nudges.hold()
+            return true
+        }
+        await phone.send("hi?")
+        try await eventually("the first stream drawn") { phone.writing == "Half a" }
+        await phone.send("are you there?")
+        try await eventually("the second nudge") { calls.calls.count == 2 }
+        // Mutant: the row's stream picked as the first with words, whatever its turn.
+        try await eventually("the second stream drawn") { phone.writing == "The next reply" }
+        nudges.release()
+    }
+
+    /// The phone takes the lease over while a hub's stream is being read aloud and the hub has
+    /// saved the reply already: the stream leaves the row, and its reader hears it ended only once
+    /// the next read has offered the landed reply, so what was read as it streamed is not read
+    /// again from the top.
+    func testAStreamDroppedForATakeoverIsEndedAfterTheReplyItBecameIsOffered() async throws {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let heard = Heard()
+        heard.wire(phone)
+        let nudges = Nudges()
+        phone.nudge = { _, _, frames in
+            guard let person = try? await newestPerson(db) ?? nil else { return false }
+            await frames(.turn([person.ref]))
+            await frames(.message)
+            await frames(.text("Hello there."))
+            try? await hubReplies(db, as: hubID, "Hello there.")
+            await nudges.hold()
+            return true
+        }
+        let nonce = phone.willSend("hi?")
+        phone.markSpoken(nonce)
+        await phone.retry()
+        try await eventually("the stream drawn") { phone.writing == "Hello there." }
+        try await eventually("the hub's reply saved") { try await TurnLog(database: db).read().ordered.count == 2 }
+        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked))
+        XCTAssertNil(phone.writing)
+        await phone.refresh()
+        XCTAssertEqual(phone.turns.map(\.text), ["hi?", "Hello there."])
+        // Mutant: the reader told at the drop, before the landed reply was offered.
+        XCTAssertEqual(heard.events, ["writing Hello there.", "reply Hello there.", "ended"])
+        nudges.release()
+    }
+
+    /// A stream that arrives after a sign-out reaches nothing, and the reply's row is gone.
+    func testAStreamAfterASignOutReachesNothing() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nudges = Nudges()
+        phone.nudge = { _, _, frames in
+            guard let person = try? await newestPerson(db) ?? nil else { return false }
+            await frames(.turn([person.ref]))
+            await frames(.text("before"))
+            await nudges.hold()
+            await frames(.text(" and after"))
+            return true
+        }
+        await phone.send("hi?")
+        try await eventually("the stream drawn") { phone.writing == "before" }
+        await phone.forget()
+        XCTAssertNil(phone.writing)
+        nudges.release()
+        for _ in 0..<500 { await Task.yield() }
+        // Mutant: frames followed under the next login.
+        XCTAssertNil(phone.writing)
+    }
+
+    /// One reply answering two limb turns at once, streamed down both turns' nudges, is drawn once.
+    func testOneReplyStreamedForTwoTurnsIsDrawnOnce() async throws {
+        let db = InMemoryRecordDatabase()
+        let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nudges = Nudges()
+        let both = Nudges()
+        phone.nudge = { lease, mark, frames in
+            both.record(lease, mark)
+            await nudges.hold()
+            let people = (try? await TurnLog(database: db).read().ordered.filter { $0.role == .person }.map(\.ref)) ?? []
+            await frames(.turn(people))
+            await frames(.text("for both"))
+            return false
+        }
+        // Two turns said as limbs, the second saved before the hub answers the first.
+        await phone.send("one")
+        let log = TurnLog(database: db)
+        _ = try await log.writer(for: DeviceID("watch-00000000")).append(.person, "two", continuing: try await log.read())
+        await phone.send("three")
+        try await eventually("both nudged") { both.calls.count == 2 }
+        nudges.release()
+        try await eventually("the stream drawn") { phone.writing == "for both" }
+        // Drawn once: a second stream carrying the same reply is no second row.
+        XCTAssertEqual(phone.writing, "for both")
+        try await hubReplies(db, as: hubID, "for both")
+        await phone.refresh()
+        XCTAssertNil(phone.writing)
+    }
+
+    /// A phone that was the one answering is suspended past its lease's duration, and the hub
+    /// wakes and takes the lease meanwhile: nothing yielded, so the harness still stands `.mine`.
+    /// The next words go into the log for the hub and the phone's guest is never asked them,
+    /// since the runner looks at the lease before it hears ahead of it.
+    func testAPhoneSuspendedPastItsLeaseWhileAHubTookItDoesNotAskItsGuest() async throws {
+        let db = InMemoryRecordDatabase()
+        let clock = TestClock()
+        let defaults = makeDefaults()
+        let transport = ScriptedTransport((200, reply("one back")), (200, reply("never")))
+        let phone = harness(db, defaults: defaults, transport: transport)
+        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(),
+                                 now: { clock.wall }, monotonic: clock.now, sleep: parked))
+        await phone.send("first")
+        let logged1 = try await log(db).map(\.text)
+        XCTAssertEqual(logged1, ["first", "one back"])
+        try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
+
+        clock.advance(11)
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, answers: true,
+                               probe: NoSocketProbe(), now: { clock.wall }, monotonic: clock.now, sleep: parked)
+        guard case .primary = try await hub.takeOver() else { return XCTFail("the hub did not take the lease") }
+        // The answering loop's read, as the chat makes every few seconds: the guest is heard only
+        // with a read of the log to be told of.
+        await phone.refresh()
+        XCTAssertTrue(phone.hasRead)
+
+        await phone.send("second")
+        let logged2 = try await log(db).map(\.text)
+        XCTAssertEqual(logged2, ["first", "one back", "second"])
+        XCTAssertEqual(phone.info, "Saved. Your Mac will answer here.")
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(transport.sent.count, 1, "the phone's guest was asked a turn the hub answers")
+        try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "elsewhere" }
+    }
+
+    /// A heartbeat that finds a hub's claim while nothing is said is kept for the next launch by the
+    /// answering loop's pass that has nothing to answer, not only by a turn or a pass that ran.
+    func testAnIdlePassKeepsTheHubsClaimAHeartbeatFound() async throws {
+        let db = InMemoryRecordDatabase()
+        let defaults = makeDefaults()
+        let phone = harness(db, defaults: defaults, transport: ScriptedTransport((200, reply("one back"))))
+        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked)
+        phone.adopt(lease)
+        await phone.send("first")
+        try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, answers: true,
+                               probe: NoSocketProbe(), sleep: parked)
+        guard case .primary = try await hub.takeOver() else { return XCTFail("the hub did not take the lease") }
+        let renewed = try await lease.heartbeat()
+        XCTAssertFalse(renewed)
+
+        await phone.answering(every: .seconds(5))
+        try await eventually("the hub's claim kept") { defaults.string(forKey: "topo.harness.standing") == "elsewhere" }
+    }
+
+    /// What a turn keeps is where the runner stands with the lease's own findings folded in: a
+    /// heartbeat that yields to a hub while the guest answers, with the answer then failing, leaves
+    /// the runner's last answer from the lease saying `.mine`, and the hub's claim is what is kept.
+    func testATurnKeepsTheHubsClaimAHeartbeatFoundWhileItRan() async throws {
+        let db = InMemoryRecordDatabase()
+        let defaults = makeDefaults()
+        let transport = ScriptedTransport((200, reply("one back")), (500, "{}"))
+        let phone = harness(db, defaults: defaults, transport: transport)
+        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked)
+        phone.adopt(lease)
+        await phone.send("first")
+        try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, answers: true,
+                               probe: NoSocketProbe(), sleep: parked)
+        transport.duringRequest = {
+            _ = try? await hub.takeOver()
+            _ = try? await lease.heartbeat()
+        }
+
+        await phone.send("second")
+        let logged3 = try await log(db).map(\.text)
+        XCTAssertEqual(logged3, ["first", "one back", "second"])
+        XCTAssertEqual(transport.sent.count, 2)
+        try await eventually("the hub's claim kept") { defaults.string(forKey: "topo.harness.standing") == "elsewhere" }
+    }
+
     func testNotPrimaryWritesTheTurnAsALimbAndThePrimaryAnswersIt() async throws {
         let db = InMemoryRecordDatabase()
         let phoneTransport = ScriptedTransport((200, reply("one back")))
@@ -2358,6 +3021,59 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(defaults.stringArray(forKey: "topo.harness.spoken"), nil, "the mark outlived it too")
     }
 
+    /// A hub's streamed reply to a spoken limb turn, through the speaker as the chat wires it: each
+    /// sentence is read once, as it streams, and the log's reply landing reads nothing again;
+    /// muted, nothing of it is read.
+    func testAStreamedReplyIsReadOnceAndNotAgainWhenTheLogsLands() async throws {
+        for muted in [false, true] {
+            let db = InMemoryRecordDatabase()
+            let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
+            let harness = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+            let sentences = SentenceLog()
+            let seams = Seams()
+            let center = NotificationCenter()
+            let audio = AudioSession(center: center, configure: seams.configure, deactivate: seams.deactivate, isActive: { true })
+            let voice = Voice(engine: ScriptedVoice(frames: { sentence in sentences.add(sentence); return [toneFrame(0.5)] }))
+            voice.load(folder: URL(fileURLWithPath: "/dev/null"))
+            try await eventually("the voice to load") { voice.state == .ready }
+            let speaker = Speaker(audio: audio, voice: voice, center: center, makeEngine: { seams.makePlayEngine(rate: Voice.rate) })
+            defer { speaker.stop() }
+            // Muted, for the second run, after the release: the turn is marked spoken and the
+            // mute stops what streams of its reply being read.
+            var readsAloud = true
+            SpokenReply.wire(harness: harness, speaker: speaker) { readsAloud }
+            let nonces = Nudges()
+            harness.nudge = { _, _, frames in
+                guard let person = try? await newestPerson(db) ?? nil else { return false }
+                await frames(.turn([person.ref]))
+                await frames(.message)
+                await frames(.text("First one. "))
+                await frames(.text("Second one."))
+                await frames(.tool)
+                await frames(.message)
+                await frames(.text("Third one."))
+                await nonces.hold()
+                try? await hubReplies(db, as: hubID, "First one. Second one.\n\nThird one.")
+                return true
+            }
+            let nonce = harness.willSend("tell me")
+            XCTAssertTrue(speaker.awaitReply(nonce, readAloud: true).spoken)
+            harness.markSpoken(nonce)
+            readsAloud = !muted
+            await harness.retry()
+            try await eventually("the stream drawn") { harness.writing == "First one. Second one.\n\nThird one." }
+            if !muted {
+                try await eventually("the settled sentences read") { sentences.all.count >= 2 }
+            }
+            nonces.release()
+            try await eventually("the reply landed") { harness.turns.count == 2 }
+            try await Task.sleep(for: .milliseconds(800))
+            // Mutant: the landed reply read from the top (the reader told the stream ended before it).
+            XCTAssertEqual(sentences.all, muted ? [] : ["First one.", "Second one.", "Third one."], "muted \(muted)")
+            XCTAssertNil(harness.writing)
+        }
+    }
+
     /// A stopped reply lands while another turn's part waits for the microphone: the reply is
     /// taken unread and its turn's mark is cleared, since only that turn's own reply waiting would
     /// keep it (`Speaker.replyWaitsForMicrophone`); a mark left standing is read at the next launch.
@@ -3173,6 +3889,25 @@ private func lapsing(_ db: InMemoryRecordDatabase) -> @Sendable (TimeInterval) a
             _ = try await db.save(record)
         }
     }
+}
+
+/// The person's turn a hub would be answering: the newest person turn in the log.
+private func newestPerson(_ db: any RecordDatabase) async throws -> Turn? {
+    try await TurnLog(database: db).read().ordered.last { $0.role == .person }
+}
+
+/// A hub's mind writes the reply into the log, as its pass would.
+private func hubReplies(_ db: any RecordDatabase, as hubID: DeviceID, _ text: String) async throws {
+    let log = TurnLog(database: db)
+    _ = try await log.writer(for: hubID).append(.assistant, text, continuing: try await log.read())
+}
+
+/// The sentences a scripted voice was asked to say, in order.
+private final class SentenceLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var said: [String] = []
+    var all: [String] { lock.withLock { said } }
+    func add(_ sentence: String) { lock.withLock { said.append(sentence) } }
 }
 
 /// What the row does when the brain hears of a withdrawal.

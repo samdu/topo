@@ -1021,6 +1021,12 @@ actor GuestBridge: Brain {
         return true
     }
 
+    /// The ledger records an input for the words, given ahead or being asked: what a relaunch
+    /// finds as much as this launch. A ledger that cannot be read says nothing.
+    func began(nonce: String) async -> Bool {
+        readLedger() && holdsAhead(nonce)
+    }
+
     func unclaim(nonce: String) async {
         claimed.remove(nonce)
     }
