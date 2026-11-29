@@ -61,8 +61,10 @@ hub() { # hub <root> <key> [VAR=value...]: a fake hub running, its pid in $hub_p
   local root="$1" key="$2"; shift 2
   env "$@" "$app/TopoHub" "$root" "$key" & hub_pid=$!
   hubs+=("$hub_pid")
-  until_true test -f "$root/hub-status.json" || fail "the fake hub wrote no status"
+  # Its own status, by its pid: one a hub before it left in the folder is not this one's.
+  until_true wrote "$root" "$hub_pid" || fail "the fake hub wrote no status"
 }
+wrote() { grep -q "\"pid\": $2," "$1/hub-status.json" 2>/dev/null; }
 
 script="$here/../hub-mind.sh"
 kept() { cat "$DEFAULTS_DIR/zone.hexagon.topo.hub.$1" 2>/dev/null; }
