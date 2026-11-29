@@ -401,8 +401,8 @@ public actor HubMind {
             // The lease and the log were waited for: a stop or a sleep since writes nothing, so no
             // turn of the inbox's is left for a phone to answer after the mind has gone. A stop that
             // lands while the append is out is not undone.
-            guard g == generation, on, !asleep, session != nil, phase == .answering, await lease.isPrimary() else { return false }
-            guard g == generation else { return false }
+            guard g == generation, on, !asleep, session != nil, phase == .answering, await lease.isPrimary(),
+                  g == generation else { return false }
             _ = try await writer.append(.person, Inbox.heading + "\n\n" + text, continuing: transcript)
         } catch {
             Perf.mark("hub.inbox.failed \(Self.kind(of: error))")

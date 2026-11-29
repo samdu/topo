@@ -102,6 +102,11 @@ public actor TurnRunner {
     /// lease, as far as this device can tell. The person is typing here, so this device answers:
     /// the brain hears every turn at once until a call to the lease gets through.
     private var away = false
+    /// The nonces of words the brain took while the lease could not be asked and their turn could
+    /// not be saved (`unsaved`): the brain has begun on them, tools and all, so they are this
+    /// device's to answer. When their turn is sent again and a hub holds the lease, the lease is
+    /// taken from it for the turn rather than the turn handed to it, which would run it twice.
+    private var begunAway: Set<String> = []
 
     /// The log as `run` read it beside the lease when another device turned out to hold it, for
     /// the caller to write the person's turn as a limb's over (`takeRead`).
@@ -224,7 +229,7 @@ public actor TurnRunner {
                 // The log is read while the lease is taken: the read asks nothing of the lease, and
                 // nothing is done with it unless this device holds it.
                 async let reading = log.read()
-                let outcome: LeaseOutcome
+                var outcome: LeaseOutcome
                 do {
                     outcome = try await acquire()
                 } catch {
@@ -234,6 +239,17 @@ public actor TurnRunner {
                     throw error
                 }
                 Perf.mark("turn.lease.acquired")
+                switch outcome {
+                case .held(let by) where begunAway.contains(nonce) && HubLeaseProbe.answers(by),
+                     .unreachable(let by) where begunAway.contains(nonce) && HubLeaseProbe.answers(by):
+                    // The brain began on these words while iCloud was away: the hub is not asked
+                    // them too. It finds the lease taken at its next renewal and answers nothing
+                    // until this device's lease lapses.
+                    outcome = try await lease.takeOver()
+                    if case .primary = outcome { standing = .mine }
+                    Perf.mark("turn.lease.tookBack")
+                default: break
+                }
                 guard case .primary = outcome else {
                     // The read made beside the lease is the one a limb's turn continues: kept for
                     // the caller (`takeRead`), so it does not read the log a second time.
@@ -261,12 +277,14 @@ public actor TurnRunner {
         } catch {
             if case TurnRunnerError.notPrimary = error { throw error }
             guard !(error is CancellationError), await hearing?.value == true else { throw error }
+            begunAway.insert(nonce)
             Perf.mark("turn.unsaved \(Self.kind(of: error))")
             throw TurnRunnerError.unsaved(underlying: error)
         }
         // The words are recorded with the brain, or it did not take them, before the turn is
         // bound: a bind that ran ahead of the record would leave `answer` to ask a second time.
         _ = await hearing?.value
+        begunAway.remove(nonce)
         Perf.mark("turn.person.saved")
         let replyNonce = Self.replyNonce(for: [person.ref])
         if person.at != at {

@@ -169,6 +169,45 @@ import TopoCoreTesting
         #expect(await runner.currentStanding() == .mine)
     }
 
+    /// Mutant: the turn the phone's brain began on while iCloud was away handed to the hub once
+    /// iCloud is back, as a limb's turn, so the hub's mind runs it a second time.
+    @Test func aTurnBegunWhileICloudWasAwayIsAnsweredByThePhoneAndNotHandedToTheHub() async throws {
+        let store = InMemoryRecordDatabase()
+        let db = Outage(store)
+        let brain = ScriptedBrain(.success("first"), .success("from the phone"))
+        brain.hears = true
+        let (runner, lease) = try await makeRunner(database: db, brain: brain, probe: HubLeaseProbe())
+        _ = try await runner.run("first", model: .sonnet, nonce: "n0", known: [])
+        let hub = PrimaryLease(database: store, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(), sleep: Self.parked)
+        guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
+        #expect(!(try await lease.heartbeat()))
+
+        db.away = true
+        do {
+            _ = try await runner.run("are you there", model: .sonnet, nonce: "n1", known: [])
+            Issue.record("expected the turn to be unsaved")
+        } catch TurnRunnerError.unsaved {
+        }
+        #expect(brain.heard.map(\.nonce) == ["n0", "n1"])
+
+        // iCloud is back and the same words are sent again: the phone answers them itself.
+        db.away = false
+        let result = try await runner.run("are you there", model: .sonnet, nonce: "n1", known: [])
+        #expect(result.assistant.text == "from the phone")
+        #expect(result.assistant.ref.device != Self.hub)
+        #expect(await lease.isPrimary())
+        #expect(!(try await hub.heartbeat()))
+        #expect(brain.heard.map(\.nonce) == ["n0", "n1"])
+
+        // A turn the brain did not begin on is the hub's again once it has the lease back.
+        guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease back"); return }
+        do {
+            _ = try await runner.run("and now", model: .sonnet, nonce: "n2", known: nil)
+            Issue.record("expected not primary")
+        } catch TurnRunnerError.notPrimary {
+        }
+    }
+
     /// iCloud away is not a hub answering: a phone that knows a hub holds the lease, and has
     /// yielded to it, still answers by itself when the lease cannot be asked.
     @Test func aPhoneThatKnowsAHubStillAnswersWhenICloudIsAway() async throws {

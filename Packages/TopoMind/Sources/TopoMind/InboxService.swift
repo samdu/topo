@@ -331,18 +331,21 @@ public actor InboxService {
         }
         close(fds[0])
         // The shell may outlive its output's end: it is waited for until the bound and no longer.
-        var status: Int32 = 0
-        var reaped = false
+        // It is looked at and not reaped (`WNOWAIT`), so its pid still names its group when the
+        // group is signalled: a reaped pid could be another process's by then.
         while !cut {
-            let answer = waitpid(pid, &status, WNOHANG)
-            if answer == pid { reaped = true; break }
+            var info = siginfo_t()
+            let answer = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+            if answer == 0 && info.si_pid == pid { break }
             if answer < 0 && errno != EINTR { break }
             if deadline.timeIntervalSinceNow <= 0 { cut = true; break }
             usleep(10_000)
         }
-        // Whatever of the group is left goes, a child the shell left behind included.
+        // Whatever of the group is left goes, a child the shell left behind included; then the
+        // shell is reaped.
         kill(-pid, SIGKILL)
-        if !reaped { while waitpid(pid, &status, 0) < 0 && errno == EINTR {} }
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
         let exited = status & 0x7f == 0
         let said = exited ? (status >> 8) & 0xff : 128 + (status & 0x7f)
         return Ran(status: cut && said == 0 ? 124 : said, output: String(decoding: data.prefix(outputLimit), as: UTF8.self))
