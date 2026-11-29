@@ -210,14 +210,18 @@ public actor InboxService {
         }
         for source in document.sources {
             if let last = state.lastRun[source.name], now().timeIntervalSince(last) < source.every { continue }
-            // Asked before each source: a mind that stopped mid-tick runs no more of them.
-            guard await ready() else { break }
+            // Asked before each source: a mind that stopped mid-tick, or a service stopped, runs
+            // no more of them.
+            guard !Task.isCancelled, await ready() else { break }
             let began = now()
             let ran = await run(source)
+            // A stop that came while the command ran ended it: what it printed is not believed,
+            // it is run again in its turn, no more are run and nothing is handed over.
+            guard !Task.isCancelled else { break }
             state.lastRun[source.name] = began
             take(ran, from: source)
         }
-        await flush(document)
+        if !Task.isCancelled { await flush(document) }
         if state != before { save() }
     }
 
@@ -281,18 +285,20 @@ public actor InboxService {
             let text = held.map { name, lines in "\(name):\n" + lines.map { "- \($0)" }.joined(separator: "\n") }.joined(separator: "\n\n")
             // The batch and its nonce are on disk before the mind is handed them, and what was
             // held is the batch's from here: a line that comes meanwhile is the next batch's.
+            let unbatched = state
             state.pending = .init(id: UUID().uuidString.lowercased(), text: text)
             state.held = [:]
             state.urgent = false
             guard save() else {
                 // Not kept, so not handed over: a hand-over this file does not know of is one a
-                // relaunch would make again under another nonce.
+                // relaunch would make again under another nonce. The lines stay held.
+                state = unbatched
                 Perf.mark("hub.inbox.flush.unkept")
                 return
             }
             Perf.mark("hub.inbox.batch why=\(why) sources=\(held.count) lines=\(held.reduce(0) { $0 + $1.1.count })")
         }
-        guard let pending = state.pending else { return }
+        guard let pending = state.pending, !Task.isCancelled else { return }
         guard await deliver(pending.text, pending.id) else {
             Perf.mark("hub.inbox.flush.refused")
             return
@@ -324,6 +330,8 @@ public actor InboxService {
     static func shell(_ command: String, in directory: URL, environment: [String: String],
                       bound: TimeInterval = runBound) async -> Ran {
         let stopped = Flag()
+        // A call already cancelled starts nothing.
+        guard !Task.isCancelled else { return Ran(status: 124, output: "") }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 DispatchQueue.global().async {

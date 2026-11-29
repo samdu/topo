@@ -57,6 +57,27 @@ private final class Asks: @unchecked Sendable {
         #expect(gone(process.pid))
     }
 
+    /// Claude Code stops reading its stdin with a turn too long for the pipe on its way in.
+    /// Mutant: a write that blocks, so the pass never ends, the switch's stop waits for it for
+    /// good, and the mind keeps renewing a lease it answers nothing under.
+    @Test func theSwitchGoesOffWhileATurnsWriteWaitsOnAMindThatDoesNotRead() async throws {
+        let h = try HubRig(["FAKE_DEAF": "1"])
+        let hub = h.hub()
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().holds })
+        try await h.phoneSays(String(repeating: "long words ", count: 100_000))
+        // The pass is in the write: the process is up and has taken no input.
+        #expect(await eventually { await hub.pid != nil })
+        let pid = try #require(await hub.pid)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(h.rig.inputs.isEmpty)
+        let began = ContinuousClock.now
+        await hub.turnOff()
+        #expect(ContinuousClock.now - began < .seconds(8), "the stop waited on the write")
+        #expect(gone(pid))
+        #expect(await hub.lease.held == nil)
+    }
+
     /// Mutant: the resident labelled with the launch arguments read again once it had started,
     /// so a document changed while it started is taken as installed and never is.
     @Test func aResidentStandsForTheArgumentsItWasStartedWith() async throws {

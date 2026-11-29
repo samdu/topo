@@ -213,16 +213,22 @@ private final class InboxRig: @unchecked Sendable {
     @Test func aStoppedServiceEndsTheCommandItIsRunning() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "inbox-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try Data(#"{"sources":[{"name":"slow","command":"sleep 37.9","every":"1m"}]}"#.utf8)
+        // A second source is due behind the slow one, and prints a line.
+        try Data(#"{"sources":[{"name":"slow","command":"sleep 37.9","every":"1m"},{"name":"next","command":"echo ran > next-ran; echo line","every":"1m","urgent":true}]}"#.utf8)
             .write(to: root.appending(path: InboxDocument.fileName))
+        let told = Ended()
         let inbox = InboxService(root: root, directory: root, environment: ["PATH": "/usr/bin:/bin"],
-                                 ready: { true }, deliver: { _, _ in true })
+                                 ready: { true }, deliver: { _, _ in told.set(); return true })
         await inbox.start(every: .seconds(3600))
         #expect(await eventually { await Self.running("sleep 37.9") })
         let began = Date()
         await inbox.stop()
         #expect(Date().timeIntervalSince(began) < 5)
         #expect(await !Self.running("sleep 37.9"))
+        // Mutant: a tick that carries on after its stop, running the sources behind the one that
+        // was ended and handing the mind a batch as the hub quits.
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "next-ran").path))
+        #expect(!told.isSet)
     }
 
     /// Mutant: a command with nothing watching it, which outlives a hub that crashes or is killed.
