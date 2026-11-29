@@ -111,7 +111,8 @@ public enum RemoteCalls {
 
     /// Asks `target` to run `argv`, and waits for its answer. `wake` is called once, when the call
     /// has stood unclaimed for `wakeAfter` seconds (the record's own push is the first word the
-    /// target has of it; this is the louder second). The slot is read every `interval`.
+    /// target has of it; this is the louder second), and never for a call the slot has shown
+    /// claimed or answered. The slot is read every `interval`.
     public static func call(_ argv: [String], on target: DeviceID, from caller: DeviceID, in database: any RecordDatabase,
                             claimWithin: TimeInterval = 45, interval: TimeInterval = 0.5,
                             now: @Sendable () -> Date = { Date() }, wakeAfter: TimeInterval = 0,
@@ -127,10 +128,11 @@ public enum RemoteCalls {
         } catch RecordDatabaseError.serverRecordChanged {
             throw Failure.busy
         }
-        var woken = false
+        // Whether the wake is still owed: until it is sent, or the slot shows the target has the call.
+        var wakeOwed = true
         while true {
-            if !woken, now() >= call.askedAt.addingTimeInterval(wakeAfter) {
-                woken = true
+            if wakeOwed, now() >= call.askedAt.addingTimeInterval(wakeAfter) {
+                wakeOwed = false
                 await wake(call)
             }
             try await Task.sleep(for: .seconds(interval))
@@ -143,20 +145,26 @@ public enum RemoteCalls {
             case .done: return seen
             case .cancelled: throw Failure.unclaimed
             case .claimed:
+                wakeOwed = false
                 if now() > call.expiresAt.addingTimeInterval(runBound) { throw Failure.unanswered }
             case .asked:
                 guard now() > call.expiresAt else { continue }
                 var cancelled = seen
                 cancelled.state = .cancelled
-                // Lost to the target's claim: it is running, so wait for it.
+                // Lost to the target's claim: it is running, so wait for it. A cancellation the
+                // store will not take is tried at each read, and no longer than a claimed call
+                // is waited for: past that the call is not known cancelled, and may yet be claimed.
                 if (try? await database.save(cancelled.record)) != nil { throw Failure.unclaimed }
+                if now() > call.expiresAt.addingTimeInterval(runBound) { throw Failure.unanswered }
             }
         }
     }
 
     /// What the target does when something says its slot may hold a call: claims a call that is
     /// asked, its own and in time, runs it, and writes the answer. Returns the call it ran, or
-    /// nil with nothing to run. `evidence` is asked for after the run.
+    /// nil with nothing to run. `evidence` is asked for after the run. The time is judged again
+    /// once the claim has answered: a claim that landed past the call's time runs nothing and
+    /// writes the call cancelled, which its caller reads as never run.
     @discardableResult
     public static func serve(_ device: DeviceID, in database: any RecordDatabase, now: @Sendable () -> Date = { Date() },
                              evidence: @Sendable (RemoteCall) async -> String? = { _ in nil },
@@ -168,6 +176,14 @@ public enum RemoteCalls {
         // The claim is the compare-and-set: a second wake for the same call loses here.
         guard let claimed = try? await database.save(call.record) else { return nil }
         call.changeTag = claimed.changeTag
+        guard now() < call.expiresAt else {
+            call.state = .cancelled
+            for _ in 0..<3 {
+                if (try? await database.save(call.record)) != nil { break }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            return nil
+        }
         let answer = await run(call.argv)
         call.state = .done
         call.status = answer.status

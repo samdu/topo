@@ -44,6 +44,59 @@ import TopoCoreTesting
         #expect(await RemoteCalls.serve(phone, in: database) { _ in (0, "ran") } == nil)
     }
 
+    /// The call is in time when the slot is read and past it once the claim has answered.
+    /// Mutant: the time judged before the claim alone, so a claim that landed late runs its tool.
+    @Test func aClaimThatAnswersPastTheCallsTimeRunsNothingAndCancelsTheCall() async throws {
+        let database = InMemoryRecordDatabase()
+        let began = Date()
+        let call = RemoteCall(target: phone, caller: hub, argv: ["timer"], askedAt: began, expiresAt: began.addingTimeInterval(45))
+        _ = try await database.save(call.record)
+        let ran = Counter()
+        let looks = Looks()
+        // The first look at the clock is the read's; every later one is after the claim's save.
+        let served = await RemoteCalls.serve(phone, in: database, now: {
+            looks.next() == 1 ? began.addingTimeInterval(44) : began.addingTimeInterval(46)
+        }) { _ in await ran.add(); return (0, "ran") }
+        #expect(served == nil)
+        #expect(await ran.value == 0)
+        let left = try #require(await database.current(RemoteCall.recordID(for: phone)).flatMap(RemoteCall.init(record:)))
+        #expect(left.state == .cancelled)
+    }
+
+    /// Mutant: the louder wake sent at its time whatever the slot has shown, so a call the phone
+    /// is already running (a permission's prompt up) puts an alert on every device.
+    @Test func aCallAlreadyClaimedIsNotWokenFor() async throws {
+        let database = InMemoryRecordDatabase()
+        let wakes = Counter()
+        let asking = Task {
+            try await RemoteCalls.call(["notify", "hi"], on: phone, from: hub, in: database, interval: 0.02, wakeAfter: 0.3,
+                                       wake: { _ in await wakes.add() })
+        }
+        // The record's own push reached the phone: it claims at once and takes a while to answer.
+        var served: RemoteCall?
+        for _ in 0..<100 where served == nil {
+            served = await RemoteCalls.serve(phone, in: database) { _ in
+                try? await Task.sleep(for: .milliseconds(700))
+                return (0, "done")
+            }
+            if served == nil { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        #expect(try await asking.value.state == .done)
+        #expect(await wakes.value == 0)
+    }
+
+    /// Mutant: a cancellation the store refuses tried for as long as the slot can be read.
+    @Test func aCallWhoseCancellationCannotBeSavedStopsWaitingAtTheBound() async throws {
+        let database = RefusesSecondSave()
+        let began = Date()
+        let looks = Looks()
+        // The clock runs a minute a look: past the claim's time, then past the run's bound.
+        await #expect(throws: RemoteCalls.Failure.unanswered) {
+            try await RemoteCalls.call(["notify", "late"], on: phone, from: hub, in: database, claimWithin: 45, interval: 0.01,
+                                       now: { began.addingTimeInterval(Double(looks.next()) * 60) })
+        }
+    }
+
     @Test func anotherDevicesSlotIsNotServed() async throws {
         let database = InMemoryRecordDatabase()
         let call = RemoteCall(target: phone, caller: hub, argv: ["timer"], expiresAt: Date(timeIntervalSinceNow: 30))
@@ -65,6 +118,25 @@ import TopoCoreTesting
         call.text = String(repeating: "a", count: RemoteCall.textLimit + 10)
         #expect(call.record.string("text")?.count == RemoteCall.textLimit)
     }
+}
+
+/// A store that takes the first save, the call's, and refuses every one after it.
+private actor RefusesSecondSave: ForwardingDatabase {
+    let inner = InMemoryRecordDatabase()
+    nonisolated var base: any RecordDatabase { inner }
+    private var saves = 0
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        saves += 1
+        guard saves == 1 else { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
+        return try await base.save(records)
+    }
+}
+
+/// Counts looks at a clock, from any thread.
+private final class Looks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
 }
 
 private actor Counter {

@@ -138,6 +138,53 @@ import TopoCoreTesting
         #expect((brain.requests.first?.leaseAge ?? .infinity) <= within)
     }
 
+    /// Mutant: the choice of model awaited after the lease's word was judged, so a choice slow
+    /// to come has the brain asked on a word older than the bound.
+    @Test func aChoiceSlowToComeIsWaitedForBeforeTheLeaseIsJudged() async throws {
+        let store = InMemoryRecordDatabase()
+        let feed = FeedBehind(store)
+        let brain = ScriptedBrain(.success("hello"))
+        let clock = Elapsed()
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain, clock: clock)
+        try await held(runner, lease)
+        let within = TurnRunner.askWithin(lease.timing)
+        let before = feed.leaseWrites
+        let reply = try await runner.answerPending(since: nil, choosingFrom: {
+            // Slow enough that the lease's word has been judged by the time it comes.
+            try? await Task.sleep(for: .milliseconds(150))
+            clock.advance(within + 0.1)
+            return $0 ?? .sonnet
+        }, coming: {
+            try? await Task.sleep(for: .milliseconds(50))
+            return .saved(try! await phoneSays("hi", in: store, hiddenFrom: feed).ref)
+        })
+        #expect(reply?.text == "hello")
+        // The pass's renewal, and the one sent once the choice had come.
+        #expect(feed.leaseWrites - before == 2)
+        #expect((brain.requests.first?.leaseAge ?? .infinity) <= within)
+    }
+
+    /// A pass that asks for the lease the long way reads the reply's marker after its claim, and
+    /// the store is so slow that the claim's word is past the bound by the time each read answers.
+    /// Mutant: the claim's word taken as fresh without being judged after that read.
+    @Test func aClaimGrownOldAcrossTheMarkersReadAsksTheBrainNothing() async throws {
+        let store = InMemoryRecordDatabase()
+        let feed = FeedBehind(store)
+        let brain = ScriptedBrain(.success("never"))
+        let clock = Elapsed()
+        // Never claimed: the pass asks for the lease with `acquire()`.
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain, clock: clock)
+        _ = try await phoneSays("hi", in: store)
+        let within = TurnRunner.askWithin(lease.timing)
+        feed.beforeFetch = { clock.advance(within + 0.1) }
+        await #expect(throws: RecordDatabaseError.self) { try await runner.answerPending(model: .sonnet) }
+        feed.beforeFetch = nil
+        #expect(brain.requests.isEmpty)
+        // With the store answering in time again the turn is answered, once.
+        #expect(try await runner.answerPending(model: .sonnet)?.text == "never")
+        #expect(brain.requests.count == 1)
+    }
+
     @Test func aLeaseFoundTakenDuringTheWaitAsksTheBrainNothing() async throws {
         let store = InMemoryRecordDatabase()
         let feed = FeedBehind(store)

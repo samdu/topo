@@ -9,6 +9,7 @@
 # FAKE_CHILD=1       starts two children at launch: one in its group, one in a session of its own
 # FAKE_IGNORE_TERM=1 ignores SIGTERM, and stays after its stdin closes
 # FAKE_DIE=1         exits at launch, saying FAKE_DIE_SAYS (or "it died") on stderr
+# FAKE_DEAF=1        answers `initialize`, then reads nothing more from its stdin, ever
 # An input containing FAIL ends with an error result; one containing SLOW waits 1.5 s to answer;
 # one containing HANG writes nothing more after its echo, ever; one containing CHATTY writes a
 # tool_progress heartbeat (2.1.325's line, every 30 s while a tool runs) every 0.25 s for 3 s and
@@ -183,6 +184,9 @@ for raw in sys.stdin:
     if line.get("type") == "control_request":
         emit({"type": "control_response", "response": {"subtype": "success", "request_id": line["request_id"],
               "response": {"commands": []}}})
+        if os.environ.get("FAKE_DEAF") == "1":
+            while True:
+                time.sleep(60)
     elif line.get("type") == "user":
         turn(line)
 
