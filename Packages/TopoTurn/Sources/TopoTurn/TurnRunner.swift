@@ -102,11 +102,9 @@ public actor TurnRunner {
     /// lease, as far as this device can tell. The person is typing here, so this device answers:
     /// the brain hears every turn at once until a call to the lease gets through.
     private var away = false
-    /// The nonces of words the brain took while the lease could not be asked and their turn could
-    /// not be saved (`unsaved`): the brain has begun on them, tools and all, so they are this
-    /// device's to answer. When their turn is sent again and a hub holds the lease, the lease is
-    /// taken from it for the turn rather than the turn handed to it, which would run it twice.
-    private var begunAway: Set<String> = []
+    /// How many times the lease is asked of a hub for a turn the brain has begun on, when
+    /// another writer keeps winning the record.
+    static let takeBacks = 3
 
     /// The log as `run` read it beside the lease when another device turned out to hold it, for
     /// the caller to write the person's turn as a limb's over (`takeRead`).
@@ -240,13 +238,24 @@ public actor TurnRunner {
                 }
                 Perf.mark("turn.lease.acquired")
                 switch outcome {
-                case .held(let by) where begunAway.contains(nonce) && HubLeaseProbe.answers(by),
-                     .unreachable(let by) where begunAway.contains(nonce) && HubLeaseProbe.answers(by):
-                    // The brain began on these words while iCloud was away: the hub is not asked
-                    // them too. It finds the lease taken at its next renewal and answers nothing
-                    // until this device's lease lapses.
-                    outcome = try await lease.takeOver()
-                    if case .primary = outcome { standing = .mine }
+                case .held(let by) where HubLeaseProbe.answers(by), .unreachable(let by) where HubLeaseProbe.answers(by):
+                    // Words the brain has already been given are this device's to answer, however
+                    // it came by them (heard while the lease could not be asked, before there was
+                    // a runner, or by a launch before this one): the hub is not asked them too.
+                    // The lease is taken from it for the turn; it finds so at its next renewal.
+                    let heard = await hearing?.value == true
+                    guard heard ? true : await brain.began(nonce: nonce) else { break }
+                    for _ in 0..<Self.takeBacks {
+                        outcome = try await lease.takeOver()
+                        if case .primary = outcome { break }
+                    }
+                    guard case .primary = outcome else {
+                        // The lease could not be had: the turn stays unsaved and is sent again,
+                        // never written as a limb's for the hub to run a second time.
+                        Perf.mark("turn.lease.tookBack.failed")
+                        throw TurnRunnerError.unsaved(underlying: TurnRunnerError.notPrimary(outcome))
+                    }
+                    standing = .mine
                     Perf.mark("turn.lease.tookBack")
                 default: break
                 }
@@ -276,15 +285,14 @@ public actor TurnRunner {
             }
         } catch {
             if case TurnRunnerError.notPrimary = error { throw error }
+            if case TurnRunnerError.unsaved = error { throw error }
             guard !(error is CancellationError), await hearing?.value == true else { throw error }
-            begunAway.insert(nonce)
             Perf.mark("turn.unsaved \(Self.kind(of: error))")
             throw TurnRunnerError.unsaved(underlying: error)
         }
         // The words are recorded with the brain, or it did not take them, before the turn is
         // bound: a bind that ran ahead of the record would leave `answer` to ask a second time.
         _ = await hearing?.value
-        begunAway.remove(nonce)
         Perf.mark("turn.person.saved")
         let replyNonce = Self.replyNonce(for: [person.ref])
         if person.at != at {

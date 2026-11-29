@@ -43,6 +43,10 @@ final class ScriptedBrain: Brain, @unchecked Sendable {
         return true
     }
 
+    /// Words `began` answers for besides those heard: a launch before this one gave them.
+    var begun: Set<String> = []
+    func began(nonce: String) async -> Bool { lock.withLock { begun.contains(nonce) || _heard.contains { $0.nonce == nonce } } }
+
     func bind(nonce: String, person: Turn, reply: String) async {
         lock.withLock { _bound.append((nonce, person, reply)) }
     }

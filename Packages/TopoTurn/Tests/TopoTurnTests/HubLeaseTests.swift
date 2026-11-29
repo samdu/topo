@@ -208,6 +208,21 @@ import TopoCoreTesting
         }
     }
 
+    /// Mutant: only words this runner's own failed attempt heard are kept from the hub, so words
+    /// the guest was given before there was a runner, or by a launch before this one, are run twice.
+    @Test func wordsTheGuestsLedgerHoldsAreAnsweredByThePhoneWhateverRunnerHeardThem() async throws {
+        let store = InMemoryRecordDatabase()
+        let brain = ScriptedBrain(.success("from the phone"))
+        let (runner, lease) = try await makeRunner(database: store, brain: brain, probe: HubLeaseProbe())
+        let hub = PrimaryLease(database: store, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(), sleep: Self.parked)
+        guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
+        brain.begun = ["n1"]
+        let result = try await runner.run("are you there", model: .sonnet, nonce: "n1", known: nil)
+        #expect(result.assistant.text == "from the phone")
+        #expect(await lease.isPrimary())
+        #expect(!(try await hub.heartbeat()))
+    }
+
     /// iCloud away is not a hub answering: a phone that knows a hub holds the lease, and has
     /// yielded to it, still answers by itself when the lease cannot be asked.
     @Test func aPhoneThatKnowsAHubStillAnswersWhenICloudIsAway() async throws {
