@@ -128,6 +128,29 @@ enum DebugRun {
     }
     #endif
 
+    /// `TOPO_DEBUG_WORK=landing`: `between`'s steps, over a fixture whose last reply is drawn as
+    /// the reply being written until a row of the transcript is opened, and a moment after that as
+    /// the log's reply in its place, with a last paragraph more (`landed`): a row opened while the
+    /// reply was written is seen still open once it lands.
+    static func lands(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        environment[workVariable] == "landing"
+    }
+
+    /// The paragraph the landed reply of `TOPO_DEBUG_WORK=landing` ends with.
+    static let landedEnd = "That's all for now."
+
+    /// `turns` as `TOPO_DEBUG_WORK=landing` draws them: the last reply as the one being written
+    /// (`TranscriptView.writingNonce`), or once `landed` as the log's with `landedEnd` after it.
+    static func landing(_ turns: [Turn], landed: Bool, writing: TurnRef) -> [Turn] {
+        guard let last = turns.last, last.role == .assistant else { return turns }
+        if landed {
+            return turns.dropLast() + [Turn(ref: last.ref, parents: last.parents, role: .assistant,
+                                            text: last.text + "\n\n" + landedEnd, at: last.at, nonce: last.nonce)]
+        }
+        return turns.dropLast() + [Turn(ref: writing, parents: [], role: .assistant, text: last.text, at: Date(),
+                                        nonce: TranscriptView.writingNonce)]
+    }
+
     /// `TOPO_DEBUG_WORK=steps`: the transcript's work row under the last turn of the person's
     /// draws these steps (`ChatView.shownWork`), so the row's three depths can be opened with no
     /// guest behind them: a thought with its text, calls that worked and one that failed, and a
@@ -135,7 +158,7 @@ enum DebugRun {
     /// and one after its first paragraph, which `TOPO_DEBUG_TRANSCRIPT=between`'s last reply is
     /// cut at (`ReplyLayout`). Nil when the variable is absent or names none.
     static func work(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> [WorkStep]? {
-        if environment[workVariable] == "between" {
+        if environment[workVariable] == "between" || lands(environment) {
             return [
                 WorkStep(id: "b1", kind: .call(name: "Grep", summary: "WARN", input: "pattern: WARN"),
                          outcome: .init(ok: true, bytes: 2, text: "38")),

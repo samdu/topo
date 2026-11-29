@@ -72,6 +72,15 @@ struct WorkStep: Identifiable, Equatable, Sendable {
     var isCall: Bool { if case .call = kind { true } else { false } }
 }
 
+/// Which work rows and which of their steps are open, by the id of a row's first step and by
+/// each step's id: held beside the steps and not in the row's view, so a row opened in the reply
+/// being written is still open when the log's reply is drawn in its place.
+@MainActor @Observable
+final class WorkOpened {
+    var rows: Set<String> = []
+    var steps: Set<String> = []
+}
+
 /// What the guest did between the words of each turn this device ran, and what a hub's mind did
 /// on each turn this device handed it (`Harness.onHubWork`): the steps of the turn in flight,
 /// and of the last few that ended, by the nonce of the person's turn they answer. A hub's call
@@ -100,6 +109,8 @@ final class TurnWork {
     /// the newest, since a turn can make any number of steps of up to 96K characters each.
     static let budget = 4_000_000
     private(set) var sizes: [String: Int] = [:]
+    /// What the transcript has open of the rows (`WorkRow`).
+    let opened = WorkOpened()
     /// The login the work is kept under, whose epoch a hub's answer is checked against.
     var login: LoginLife = .shared
 
@@ -273,6 +284,8 @@ final class TurnWork {
         sizes = [:]
         live = nil
         latest = nil
+        opened.rows = []
+        opened.steps = []
     }
 
 }

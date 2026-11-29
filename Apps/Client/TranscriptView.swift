@@ -42,6 +42,8 @@ struct TranscriptView: View {
     /// The nonce of the turn the reply being written answers (`TurnWork.latest`), which stays drawn
     /// as written after the turn ends until the log has it: its steps stay between its words.
     var writingWork: String?
+    /// What is open of the rows, held across the reply being drawn again (`TurnWork.opened`).
+    var workOpened: WorkOpened?
     /// Asks for a hub's call in full as its line opens, by the turn's nonce and the call's id.
     var askStep: ((_ nonce: String, _ id: String) -> Void)?
     /// The nonce of the turn the row holds, whose work is drawn between the row and its answer
@@ -253,6 +255,7 @@ struct TurnRow: View {
         /// The reply is being written: the newest of its steps is live.
         let live: Bool
         var ask: ((String) -> Void)?
+        var held: WorkOpened?
     }
 
     private var mine: Bool { turn.role == .person }
@@ -308,13 +311,9 @@ struct TurnRow: View {
         #if os(iOS)
         // Held, never tapped: a turn brushed in passing must not start talking. What is offered
         // is `TurnMenu`'s to say, so which items a turn gets is a value a test can read rather
-        // than a gesture nothing can press.
-        .contextMenu {
-            ForEach(TurnMenu.items(for: turn, replay: replay, actions: actions,
-                                   copy: { UIPasteboard.general.string = $0 })) { item in
-                Button { item.act() } label: { Label(item.title, systemImage: item.systemImage) }
-            }
-        }
+        // than a gesture nothing can press. A reply with steps between its words is held by its
+        // words alone (`parts`), so a row's touches are the row's.
+        .modifier(TurnHeld(items: between == nil ? items : nil))
         #endif
         #if os(tvOS)
         // The remote scrolls a tvOS list by moving focus, so every turn has
@@ -363,6 +362,13 @@ struct TurnRow: View {
         }
     }
 
+    #if os(iOS)
+    /// What holding the turn offers, the whole turn's whichever part of it is held.
+    private var items: [TurnMenu.Item] {
+        TurnMenu.items(for: turn, replay: replay, actions: actions, copy: { UIPasteboard.general.string = $0 })
+    }
+    #endif
+
     /// The reply's words part by part, each part's steps in a work row under it. Every part is
     /// the same reply: its code blocks are numbered and cued as the whole reply's, and the turn's
     /// menu, its copy and its reading are the whole reply's words.
@@ -371,12 +377,15 @@ struct TurnRow: View {
         let parts = between.layout.parts
         let newest = parts.lastIndex { !$0.steps.isEmpty }
         let codes = parts.map { part in Markdown.cached(part.text).filter { $0.codeNumber != nil }.count }
-        VStack(alignment: .leading, spacing: look.markdown.blockSpacing) {
+        VStack(alignment: .leading, spacing: look.work.inlineSpacing) {
             ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
                 MarkdownText(source: part.text, bare: bare, reply: turn.ref, cue: cue, codeBefore: codes[..<i].reduce(0, +))
+                    #if os(iOS)
+                    .modifier(TurnHeld(items: items))
+                    #endif
                 #if os(iOS)
                 if !part.steps.isEmpty {
-                    WorkRow(steps: part.steps, live: between.live && i == newest, ask: between.ask).mascotObstacle(bare)
+                    WorkRow(steps: part.steps, live: between.live && i == newest, ask: between.ask, held: between.held).mascotObstacle(bare)
                 }
                 #endif
             }
@@ -400,7 +409,7 @@ extension TranscriptView {
         let layout = laid.layouts[nonce]
         if let steps = layout?.lead ?? work[nonce], !steps.isEmpty {
             WorkRow(steps: steps, live: liveWork == nonce && layout?.cut != true,
-                    ask: askStep.map { ask in { ask(nonce, $0) } }).mascotObstacle().id(Self.workID(nonce))
+                    ask: askStep.map { ask in { ask(nonce, $0) } }, held: workOpened).mascotObstacle().id(Self.workID(nonce))
         }
         #endif
     }
@@ -447,9 +456,29 @@ extension TranscriptView {
     /// The steps drawn between this reply's words, when any are.
     fileprivate func between(_ reply: Turn, _ laid: Laid) -> TurnRow.Between? {
         guard reply.role == .assistant, let nonce = laid.nonces[reply.ref], let layout = laid.layouts[nonce], layout.cut else { return nil }
-        return TurnRow.Between(layout: layout, live: liveWork == nonce, ask: askStep.map { ask in { ask(nonce, $0) } })
+        return TurnRow.Between(layout: layout, live: liveWork == nonce, ask: askStep.map { ask in { ask(nonce, $0) } },
+                               held: workOpened)
     }
 }
+
+#if os(iOS)
+/// A turn's menu on what holds it, or nothing for nil.
+private struct TurnHeld: ViewModifier {
+    let items: [TurnMenu.Item]?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let items {
+            content.contextMenu {
+                ForEach(items) { item in
+                    Button { item.act() } label: { Label(item.title, systemImage: item.systemImage) }
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 /// Words on the line that are not in the log and not in the row: a turn on its way that nothing
 /// else draws.

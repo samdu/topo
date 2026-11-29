@@ -21,12 +21,23 @@ struct WorkRow: View {
     let live: Bool
     /// Asks for a hub's call in full as its line opens (`TurnWork.ask`), by the step's id.
     var ask: ((String) -> Void)? = nil
+    /// What is open, held where the row's view is not (`TurnWork.opened`); nil keeps it in the view.
+    var held: WorkOpened? = nil
     @Environment(\.look) private var look
-    @State private var open = false
-    @State private var opened: Set<String> = []
+    @State private var own = WorkOpened()
+
+    private var opened: WorkOpened { held ?? own }
+    /// The row is known by its first step, which stays its first as the reply it is drawn in grows.
+    private var key: String { steps.first?.id ?? "" }
+    private var open: Bool { opened.rows.contains(key) }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $open.animation(.easeOut(duration: look.work.opening))) {
+        DisclosureGroup(isExpanded: Binding(
+            get: { opened.rows.contains(key) },
+            set: { now in
+                withAnimation(.easeOut(duration: look.work.opening)) { if now { opened.rows.insert(key) } else { opened.rows.remove(key) } }
+            }
+        )) {
             VStack(alignment: .leading, spacing: look.work.spacing) {
                 ForEach(steps) { line($0) }
             }
@@ -71,9 +82,9 @@ struct WorkRow: View {
 
     private func line(_ step: WorkStep) -> some View {
         DisclosureGroup(isExpanded: Binding(
-            get: { opened.contains(step.id) },
+            get: { opened.steps.contains(step.id) },
             set: { now in
-                withAnimation(.easeOut(duration: look.work.opening)) { if now { opened.insert(step.id) } else { opened.remove(step.id) } }
+                withAnimation(.easeOut(duration: look.work.opening)) { if now { opened.steps.insert(step.id) } else { opened.steps.remove(step.id) } }
             }
         )) {
             // A hub's call is asked for as it opens, or once it ends if it opened while running.

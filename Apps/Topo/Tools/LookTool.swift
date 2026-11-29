@@ -55,6 +55,7 @@ struct LookTool: Tool {
             Field(path: "mind.opus", range: "a name, 1–\(Look.Mind.longest) characters") { $0.mind.opus },
             Field(path: "mind.fable", range: "a name, 1–\(Look.Mind.longest) characters") { $0.mind.fable },
             Field(path: "work.shown", range: "true or false") { $0.work.shown ? "true" : "false" },
+            Field(path: "work.inlineSpacing", range: "0–64 pt") { points($0.work.inlineSpacing) },
         ]
     }()
 

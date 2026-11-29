@@ -135,6 +135,43 @@ final class TurnWorkTests: XCTestCase {
         XCTAssertEqual(work.steps[nonce]?.map(\.at), [0, "Let me look.".count, "Let me look.\n\nFound it.".count])
     }
 
+    /// A real tool turn of the pinned Claude Code (`tool-turn-partial.jsonl`: a sentence, a Bash
+    /// call, a sentence, recorded with the guest's own arguments, partial messages included):
+    /// through the harness the call is stamped at the break between the two messages' words of the
+    /// reply the bridge writes, and the reply is cut there.
+    func testARecordedTurnsCallIsStampedAtTheBreakBetweenItsMessages() async throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appending(path: "../../Packages/TopoUserland/Tests/StreamJSON/tool-turn-partial.jsonl").standardized
+        let events = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
+            .flatMap(StreamJSON.events(in:))
+        let relay = GuestRelay()
+        let harness = Harness(database: InMemoryRecordDatabase(), device: DeviceID("phone"), ensureZone: {},
+                              defaults: makeDefaults(), brain: NoBrain(), relay: relay,
+                              leaseSleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+                              pause: { _ in throw CancellationError() })
+        let work = TurnWork()
+        work.follow(harness, login: LoginLife())
+        let nonce = harness.willSend("check")
+        await harness.retry()
+        let person = try XCTUnwrap(harness.turns.first { $0.nonce == nonce }, "the person's turn is in the log")
+        relay.tell(.began(pid: 1, answering: [person.ref]))
+        // The reply as the bridge writes it, from the whole text blocks.
+        var words = ReplyWords()
+        for event in events {
+            relay.tell(.update(.event(event)))
+            if case .text(let text, let message) = event { words.append(text, of: message) }
+        }
+        let reply = words.text
+        let call = try XCTUnwrap(work.steps[nonce]?.first(where: \.isCall), "the recorded call")
+        let chars = Array(reply)
+        XCTAssertGreaterThan(call.at, 0, "the call came after the first sentence")
+        XCTAssertTrue(call.at + 1 < chars.count && chars[call.at] == "\n" && chars[call.at + 1] == "\n",
+                      "the call's offset \(call.at) is not the break in \(reply.debugDescription)")
+        let layout = ReplyLayout.of(reply, steps: work.steps[nonce] ?? [])
+        XCTAssertEqual(layout.parts.count, 2)
+        XCTAssertEqual(layout.parts.first?.steps.map(\.id), [call.id])
+    }
+
     /// A hub's call keeps where in the reply its stream said it began.
     func testAHubsCallKeepsWhereInTheReplyItBegan() {
         let work = TurnWork()

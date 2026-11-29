@@ -66,6 +66,8 @@ struct ChatView: View {
     #if DEBUG
     /// What a tap on a reply's link asked to be opened, over a fixture transcript.
     @State private var debugOpened: [URL] = []
+    /// Whether `TOPO_DEBUG_WORK=landing`'s reply has landed (`DebugRun.landing`).
+    @State private var debugLanded = false
     #endif
     @State private var transcriptTop: CGFloat?
     /// Topo stands nowhere, as his roam last reported.
@@ -583,7 +585,7 @@ struct ChatView: View {
                                   draft: draft, queued: queued, line: lineActions, stopped: harness.repliesStopped,
                                   answer: row.answer(in: harness), cue: speaker.cue,
                                   work: shownWork, liveWork: look.work.shown ? work?.live : nil,
-                                  writingWork: look.work.shown ? work?.latest : nil,
+                                  writingWork: look.work.shown ? shownWriting : nil, workOpened: work?.opened,
                                   askStep: look.work.shown ? work.map { work in { work.ask($1, of: $0) } } : nil, rowNonce: row.sent)
             // Until the first read of the log returns, the empty page says it is being read. A
             // read that failed says so in the bar, and the loop's next pass reads again.
@@ -594,6 +596,12 @@ struct ChatView: View {
             .environment(\.replyImages, GuestImages.reader(epoch: GuestImages.Mounts.shared.epoch))
             #if DEBUG
             .recordingLinks { debugOpened.append($0) }
+            // The landing fixture's reply lands a moment after a row is first opened.
+            .task(id: work?.opened.rows.isEmpty) {
+                guard DebugRun.lands(), !debugLanded, work?.opened.rows.isEmpty == false else { return }
+                try? await Task.sleep(for: .seconds(1))
+                debugLanded = true
+            }
             #endif
         view
             // Where the transcript stops drawing, measured down from the transcript's own
@@ -705,13 +713,24 @@ struct ChatView: View {
     /// `TOPO_DEBUG_TRANSCRIPT` the fixture it names.
     private var shownTurns: [Turn] {
         #if DEBUG
-        if let fixture = DebugRun.transcript() { return fixture }
+        if let fixture = DebugRun.transcript() {
+            return DebugRun.lands() ? DebugRun.landing(fixture, landed: debugLanded, writing: Self.writingRef) : fixture
+        }
         #endif
         let behind = row.behind(in: harness)
         // What is being written for words not in the log yet is drawn under those words.
         guard let writing = harness.writing, !writing.isEmpty, !harness.writingAhead else { return harness.turns + behind }
         return harness.turns + behind + [Turn(ref: Self.writingRef, parents: [], role: .assistant, text: writing, at: Date(),
                                               nonce: TranscriptView.writingNonce)]
+    }
+
+    /// The nonce of the turn the reply being written answers: `TurnWork.latest`, or the landing
+    /// fixture's last turn of the person's until its reply lands.
+    private var shownWriting: String? {
+        #if DEBUG
+        if DebugRun.lands(), !debugLanded { return shownTurns.last(where: { $0.role == .person })?.nonce }
+        #endif
+        return work?.latest
     }
 
     /// What the guest did before each reply, by the person's nonce: this device's `TurnWork`, or
