@@ -418,10 +418,11 @@ public actor HubMind {
         do {
             let transcript = try await log.read()
             // The lease and the log were waited for: a stop or a sleep since writes nothing, so no
-            // turn of the inbox's is left for a phone to answer after the mind has gone. A stop that
+            // turn of the inbox's is left for a phone to answer after the mind has gone; nor does an
+            // inbox that was stopped (its task cancelled) meanwhile. A stop that
             // lands while the append is out is not undone.
             guard g == generation, on, !asleep, session != nil, phase == .answering, await lease.isPrimary(),
-                  g == generation else { return false }
+                  g == generation, !Task.isCancelled else { return false }
             if transcript.turns.values.contains(where: { $0.nonce == nonce }) {
                 Perf.mark("hub.inbox.heard.already")
                 return true
@@ -468,6 +469,16 @@ public actor HubMind {
     public func shutdown() async {
         await stop()
         _ = await brain.shutdown()
+    }
+
+    /// Quit with an inbox: the inbox is told to stop, which ends a source's command with its
+    /// group, and the mind is stopped without waiting for it, so a hand-over of the inbox's still
+    /// waiting on the log holds up neither the lease's abandon nor the process's end. The inbox's
+    /// loop is waited for last.
+    public nonisolated func shutdown(stopping inbox: InboxService?) async {
+        let stopping = Task { await inbox?.stop() }
+        await shutdown()
+        await stopping.value
     }
 
     /// Whether this Mac holds the lease `holder` at `epoch`: the probe server's question.

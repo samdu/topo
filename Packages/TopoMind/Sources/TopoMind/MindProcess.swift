@@ -121,7 +121,7 @@ final class MindProcess: @unchecked Sendable {
     let pid: pid_t
     let stdout = LineQueue()
     private let input: Int32
-    private let writes = DispatchQueue(label: "topo.mind.stdin")
+    let writes = DispatchQueue(label: "topo.mind.stdin")
     private let lock = NSLock()
     private var status: Int32?
     private var exitWaiters: [CheckedContinuation<Int32, Never>] = []
@@ -338,8 +338,10 @@ final class MindProcess: @unchecked Sendable {
     /// Writes one line to stdin, on the process's own queue. The descriptor does not block: a
     /// process that has stopped reading, with the pipe full, is waited on a tenth of a second at
     /// a time, and the write gives up at `bound` (ETIMEDOUT), when the caller's task is cancelled
-    /// (ECANCELED) or when the input is closed under it (EPIPE). A write that gave up may have
-    /// left part of a line in the pipe, so it closes the input: the process is of no more use.
+    /// (ECANCELED) or when the input is closed under it (EPIPE). Each is asked before every
+    /// write of the line's bytes, the first included, so a line whose task was cancelled while it
+    /// waited for the queue is not begun. A write that gave up may have left part of a line in
+    /// the pipe, so it closes the input: the process is of no more use.
     func write(_ line: String, within bound: Duration = MindProcess.writeBound) async throws {
         let data = Array((line + "\n").utf8)
         let fd = input
@@ -352,6 +354,12 @@ final class MindProcess: @unchecked Sendable {
                     let deadline = ContinuousClock.now + bound
                     var offset = 0
                     while offset < data.count {
+                        let why: Int32? = lock.withLock({ inputClosing }) ? EPIPE
+                            : cancelled.isSet ? ECANCELED : ContinuousClock.now >= deadline ? ETIMEDOUT : nil
+                        if let why {
+                            closeInput()
+                            return continuation.resume(throwing: MindProcessError.write(why))
+                        }
                         let written = data[offset...].withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
                         if written >= 0 {
                             offset += written
@@ -359,12 +367,6 @@ final class MindProcess: @unchecked Sendable {
                         }
                         if errno == EINTR { continue }
                         guard errno == EAGAIN else { return continuation.resume(throwing: MindProcessError.write(errno)) }
-                        let why: Int32? = lock.withLock({ inputClosing }) ? EPIPE
-                            : cancelled.isSet ? ECANCELED : ContinuousClock.now >= deadline ? ETIMEDOUT : nil
-                        if let why {
-                            closeInput()
-                            return continuation.resume(throwing: MindProcessError.write(why))
-                        }
                         var waiting = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
                         _ = poll(&waiting, 1, 100)
                     }

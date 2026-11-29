@@ -54,6 +54,27 @@ private final class InboxRig: @unchecked Sendable {
     var told: [String] { lock.withLock { delivered } }
 }
 
+/// A wait that does not hear its task's cancellation, as a request the store has not answered.
+private final class Latch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let now = lock.withLock { () -> Bool in
+                if opened { return true }
+                waiter = c
+                return false
+            }
+            if now { c.resume() }
+        }
+    }
+    func open() {
+        let w = lock.withLock { () -> CheckedContinuation<Void, Never>? in opened = true; defer { waiter = nil }; return waiter }
+        w?.resume()
+    }
+}
+
 @Suite struct InboxServiceTests {
     static let two = #"{"sources":[{"name":"mail","command":"m","every":"1m"},{"name":"door","command":"d","every":"1m","urgent":true}],"flush":"10m","quiet":{"from":"23:00","to":"07:00"}}"#
 
@@ -233,6 +254,35 @@ private final class InboxRig: @unchecked Sendable {
         // was ended and handing the mind a batch as the hub quits.
         #expect(!FileManager.default.fileExists(atPath: root.appending(path: "next-ran").path))
         #expect(!told.isSet)
+    }
+
+    /// The hub quits while a hand-over of the inbox's is out and does not hear its cancellation
+    /// (a read of the log the store has not answered): the mind is off and the lease let go
+    /// while it is still out.
+    /// Mutant: a quit that waits for the inbox before it stops the mind.
+    @Test func aQuitStopsTheMindWhileTheInboxsHandOverIsStillOut() async throws {
+        let h = try HubRig()
+        let hub = h.hub()
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().holds })
+        #expect(await eventually { await hub.snapshot().phase == .answering })
+        let root = FileManager.default.temporaryDirectory.appending(path: "inbox-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(#"{"sources":[]}"#.utf8).write(to: root.appending(path: InboxDocument.fileName))
+        var kept = InboxService.State()
+        kept.pending = .init(id: "batch-1", text: "door:\n- knock")
+        try JSONEncoder().encode(kept).write(to: root.appending(path: "inbox-state.json"))
+        let out = Ended()
+        let latch = Latch()
+        let inbox = InboxService(root: root, directory: root, environment: ["PATH": "/usr/bin:/bin"],
+                                 ready: { true }, deliver: { _, _ in out.set(); await latch.wait(); return false })
+        await inbox.start(every: .seconds(3600))
+        #expect(await eventually { out.isSet })
+        let quitting = Task { await hub.shutdown(stopping: inbox) }
+        #expect(await eventually { await hub.snapshot().holds == false }, "the hub holds the lease while its quit waits for the inbox")
+        #expect(await eventually { await hub.pid == nil }, "the mind's process outlives the quit's wait for the inbox")
+        latch.open()
+        await quitting.value
     }
 
     /// Mutant: a command with nothing watching it, which outlives a hub that crashes or is killed.
