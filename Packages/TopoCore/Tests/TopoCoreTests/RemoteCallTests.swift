@@ -85,6 +85,18 @@ import TopoCoreTesting
         #expect(await wakes.value == 0)
     }
 
+    /// Mutant: a cancellation the store refuses tried for as long as the slot can be read.
+    @Test func aCallWhoseCancellationCannotBeSavedStopsWaitingAtTheBound() async throws {
+        let database = RefusesSecondSave()
+        let began = Date()
+        let looks = Looks()
+        // The clock runs a minute a look: past the claim's time, then past the run's bound.
+        await #expect(throws: RemoteCalls.Failure.unanswered) {
+            try await RemoteCalls.call(["notify", "late"], on: phone, from: hub, in: database, claimWithin: 45, interval: 0.01,
+                                       now: { began.addingTimeInterval(Double(looks.next()) * 60) })
+        }
+    }
+
     @Test func anotherDevicesSlotIsNotServed() async throws {
         let database = InMemoryRecordDatabase()
         let call = RemoteCall(target: phone, caller: hub, argv: ["timer"], expiresAt: Date(timeIntervalSinceNow: 30))
@@ -105,6 +117,18 @@ import TopoCoreTesting
         var call = RemoteCall(target: phone, caller: hub, argv: ["log"], expiresAt: Date())
         call.text = String(repeating: "a", count: RemoteCall.textLimit + 10)
         #expect(call.record.string("text")?.count == RemoteCall.textLimit)
+    }
+}
+
+/// A store that takes the first save, the call's, and refuses every one after it.
+private actor RefusesSecondSave: ForwardingDatabase {
+    let inner = InMemoryRecordDatabase()
+    nonisolated var base: any RecordDatabase { inner }
+    private var saves = 0
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        saves += 1
+        guard saves == 1 else { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
+        return try await base.save(records)
     }
 }
 

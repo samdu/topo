@@ -151,8 +151,11 @@ public enum RemoteCalls {
                 guard now() > call.expiresAt else { continue }
                 var cancelled = seen
                 cancelled.state = .cancelled
-                // Lost to the target's claim: it is running, so wait for it.
+                // Lost to the target's claim: it is running, so wait for it. A cancellation the
+                // store will not take is tried at each read, and no longer than a claimed call
+                // is waited for: past that the call is not known cancelled, and may yet be claimed.
                 if (try? await database.save(cancelled.record)) != nil { throw Failure.unclaimed }
+                if now() > call.expiresAt.addingTimeInterval(runBound) { throw Failure.unanswered }
             }
         }
     }
