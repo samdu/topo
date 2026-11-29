@@ -40,6 +40,11 @@ if args[:2] == ["auth", "status"]:
                       "configDirectory": config}, indent=2))
     sys.exit(0 if signed_in else 1)
 record("launches.jsonl", {"pid": os.getpid(), "args": args, "cwd": os.getcwd(), "env": dict(os.environ)})
+# FAKE_UNKNOWN_OPTION names an option this claude does not know, refused as Commander refuses one.
+unknown = os.environ.get("FAKE_UNKNOWN_OPTION")
+if unknown and unknown in args:
+    sys.stderr.write("error: unknown option '" + unknown + "'\n")
+    sys.exit(1)
 if os.environ.get("FAKE_DIE") == "1":
     sys.stderr.write(os.environ.get("FAKE_DIE_SAYS", "it died") + "\n")
     sys.exit(1)
