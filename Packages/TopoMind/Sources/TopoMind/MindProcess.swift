@@ -109,6 +109,14 @@ enum MindProcessError: Error, CustomStringConvertible {
 /// at once: Claude Code reads its stdin's end only between turns, so an orphan would otherwise
 /// carry the turn under way, its tools included, to its end. The watcher is stopped once the
 /// mind is reaped or torn down, so it never kills a group whose id has been used again.
+/// A word set once from any thread and read from another: a cancellation told to a thread that waits.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+}
+
 final class MindProcess: @unchecked Sendable {
     let pid: pid_t
     let stdout = LineQueue()
@@ -217,7 +225,8 @@ final class MindProcess: @unchecked Sendable {
         """
 
     /// Starts the watcher of `mind`: nil when it cannot be started, which leaves the mind without one.
-    private static func watch(_ mind: pid_t) -> (pid: pid_t, lifeline: Int32)? {
+    /// The inbox's sources are watched the same way (`InboxService.shell`).
+    static func watch(_ mind: pid_t) -> (pid: pid_t, lifeline: Int32)? {
         var line: [Int32] = [-1, -1]
         guard pipe(&line) == 0 else { return nil }
         _ = fcntl(line[1], F_SETFD, FD_CLOEXEC)
@@ -323,24 +332,47 @@ final class MindProcess: @unchecked Sendable {
 
     var hasExited: Bool { lock.withLock { status != nil } }
 
-    /// Writes one line to stdin, on the process's own queue.
-    func write(_ line: String) async throws {
+    /// How long a line may wait on a process that is not reading its stdin.
+    static let writeBound: Duration = .seconds(10)
+
+    /// Writes one line to stdin, on the process's own queue. The descriptor does not block: a
+    /// process that has stopped reading, with the pipe full, is waited on a tenth of a second at
+    /// a time, and the write gives up at `bound` (ETIMEDOUT), when the caller's task is cancelled
+    /// (ECANCELED) or when the input is closed under it (EPIPE). A write that gave up may have
+    /// left part of a line in the pipe, so it closes the input: the process is of no more use.
+    func write(_ line: String, within bound: Duration = MindProcess.writeBound) async throws {
         let data = Array((line + "\n").utf8)
         let fd = input
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            writes.async { [self] in
-                if lock.withLock({ inputClosing }) { return continuation.resume(throwing: MindProcessError.write(EPIPE)) }
-                var offset = 0
-                while offset < data.count {
-                    let written = data[offset...].withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-                    if written < 0 {
+        let cancelled = Flag()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                writes.async { [self] in
+                    if lock.withLock({ inputClosing }) { return continuation.resume(throwing: MindProcessError.write(EPIPE)) }
+                    _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+                    let deadline = ContinuousClock.now + bound
+                    var offset = 0
+                    while offset < data.count {
+                        let written = data[offset...].withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+                        if written >= 0 {
+                            offset += written
+                            continue
+                        }
                         if errno == EINTR { continue }
-                        return continuation.resume(throwing: MindProcessError.write(errno))
+                        guard errno == EAGAIN else { return continuation.resume(throwing: MindProcessError.write(errno)) }
+                        let why: Int32? = lock.withLock({ inputClosing }) ? EPIPE
+                            : cancelled.isSet ? ECANCELED : ContinuousClock.now >= deadline ? ETIMEDOUT : nil
+                        if let why {
+                            closeInput()
+                            return continuation.resume(throwing: MindProcessError.write(why))
+                        }
+                        var waiting = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                        _ = poll(&waiting, 1, 100)
                     }
-                    offset += written
+                    continuation.resume()
                 }
-                continuation.resume()
             }
+        } onCancel: {
+            cancelled.set()
         }
     }
 
@@ -390,8 +422,8 @@ final class MindProcess: @unchecked Sendable {
     }
 
     /// Refuses every later write at once, and closes stdin behind any write already on the queue,
-    /// without waiting for it: a write stuck on a full pipe ends with EPIPE once the process dies,
-    /// so a teardown that waited here would never send a signal.
+    /// without waiting for it: a write waiting on a full pipe finds the input closing at its next
+    /// look and ends with EPIPE, so a teardown never waits here to send its signal.
     func closeInput() {
         let already = lock.withLock {
             let already = inputClosing

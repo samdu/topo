@@ -1532,6 +1532,26 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(nudges.calls.count, 1, "the nudge went twice")
     }
 
+    /// A turn the hub takes by the heads-up's connection is the hub's to answer as one told by
+    /// the nudge is: the watch for the mind's calls on this phone starts at the hand-over
+    /// (`onHubTurn`), and stands until the reply is here (`hubAtWork`).
+    /// Mutant: the watch started in the nudge's closure alone, which a heads-up's turn never runs.
+    func testATurnTakenByTheHeadsUpStartsTheWatchForTheHubsCalls() async throws {
+        let (_, _, phone, nudges, _) = try await phoneAfterOneLimbTurn(answers: true)
+        try await eventually("the first turn's work over") { !phone.hubAtWork }
+        let began = LockedBox<[Bool]>([])
+        phone.onHubTurn = { [weak phone] in
+            let atWork = phone?.hubAtWork ?? false
+            began.with { $0.append(atWork) }
+        }
+        _ = phone.willSend("and the recycling?")
+        await phone.retry()
+        try await eventually("the second reply read") { phone.turns.count == 4 }
+        XCTAssertEqual(nudges.calls.count, 1, "the second turn went by the nudge, not the heads-up")
+        XCTAssertEqual(began.with { $0 }, [true])
+        try await eventually("the hub's work over") { !phone.hubAtWork }
+    }
+
     /// A heads-up the hub did not take leaves the nudge to go the usual way, once.
     func testAHeadsUpTheHubDidNotTakeLeavesTheNudgeAsEver() async throws {
         let (_, _, phone, nudges, sent) = try await phoneAfterOneLimbTurn(answers: nil)

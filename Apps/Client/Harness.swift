@@ -312,6 +312,21 @@ final class Harness {
     /// A limb's turns this device wrote for a hub to answer, by ref, with each turn's mark, until a
     /// read finds their reply: the reply's arrival is a mark of its own (`turn.limb.reply.shown`).
     private var limbTurns: [TurnRef: String] = [:]
+    /// When each limb's turn still without its reply was handed to a hub.
+    private var limbAsked: [TurnRef: Date] = [:]
+    /// How long a hub is taken to be at work on a turn whose reply has not come.
+    static let hubWorkBound: TimeInterval = 15 * 60
+    /// Whether a hub is at work on a turn this phone sent: a limb's turn has no reply yet and was
+    /// handed over within `hubWorkBound`. It does not ask the socket: a turn told by the heads-up
+    /// or the nudge, or whose connection has gone, is the hub's to answer all the same, and its
+    /// mind may ask this phone for a tool until it has.
+    var hubAtWork: Bool {
+        let now = Date()
+        return limbAsked.values.contains { now.timeIntervalSince($0) < Self.hubWorkBound }
+    }
+    /// Called when a turn is handed to a hub, by either way of telling it: what watches for the
+    /// hub's calls while `hubAtWork` starts here.
+    var onHubTurn: (() -> Void)?
     /// Counts sign-outs and demotions. A pass or a loop begun under an earlier count belongs to a
     /// login that has gone: it shows nothing and writes nothing, and the loop ends.
     private var login = 0
@@ -616,6 +631,7 @@ final class Harness {
         hubLease = nil
         dropStreamed()
         limbTurns = [:]
+        limbAsked = [:]
         login += 1
         reads += 1
         inFlight?.cancel()
@@ -1429,6 +1445,8 @@ final class Harness {
         let ahead = coming.flatMap { $0.lease.holder == lease.holder && $0.lease.epoch == lease.epoch ? $0 : nil }
         if ahead != nil { coming = nil }
         limbTurns[person.ref] = mark
+        limbAsked[person.ref] = Date()
+        onHubTurn?()
         let login = self.login, id = UUID(), ref = person.ref, nonce = person.nonce
         streamed.append(Streamed(nonce: person.nonce, ref: ref, mark: mark, login: login))
         Perf.mark("turn.nudge.begin \(mark)")
@@ -1455,6 +1473,8 @@ final class Harness {
             // them until the log has the turn's reply or goes on from it some other way.
             self.streamed.removeAll { $0.ref == ref && $0.answering == nil }
             guard read else { return }
+            // The hub said its pass is over: its mind asks this phone for nothing more on the turn.
+            self.limbAsked[ref] = nil
             // The hub's pass has ended: its reply, if it wrote one, is in the log now. The zone's
             // change feed can be a moment behind the hub's save, so a streamed reply not found
             // yet is read for again, a second apart, three times at most.
@@ -1641,6 +1661,7 @@ final class Harness {
         guard !limbTurns.isEmpty else { return }
         for turn in transcript.turns.values where turn.role == .assistant {
             for parent in turn.parents {
+                limbAsked[parent] = nil
                 if let mark = limbTurns.removeValue(forKey: parent) { Perf.mark("turn.limb.reply.shown \(mark)") }
             }
         }

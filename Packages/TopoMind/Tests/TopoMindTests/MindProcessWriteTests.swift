@@ -1,0 +1,80 @@
+import Foundation
+import Testing
+import TopoCore
+import TopoTurn
+@testable import TopoMind
+
+/// Counts the asks of a closure, from any task.
+private final class Asks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
+}
+
+@Suite(.serialized) struct MindProcessWriteTests {
+    /// A process that never reads its stdin, and a line past the pipe's capacity.
+    private func deaf() throws -> (MindProcess, String) {
+        let process = try MindProcess(executable: "/bin/sleep", arguments: ["47.3"], environment: ["PATH": "/usr/bin:/bin"],
+                                      directory: FileManager.default.temporaryDirectory.path)
+        return (process, String(repeating: "x", count: 1_000_000))
+    }
+
+    /// Mutant: a blocking write, which a process that has stopped reading holds for good, and
+    /// with it the pass and every stop that waits for the pass.
+    @Test func aWriteToAProcessThatDoesNotReadGivesUpAtItsBound() async throws {
+        let (process, line) = try deaf()
+        let began = ContinuousClock.now
+        await #expect(throws: MindProcessError.self) { try await process.write(line, within: .milliseconds(300)) }
+        #expect(ContinuousClock.now - began < .seconds(3))
+        // The line was left part written, so the input is closed: nothing more is written to it.
+        await #expect(throws: MindProcessError.self) { try await process.write("more", within: .milliseconds(300)) }
+        _ = await process.terminate()
+        #expect(gone(process.pid))
+    }
+
+    /// Mutant: a write that does not hear its task's cancellation, so a stop waits out the bound.
+    @Test func aCancelledWriteEndsWithoutWaitingForItsBound() async throws {
+        let (process, line) = try deaf()
+        let writing = Task { try await process.write(line, within: .seconds(60)) }
+        try await Task.sleep(for: .milliseconds(200))
+        let began = ContinuousClock.now
+        writing.cancel()
+        await #expect(throws: MindProcessError.self) { try await writing.value }
+        #expect(ContinuousClock.now - began < .seconds(3))
+        _ = await process.terminate()
+        #expect(gone(process.pid))
+    }
+
+    /// A teardown does not wait behind a write that is waiting on a full pipe.
+    @Test func aTeardownEndsAProcessWithAWriteWaiting() async throws {
+        let (process, line) = try deaf()
+        let writing = Task { try? await process.write(line, within: .seconds(60)) }
+        try await Task.sleep(for: .milliseconds(200))
+        let began = ContinuousClock.now
+        _ = await process.terminate()
+        _ = await writing.value
+        #expect(ContinuousClock.now - began < .seconds(8))
+        #expect(gone(process.pid))
+    }
+
+    /// Mutant: the resident labelled with the launch arguments read again once it had started,
+    /// so a document changed while it started is taken as installed and never is.
+    @Test func aResidentStandsForTheArgumentsItWasStartedWith() async throws {
+        let rig = try Rig()
+        let asks = Asks()
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config, claude: rig.claude,
+                                                      environment: rig.environment)
+        // The document says A when the start reads it, and B from then on.
+        configuration.extraArguments = { asks.next() == 1 ? ["--append-system-prompt", "A"] : ["--append-system-prompt", "B"] }
+        let brain = NativeBrain(configuration)
+        let first = turn("phone", 1, .person, "hello")
+        let reply = try await brain.answer(request(first))
+        await brain.landed(turn("mac", 1, .assistant, reply.text, parents: [first.ref]), nonce: request(first).nonce)
+        #expect(rig.launches.count == 1 && rig.launches[0].suffix(2) == ["--append-system-prompt", "A"])
+        let second = turn("phone", 2, .person, "again", parents: [first.ref])
+        _ = try await brain.answer(request(second))
+        #expect(rig.launches.count == 2, "the changed document started no process")
+        #expect(rig.launches.last?.suffix(2) == ["--append-system-prompt", "B"])
+        await brain.shutdown()
+    }
+}

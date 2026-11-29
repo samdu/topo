@@ -258,6 +258,10 @@ public actor NativeBrain: Brain {
             try await process.write(MindStream.userTurn(input, id: id))
         } catch {
             if self.epoch == epoch, ledger.pending?.input == id { ledger.pending = nil; try? save() }
+            // A write that failed has closed the input or found it closed, and may have left part
+            // of a line in it: the next turn starts another process rather than write to this one.
+            if resident?.process === process { resident?.stalled = true }
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
             throw NativeBrainError.failed(String(describing: error))
         }
         stages?(.written)
@@ -448,7 +452,11 @@ public actor NativeBrain: Brain {
     /// The resident process asking `model`, started (resuming the ledger's session) when there is
     /// none, it has exited, or it asks another model.
     private func running(model: String, epoch: Int) async throws -> MindProcess {
-        var extra = configuration.extraArguments()
+        // What the document asks for now, read once: the process started below stands for these,
+        // whether it runs with them or without them after they failed, and a document changed
+        // while it started is the next turn's to find.
+        let asked = configuration.extraArguments()
+        var extra = asked
         if let resident, !resident.stalled, !resident.process.hasExited, resident.model == model,
            resident.extra == extra { return resident.process }
         // What a start costs, a model's change among them: the old process ended, and a new one
@@ -490,7 +498,7 @@ public actor NativeBrain: Brain {
             case .ready:
                 // Started without them after they failed: they stand as tried, so the process is
                 // kept until the document changes.
-                resident = Resident(process: process, model: model, extra: configuration.extraArguments())
+                resident = Resident(process: process, model: model, extra: asked)
                 lastFailure = nil
                 if !extra.isEmpty { launchRefused = nil }
                 return process

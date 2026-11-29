@@ -44,6 +44,25 @@ func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async
         #expect(Inbox.isNothing(" nothing to report.\n") && !Inbox.isNothing("Nothing to report, except the dentist."))
     }
 
+    /// Mutant: a batch handed over a second time under its nonce (the inbox, after a crash)
+    /// written as a second turn, which the mind answers and runs its tools for again.
+    @Test func aBatchHeardAgainUnderItsNonceIsOneTurn() async throws {
+        let h = try HubRig()
+        let hub = quiet(h)
+        await hub.turnOn()
+        #expect(await eventually { let s = await hub.snapshot(); return s.holds && s.passes >= 1 })
+        #expect(await hub.hear("Door: knock.", nonce: "batch-1"))
+        #expect(try await eventually { try await !h.replies().isEmpty })
+        #expect(await hub.hear("Door: knock.", nonce: "batch-1"))
+        let passes = await hub.snapshot().passes
+        await hub.trigger(.push)
+        #expect(await eventually { await hub.snapshot().passes > passes })
+        let turns = try await TurnLog(database: h.db).read().ordered
+        #expect(turns.filter { $0.role == .person }.count == 1)
+        #expect(try await h.replies().count == 1)
+        await hub.turnOff()
+    }
+
     func quiet(_ h: HubRig, over database: (any RecordDatabase)? = nil) -> HubMind {
         let configuration = h.configuration
         return HubMind(database: database ?? h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),

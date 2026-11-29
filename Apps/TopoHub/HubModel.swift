@@ -297,8 +297,10 @@ final class HubModel {
         Task { await hubMind.trigger(.push) }
     }
 
-    /// Quit: the mind's process ends and the lease is let go before the app does.
+    /// Quit: an inbox source's command still running ends with its group, the mind's process
+    /// ends and the lease is let go before the app does.
     func quit() async {
+        await inbox?.stop()
         await hubMind?.shutdown()
     }
 
@@ -465,7 +467,7 @@ final class HubModel {
                     guard let snapshot = await self?.hubMind?.snapshot() else { return false }
                     return snapshot.holds && snapshot.phase == .answering
                 },
-                deliver: { [weak self] text in await self?.hubMind?.hear(text) ?? false })
+                deliver: { [weak self] text, nonce in await self?.hubMind?.hear(text, nonce: nonce) ?? false })
             await watching.start()
             inbox = watching
         }

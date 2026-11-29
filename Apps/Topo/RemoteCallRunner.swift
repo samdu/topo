@@ -20,6 +20,16 @@ import UIKit
 final class RemoteCallRunner {
     static let shared = RemoteCallRunner()
 
+    /// The login the calls run under, and the device whose slot is read: the app's own, and a
+    /// suite's.
+    private let login: LoginLife
+    private let device: DeviceID
+
+    init(login: LoginLife = .shared, device: DeviceID = DeviceIdentity.current) {
+        self.login = login
+        self.device = device
+    }
+
     /// The tools a hub may ask for. Not `github` or `secret`, whose answers are tokens and would
     /// rest in a synced record; not `files`, `screen`, `open-url` or `photos`, which need the
     /// person at the screen or write into the guest's home; not `context`, which is this
@@ -35,21 +45,46 @@ final class RemoteCallRunner {
     private var checking = false
     private var again: String?
     private var watching: Task<Void, Never>?
+    /// The tool a claimed call is running, by whatever said the slot held it: cancelled when the
+    /// login ends, so a tool waiting on the person (a permission's prompt) does nothing after it.
+    private var running: Task<ToolReply, Never>?
 
     func install(tools: [any Tool], database: any RecordDatabase) {
         table = WidgetActions.table(tools.filter { Self.allowed.contains($0.name) })
         self.database = database
         // A login's end stops the watch at once; `underLogin` reads the same end for the calls.
-        LoginLife.shared.onEnd { [weak self] in self?.watching?.cancel() }
+        login.onEnd { [weak self] in self?.stop() }
     }
 
     func follow(signedIn: Bool) {
         self.signedIn = signedIn
-        if !signedIn { watching?.cancel() }
+        if !signedIn { stop() }
+    }
+
+    /// The login is over: the watch stops and the tool a call is running is cancelled.
+    private func stop() {
+        watching?.cancel()
+        running?.cancel()
+    }
+
+    /// Runs a claimed call's tool as a task a login's end can cancel.
+    private func run(_ argv: [String], table: ToolTable, under epoch: LoginLife.Epoch) async -> ToolReply {
+        let work = Task {
+            await ToolCall.$context.withValue(epoch) {
+                await ToolService.bounded(argv, table: table, until: .now + ToolService.defaultBound,
+                                          bound: ToolService.defaultBound)
+            }
+        }
+        running = work
+        // The login ended between the claim's check and this line: the task starts cancelled.
+        if !underLogin || !epoch.isCurrent { work.cancel() }
+        let reply = await work.value
+        if running == work { running = nil }
+        return reply
     }
 
     /// Whether a call may run now: signed in by the phase, and no login's end has run since.
-    private var underLogin: Bool { signedIn && LoginLife.shared.standing }
+    private var underLogin: Bool { signedIn && login.standing }
 
     /// Reads the slot and runs what it holds. One check at a time; one asked for meanwhile runs
     /// after it, since the call it is for may have been written since the read.
@@ -60,10 +95,10 @@ final class RemoteCallRunner {
         defer { checking = false }
         var via = via
         while true {
-            let epoch = LoginLife.shared.epoch
+            let epoch = login.epoch
             let state = UIApplication.shared.applicationState
             let how = "via=\(via) app=\(state == .active ? "active" : state == .background ? "background" : "inactive")"
-            let ran = await RemoteCalls.serve(DeviceIdentity.current, in: database.answering(within: 8), evidence: { call in
+            let ran = await RemoteCalls.serve(device, in: database.answering(within: 8), evidence: { call in
                 "\(how) claimed=\(Int(Date().timeIntervalSince(call.askedAt) * 1000))ms"
             }, run: { argv in
                 // The slot's read and the claim were awaited: a sign-out since runs nothing.
@@ -71,10 +106,7 @@ final class RemoteCallRunner {
                     return (Int64(ToolReply.refused), "topo: signed out on that device\n")
                 }
                 Perf.mark("remote.call \(argv.first ?? "")")
-                let reply = await ToolCall.$context.withValue(epoch) {
-                    await ToolService.bounded(argv, table: table, until: .now + ToolService.defaultBound,
-                                              bound: ToolService.defaultBound)
-                }
+                let reply = await self.run(argv, table: table, under: epoch)
                 guard await epoch.isCurrent else { return (Int64(ToolReply.refused), "topo: signed out on that device while the call ran\n") }
                 return (Int64(reply.status), reply.text)
             })
@@ -168,7 +200,9 @@ enum ReplyPush {
 }
 
 enum RemotePushes {
-    /// Registers both subscriptions unless this Apple ID has them. A failure costs the pushes only.
+    /// Registers the subscriptions unless this Apple ID has them. A failure costs the pushes only.
+    /// A save is judged by its own result for the id: the call throws only for the whole request,
+    /// and a subscription the server refused is in its per-item result (as `HubPush`).
     static func ensureSubscriptions() async {
         guard await AppRecords.isCloudKit() else { return }
         let database = CKContainer(identifier: TopoCloudKit.containerIdentifier).privateCloudDatabase
@@ -178,7 +212,12 @@ enum RemotePushes {
                 _ = try await database.subscription(for: id)
             } catch let error as CKError where error.code == .unknownItem {
                 do {
-                    _ = try await database.modifySubscriptions(saving: [make()], deleting: [])
+                    let (saved, _) = try await database.modifySubscriptions(saving: [make()], deleting: [])
+                    guard let result = saved[id] else {
+                        Perf.mark("remote.subscribe.failed \(id) unanswered")
+                        continue
+                    }
+                    _ = try result.get()
                     Perf.mark("remote.subscribed \(id)")
                 } catch {
                     Perf.mark("remote.subscribe.failed \(id) \((error as? CKError)?.code.rawValue ?? -1)")
@@ -196,20 +235,4 @@ enum RemotePushes {
         default: return nil
         }
     }
-}
-
-/// Whether a nudge to a hub is waiting for its answer, which is while the hub's mind is at work
-/// on a turn this phone sent.
-final class NudgeWaits: @unchecked Sendable {
-    static let shared = NudgeWaits()
-    private let lock = NSLock()
-    private var waits: Set<UUID> = []
-
-    var isWaiting: Bool { lock.withLock { !waits.isEmpty } }
-    func begin() -> UUID {
-        let id = UUID()
-        lock.withLock { _ = waits.insert(id) }
-        return id
-    }
-    func end(_ id: UUID) { lock.withLock { _ = waits.remove(id) } }
 }

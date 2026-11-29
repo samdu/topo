@@ -164,6 +164,41 @@ final class SelfProbe: LeaseProbe, @unchecked Sendable {
         if sleeping { await hub.turnOff() }
     }
 
+    /// The Mac wakes while the sleep before it is still waiting for a heartbeat out: the turn the
+    /// process was in the middle of is cut all the same, and the mind starts once it has been.
+    /// Mutant: a wake that starts a session at once, so the sleep returns without the cut and the
+    /// old process carries its turn on, tools and all, beside whatever answers it next.
+    @Test func aWakeWhileTheSleepIsStillStoppingDoesNotSpareTheTurnInFlight() async throws {
+        let h = try HubRig(silence: .seconds(60))
+        let gate = PassGate(h.db)
+        let configuration = h.configuration
+        let hub = HubMind(database: gate, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
+                          brain: h.brain, login: { await MindLogin.check(configuration) }, model: { .sonnet },
+                          timing: LeaseTiming(duration: 8, heartbeat: 0.2), poll: .milliseconds(100))
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().phase == .answering })
+        try await h.phoneSays("HANG hello")
+        #expect(await eventually { h.rig.inputs.contains("HANG hello") })
+        let pid = try #require(await hub.pid)
+        gate.arm(.leaseSave)
+        #expect(await eventually { gate.holding })
+        let slept = Ended()
+        let sleep = Task {
+            await hub.willSleep()
+            slept.set()
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!slept.isSet)
+        await hub.didWake()
+        gate.release()
+        await sleep.value
+        #expect(gone(pid), "the process that slept with a turn was left running")
+        // The wake was not lost: the mind answers again.
+        #expect(await eventually { await hub.snapshot().phase == .answering })
+        #expect(await eventually { await hub.pid.map { $0 != pid } ?? false })
+        await hub.turnOff()
+    }
+
     /// A stop that lands between a pass's look at the lease and its `acquire()` of a lapsed lease:
     /// the lease lapses as soon as it is claimed and heartbeats never run, so every pass asks for
     /// it, and the Mac goes to sleep and wakes again and again while the passes run back to back.
