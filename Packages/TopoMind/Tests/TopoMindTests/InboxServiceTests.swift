@@ -132,4 +132,24 @@ private final class InboxRig: @unchecked Sendable {
         let ran = await InboxService.shell("printf 'a\\nb\\n'; exit 3", in: FileManager.default.temporaryDirectory, environment: ["PATH": "/usr/bin:/bin"])
         #expect(ran.status == 3 && ran.output == "a\nb\n")
     }
+
+    /// Mutant: the shell alone signalled and the pipe's end waited for, which a pipeline's last
+    /// command holds open until it ends by itself.
+    @Test func aPipelineThatDoesNotEndIsEndedWholeAtTheBound() async {
+        let began = Date()
+        let ran = await InboxService.shell("echo first; sleep 31.7 | cat", in: FileManager.default.temporaryDirectory,
+                                           environment: ["PATH": "/usr/bin:/bin"], bound: 0.5)
+        #expect(Date().timeIntervalSince(began) < 5)
+        #expect(ran.status != 0)
+        let left = await InboxService.shell("ps -axo args= | grep -x 'sleep 31.7' || true", in: FileManager.default.temporaryDirectory,
+                                            environment: ["PATH": "/usr/bin:/bin"])
+        #expect(left.output.isEmpty)
+    }
+
+    @Test func aCommandThatPrintsWithoutEndIsEndedPastTheLimit() async {
+        let began = Date()
+        let ran = await InboxService.shell("yes", in: FileManager.default.temporaryDirectory, environment: ["PATH": "/usr/bin:/bin"])
+        #expect(Date().timeIntervalSince(began) < 5)
+        #expect(ran.status != 0 && ran.output.utf8.count <= InboxService.outputLimit)
+    }
 }

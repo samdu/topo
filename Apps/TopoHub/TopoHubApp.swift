@@ -181,6 +181,7 @@ struct MindSection: View {
         case .home(let why): "The mind's home could not be made: \(why)"
         case .stalled(.silent(let bound)): "Claude Code went silent for \(bound.formatted(.units(allowed: [.minutes, .seconds]))) on a turn, so the mind stopped and the phone answers it."
         case .stalled(.tooLong(let bound)): "A turn ran past \(bound.formatted(.units(allowed: [.minutes, .seconds]))), so the mind stopped and the phone answers it."
+        case .failing(let count): "Claude Code failed \(count) turns in a row, so the mind stopped and the phone answers."
         }
     }
 

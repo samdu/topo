@@ -77,7 +77,14 @@ public actor HubMind {
         /// A turn was given up on (`NativeBrainError.stalled`): Claude Code went silent on it, or it
         /// ran past its bound. The phone answers it once the lease lapses.
         case stalled(NativeBrainError.Stall)
+        /// This many passes in a row ended in Claude Code's own failure (an error result, a
+        /// process gone mid-turn), with none answered between (`HubMind.failuresBeforeStop`): a
+        /// mind that answers nothing does not keep the lease, and the phone answers once it lapses.
+        case failing(Int)
     }
+
+    /// How many passes in a row may end in Claude Code's own failure before the mind stops.
+    public static let failuresBeforeStop = 3
 
     public struct Pass: Sendable, Equatable {
         public enum Outcome: Sendable, Equatable {
@@ -144,6 +151,8 @@ public actor HubMind {
     private var lastPass: Pass?
     private var passes = 0
     private var takeovers = 0
+    /// Passes in a row that ended in Claude Code's own failure, since the last that answered or the start.
+    private var failures = 0
     private var runner: TurnRunner?
     /// The running start or loop. Nil while off, asleep or stopped.
     private var session: Task<Void, Never>?
@@ -195,7 +204,7 @@ public actor HubMind {
         self.device = device
         self.brain = brain
         self.timed = TimedBrain(inner: brain, clock: clock, cast: cast)
-        self.lease = PrimaryLease(database: timedDatabase, device: device, endpoint: endpoint, probe: probe,
+        self.lease = PrimaryLease(database: timedDatabase, device: device, endpoint: endpoint, answers: true, probe: probe,
                                   timing: timing, sleep: leaseSleep)
         self.log = TurnLog(database: timedDatabase)
         self.login = login
@@ -278,6 +287,10 @@ public actor HubMind {
         guard on else { return }
         await stop()
         // A wake that came while the stop waited has started the mind again.
+        guard asleep else { return }
+        // A turn the process is in the middle of does not sleep with it: the phone answers it once
+        // the lease lapses, and a process left with it would run its tools again at the wake.
+        if await brain.cutTurnInFlight() { Perf.mark("hub.mind.sleep.cut") }
         guard asleep else { return }
         phase = .asleep
         await publish()
@@ -380,9 +393,16 @@ public actor HubMind {
     /// transcript, and a phone sees both. Only while this Mac answers; false with nothing written
     /// otherwise, or when the log could not be read or written.
     public func hear(_ text: String) async -> Bool {
-        guard on, !asleep, session != nil, phase == .answering, let writer, await lease.isPrimary() else { return false }
+        guard on, !asleep, session != nil, phase == .answering, let writer else { return false }
+        let g = generation
+        guard await lease.isPrimary() else { return false }
         do {
             let transcript = try await log.read()
+            // The lease and the log were waited for: a stop or a sleep since writes nothing, so no
+            // turn of the inbox's is left for a phone to answer after the mind has gone. A stop that
+            // lands while the append is out is not undone.
+            guard g == generation, on, !asleep, session != nil, phase == .answering, await lease.isPrimary(),
+                  g == generation else { return false }
             _ = try await writer.append(.person, Inbox.heading + "\n\n" + text, continuing: transcript)
         } catch {
             Perf.mark("hub.inbox.failed \(Self.kind(of: error))")
@@ -446,6 +466,7 @@ public actor HubMind {
 
     private func begin() {
         generation += 1
+        failures = 0
         let g = generation
         session?.cancel()
         requested = nil
@@ -602,6 +623,9 @@ public actor HubMind {
         guard let lease, lease.holder != device, !HubLeaseProbe.isHub(lease.holder) else { return .go(goReason ?? "holder") }
         guard !lease.isExpired(at: now) else { return .go(goReason ?? "lapsed") }
         guard let transcript else { return .hold(nil) }
+        // A turn the feed has not shown yet is not in the heads: a log read short of its end says
+        // nothing of whether the phone is answering, and holds as a read that failed does.
+        guard transcript.isComplete else { return .hold(nil) }
         let waiting = transcript.heads.compactMap { transcript[$0] }.filter { $0.role == .person }
         guard let newest = waiting.max(by: { $0.at < $1.at }) else { return .go(goReason ?? "replied") }
         if now.timeIntervalSince(newest.at) >= bound { return .go(goReason ?? "bound") }
@@ -646,7 +670,9 @@ public actor HubMind {
     }
 
     /// The start's one takeover, sent again until it is answered, and refused by the lease once it
-    /// has been abandoned since the session's `mark`. False once the session is over.
+    /// has been abandoned since the session's `mark`. A takeover that failed is not sent again over
+    /// what was looked at before it: the hold-off looks again first, since a phone may have begun
+    /// answering while the takeover was out. False once the session is over.
     private func tookOver(_ g: Int, since mark: Int) async -> Bool {
         var delay: Duration = .seconds(1)
         while current(g) {
@@ -661,6 +687,7 @@ public actor HubMind {
                 Perf.mark("hub.lease.takeOver.failed \(Self.kind(of: error))")
                 try? await pause(delay)
                 delay = min(delay * 2, .seconds(30))
+                guard await heldOff(g) else { return false }
             }
         }
         return false
@@ -708,6 +735,7 @@ public actor HubMind {
             let reply = try await runner.answerPending(since: mark, choosingFrom: { Self.chosen(said: $0, picker: picker) },
                                                        coming: waiting)
             outcome = reply == nil ? .nothing : .answered
+            if reply != nil { failures = 0 }
             // Told off the pass, which does not wait on it.
             if let reply { Task { [replied] in await replied(reply) } }
         } catch TurnRunnerError.notPrimary {
@@ -725,6 +753,16 @@ public actor HubMind {
             if let stop = Self.stop(for: error) {
                 clock.end(Self.kind(of: error))
                 return (stop, nil)
+            }
+            // Claude Code's own failures, not the store's: a turn that ended in one is not asked
+            // again, so a mind that keeps failing would hold the lease over turns nobody answers.
+            switch error as? NativeBrainError {
+            case .failed?, .unresolved?: failures += 1
+            default: break
+            }
+            if failures >= Self.failuresBeforeStop {
+                clock.end("failing")
+                return (.failing(failures), nil)
             }
             outcome = .failed(Self.kind(of: error))
         }
@@ -840,6 +878,7 @@ public actor HubMind {
         case .home: "home"
         case .stalled(.silent): "stalled silent"
         case .stalled(.tooLong): "stalled tooLong"
+        case .failing: "failing"
         }
     }
 }

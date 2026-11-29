@@ -1,3 +1,6 @@
+// Compiled only when asked for (`-Xswiftc -DTOPO_MIND_LIVE`): a test that is there and skipped is one
+// the validation refuses (`scripts/ci-require-tests.sh`), and these spend a real turn.
+#if TOPO_MIND_LIVE
 import Foundation
 import Testing
 import TopoCore
@@ -6,7 +9,7 @@ import TopoTurn
 
 /// One real turn through the installed `claude`, with the user's own login (no config directory),
 /// plan mode, and an empty working directory. Run by hand only: `TOPO_MIND_LIVE=1 swift test
-/// --filter LiveCheck`. It spends a Haiku turn of the signed-in account.
+/// -Xswiftc -DTOPO_MIND_LIVE --filter LiveCheck`. It spends a Haiku turn of the signed-in account.
 @Suite struct LiveCheck {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOPO_MIND_LIVE"] == "1"))
     func oneRealTurn() async throws {
@@ -33,7 +36,7 @@ import TopoTurn
 
     /// Two real turns in the mind's own home and login (`MindHome`, `auto` mode): one that needs the
     /// Bash tool, then, from a second process over the same ledger, one only the resumed session can
-    /// answer. Run by hand only: `TOPO_MIND_LIVE=mind swift test --filter LiveCheck`. Its ledger is
+    /// answer. Run by hand only: `TOPO_MIND_LIVE=mind swift test -Xswiftc -DTOPO_MIND_LIVE --filter LiveCheck`. Its ledger is
     /// a temporary one, so the hub's own is not touched.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOPO_MIND_LIVE"] == "mind"))
     func aToolTurnThenAResumedOneInTheMindsHome() async throws {
@@ -82,3 +85,4 @@ import TopoTurn
         #expect(second.contains("topo-42"))
     }
 }
+#endif

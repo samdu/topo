@@ -43,6 +43,10 @@ final class ScriptedBrain: Brain, @unchecked Sendable {
         return true
     }
 
+    /// Words `began` answers for besides those heard: a launch before this one gave them.
+    var begun: Set<String> = []
+    func began(nonce: String) async -> Bool { lock.withLock { begun.contains(nonce) || _heard.contains { $0.nonce == nonce } } }
+
     func bind(nonce: String, person: Turn, reply: String) async {
         lock.withLock { _bound.append((nonce, person, reply)) }
     }
@@ -160,15 +164,37 @@ final class Outage: ForwardingDatabase, @unchecked Sendable {
 
     init(_ base: any RecordDatabase) { self.base = base }
 
+    /// Fetches by ID still to fail, one each, with iCloud otherwise there.
+    private var _failing = 0
+    var failingFetches: Int {
+        get { lock.withLock { _failing } }
+        set { lock.withLock { _failing = newValue } }
+    }
+    /// Runs before each save of the lease record alone: another writer's chance to win it.
+    var beforeLeaseSave: (@Sendable () async -> Void)? {
+        get { lock.withLock { _before } }
+        set { lock.withLock { _before = newValue } }
+    }
+    private var _before: (@Sendable () async -> Void)?
+
     private func reach() throws {
         if away { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
     }
 
     func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
-        try reach(); return try await base.save(records)
+        try reach()
+        if records.map(\.id) == [Lease.recordID] { await beforeLeaseSave?() }
+        return try await base.save(records)
     }
     func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
-        try reach(); return try await base.fetch(ids)
+        try reach()
+        let fails = lock.withLock { () -> Bool in
+            guard _failing > 0 else { return false }
+            _failing -= 1
+            return true
+        }
+        if fails { throw RecordDatabaseError.unavailable(underlying: URLError(.timedOut)) }
+        return try await base.fetch(ids)
     }
     func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] {
         try reach(); return try await base.query(query)
