@@ -1,7 +1,9 @@
 #if os(iOS)
 import SwiftUI
 
-/// What the guest did between a person's turn and its reply, under that turn, at three depths.
+/// What the guest did while it answered a person's turn, at three depths: the steps before the
+/// reply's first word under that turn, and each run of steps after it between the reply's words
+/// where they happened (`ReplyLayout`, `TurnRow.Between`).
 ///
 /// Closed it is one quiet line: a chevron, a glyph per step and the count of calls. The glyphs
 /// are too small to be targets of their own, so the line opens and closes as one. Open, it is a
@@ -11,8 +13,8 @@ import SwiftUI
 /// scroll never holds a second vertical scroll inside it.
 ///
 /// Each depth is a `DisclosureGroup`, drawn by `WorkDisclosure` so the chevron leads and the
-/// whole label is the target. The row is its own view under the turn and never a gesture on a
-/// reply's words. While the turn runs the row is live: steps join it as they happen and an
+/// whole label is the target. The row is its own view beside the words, between two of a
+/// reply's parts, and never a gesture on a reply's words. While the turn runs the row is live: steps join it as they happen and an
 /// outcome lands on its line in place.
 struct WorkRow: View {
     let steps: [WorkStep]

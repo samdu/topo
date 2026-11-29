@@ -87,7 +87,12 @@ final class TurnWork {
     /// The steps of each turn, by the nonce of the person's turn they answer.
     private(set) var steps: [String: [WorkStep]] = [:]
     /// The nonce whose turn the guest is answering now; nil between turns.
-    private(set) var live: String?
+    private(set) var live: String? {
+        didSet { if let live { latest = live } }
+    }
+    /// The nonce of the turn answered last, running or ended: the reply still drawn as it was
+    /// written once the turn ends, until the log has it, is that turn's (`TranscriptView.writingWork`).
+    private(set) var latest: String?
     /// The turns kept, newest last; the oldest goes past `keep`.
     private var order: [String] = []
     static let keep = 40
@@ -258,6 +263,7 @@ final class TurnWork {
     private func drop(_ nonce: String) {
         steps[nonce] = nil
         sizes[nonce] = nil
+        if latest == nonce { latest = nil }
     }
 
     /// Everything, at the end of a login.
@@ -266,6 +272,7 @@ final class TurnWork {
         order = []
         sizes = [:]
         live = nil
+        latest = nil
     }
 
 }

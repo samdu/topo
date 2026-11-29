@@ -39,6 +39,9 @@ struct TranscriptView: View {
     var work: [String: [WorkStep]] = [:]
     /// The nonce of the turn the guest is answering now, whose row is live.
     var liveWork: String?
+    /// The nonce of the turn the reply being written answers (`TurnWork.latest`), which stays drawn
+    /// as written after the turn ends until the log has it: its steps stay between its words.
+    var writingWork: String?
     /// Asks for a hub's call in full as its line opens, by the turn's nonce and the call's id.
     var askStep: ((_ nonce: String, _ id: String) -> Void)?
     /// The nonce of the turn the row holds, whose work is drawn between the row and its answer
@@ -419,7 +422,7 @@ extension TranscriptView {
         var nonces: [TurnRef: String] = [:]
     }
 
-    fileprivate var laid: Laid {
+    var laid: Laid {
         var laid = Laid()
         guard !work.isEmpty else { return laid }
         func lay(_ reply: Turn, _ nonce: String?) {
@@ -431,7 +434,7 @@ extension TranscriptView {
         for turn in turns where turn.role == .person { persons[turn.ref] = turn.nonce }
         for turn in turns where turn.role == .assistant {
             if turn.nonce == Self.writingNonce {
-                lay(turn, liveWork)
+                lay(turn, writingWork ?? liveWork)
             } else {
                 lay(turn, turn.parents.compactMap { persons[$0] }.first { work[$0]?.isEmpty == false })
             }

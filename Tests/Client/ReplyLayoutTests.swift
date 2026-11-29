@@ -1,3 +1,4 @@
+import TopoCore
 import XCTest
 
 @testable import Topo
@@ -57,5 +58,30 @@ final class ReplyLayoutTests: XCTestCase {
         XCTAssertEqual(layout.parts, [.init(text: text, steps: [step("a", at: text.count), step("b", at: text.count + 40)])])
         XCTAssertEqual(ReplyLayout.of("", steps: [step("c", at: 3)]).lead.map(\.id), ["c"],
                        "with no words yet, every step stands under the person's turn")
+    }
+
+    /// Which reply a person's steps are laid out with: a reply of the log by its parents, and the
+    /// reply still drawn as it was written once its turn has ended (`writingWork`, with no live
+    /// turn) by the turn it answers, so its steps do not leave its words until the log has it.
+    @MainActor
+    func testTheTranscriptLaysOutTheLogsReplyAndTheWrittenOneWithTheirPersonsSteps() {
+        let person = Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 1), parents: [], role: .person,
+                          text: "Why?", at: Date(), nonce: "n1")
+        let text = "One.\n\nTwo."
+        let steps = [step("a", at: 0), step("b", at: "One.".count)]
+        let logged = Turn(ref: TurnRef(device: DeviceID("hub"), sequence: 2), parents: [person.ref], role: .assistant,
+                          text: text, at: Date(), nonce: "r1")
+        let fromLog = TranscriptView(turns: [person, logged], work: ["n1": steps]).laid
+        XCTAssertEqual(fromLog.nonces[logged.ref], "n1")
+        XCTAssertEqual(fromLog.layouts["n1"]?.lead.map(\.id), ["a"])
+        XCTAssertEqual(fromLog.layouts["n1"]?.parts.first?.steps.map(\.id), ["b"])
+
+        let writing = Turn(ref: TurnRef(device: DeviceID("writing"), sequence: 0), parents: [], role: .assistant,
+                           text: text, at: Date(), nonce: TranscriptView.writingNonce)
+        let ended = TranscriptView(turns: [person, writing], work: ["n1": steps], liveWork: nil, writingWork: "n1").laid
+        XCTAssertEqual(ended.nonces[writing.ref], "n1")
+        XCTAssertEqual(ended.layouts["n1"]?.cut, true)
+        XCTAssertNil(TranscriptView(turns: [person, writing], work: ["n1": steps]).laid.layouts["n1"],
+                     "with no turn named, the written reply is drawn whole")
     }
 }
