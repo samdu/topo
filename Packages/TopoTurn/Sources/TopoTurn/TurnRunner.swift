@@ -33,15 +33,20 @@ public struct NoSocketProbe: LeaseProbe {
     public func confirms(_ lease: Lease) async -> Bool { false }
 }
 
-/// The phone's probe: a hub's lease is confirmed without asking the hub, every other holder looks
-/// unreachable as to `NoSocketProbe`. A hub is primary for as long as it is awake and renews its
-/// lease while it is, so a lease of a hub's that has not expired is a hub answering; and the phone
+/// The phone's probe: the lease of a hub that says it answers (`Lease.answers`) is confirmed without
+/// asking the hub, every other holder looks unreachable as to `NoSocketProbe`: a hub with no mind,
+/// which holds the lease and answers nothing, among them. A hub whose mind runs is primary for as
+/// long as it is awake and renews its lease while it is, so such a lease that has not expired is a
+/// hub answering; and the phone
 /// has no socket to ask it by, on the house's network or off it. `PrimaryLease.acquire()` asks a
 /// probe only of a lease that has not expired, by its own clock, and claims an expired one without
 /// asking, so a phone takes over one lease duration after a hub's last renewal.
 public struct HubLeaseProbe: LeaseProbe {
     public init() {}
-    public func confirms(_ lease: Lease) async -> Bool { Self.isHub(lease.holder) }
+    public func confirms(_ lease: Lease) async -> Bool { Self.answers(lease) }
+
+    /// Whether `lease` is a hub's that says it answers: the one lease a phone defers to.
+    public static func answers(_ lease: Lease) -> Bool { isHub(lease.holder) && lease.answers }
 
     /// Whether `device` is a hub: the one place this is decided. A hub names itself `mac-` and a
     /// whole UUID (`HubIdentity` in `Apps/TopoHub`), which no phone, pad, watch or TV mints: those
@@ -414,7 +419,7 @@ public actor TurnRunner {
     /// turn asking: the hub answers from here, so nothing is heard ahead of it. A yield to any other
     /// device is left for the next call to the lease to find.
     private func noteYield(to lease: Lease?) {
-        guard standing == .mine, let lease, HubLeaseProbe.isHub(lease.holder) else { return }
+        guard standing == .mine, let lease, HubLeaseProbe.answers(lease) else { return }
         standing = .elsewhere
     }
 

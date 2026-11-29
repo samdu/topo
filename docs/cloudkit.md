@@ -21,7 +21,7 @@ What the code writes and asks for, and so what each environment's schema has to 
 | topo | `Note` | `device` String, `sequence` Int64, `path` String, `text` String, `deleted` Int64, `parents` List\<String>, `at` Date/Time, `nonce` String | `device` queryable; `sequence` queryable, sortable |
 | topo | `NoteWrite` | `note` String | |
 | topo | `VaultRemote` | `url` String, `branch` String | |
-| topo | `PrimaryLease` | `holder` String, `epoch` Int64, `expiresAt` Date/Time, `endpoint` String | |
+| topo | `PrimaryLease` | `holder` String, `epoch` Int64, `expiresAt` Date/Time, `endpoint` String, `answers` Int64 | |
 | topo | `Role` | `role` String, `setBy` String, `at` Date/Time | |
 | topo | `ModelChoice` | `model` String, `device` String, `at` Date/Time | |
 | topo | `NudgeKey` | `hub` String, `identity` String, `secret` String, `port` Int64, `mintedAt` Date/Time | |

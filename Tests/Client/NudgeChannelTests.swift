@@ -21,7 +21,7 @@ final class NudgeChannelTests: XCTestCase {
         let port = try await server.start()
         let securePort = await server.securePort
         let channelPort = try XCTUnwrap(securePort)
-        let lease = Lease(holder: hub, endpoint: "127.0.0.1:\(port)", epoch: 3, expiresAt: Date().addingTimeInterval(60))
+        let lease = Lease(holder: hub, endpoint: "127.0.0.1:\(port)", epoch: 3, expiresAt: Date().addingTimeInterval(60), answers: true)
         let db = InMemoryRecordDatabase()
         try await key.on(port: channelPort).save(to: db)
         let frames = NudgeFrames()

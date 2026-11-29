@@ -17,8 +17,8 @@ final class HarnessTests: XCTestCase {
         .held(by: Lease(holder: DeviceID("hub"), endpoint: nil, epoch: 2, expiresAt: Date())),
         .unreachable(Lease(holder: DeviceID("hub"), endpoint: nil, epoch: 2, expiresAt: Date())),
         .contended,
-        .held(by: Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date())),
-        .unreachable(Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date())),
+        .held(by: Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date(), answers: true)),
+        .unreachable(Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date(), answers: true)),
     ]
 
     func testNoLeaseOutcomeAsksThePersonToSayItAgain() {
@@ -32,7 +32,7 @@ final class HarnessTests: XCTestCase {
     /// A hub's lease is the Mac answering, never a device out of reach, and the bar says so in
     /// words rather than by the hub's device ID.
     func testAHubsLeaseSaysTheMacAnswers() {
-        let hub = Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date())
+        let hub = Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date(), answers: true)
         for outcome in [LeaseOutcome.held(by: hub), .unreachable(hub)] {
             let line = Harness.limbInfo(outcome)
             XCTAssertEqual(line, "Saved. Your Mac will answer here.", "\(outcome)")
@@ -1343,7 +1343,7 @@ final class HarnessIntegrationTests: XCTestCase {
     /// A hub's fresh lease that names an endpoint, as the hub's own does.
     private func hubClaim(_ db: any RecordDatabase, endpoint: String?) async throws -> (DeviceID, PrimaryLease) {
         let hubID = DeviceID("mac-" + UUID().uuidString.lowercased())
-        let lease = PrimaryLease(database: db, device: hubID, endpoint: endpoint, probe: NoSocketProbe(), sleep: parked)
+        let lease = PrimaryLease(database: db, device: hubID, endpoint: endpoint, answers: true, probe: NoSocketProbe(), sleep: parked)
         guard case .primary = try await lease.acquire() else { XCTFail("the hub's claim"); throw Unexpected() }
         return (hubID, lease)
     }
@@ -1874,7 +1874,7 @@ final class HarnessIntegrationTests: XCTestCase {
         try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
 
         clock.advance(11)
-        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil,
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, answers: true,
                                probe: NoSocketProbe(), now: { clock.wall }, monotonic: clock.now, sleep: parked)
         guard case .primary = try await hub.takeOver() else { return XCTFail("the hub did not take the lease") }
         // The answering loop's read, as the chat makes every few seconds: the guest is heard only
@@ -1901,7 +1901,7 @@ final class HarnessIntegrationTests: XCTestCase {
         phone.adopt(lease)
         await phone.send("first")
         try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
-        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil,
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, answers: true,
                                probe: NoSocketProbe(), sleep: parked)
         guard case .primary = try await hub.takeOver() else { return XCTFail("the hub did not take the lease") }
         let renewed = try await lease.heartbeat()
@@ -1923,7 +1923,7 @@ final class HarnessIntegrationTests: XCTestCase {
         phone.adopt(lease)
         await phone.send("first")
         try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
-        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil,
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, answers: true,
                                probe: NoSocketProbe(), sleep: parked)
         transport.duringRequest = {
             _ = try? await hub.takeOver()

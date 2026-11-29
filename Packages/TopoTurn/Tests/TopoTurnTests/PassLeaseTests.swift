@@ -147,7 +147,7 @@ import TopoCoreTesting
         let store = InMemoryRecordDatabase()
         let brain = ScriptedBrain()
         // A hub holds the lease fresh: the phone's turn is a limb's.
-        let hub = PrimaryLease(database: store, device: DeviceID("mac-\(UUID().uuidString)"), endpoint: "10.0.0.2:1",
+        let hub = PrimaryLease(database: store, device: DeviceID("mac-\(UUID().uuidString)"), endpoint: "10.0.0.2:1", answers: true,
                                probe: NoSocketProbe(), sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
         _ = try await hub.takeOver()
         try await limbSays("earlier", in: store, nonce: "w1")

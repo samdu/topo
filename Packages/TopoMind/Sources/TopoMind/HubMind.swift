@@ -195,7 +195,7 @@ public actor HubMind {
         self.device = device
         self.brain = brain
         self.timed = TimedBrain(inner: brain, clock: clock, cast: cast)
-        self.lease = PrimaryLease(database: timedDatabase, device: device, endpoint: endpoint, probe: probe,
+        self.lease = PrimaryLease(database: timedDatabase, device: device, endpoint: endpoint, answers: true, probe: probe,
                                   timing: timing, sleep: leaseSleep)
         self.log = TurnLog(database: timedDatabase)
         self.login = login

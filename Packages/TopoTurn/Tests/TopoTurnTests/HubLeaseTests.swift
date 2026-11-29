@@ -32,13 +32,38 @@ import TopoCoreTesting
         }
     }
 
+    /// A hub with no mind holds the lease and answers nothing (a hub built before the mind, or
+    /// one whose record says nothing of answering): the phone's probe does not confirm its lease,
+    /// so the phone claims over it as over any holder it cannot reach, and answers itself.
+    @Test func aHubsLeaseThatDoesNotSayItAnswersIsNotDeferredTo() async throws {
+        let db = InMemoryRecordDatabase()
+        let mindless = PrimaryLease(database: db, device: Self.hub, endpoint: "10.0.0.2:1234", probe: NoSocketProbe(), sleep: Self.parked)
+        guard case .primary(let held) = try await mindless.takeOver() else { Issue.record("the hub should take the lease"); return }
+        let first = try #require(try await db.fetch(Lease.recordID))
+        let read = try #require(Lease(record: first))
+        #expect(!held.answers && !read.answers)
+        #expect(!(await HubLeaseProbe().confirms(read)))
+        // Mutant: any `mac-` holder confirmed.
+        let phone = PrimaryLease(database: db, device: DeviceID("ios-1A2B3C4D"), endpoint: nil, probe: HubLeaseProbe(), sleep: Self.parked)
+        guard case .primary = try await phone.acquire() else { Issue.record("the phone should claim over a hub that answers nothing"); return }
+
+        let minded = PrimaryLease(database: db, device: Self.hub, endpoint: "10.0.0.2:1234", answers: true, probe: NoSocketProbe(), sleep: Self.parked)
+        guard case .primary = try await minded.takeOver() else { Issue.record("the hub should take the lease"); return }
+        let second = try #require(try await db.fetch(Lease.recordID))
+        let said = try #require(Lease(record: second))
+        #expect(said.answers)
+        #expect(await HubLeaseProbe().confirms(said))
+        // A phone's own lease says nothing of answering, whatever it is named.
+        #expect(!(await HubLeaseProbe().confirms(Lease(holder: DeviceID("ios-1A2B3C4D"), endpoint: nil, epoch: 9, expiresAt: Date() + 5, answers: true))))
+    }
+
     /// A phone launched while the hub holds a fresh lease has yielded to nothing, and with no
     /// socket it once claimed over the hub on its first turn. It defers: the lease is the hub's
     /// still, the turn is not primary, and the brain is neither asked nor told the words.
     @Test func aFreshPhoneDoesNotClaimOverAHubsLiveLease() async throws {
         let db = InMemoryRecordDatabase()
         let clock = Elapsed()
-        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: "10.0.0.2:1234", probe: NoSocketProbe(),
+        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: "10.0.0.2:1234", answers: true, probe: NoSocketProbe(),
                                now: clock.now, monotonic: clock.uptime, sleep: Self.parked)
         guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
         let brain = ScriptedBrain(.success("from the phone"))
@@ -68,7 +93,7 @@ import TopoCoreTesting
     @Test func aPhoneClaimsAHubsLeaseOnceItHasExpired() async throws {
         let db = InMemoryRecordDatabase()
         let clock = Elapsed()
-        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, probe: NoSocketProbe(),
+        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(),
                                now: clock.now, monotonic: clock.uptime, sleep: Self.parked)
         guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
         let brain = ScriptedBrain(.success("from the phone"))
@@ -113,7 +138,7 @@ import TopoCoreTesting
         let (runner, lease) = try await makeRunner(database: db, brain: brain, probe: HubLeaseProbe())
         _ = try await runner.run("first", model: .sonnet, nonce: "n0", known: [])
         #expect(await runner.standing == .mine)
-        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, probe: NoSocketProbe(), sleep: Self.parked)
+        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(), sleep: Self.parked)
         guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
         #expect(!(try await lease.heartbeat()))
 
@@ -153,7 +178,7 @@ import TopoCoreTesting
         brain.hears = true
         let (runner, lease) = try await makeRunner(database: db, brain: brain, probe: HubLeaseProbe())
         _ = try await runner.run("first", model: .sonnet, nonce: "n0", known: [])
-        let hub = PrimaryLease(database: store, device: Self.hub, endpoint: nil, probe: NoSocketProbe(), sleep: Self.parked)
+        let hub = PrimaryLease(database: store, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(), sleep: Self.parked)
         guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
         #expect(!(try await lease.heartbeat()))
         #expect(await runner.currentStanding() == .elsewhere)
@@ -184,7 +209,7 @@ import TopoCoreTesting
         _ = try await runner.run("first", model: .sonnet, nonce: "n0", known: [])
         #expect(await runner.standing == .mine)
         clock.advance(11)
-        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, probe: NoSocketProbe(),
+        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(),
                                now: clock.now, monotonic: clock.uptime, sleep: Self.parked)
         guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
         #expect(await lease.yielded == nil, "nothing yielded: the phone was not running")
@@ -205,7 +230,7 @@ import TopoCoreTesting
     /// lease since finds the hub's and gives its brain nothing.
     @Test func aRelaunchThatKeptMineDoesNotTellItsBrainTheWordsTheHubAnswers() async throws {
         let db = InMemoryRecordDatabase()
-        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, probe: NoSocketProbe(), sleep: Self.parked)
+        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(), sleep: Self.parked)
         guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
         let brain = ScriptedBrain(.success("from the phone"))
         brain.hears = true
@@ -310,7 +335,7 @@ import TopoCoreTesting
         _ = try await runner.run("first", model: .sonnet, nonce: "n0", known: [])
         clock.advance(11)
         #expect(await runner.hear("one", model: .sonnet, nonce: "n1", known: []))
-        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, probe: NoSocketProbe(),
+        let hub = PrimaryLease(database: db, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(),
                                now: clock.now, monotonic: clock.uptime, sleep: Self.parked)
         guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
         clock.advance(4.9)

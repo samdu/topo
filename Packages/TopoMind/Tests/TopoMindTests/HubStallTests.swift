@@ -207,13 +207,16 @@ func defaults(_ arguments: String...) throws -> Int32 {
 
     @Test func theStatusSaysNoWordOfATurn() async throws {
         let h = try HubRig()
-        let hub = h.hub()
+        // No poll to speak of: the one pass after the start's is the one asked for here, so the
+        // last pass the status says is the one that answered.
+        let hub = h.hub(poll: .seconds(3600))
         await hub.turnOn()
-        #expect(await eventually { await hub.snapshot().holds })
+        #expect(await eventually { let s = await hub.snapshot(); return s.holds && s.lastPass != nil })
         try await h.phoneSays("octarine is the colour of magic")
-        #expect(try await eventually { try await h.replies().count == 1 })
-        // The reply is in the log before its pass has ended, and the status says the last pass ended.
+        await hub.trigger(.push)
+        // The reply is in the log before its pass has ended.
         #expect(await eventually { await hub.snapshot().lastPass?.outcome == .answered })
+        #expect(try await h.replies().count == 1)
         let root = h.rig.root.appending(path: "status")
         try HubStatus(pid: getpid(), store: .memory, on: true, snapshot: await hub.snapshot(),
                       leaseHolder: h.hubID.rawValue).write(in: root)

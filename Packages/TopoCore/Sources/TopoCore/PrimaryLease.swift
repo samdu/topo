@@ -13,8 +13,13 @@ public struct Lease: Hashable, Sendable {
     public let endpoint: String?
     public let epoch: Int64
     public let expiresAt: Date
+    /// Whether the holder says it answers the log's turns while it holds this lease: a hub whose
+    /// mind is running writes it, and a phone defers to a hub's lease only when it is there
+    /// (`HubLeaseProbe`). A hub that holds the lease with no mind writes none, and neither does a phone.
+    public let answers: Bool
 
-    public init(holder: DeviceID, endpoint: String?, epoch: Int64, expiresAt: Date) {
+    public init(holder: DeviceID, endpoint: String?, epoch: Int64, expiresAt: Date, answers: Bool = false) {
+        self.answers = answers
         self.holder = holder
         self.endpoint = endpoint
         self.epoch = epoch
@@ -28,7 +33,8 @@ public struct Lease: Hashable, Sendable {
               let holder = record.string("holder"),
               let epoch = record.int("epoch"),
               let expiresAt = record.date("expiresAt") else { return nil }
-        self.init(holder: DeviceID(holder), endpoint: record.string("endpoint"), epoch: epoch, expiresAt: expiresAt)
+        self.init(holder: DeviceID(holder), endpoint: record.string("endpoint"), epoch: epoch, expiresAt: expiresAt,
+                  answers: record.int("answers") == 1)
     }
 
     /// The record for this lease, carrying `changeTag` so the save is a
@@ -40,6 +46,7 @@ public struct Lease: Hashable, Sendable {
             "expiresAt": .date(expiresAt),
         ]
         if let endpoint { fields["endpoint"] = .string(endpoint) }
+        if answers { fields["answers"] = .int(1) }
         return Record(type: Lease.recordType, id: Lease.recordID, fields: fields, changeTag: changeTag)
     }
 }
@@ -167,6 +174,7 @@ public actor PrimaryLease {
     private let database: any RecordDatabase
     private let device: DeviceID
     private let endpoint: String?
+    private let answers: Bool
     private let probe: any LeaseProbe
     /// The lease's durations, for a caller that bounds its own work by them.
     public nonisolated let timing: LeaseTiming
@@ -215,7 +223,7 @@ public actor PrimaryLease {
     ///     counting through sleep and ignores clock adjustments; the local
     ///     expiry is judged on it too. The default is `mach_continuous_time`.
     ///   - sleep: how the heartbeat loop waits; tests drive it.
-    public init(database: any RecordDatabase, device: DeviceID, endpoint: String?,
+    public init(database: any RecordDatabase, device: DeviceID, endpoint: String?, answers: Bool = false,
                 probe: any LeaseProbe, timing: LeaseTiming = .standard,
                 now: @escaping @Sendable () -> Date = { Date() },
                 monotonic: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime,
@@ -225,6 +233,7 @@ public actor PrimaryLease {
         self.database = database.answering(within: timing.patience)
         self.device = device
         self.endpoint = endpoint
+        self.answers = answers
         self.probe = probe
         self.timing = timing
         self.now = now
@@ -730,7 +739,7 @@ public actor PrimaryLease {
     }
 
     private func holder(epoch: Int64) -> Lease {
-        Lease(holder: device, endpoint: endpoint, epoch: epoch, expiresAt: now() + timing.duration)
+        Lease(holder: device, endpoint: endpoint, epoch: epoch, expiresAt: now() + timing.duration, answers: answers)
     }
 
     /// True when `lease` is the lease held, at whatever version: this device's, at this

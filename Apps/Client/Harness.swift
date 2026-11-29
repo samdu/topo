@@ -1416,7 +1416,7 @@ final class Harness {
             hubLease = nil
             return
         }
-        guard HubLeaseProbe.isHub(lease.holder), lease.endpoint != nil else {
+        guard HubLeaseProbe.answers(lease), lease.endpoint != nil else {
             hubLease = nil
             return
         }
@@ -2157,8 +2157,8 @@ final class Harness {
     static func limbInfo(_ outcome: LeaseOutcome) -> String {
         switch outcome {
         case .primary: "Saved. The reply will appear here."
-        case .held(let lease) where HubLeaseProbe.isHub(lease.holder),
-             .unreachable(let lease) where HubLeaseProbe.isHub(lease.holder):
+        case .held(let lease) where HubLeaseProbe.answers(lease),
+             .unreachable(let lease) where HubLeaseProbe.answers(lease):
             "Saved. Your Mac will answer here."
         case .held(let by): "Saved. \(by.holder.rawValue) will answer here."
         case .unreachable(let lease): "Saved. \(lease.holder.rawValue) will answer; it's out of reach now."

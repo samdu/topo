@@ -1743,7 +1743,7 @@ extension GuestBridgeTests {
         let db = Outage()
         let defaults = try await aPhoneThatAnswered(db)
         XCTAssertEqual(defaults.string(forKey: "topo.harness.standing"), "mine")
-        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil,
+        let hub = PrimaryLease(database: db, device: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, answers: true,
                                probe: NoSocketProbe(), sleep: parked)
         let took = try await hub.takeOver()
         guard case .primary = took else { return XCTFail("the hub did not take the lease") }
