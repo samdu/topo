@@ -10,8 +10,12 @@ import UIKit
 /// guest's own `topo` reaches, less the ones a call from another device may not have
 /// (`allowed`), and the answer is written back with how the phone came to run it.
 ///
-/// It runs only under a login (`follow(signedIn:)`), and an answer whose login ended while the
-/// tool ran is written as a refusal, not as the tool's words.
+/// It runs only under a login: the phase says signed in (`follow(signedIn:)`), the login's end has
+/// not run (`LoginLife.standing`), and the mark taken before the slot is read is still current
+/// when the call is claimed, which is judged before the tool runs and again after it. A call
+/// claimed as the login ends is answered as a refusal and runs nothing; an answer whose login
+/// ended while the tool ran is a refusal too, not the tool's words. The tool is handed the mark
+/// as its call's login (`ToolCall.context`), as a call from the guest's `topo` is.
 @MainActor
 final class RemoteCallRunner {
     static let shared = RemoteCallRunner()
@@ -19,9 +23,11 @@ final class RemoteCallRunner {
     /// The tools a hub may ask for. Not `github` or `secret`, whose answers are tokens and would
     /// rest in a synced record; not `files`, `screen`, `open-url` or `photos`, which need the
     /// person at the screen or write into the guest's home; not `context`, which is this
-    /// device's own conversation. `home` refuses a lock's and a door's target, as a widget's does.
+    /// device's own conversation; not `control`, whose `request` sends a secret the phone keeps to
+    /// any host at a press of the lock screen, and whose `secret set` would carry a token in the
+    /// synced call. `home` refuses a lock's and a door's target, as a widget's does.
     static let allowed: Set<String> = ["timer", "notify", "reminders", "calendar", "contacts", "location", "maps",
-                                       "home", "activity", "widget", "control", "look", "voice", "log", "perf"]
+                                       "home", "activity", "widget", "look", "voice", "log", "perf"]
 
     private var table: ToolTable?
     private var database: (any RecordDatabase)?
@@ -33,6 +39,8 @@ final class RemoteCallRunner {
     func install(tools: [any Tool], database: any RecordDatabase) {
         table = WidgetActions.table(tools.filter { Self.allowed.contains($0.name) })
         self.database = database
+        // A login's end stops the watch at once; `underLogin` reads the same end for the calls.
+        LoginLife.shared.onEnd { [weak self] in self?.watching?.cancel() }
     }
 
     func follow(signedIn: Bool) {
@@ -40,10 +48,13 @@ final class RemoteCallRunner {
         if !signedIn { watching?.cancel() }
     }
 
+    /// Whether a call may run now: signed in by the phase, and no login's end has run since.
+    private var underLogin: Bool { signedIn && LoginLife.shared.standing }
+
     /// Reads the slot and runs what it holds. One check at a time; one asked for meanwhile runs
     /// after it, since the call it is for may have been written since the read.
     func check(via: String) async {
-        guard signedIn, let table, let database else { return }
+        guard underLogin, let table, let database else { return }
         if checking { again = via; return }
         checking = true
         defer { checking = false }
@@ -55,14 +66,20 @@ final class RemoteCallRunner {
             let ran = await RemoteCalls.serve(DeviceIdentity.current, in: database.answering(within: 8), evidence: { call in
                 "\(how) claimed=\(Int(Date().timeIntervalSince(call.askedAt) * 1000))ms"
             }, run: { argv in
+                // The slot's read and the claim were awaited: a sign-out since runs nothing.
+                guard await self.underLogin, await epoch.isCurrent else {
+                    return (Int64(ToolReply.refused), "topo: signed out on that device\n")
+                }
                 Perf.mark("remote.call \(argv.first ?? "")")
-                let reply = await ToolService.bounded(argv, table: table, until: .now + ToolService.defaultBound,
-                                                      bound: ToolService.defaultBound)
+                let reply = await ToolCall.$context.withValue(epoch) {
+                    await ToolService.bounded(argv, table: table, until: .now + ToolService.defaultBound,
+                                              bound: ToolService.defaultBound)
+                }
                 guard await epoch.isCurrent else { return (Int64(ToolReply.refused), "topo: signed out on that device while the call ran\n") }
                 return (Int64(reply.status), reply.text)
             })
             if ran != nil { Perf.mark("remote.call.done \(how)") }
-            guard let next = again else { return }
+            guard underLogin, let next = again else { again = nil; return }
             again = nil
             via = next
         }
