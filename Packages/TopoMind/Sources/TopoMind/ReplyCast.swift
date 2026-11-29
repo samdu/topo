@@ -14,8 +14,8 @@ import TopoCore
 /// it was written, and synchronously: a follower's hand sends and does not wait, so nothing here
 /// waits on a phone.
 ///
-/// Each tool call of a reply in full, its input and what came back (`keep`), is kept here and
-/// nowhere else, under the marks of the reply it was made in, for a phone that asks for it by
+/// Each tool call of a reply in full, its input and what came back, and each thought's text
+/// (`keep`), is kept here and nowhere else, under the marks of the reply it was made in, for a phone that asks for it by
 /// the call's id (`step`): past the reply's end, for the last `keepReplies` replies and no more
 /// than `budget` characters across them, the oldest going first and never the reply being
 /// written, which is held to the budget on its own: a call that would take it past is not kept,
@@ -32,10 +32,12 @@ public final class ReplyCast: @unchecked Sendable {
     private var current: (marks: Set<String>, turn: ReplyFrame, frames: [ReplyFrame], handedWords: Bool)?
     private var followers: [UUID: (mark: String, hand: Hand)] = [:]
 
-    /// A tool call of the reply being written, in full (`NativeBrain.keeps`).
+    /// A tool call of the reply being written, in full, or a thought's text (`NativeBrain.keeps`).
     public enum Kept: Sendable, Equatable {
         case call(id: String, input: String)
         case result(id: String, ok: Bool, text: String)
+        /// A thought, whole: kept as a step whose input is its text, and done.
+        case thought(id: String, text: String)
     }
 
     public static let keepReplies = 40
@@ -107,8 +109,9 @@ public final class ReplyCast: @unchecked Sendable {
             guard keeping, var reply = kept.last else { return }
             let before = reply.size
             switch part {
-            case .call(let id, let input):
-                let step = StepContent(input: input)
+            case .call(let id, let input), .thought(let id, let input):
+                var step = StepContent(input: input)
+                if case .thought = part { step.ok = true }
                 let had = reply.steps[id]?.size ?? 0
                 guard reply.size - had + step.size <= Self.budget else { return }
                 reply.steps[id] = step

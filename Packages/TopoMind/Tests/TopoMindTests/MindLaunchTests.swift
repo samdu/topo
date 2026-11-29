@@ -39,8 +39,23 @@ import TopoCore
                                          input: "file_path: /a/b.swift\ncontent: x")))
         #expect(events.contains(.toolUse(name: "Bash", path: nil, id: "toolu_b", summary: "List the files",
                                          input: "command: ls\ndescription: List the files")))
-        // What it thought is no event's.
-        #expect(!events.contains { "\($0)".contains("secret") })
+        // What it thought is the thought's event alone, which the brain keeps and streams no word of.
+        #expect(events.contains(.thought("secret")))
+        #expect(events.filter { "\($0)".contains("secret") } == [.thought("secret")])
+    }
+
+    @Test func aThoughtOfTheTurnsOwnIsItsSummaryWithinTheCapAndASubagentsIsNone() {
+        let redacted = #"{"type":"assistant","message":{"id":"m","content":[{"type":"redacted_thinking","data":"x"}]}}"#
+        #expect(MindStream.events(in: redacted) == [.thinking, .thought("")])
+        let long = String(repeating: "w", count: ToolStep.inputMax + 50)
+        guard case .thought(let text)? = MindStream.events(in: #"{"type":"assistant","message":{"id":"m","content":[{"type":"thinking","thinking":"\#(long)"}]}}"#).last else {
+            Issue.record("no thought"); return
+        }
+        #expect(text.count <= ToolStep.inputMax && text.count > ToolStep.inputMax - 50)
+        let sub = #"{"type":"assistant","parent_tool_use_id":"t1","message":{"id":"m","content":[{"type":"thinking","thinking":"theirs"}]}}"#
+        #expect(!MindStream.events(in: sub).contains { if case .thought = $0 { true } else { false } })
+        let synthetic = #"{"type":"assistant","message":{"id":"m","model":"<synthetic>","content":[{"type":"thinking","thinking":"not the model's"}]}}"#
+        #expect(MindStream.events(in: synthetic) == [.thinking])
     }
 
     @Test func eachToolResultOfTheTurnsOwnIsToldAndASubagentsIsNot() {

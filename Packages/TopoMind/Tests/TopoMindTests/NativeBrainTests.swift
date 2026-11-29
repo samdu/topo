@@ -76,6 +76,8 @@ func gone(_ pid: pid_t) -> Bool { !MindProcess.alive(pid) }
         #expect(!args.contains("--dangerously-skip-permissions"))
         // Every piece of a reply is a line as it is made, so a working turn is never long quiet.
         #expect(args.contains("--include-partial-messages"))
+        // Each thinking block carries the summary of what the model thought, for the work row.
+        #expect(args.contains("--thinking-display") && args[args.firstIndex(of: "--thinking-display")! + 1] == "summarized")
         // A debug build (which `swift test` is) asks Haiku whatever the request says.
         #expect(args[args.firstIndex(of: "--model")! + 1] == ClaudeModel.effective(.sonnet).rawValue)
         #expect(!args.contains("--resume"))

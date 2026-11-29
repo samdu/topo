@@ -29,6 +29,23 @@ import TopoCore
         #expect(cast.step(mark, "toolu_a") == nil, "a stop keeps nothing")
     }
 
+    @Test func aThoughtIsKeptAsADoneStepOfItsTextAndGoesAtAStop() {
+        let cast = ReplyCast(), one = turn(1)
+        let mark = HubMind.mark(of: one.nonce)
+        cast.keep(.thought(id: "thought-1", text: "before any reply"))
+        cast.begin([one])
+        cast.keep(.thought(id: "thought-1", text: "weigh it"))
+        cast.end()
+        #expect(cast.step(mark, "thought-1") == StepContent(input: "weigh it", output: "", ok: true))
+        #expect(cast.step(mark, "thought-2") == nil)
+        cast.begin([turn(2)])
+        cast.keep(.thought(id: "big", text: String(repeating: "t", count: ReplyCast.budget + 1)))
+        #expect(cast.step(HubMind.mark(of: turn(2).nonce), "big") == nil, "a thought past the budget is not kept")
+        cast.end()
+        cast.forget()
+        #expect(cast.step(mark, "thought-1") == nil, "a stop keeps no thought")
+    }
+
     @Test func theOldestRepliesGoPastTheCountAndTheBudgetButNeverTheOneBeingWritten() {
         let cast = ReplyCast()
         let turns = (1...Int64(ReplyCast.keepReplies + 1)).map(turn)

@@ -13,7 +13,7 @@
 # one containing HANG writes nothing more after its echo, ever; one containing CHATTY writes a
 # tool_progress heartbeat (2.1.325's line, every 30 s while a tool runs) every 0.25 s for 3 s and
 # then answers; one containing BUSY writes that heartbeat every 0.25 s and never answers. One
-# containing STREAM writes its reply as two messages a piece at a time, 0.2 s apart, a tool call
+# containing STREAM writes its reply as two messages a piece at a time, 0.2 s apart, a thought, a tool call
 # between them and a sub-agent's words inside it, and before its result waits (10 s at most) for a
 # file named `release` under FAKE_LOG; its reply is "One. Two.\n\nThree.".
 import json, os, signal, subprocess, sys, time, uuid
@@ -120,10 +120,12 @@ def turn(line):
             time.sleep(0.2)
             event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": piece}})
         event({"type": "content_block_stop", "index": 0})
+        event({"type": "content_block_start", "index": 1, "content_block": {"type": "thinking", "thinking": ""}})
         event({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": tool, "name": "Bash", "input": {}}})
         event({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"command\": \"ls SECRET\"}"}})
         emit({"type": "assistant", "message": {"id": first, "model": model, "role": "assistant",
-              "content": [{"type": "text", "text": "One. Two."}, {"type": "tool_use", "id": tool, "name": "Bash", "input": {"command": "ls SECRET"}}]},
+              "content": [{"type": "text", "text": "One. Two."}, {"type": "thinking", "thinking": "weigh SECRET-THOUGHT"},
+                          {"type": "tool_use", "id": tool, "name": "Bash", "input": {"command": "ls SECRET"}}]},
               "session_id": session, "parent_tool_use_id": None})
         emit({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool,
               "content": "file-a\nSECRET-OUT", "is_error": False}]}, "session_id": session, "parent_tool_use_id": None})
