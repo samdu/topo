@@ -245,9 +245,17 @@ public actor TurnRunner {
                     // The lease is taken from it for the turn; it finds so at its next renewal.
                     let heard = await hearing?.value == true
                     guard heard ? true : await brain.began(nonce: nonce) else { break }
-                    for _ in 0..<Self.takeBacks {
-                        outcome = try await lease.takeOver()
-                        if case .primary = outcome { break }
+                    do {
+                        for _ in 0..<Self.takeBacks {
+                            outcome = try await lease.takeOver()
+                            if case .primary = outcome { break }
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        away = true
+                        Perf.mark("turn.lease.tookBack.failed \(Self.kind(of: error))")
+                        throw TurnRunnerError.unsaved(underlying: error)
                     }
                     guard case .primary = outcome else {
                         // The lease could not be had: the turn stays unsaved and is sent again,

@@ -434,7 +434,7 @@ public actor PrimaryLease {
     /// without a probe. A hub is primary for as long as it is awake, so a
     /// phone holding the lease when the hub launches or wakes is displaced,
     /// learns so at its next heartbeat or turn, and yields. The hub calls this,
-    /// the viewer's make-primary control, and a phone's runner for a turn its
+    /// and a phone's runner for a turn its
     /// brain has already been given (`Brain.began`); every
     /// other claim goes through `acquire()`. `since` is as
     /// `acquire(since:)`'s.

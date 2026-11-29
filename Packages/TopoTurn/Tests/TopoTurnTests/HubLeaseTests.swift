@@ -223,6 +223,60 @@ import TopoCoreTesting
         #expect(!(try await hub.heartbeat()))
     }
 
+    /// The phone was the one answering, its lease lapsed while it was away and a hub took it; the
+    /// look at the lease fails, so the brain hears, and the lease asked next names the hub.
+    /// Mutant: the turn written as a limb's, though the brain has its words.
+    @Test func wordsHeardOnAFailedLookAreAnsweredByThePhoneThoughTheLeaseIsTheHubs() async throws {
+        let store = InMemoryRecordDatabase()
+        let db = Outage(store)
+        let clock = Elapsed()
+        let brain = ScriptedBrain(.success("first"), .success("from the phone"), .success("again"))
+        brain.hears = true
+        let (runner, lease) = try await makeRunner(database: db, brain: brain, probe: HubLeaseProbe(), clock: clock)
+        _ = try await runner.run("first", model: .sonnet, nonce: "n0", known: [])
+        #expect(await runner.currentStanding() == .mine)
+        clock.advance(60)
+        #expect(!(await lease.isPrimary()))
+        let hub = PrimaryLease(database: store, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(),
+                               now: clock.now, monotonic: clock.uptime, sleep: Self.parked)
+        guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
+
+        db.failingFetches = 1
+        let result = try await runner.run("are you there", model: .sonnet, nonce: "n1", known: [])
+        #expect(db.failingFetches == 0, "control: the look did not fail")
+        #expect(brain.heard.map(\.nonce) == ["n0", "n1"], "control: the brain did not hear on the failed look")
+        #expect(result.assistant.text == "from the phone")
+        #expect(await lease.isPrimary())
+        #expect(!(try await hub.heartbeat()))
+
+        // The turn after still stands as this device's: the lease it took is not one it yielded.
+        #expect(await runner.currentStanding() == .mine)
+        let next = try await runner.run("and again", model: .sonnet, nonce: "n2", known: [])
+        #expect(next.assistant.text == "again")
+    }
+
+    /// Mutant: a take-back that cannot have the lease written as a limb's turn, for the hub to run.
+    @Test func aTakeBackThatCannotHaveTheLeaseLeavesTheTurnUnsavedAndWritesNothing() async throws {
+        let store = InMemoryRecordDatabase()
+        let db = Outage(store)
+        let brain = ScriptedBrain(.success("never"))
+        let (runner, lease) = try await makeRunner(database: db, brain: brain, probe: HubLeaseProbe())
+        let hub = PrimaryLease(database: store, device: Self.hub, endpoint: nil, answers: true, probe: NoSocketProbe(), sleep: Self.parked)
+        guard case .primary = try await hub.takeOver() else { Issue.record("the hub should take the lease"); return }
+        brain.begun = ["n1"]
+        // The hub renews just ahead of every write the phone makes of the lease, so each is refused.
+        db.beforeLeaseSave = { _ = try? await hub.heartbeat() }
+        do {
+            _ = try await runner.run("are you there", model: .sonnet, nonce: "n1", known: nil)
+            Issue.record("expected the turn to be unsaved")
+        } catch TurnRunnerError.unsaved {
+        }
+        #expect(!(await lease.isPrimary()))
+        #expect(try await hub.heartbeat())
+        #expect(try await TurnLog(database: store).read().ordered.isEmpty, "a turn was written for the hub to answer")
+        #expect(brain.requests.isEmpty)
+    }
+
     /// iCloud away is not a hub answering: a phone that knows a hub holds the lease, and has
     /// yielded to it, still answers by itself when the lease cannot be asked.
     @Test func aPhoneThatKnowsAHubStillAnswersWhenICloudIsAway() async throws {
