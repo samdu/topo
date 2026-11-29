@@ -1,7 +1,9 @@
 #if os(iOS)
 import SwiftUI
 
-/// What the guest did between a person's turn and its reply, under that turn, at three depths.
+/// What the guest did while it answered a person's turn, at three depths: the steps before the
+/// reply's first word under that turn, and each run of steps after it between the reply's words
+/// where they happened (`ReplyLayout`, `TurnRow.Between`).
 ///
 /// Closed it is one quiet line: a chevron, a glyph per step and the count of calls. The glyphs
 /// are too small to be targets of their own, so the line opens and closes as one. Open, it is a
@@ -11,20 +13,31 @@ import SwiftUI
 /// scroll never holds a second vertical scroll inside it.
 ///
 /// Each depth is a `DisclosureGroup`, drawn by `WorkDisclosure` so the chevron leads and the
-/// whole label is the target. The row is its own view under the turn and never a gesture on a
-/// reply's words. While the turn runs the row is live: steps join it as they happen and an
+/// whole label is the target. The row is its own view beside the words, between two of a
+/// reply's parts, and never a gesture on a reply's words. While the turn runs the row is live: steps join it as they happen and an
 /// outcome lands on its line in place.
 struct WorkRow: View {
     let steps: [WorkStep]
     let live: Bool
     /// Asks for a hub's call in full as its line opens (`TurnWork.ask`), by the step's id.
     var ask: ((String) -> Void)? = nil
+    /// What is open, held where the row's view is not (`TurnWork.opened`); nil keeps it in the view.
+    var held: WorkOpened? = nil
     @Environment(\.look) private var look
-    @State private var open = false
-    @State private var opened: Set<String> = []
+    @State private var own = WorkOpened()
+
+    private var opened: WorkOpened { held ?? own }
+    /// The row is known by its first step, which stays its first as the reply it is drawn in grows.
+    private var key: String { steps.first?.id ?? "" }
+    private var open: Bool { opened.rows.contains(key) }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $open.animation(.easeOut(duration: look.work.opening))) {
+        DisclosureGroup(isExpanded: Binding(
+            get: { opened.rows.contains(key) },
+            set: { now in
+                withAnimation(.easeOut(duration: look.work.opening)) { if now { opened.rows.insert(key) } else { opened.rows.remove(key) } }
+            }
+        )) {
             VStack(alignment: .leading, spacing: look.work.spacing) {
                 ForEach(steps) { line($0) }
             }
@@ -69,9 +82,9 @@ struct WorkRow: View {
 
     private func line(_ step: WorkStep) -> some View {
         DisclosureGroup(isExpanded: Binding(
-            get: { opened.contains(step.id) },
+            get: { opened.steps.contains(step.id) },
             set: { now in
-                withAnimation(.easeOut(duration: look.work.opening)) { if now { opened.insert(step.id) } else { opened.remove(step.id) } }
+                withAnimation(.easeOut(duration: look.work.opening)) { if now { opened.steps.insert(step.id) } else { opened.steps.remove(step.id) } }
             }
         )) {
             // A hub's step is asked for as it opens: a thought at once, a call once it ends if it opened
