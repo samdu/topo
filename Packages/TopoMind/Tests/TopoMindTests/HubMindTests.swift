@@ -298,9 +298,8 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
         #expect(gated.mostAtOnce == 1)
 
         // Two at once while the loop waits: one pass.
-        async let c: Void = hub.trigger(.push)
-        async let d: Void = hub.trigger(.poll)
-        _ = await (c, d)
+        // In one turn of the actor: two tasks' triggers can be a pass apart on a busy Mac.
+        await hub.triggerTwice(.push, .poll)
         #expect(await eventually { await hub.snapshot().passes >= 4 })
         try await Task.sleep(for: .milliseconds(500))
         #expect(await hub.snapshot().passes == 4)
@@ -340,5 +339,13 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
         #expect(asked["config"] as? String == h.rig.config.path)
         let out = try HubRig(["FAKE_LOGIN_SIGNED_OUT": "1"])
         #expect(await MindLogin.check(out.configuration) == .signedOut)
+    }
+}
+
+extension HubMind {
+    /// Two triggers with nothing of the loop's between them.
+    func triggerTwice(_ first: Trigger, _ second: Trigger) {
+        trigger(first)
+        trigger(second)
     }
 }
