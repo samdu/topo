@@ -19,8 +19,8 @@ struct WorkStep: Identifiable, Equatable, Sendable {
         let bytes: Int
         let text: String
     }
-    /// Where a hub's call in full is, for a call a hub's mind made. Nil for a call this device
-    /// ran, and for a hub's call once it has come whole.
+    /// Where a hub's call in full or a hub's thought's text is, for a step a hub's mind made. Nil
+    /// for a step this device made, and for a hub's once it has come whole.
     enum Remote: Equatable, Sendable {
         /// On the hub until its line is opened.
         case waiting
@@ -71,8 +71,9 @@ struct WorkStep: Identifiable, Equatable, Sendable {
 /// What the guest did between the words of each turn this device ran, and what a hub's mind did
 /// on each turn this device handed it (`Harness.onHubWork`): the steps of the turn in flight,
 /// and of the last few that ended, by the nonce of the person's turn they answer. A hub's call
-/// comes as its name, summary and outcome; its input and result are asked of the hub when its
-/// line is opened (`ask`), and kept here like the guest's once they come.
+/// comes as its name, summary and outcome, and a hub's thought as its id; a call's input and
+/// result and a thought's text are asked of the hub when its line is opened (`ask`), and kept
+/// here like the guest's once they come.
 ///
 /// A step in full — a command, what it printed — can hold a connection's token, so the work is
 /// this device's alone, kept in memory and never in the log, the disk or a line of the
@@ -168,18 +169,22 @@ final class TurnWork {
             guard var list = steps[nonce], let i = list.firstIndex(where: { $0.id == id && $0.isCall }) else { return }
             list[i].outcome = .init(ok: ok, bytes: size, text: "")
             steps[nonce] = list
+        case .thought(let id):
+            guard steps[nonce] != nil, steps[nonce]?.contains(where: { $0.id == id }) == false else { return }
+            steps[nonce]?.append(WorkStep(id: id, kind: .thought(text: nil), remote: .waiting))
         case .ended:
             if live == nonce { live = nil }
             grew(nil, by: 0)
         }
     }
 
-    /// A hub's call opened: its input and result asked of the hub once, and kept as they come.
+    /// A hub's call or thought opened: its input and result, or its text, asked of the hub once,
+    /// and kept as they come.
     /// One asked while it runs waits for its result; an answer that lands after the login ended,
     /// or for a step let go meanwhile, keeps nothing.
     func ask(_ id: String, of nonce: String) {
         guard let fetch, let i = steps[nonce]?.firstIndex(where: { $0.id == id }), let step = steps[nonce]?[i],
-              Self.askable(step), step.outcome != nil || live != nonce else { return }
+              Self.askable(step), !step.isCall || step.outcome != nil || live != nonce else { return }
         steps[nonce]?[i].remote = .asking
         let epoch = login.epoch
         Task { @MainActor [weak self] in
@@ -191,10 +196,21 @@ final class TurnWork {
                 // What the step already held is counted already: only the change is counted now,
                 // so a step asked again (one with no result yet) is not counted twice.
                 func stored(_ step: WorkStep) -> Int {
-                    guard case .call(_, _, let input) = step.kind else { return 0 }
-                    return input.count + (step.outcome?.text.count ?? 0)
+                    switch step.kind {
+                    case .thought(let text): return text?.count ?? 0
+                    case .call(_, _, let input): return input.count + (step.outcome?.text.count ?? 0)
+                    }
                 }
                 let before = stored(step)
+                if case .thought = step.kind {
+                    // A thought comes whole: its text, or none for one that carried no words.
+                    let text = ToolStep.cap(content.input, ToolStep.inputMax).text
+                    step.kind = .thought(text: text.isEmpty ? nil : text)
+                    step.remote = nil
+                    self.steps[nonce]?[i] = step
+                    self.grew(nonce, by: stored(step) - before)
+                    return
+                }
                 if case .call(let name, let summary, _) = step.kind {
                     step.kind = .call(name: name, summary: summary, input: ToolStep.cap(content.input, ToolStep.inputMax).text)
                 }
@@ -217,7 +233,7 @@ final class TurnWork {
     }
     #endif
 
-    /// Whether opening a hub's call asks the hub for it.
+    /// Whether opening a hub's call or thought asks the hub for it.
     static func askable(_ step: WorkStep) -> Bool {
         [.waiting, .unreached, .pending].contains(step.remote)
     }
