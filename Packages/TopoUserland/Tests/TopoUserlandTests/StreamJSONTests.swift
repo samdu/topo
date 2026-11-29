@@ -9,6 +9,21 @@ final class StreamJSONTests: XCTestCase {
         try Recording.lines(name).flatMap(StreamJSON.events(in:))
     }
 
+    /// A turn recorded from the guest's launch on the pinned Claude Code (2.1.316, `ClaudeLauncher`'s
+    /// arguments, `--thinking-display summarized`): the thinking block carries words, and none of
+    /// them reach what is written or the reply, which are the text deltas and text blocks alone.
+    func testASummarizedThoughtIsNeitherWrittenNorReplied() throws {
+        let events = try events("thinking-summarized")
+        let written = events.compactMap { if case .writing(let text) = $0 { return text } else { return nil } }.joined()
+        let replied = events.compactMap { if case .text(let text, _) = $0 { return text } else { return nil } }
+        XCTAssertEqual(written, "No, 391 is not prime: 17 × 23 = 391.")
+        XCTAssertEqual(replied, ["No, 391 is not prime: 17 × 23 = 391."])
+        XCTAssertTrue(events.contains(.thinking))
+        let thought = try Recording.lines("thinking-summarized").joined()
+        XCTAssertTrue(thought.contains("thinking_delta"), "the recording carries the thought's words")
+        XCTAssertFalse(written.contains("divisors"))
+    }
+
     func testARecordedTwoTurnSessionReadsAsItsTurns() throws {
         let events = try events("two-turns")
         let session = "00000000-0000-4000-8000-000000000001"
