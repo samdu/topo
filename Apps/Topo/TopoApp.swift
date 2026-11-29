@@ -140,12 +140,14 @@ struct TopoApp: App {
         // asked again; the hub then finds the turn by its poll and push.
         let nudgeRecords = AppRecords.database()
         RemoteCallRunner.shared.install(tools: GuestResident.shared.toolTable, database: nudgeRecords)
+        // While a hub answers a turn this phone sent, its mind may ask this phone for a tool: the
+        // slot is watched from the hand-over, by the heads-up's connection or the nudge's, until
+        // the reply is here.
+        harness.onHubTurn = { [weak harness] in
+            RemoteCallRunner.shared.watch(while: { harness?.hubAtWork ?? false })
+        }
         harness.nudge = { lease, mark, frames in
             guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return false }
-            // While the hub answers, its mind may ask this phone for a tool.
-            let waiting = NudgeWaits.shared.begin()
-            await MainActor.run { RemoteCallRunner.shared.watch(while: { NudgeWaits.shared.isWaiting }) }
-            defer { NudgeWaits.shared.end(waiting) }
             let answer = await HubNudge.send(for: lease, mark: mark, keys: .shared, in: nudgeRecords, reachable: { host, _ in
                 let state = await LocalNetworkAccess.shared.askForHub(host: host, port: port)
                 guard state == .allowed else {

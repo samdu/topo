@@ -122,6 +122,16 @@ public actor InboxService {
         /// Whether something held came from an urgent source.
         var urgent = false
         var lastFlush: Date?
+        /// The batch being handed to the mind: kept, with the nonce its turn is written under,
+        /// from before the hand-over until after it, so a hub that dies between the mind's taking
+        /// it and this file saying so hands over the same batch under the same nonce, which the
+        /// log has already.
+        var pending: Pending?
+
+        struct Pending: Codable, Equatable {
+            var id: String
+            var text: String
+        }
     }
 
     public static let seenLimit = 2_000
@@ -133,7 +143,7 @@ public actor InboxService {
     private let document: URL
     private let stateFile: URL
     private let ready: @Sendable () async -> Bool
-    private let deliver: @Sendable (String) async -> Bool
+    private let deliver: @Sendable (_ text: String, _ nonce: String) async -> Bool
     private let run: @Sendable (InboxDocument.Source) async -> Ran
     private let now: @Sendable () -> Date
     private let minuteOfDay: @Sendable (Date) -> Int
@@ -143,10 +153,12 @@ public actor InboxService {
     /// - Parameters:
     ///   - root: the mind's root, where the document and the state are.
     ///   - ready: whether the mind answers now; nothing runs while it does not.
-    ///   - deliver: hands the mind a batch; false keeps it for the next tick.
+    ///   - deliver: hands the mind a batch under the nonce its turn is written under; false keeps
+    ///     it, and its nonce, for the next tick.
     ///   - run: runs a source's command; the default is `/bin/sh -c` in `directory` with `environment`.
     public init(root: URL, directory: URL, environment: [String: String],
-                ready: @escaping @Sendable () async -> Bool, deliver: @escaping @Sendable (String) async -> Bool,
+                ready: @escaping @Sendable () async -> Bool,
+                deliver: @escaping @Sendable (_ text: String, _ nonce: String) async -> Bool,
                 run: (@Sendable (InboxDocument.Source) async -> Ran)? = nil,
                 now: @escaping @Sendable () -> Date = { Date() },
                 minuteOfDay: @escaping @Sendable (Date) -> Int = { date in
@@ -174,9 +186,13 @@ public actor InboxService {
         }
     }
 
-    public func stop() {
-        loop?.cancel()
+    /// Stops the loop and returns once it has: a source's command still running is ended, its
+    /// whole group, within a second of the cancellation (`shell`).
+    public func stop() async {
+        let running = loop
         loop = nil
+        running?.cancel()
+        await running?.value
     }
 
     /// One pass: the sources that are due are run, and what is held is told if it is time.
@@ -194,14 +210,18 @@ public actor InboxService {
         }
         for source in document.sources {
             if let last = state.lastRun[source.name], now().timeIntervalSince(last) < source.every { continue }
-            // Asked before each source: a mind that stopped mid-tick runs no more of them.
-            guard await ready() else { break }
+            // Asked before each source: a mind that stopped mid-tick, or a service stopped, runs
+            // no more of them.
+            guard !Task.isCancelled, await ready() else { break }
             let began = now()
             let ran = await run(source)
+            // A stop that came while the command ran ended it: what it printed is not believed,
+            // it is run again in its turn, no more are run and nothing is handed over.
+            guard !Task.isCancelled else { break }
             state.lastRun[source.name] = began
             take(ran, from: source)
         }
-        await flush(document)
+        if !Task.isCancelled { await flush(document) }
         if state != before { save() }
     }
 
@@ -211,52 +231,88 @@ public actor InboxService {
             Perf.mark("hub.inbox.ran \(source.name) status=\(ran.status)")
             return
         }
-        var seen = state.seen[source.name] ?? []
-        var known = Set(seen)
+        let old = state.seen[source.name] ?? []
+        let known = Set(old)
+        let first = !state.seeded.contains(source.name)
+        // A line is counted seen only once it is held to be told (or was there at the first run):
+        // one there is no room to hold is left unseen, so a later run finds it new again.
+        var room = Self.heldLimit - (state.held[source.name]?.count ?? 0)
+        var printed: [String] = []
+        var inOutput: Set<String> = []
         var fresh: [String] = []
+        var over = 0
         for line in ran.output.prefix(Self.outputLimit).split(separator: "\n") {
             let line = String(line.trimmingCharacters(in: .whitespaces).prefix(Self.lineLimit))
             guard !line.isEmpty else { continue }
             let hash = Self.hash(line)
-            guard known.insert(hash).inserted else { continue }
-            seen.append(hash)
-            fresh.append(line)
+            guard inOutput.insert(hash).inserted else { continue }
+            if known.contains(hash) || first {
+                printed.append(hash)
+            } else if room > 0 {
+                room -= 1
+                printed.append(hash)
+                fresh.append(line)
+            } else {
+                over += 1
+            }
         }
-        state.seen[source.name] = Array(seen.suffix(Self.seenLimit))
-        let first = state.seeded.insert(source.name).inserted
-        Perf.mark("hub.inbox.ran \(source.name) status=0 new=\(fresh.count)\(first ? " first" : "")")
-        guard !first, !fresh.isEmpty else { return }
-        state.held[source.name] = Array(((state.held[source.name] ?? []) + fresh).suffix(Self.heldLimit))
+        // Every line of this run that is seen stays seen, however many they are, so a source that
+        // prints the same again tells nothing; lines it no longer prints are remembered up to the
+        // limit, newest last.
+        let now = Set(printed)
+        let older = old.filter { !now.contains($0) }
+        state.seen[source.name] = Array(older.suffix(max(0, Self.seenLimit - printed.count))) + printed
+        state.seeded.insert(source.name)
+        Perf.mark("hub.inbox.ran \(source.name) status=0 new=\(fresh.count)\(over > 0 ? " over=\(over)" : "")\(first ? " first" : "")")
+        guard !fresh.isEmpty else { return }
+        state.held[source.name] = (state.held[source.name] ?? []) + fresh
         if source.urgent { state.urgent = true }
     }
 
     private func flush(_ document: InboxDocument) async {
-        let held = document.sources.compactMap { source in state.held[source.name].map { (source.name, $0) } }.filter { !$0.1.isEmpty }
-        guard !held.isEmpty else { return }
-        let since = state.lastFlush.map { now().timeIntervalSince($0) } ?? .infinity
-        let why: String
-        if state.urgent {
-            why = "urgent"
-        } else if since >= document.flush, !document.isQuiet(minuteOfDay(now())) {
-            why = "timer"
-        } else {
-            return
+        if state.pending == nil {
+            let held = document.sources.compactMap { source in state.held[source.name].map { (source.name, $0) } }.filter { !$0.1.isEmpty }
+            guard !held.isEmpty else { return }
+            let since = state.lastFlush.map { now().timeIntervalSince($0) } ?? .infinity
+            let why: String
+            if state.urgent {
+                why = "urgent"
+            } else if since >= document.flush, !document.isQuiet(minuteOfDay(now())) {
+                why = "timer"
+            } else {
+                return
+            }
+            let text = held.map { name, lines in "\(name):\n" + lines.map { "- \($0)" }.joined(separator: "\n") }.joined(separator: "\n\n")
+            // The batch and its nonce are on disk before the mind is handed them, and what was
+            // held is the batch's from here: a line that comes meanwhile is the next batch's.
+            let unbatched = state
+            state.pending = .init(id: UUID().uuidString.lowercased(), text: text)
+            state.held = [:]
+            state.urgent = false
+            guard save() else {
+                // Not kept, so not handed over: a hand-over this file does not know of is one a
+                // relaunch would make again under another nonce. The lines stay held.
+                state = unbatched
+                Perf.mark("hub.inbox.flush.unkept")
+                return
+            }
+            Perf.mark("hub.inbox.batch why=\(why) sources=\(held.count) lines=\(held.reduce(0) { $0 + $1.1.count })")
         }
-        let text = held.map { name, lines in "\(name):\n" + lines.map { "- \($0)" }.joined(separator: "\n") }.joined(separator: "\n\n")
-        guard await deliver(text) else {
+        guard let pending = state.pending, !Task.isCancelled else { return }
+        guard await deliver(pending.text, pending.id) else {
             Perf.mark("hub.inbox.flush.refused")
             return
         }
-        Perf.mark("hub.inbox.flushed why=\(why) sources=\(held.count) lines=\(held.reduce(0) { $0 + $1.1.count })")
-        state.held = [:]
-        state.urgent = false
+        Perf.mark("hub.inbox.flushed")
+        state.pending = nil
         state.lastFlush = now()
     }
 
-    private func save() {
-        guard let data = try? JSONEncoder().encode(state) else { return }
-        try? data.write(to: stateFile, options: .atomic)
+    @discardableResult
+    private func save() -> Bool {
+        guard let data = try? JSONEncoder().encode(state), (try? data.write(to: stateFile, options: .atomic)) != nil else { return false }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stateFile.path)
+        return true
     }
 
     static func hash(_ line: String) -> String {
@@ -267,16 +323,29 @@ public actor InboxService {
     /// `bound` or once it has printed more than `outputLimit`: its status and what it printed. A
     /// command ended either way has a status that is not zero, so it tells nothing. The wait is on
     /// the clock and not on the pipe's end, which a child the shell started can hold open after it.
+    ///
+    /// The group does not outlive the hub or the service: a cancelled call ends it within a second
+    /// (`InboxService.stop`, the hub's quit), and a watcher process of its own (`MindProcess.watch`,
+    /// the mind's) ends it when this process goes any other way, a crash or a kill included.
     static func shell(_ command: String, in directory: URL, environment: [String: String],
                       bound: TimeInterval = runBound) async -> Ran {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                continuation.resume(returning: spawn(command, in: directory, environment: environment, bound: bound))
+        let stopped = Flag()
+        // A call already cancelled starts nothing.
+        guard !Task.isCancelled else { return Ran(status: 124, output: "") }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: spawn(command, in: directory, environment: environment, bound: bound,
+                                                         stopped: stopped))
+                }
             }
+        } onCancel: {
+            stopped.set()
         }
     }
 
-    private static func spawn(_ command: String, in directory: URL, environment: [String: String], bound: TimeInterval) -> Ran {
+    private static func spawn(_ command: String, in directory: URL, environment: [String: String], bound: TimeInterval,
+                              stopped: Flag) -> Ran {
         var fds: [Int32] = [0, 0]
         guard pipe(&fds) == 0 else { return Ran(status: 127, output: "") }
         var actions: posix_spawn_file_actions_t?
@@ -312,13 +381,14 @@ public actor InboxService {
             close(fds[0])
             return Ran(status: 127, output: "")
         }
+        let watcher = MindProcess.watch(pid)
         let deadline = Date().addingTimeInterval(bound)
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 16_384)
         var cut = false
         reading: while true {
             let left = deadline.timeIntervalSinceNow
-            if left <= 0 || data.count > outputLimit {
+            if left <= 0 || data.count > outputLimit || stopped.isSet {
                 cut = true
                 break
             }
@@ -338,12 +408,17 @@ public actor InboxService {
             let answer = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
             if answer == 0 && info.si_pid == pid { break }
             if answer < 0 && errno != EINTR { break }
-            if deadline.timeIntervalSinceNow <= 0 { cut = true; break }
+            if deadline.timeIntervalSinceNow <= 0 || stopped.isSet { cut = true; break }
             usleep(10_000)
         }
         // Whatever of the group is left goes, a child the shell left behind included; then the
         // shell is reaped.
         kill(-pid, SIGKILL)
+        // The watcher goes without acting: killed before its lifeline is closed.
+        if let watcher {
+            kill(watcher.pid, SIGKILL)
+            close(watcher.lifeline)
+        }
         var status: Int32 = 0
         while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
         let exited = status & 0x7f == 0

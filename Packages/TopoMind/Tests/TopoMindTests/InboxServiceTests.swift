@@ -8,6 +8,10 @@ private final class InboxRig: @unchecked Sendable {
     var prints: [String: String] = [:]
     var statuses: [String: Int32] = [:]
     var delivered: [String] = []
+    /// The nonce each batch was handed over under, beside `delivered`.
+    var nonces: [String] = []
+    /// Run as a batch is handed over, before the hand-over answers.
+    var onDeliver: (@Sendable () -> Void)?
     var accepts = true
     var answering = true
     var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -27,7 +31,14 @@ private final class InboxRig: @unchecked Sendable {
     func service() -> InboxService {
         InboxService(root: root, directory: root, environment: [:],
                      ready: { [self] in lock.withLock { answering } },
-                     deliver: { [self] text in lock.withLock { if accepts { delivered.append(text) }; return accepts } },
+                     deliver: { [self] text, nonce in
+                         let (taken, hook) = lock.withLock { () -> (Bool, (@Sendable () -> Void)?) in
+                             if accepts { delivered.append(text); nonces.append(nonce) }
+                             return (accepts, onDeliver)
+                         }
+                         hook?()
+                         return taken
+                     },
                      run: { [self] source in
                          lock.withLock {
                              runs += 1
@@ -126,6 +137,121 @@ private final class InboxRig: @unchecked Sendable {
         rig.lock.withLock { rig.statuses["door"] = 1 }
         await inbox.tick()
         #expect(rig.told.isEmpty)
+    }
+
+    /// The hub dies after the mind took a batch and before the state says so: the relaunch hands
+    /// the same batch over under the same nonce, which the log has already (`HubMind.hear`).
+    /// Mutant: the batch built again from the held lines and handed over under a new nonce.
+    @Test func aBatchHandedOverBeforeACrashIsHandedOverAgainUnderItsOwnNonce() async throws {
+        let rig = try InboxRig(Self.two)
+        let state = rig.root.appending(path: "inbox-state.json")
+        let atHandOver = rig.root.appending(path: "at-hand-over.json")
+        let inbox = rig.service()
+        await inbox.tick()
+        rig.advance(61)
+        rig.set("door", "knock")
+        // What is on disk as the mind is handed the batch is what a crash then would leave.
+        rig.lock.withLock { rig.onDeliver = { try? FileManager.default.copyItem(at: state, to: atHandOver) } }
+        await inbox.tick()
+        #expect(rig.told == ["door:\n- knock"])
+        rig.lock.withLock { rig.onDeliver = nil }
+        try FileManager.default.removeItem(at: state)
+        try FileManager.default.copyItem(at: atHandOver, to: state)
+        let relaunched = rig.service()
+        await relaunched.tick()
+        #expect(rig.told == ["door:\n- knock", "door:\n- knock"])
+        let nonces = rig.lock.withLock { rig.nonces }
+        #expect(nonces.count == 2 && nonces[0] == nonces[1] && !nonces[0].isEmpty)
+        // And once more only: the hand-over that answered is kept.
+        rig.advance(61)
+        await relaunched.tick()
+        #expect(rig.told.count == 2)
+    }
+
+    /// Mutant: every new line counted seen though only the last 200 were held, so the rest are
+    /// never told.
+    @Test func linesPastWhatABatchHoldsAreToldInALaterOne() async throws {
+        let rig = try InboxRig(Self.two)
+        let inbox = rig.service()
+        await inbox.tick()
+        rig.advance(61)
+        let lines = (1...(InboxService.heldLimit + 1)).map { "item \($0)" }
+        rig.set("door", lines.joined(separator: "\n"))
+        await inbox.tick()
+        #expect(rig.told.count == 1)
+        #expect(rig.told[0].split(separator: "\n").count == InboxService.heldLimit + 1)
+        #expect(rig.told[0].contains("- item 1\n") && !rig.told[0].contains("- item \(InboxService.heldLimit + 1)"))
+        rig.advance(61)
+        await inbox.tick()
+        #expect(rig.told.count == 2 && rig.told[1] == "door:\n- item \(InboxService.heldLimit + 1)")
+        rig.advance(61)
+        await inbox.tick()
+        #expect(rig.told.count == 2)
+    }
+
+    /// Mutant: the seen hashes cut to the newest 2,000, so a source that prints more than that
+    /// has its oldest lines told as new at every run.
+    @Test func aSnapshotLongerThanTheSeenLimitToldAgainTellsNothing() async throws {
+        let rig = try InboxRig(Self.two)
+        let inbox = rig.service()
+        let snapshot = (1...(InboxService.seenLimit + 1)).map { "line \($0)" }.joined(separator: "\n")
+        #expect(snapshot.utf8.count < InboxService.outputLimit)
+        rig.set("door", snapshot)
+        await inbox.tick()
+        for _ in 0..<3 {
+            rig.advance(61)
+            await inbox.tick()
+        }
+        #expect(rig.told.isEmpty)
+        rig.advance(61)
+        rig.set("door", snapshot + "\nknock")
+        await inbox.tick()
+        #expect(rig.told == ["door:\n- knock"])
+    }
+
+    /// Mutant: a stop that cancels the loop and leaves the command it started running.
+    @Test func aStoppedServiceEndsTheCommandItIsRunning() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "inbox-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // A second source is due behind the slow one, and prints a line.
+        try Data(#"{"sources":[{"name":"slow","command":"sleep 37.9","every":"1m"},{"name":"next","command":"echo ran > next-ran; echo line","every":"1m","urgent":true}]}"#.utf8)
+            .write(to: root.appending(path: InboxDocument.fileName))
+        // And a batch from before is still to be handed over.
+        var kept = InboxService.State()
+        kept.pending = .init(id: "batch-1", text: "door:\n- knock")
+        try JSONEncoder().encode(kept).write(to: root.appending(path: "inbox-state.json"))
+        let told = Ended()
+        let inbox = InboxService(root: root, directory: root, environment: ["PATH": "/usr/bin:/bin"],
+                                 ready: { true }, deliver: { _, _ in told.set(); return true })
+        await inbox.start(every: .seconds(3600))
+        #expect(await eventually { await Self.running("sleep 37.9") })
+        let began = Date()
+        await inbox.stop()
+        #expect(Date().timeIntervalSince(began) < 5)
+        #expect(await !Self.running("sleep 37.9"))
+        // Mutant: a tick that carries on after its stop, running the sources behind the one that
+        // was ended and handing the mind a batch as the hub quits.
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "next-ran").path))
+        #expect(!told.isSet)
+    }
+
+    /// Mutant: a command with nothing watching it, which outlives a hub that crashes or is killed.
+    @Test func aCommandsGroupIsEndedWhenItsWatchersLifelineCloses() async throws {
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["36.7"]
+        try sleeper.run()
+        let watcher = try #require(MindProcess.watch(sleeper.processIdentifier))
+        // What the hub's death does to the lifeline: its write end closes.
+        close(watcher.lifeline)
+        #expect(await eventually(5) { !sleeper.isRunning })
+        #expect(await eventually(5) { gone(watcher.pid) })
+    }
+
+    static func running(_ args: String) async -> Bool {
+        let found = await InboxService.shell("ps -axo args= | grep -x '\(args)' || true", in: FileManager.default.temporaryDirectory,
+                                             environment: ["PATH": "/usr/bin:/bin"])
+        return !found.output.isEmpty
     }
 
     @Test func theShellRunsACommandAndSaysItsStatus() async {

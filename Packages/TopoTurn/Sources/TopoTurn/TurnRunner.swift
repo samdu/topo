@@ -25,6 +25,9 @@ public enum TurnRunnerError: Error {
     case movedPast(person: Turn)
 }
 
+/// Why a pass asked nothing: no word of the lease stayed fresh across the reads before the ask.
+public struct StaleLeaseWord: Error {}
+
 /// A probe for a device with no socket yet: every holder looks unreachable, so a live holder
 /// elsewhere is claimed over on the first turn. The lease's own rules bound the damage: the
 /// displaced holder yields on its next heartbeat and waits a duration before claiming back.
@@ -715,19 +718,32 @@ public actor TurnRunner {
         let said = asked.contains(ModelChoice.recordID)
             ? ModelChoice.said(by: fetched[ModelChoice.recordID])
             : ModelChoice.said(by: try await log.records([ModelChoice.recordID])[ModelChoice.recordID])
-        async let chosen = choosing(said)
+        // The choice is waited for before the lease is judged: nothing is awaited between the
+        // lease's last word and the ask but the lease itself.
+        let model = await choosing(said)
         // The brain is asked only once this pass has heard the lease answer that it is this
         // device's, within `askWithin` of the ask, with nothing since having found it lost (a
         // heartbeat that met another device's claim: `isPrimary`, which asks nothing). A word
         // older than that is renewed once more; a renewal refused, or a lease found lost, is
         // asked for the long way, and the marker asked again once the lease is this device's.
+        // That read is awaited after the claim, so the claim's word is judged again after it,
+        // and one grown old or lost meanwhile is renewed, or the pass ends with nothing asked.
         var confirmed = if let renewals { await renewals.newest() } else { claimed }
         if let renewals, confirmed != nil, !(await stillHeld(since: confirmed)) {
             try Task.checkCancellation()
             renewals.send { await self.renewFresh() }
             confirmed = await renewals.newest()
         }
-        if !(await stillHeld(since: confirmed)) {
+        var asks = 0
+        while !(await stillHeld(since: confirmed)) {
+            try Task.checkCancellation()
+            guard asks < Self.leaseAsks else {
+                // The store answers too slowly for a word of the lease to be fresh at the ask:
+                // nothing is asked, and the pass fails as one the store did not answer.
+                Perf.mark("turn.lease.stale")
+                throw RecordDatabaseError.unavailable(underlying: StaleLeaseWord())
+            }
+            asks += 1
             let outcome = try await acquire(since: mark)
             guard case .primary = outcome else { throw TurnRunnerError.notPrimary(outcome) }
             confirmed = now()
@@ -737,8 +753,12 @@ public actor TurnRunner {
             }
         }
         let age = confirmed.map { now() - $0 } ?? 0
-        return try await answer(answering, in: transcript, nonce: nonce, model: await chosen, leaseAge: age)
+        return try await answer(answering, in: transcript, nonce: nonce, model: model, leaseAge: age)
     }
+
+    /// How many times a pass asks for the lease the long way before the ask, each followed by a
+    /// read of the reply's marker that the word has to outlast.
+    static let leaseAsks = 2
 
     /// Whether the lease's word `at` (nil: none) is one the brain may be asked on: no older than
     /// `askWithin`, with the lease still held by what this device knows, which asks nothing.

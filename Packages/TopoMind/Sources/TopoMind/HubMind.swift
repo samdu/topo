@@ -146,6 +146,9 @@ public actor HubMind {
 
     private var on = false
     private var asleep = false
+    /// A sleep is stopping the session and cutting its turn (`willSleep`), and a wake came meanwhile.
+    private var settlingSleep = false
+    private var wokeMeanwhile = false
     private var phase: Phase = .off
     private var loginState: MindLogin?
     private var lastPass: Pass?
@@ -282,23 +285,36 @@ public actor HubMind {
     /// any write of it already out is waited for, before the call returns. A write that ran out of
     /// the lease's patience may still land, and expires within one duration of the abandon.
     public func willSleep() async {
+        // A sleep that comes while the last one is still stopping takes back the wake between them.
+        if settlingSleep { wokeMeanwhile = false }
         guard !asleep else { return }
         asleep = true
         guard on else { return }
+        settlingSleep = true
         await stop()
-        // A wake that came while the stop waited has started the mind again.
-        guard asleep else { return }
         // A turn the process is in the middle of does not sleep with it: the phone answers it once
-        // the lease lapses, and a process left with it would run its tools again at the wake.
+        // the lease lapses, and a process left with it would run its tools again at the wake. A
+        // wake that came while the stop waited starts nothing until this is done (`didWake`), so
+        // the process cut is the one that slept and never a session's begun since.
         if await brain.cutTurnInFlight() { Perf.mark("hub.mind.sleep.cut") }
-        guard asleep else { return }
+        settlingSleep = false
+        if wokeMeanwhile {
+            wokeMeanwhile = false
+            asleep = false
+            if on { begin() }
+            return
+        }
+        guard on else { return }
         phase = .asleep
         await publish()
     }
 
-    /// The Mac woke: the mind starts again, taking the lease over once.
+    /// The Mac woke: the mind starts again, taking the lease over once. A wake that comes while
+    /// the sleep before it is still stopping the session and cutting its turn waits for that: the
+    /// sleep starts the mind when it is done.
     public func didWake() async {
         guard asleep else { return }
+        if settlingSleep { wokeMeanwhile = true; return }
         asleep = false
         guard on else { return }
         begin()
@@ -392,7 +408,10 @@ public actor HubMind {
     /// like any other, under `Inbox.heading`, so the next pass answers it, its reply is in the
     /// transcript, and a phone sees both. Only while this Mac answers; false with nothing written
     /// otherwise, or when the log could not be read or written.
-    public func hear(_ text: String) async -> Bool {
+    ///
+    /// `nonce` is the batch's own, kept by the inbox across a crash: a batch whose turn the log
+    /// already has under it is heard, and written no second time.
+    public func hear(_ text: String, nonce: String = UUID().uuidString.lowercased()) async -> Bool {
         guard on, !asleep, session != nil, phase == .answering, let writer else { return false }
         let g = generation
         guard await lease.isPrimary() else { return false }
@@ -403,7 +422,11 @@ public actor HubMind {
             // lands while the append is out is not undone.
             guard g == generation, on, !asleep, session != nil, phase == .answering, await lease.isPrimary(),
                   g == generation else { return false }
-            _ = try await writer.append(.person, Inbox.heading + "\n\n" + text, continuing: transcript)
+            if transcript.turns.values.contains(where: { $0.nonce == nonce }) {
+                Perf.mark("hub.inbox.heard.already")
+                return true
+            }
+            _ = try await writer.append(.person, Inbox.heading + "\n\n" + text, continuing: transcript, nonce: nonce)
         } catch {
             Perf.mark("hub.inbox.failed \(Self.kind(of: error))")
             return false
