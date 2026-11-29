@@ -123,6 +123,9 @@ extension HubRig {
                             bound: 600, holding: holding)
         }
         #expect(verdict(fresh, log) == .hold(said.ref))
+        // Mutant: a log read short of its end taken as a log with nothing waiting.
+        let behind = Transcript(turns: [], missing: [TurnRef(device: phone, sequence: 2)])
+        #expect(verdict(fresh, behind) == .hold(nil))
         #expect(verdict(fresh, Transcript(turns: [])) == .go("none"))
         #expect(verdict(fresh, Transcript(turns: []), holding: true) == .go("replied"))
         let lapsed = Lease(holder: phone, endpoint: nil, epoch: 3, expiresAt: now - 1)

@@ -88,6 +88,58 @@ func defaults(_ arguments: String...) throws -> Int32 {
         await hub.turnOff()
     }
 
+    /// Mutant: the process left running across the sleep with its turn, which it carries on at
+    /// the wake after the phone has answered it.
+    @Test func aTurnInFlightAtSleepIsCutAndThePhoneAnswersItOnce() async throws {
+        let h = try HubRig(silence: .seconds(60))
+        let hub = h.hub()
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().holds })
+        let pid = try #require(await hub.pid)
+        let person = try await h.phoneSays("HANG hello")
+        #expect(await eventually { h.rig.inputs.contains("HANG hello") })
+
+        await hub.willSleep()
+        #expect(await hub.snapshot().phase == .asleep)
+        #expect(gone(pid))
+        #expect(await hub.pid == nil)
+
+        #expect(await eventually { await h.lease()?.isExpired(at: Date()) == true })
+        let phoneBrain = PhoneBrain()
+        let phone = try await h.phoneRunner(phoneBrain)
+        let answered = try #require(try await phone.answerPending(model: .sonnet))
+        #expect(answered.parents == [person.ref])
+
+        await hub.didWake()
+        #expect(await eventually { await hub.snapshot().holds })
+        let passes = await hub.snapshot().passes
+        #expect(await eventually { await hub.snapshot().passes >= passes + 3 })
+        #expect(try await h.replies().count == 1)
+        #expect(h.rig.inputs.filter { $0.contains("HANG hello") }.count == 1)
+        await hub.turnOff()
+    }
+
+    /// Mutant: a mind whose every turn ends in Claude Code's error keeps the lease, and nobody answers.
+    @Test func aMindThatFailsTurnAfterTurnStopsAndLetsTheLeaseGo() async throws {
+        let h = try HubRig()
+        let hub = h.hub()
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().holds })
+        for n in 1...HubMind.failuresBeforeStop {
+            try await h.phoneSays("FAIL \(n)")
+            #expect(await eventually { h.rig.inputs.contains("FAIL \(n)") })
+            if n < HubMind.failuresBeforeStop {
+                #expect(await eventually { await hub.snapshot().lastPass?.outcome != nil })
+                try await Task.sleep(for: .milliseconds(400))
+                #expect(await hub.snapshot().holds)
+            }
+        }
+        #expect(await eventually { await hub.snapshot().phase == .stopped(.failing(HubMind.failuresBeforeStop)) })
+        #expect(await hub.snapshot().holds == false)
+        #expect(try await h.replies().isEmpty)
+        await hub.turnOff()
+    }
+
     @Test func aStalledTurnIsNotAnsweredByTheHubWhenItIsAskedAgainFirst() async throws {
         let silence = Duration.seconds(1)
         let h = try HubRig(silence: silence)
