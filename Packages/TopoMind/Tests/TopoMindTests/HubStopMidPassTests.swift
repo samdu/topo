@@ -6,17 +6,19 @@ import TopoTurn
 @testable import TopoMind
 
 /// Holds the next save of the lease alone, the next fetch of the lease, or the next read of the
-/// log once it is answered, until released: a save held is sent, and lands after the release, as a
+/// log that has a turn saying `saying`, once it is answered, until released: a save held is sent, and lands after the release, as a
 /// CloudKit request in flight would.
 final class PassGate: ForwardingDatabase, @unchecked Sendable {
     enum Hold { case leaseSave, leaseFetch, logRead }
     let base: any RecordDatabase
     private let lock = NSLock()
     private var armed: Hold?
+    private var saying = ""
     private var waiter: CheckedContinuation<Void, Never>?
     private var held = false
     init(_ base: any RecordDatabase) { self.base = base }
-    func arm(_ hold: Hold) { lock.withLock { armed = hold } }
+    /// A log's read is armed before the turn is said, so no read that has the turn goes by unheld.
+    func arm(_ hold: Hold, saying: String = "") { lock.withLock { armed = hold; self.saying = saying } }
     var holding: Bool { lock.withLock { held } }
     func release() {
         let w = lock.withLock { () -> CheckedContinuation<Void, Never>? in defer { waiter = nil; held = false }; return waiter }
@@ -42,7 +44,9 @@ final class PassGate: ForwardingDatabase, @unchecked Sendable {
     }
     func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
         let read = try await base.records(ofType: type)
-        if take(.logRead, if: type == Turn.recordType) { await hold() }
+        let wanted = lock.withLock { saying }
+        let said = read.contains { Turn(record: $0)?.text.contains(wanted) == true }
+        if take(.logRead, if: type == Turn.recordType && said) { await hold() }
         return read
     }
 }
@@ -74,9 +78,8 @@ final class SelfProbe: LeaseProbe, @unchecked Sendable {
         #expect(await eventually { await hub.snapshot().holds })
         #expect(await eventually { await hub.snapshot().phase == .answering })
         let before = try #require(await h.lease())
-        if hold == .leaseSave { gate.arm(hold) }
+        gate.arm(hold, saying: "hello there")
         try await h.phoneSays("hello there")
-        if hold == .logRead { gate.arm(hold) }
         #expect(await eventually { gate.holding })
         let off = Task { await hub.turnOff() }
         #expect(await eventually { await hub.snapshot().holds == false })
