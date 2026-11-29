@@ -48,6 +48,27 @@ final class WorkRowTests: XCTestCase {
         ChatReading.attach(app, "5 the whole result", to: self)
     }
 
+    /// A call made after the reply's first paragraph is drawn between its paragraphs, and the
+    /// calls before any word stay under the person's turn: the `between` fixture's reply with
+    /// `TOPO_DEBUG_WORK=between`'s steps.
+    func testACallMadeBetweenTwoParagraphsIsDrawnBetweenThem() throws {
+        let app = ChatReading.launch(transcript: "between", tuning: "", environment: ["TOPO_DEBUG_WORK": "between"])
+        let lead = app.buttons["2 calls"]
+        let middle = app.buttons["1 call"]
+        XCTAssertTrue(lead.waitForExistence(timeout: 60), "the row under the person's turn")
+        XCTAssertTrue(middle.waitForExistence(timeout: 10), "the row between the paragraphs")
+        let first = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "The warnings doubled")).firstMatch
+        let second = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "They are the scheduled")).firstMatch
+        XCTAssertTrue(first.exists && second.exists, "both paragraphs are drawn")
+        ChatReading.attach(app, "between", to: self)
+        XCTAssertLessThan(lead.frame.maxY, first.frame.minY, "the calls before any word are drawn above the reply")
+        XCTAssertGreaterThanOrEqual(middle.frame.minY, first.frame.maxY, "the search is drawn above the first paragraph's end")
+        XCTAssertLessThanOrEqual(middle.frame.maxY, second.frame.minY, "the search is drawn below the second paragraph's start")
+        middle.tap()
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "certificate rotation warning")).firstMatch
+            .waitForExistence(timeout: 10), "the row between the paragraphs opens to its step")
+    }
+
     /// The settings sheet's `Show Topo's steps` turned off takes the row away from the chat at
     /// once, and turned on again brings it back.
     func testTheSettingsSwitchHidesTheRowAndShowsItAgain() throws {

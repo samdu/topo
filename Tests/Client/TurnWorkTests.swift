@@ -109,6 +109,41 @@ final class TurnWorkTests: XCTestCase {
         XCTAssertTrue(work.steps.isEmpty, "a step outlived the login")
     }
 
+    /// Each guest step carries how much of the reply had been written as it began, as the reply
+    /// will be written (`ReplyWords`): the first call before any word at 0, the next after the
+    /// first message's words, the third after the second's with the paragraph break between.
+    func testAGuestStepSaysHowMuchOfTheReplyWasWrittenAsItBegan() async throws {
+        let relay = GuestRelay()
+        let harness = Harness(database: InMemoryRecordDatabase(), device: DeviceID("phone"), ensureZone: {},
+                              defaults: makeDefaults(), brain: NoBrain(), relay: relay,
+                              leaseSleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+                              pause: { _ in throw CancellationError() })
+        let work = TurnWork()
+        work.follow(harness, login: LoginLife())
+        let nonce = harness.willSend("what changed")
+        await harness.retry()
+        let person = try XCTUnwrap(harness.turns.first { $0.nonce == nonce }, "the person's turn is in the log")
+
+        relay.tell(.began(pid: 1, answering: [person.ref]))
+        relay.tell(.update(.event(.toolInput(id: "t1", name: "Read", summary: "a", input: "file_path: /a"))))
+        relay.tell(.update(.event(.writingBegan)))
+        relay.tell(.update(.event(.writing("Let me look."))))
+        relay.tell(.update(.event(.toolInput(id: "t2", name: "Bash", summary: "b", input: "command: ls"))))
+        relay.tell(.update(.event(.writingBegan)))
+        relay.tell(.update(.event(.writing("Found it."))))
+        relay.tell(.update(.event(.thought("check once more"))))
+        XCTAssertEqual(work.steps[nonce]?.map(\.at), [0, "Let me look.".count, "Let me look.\n\nFound it.".count])
+    }
+
+    /// A hub's call keeps where in the reply its stream said it began.
+    func testAHubsCallKeepsWhereInTheReplyItBegan() {
+        let work = TurnWork()
+        work.follow(hub: .began, for: "n1")
+        work.follow(hub: .call(id: "toolu_a", name: "Bash", summary: "List"), for: "n1")
+        work.follow(hub: .call(id: "toolu_b", name: "Read", summary: "a.txt", at: 14), for: "n1")
+        XCTAssertEqual(work.steps["n1"]?.map(\.at), [0, 14])
+    }
+
     func testATurnOverTheBudgetStaysUntilTheNextTurnsFirstStep() {
         let work = TurnWork()
         let big = String(repeating: "x", count: TurnWork.budget / 2 + 1)

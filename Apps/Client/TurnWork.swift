@@ -38,6 +38,10 @@ struct WorkStep: Identifiable, Equatable, Sendable {
     var kind: Kind
     var outcome: Outcome?
     var remote: Remote?
+    /// Where in the reply the step happened: how many characters of its words (`ReplyWords.text`)
+    /// had been written when it began. The transcript draws the step at the paragraph break there
+    /// (`ReplyLayout`); 0 is before any word, under the person's turn.
+    var at = 0
 
     /// The glyph the closed row draws for the step: the web and the shell, then the keeper's own
     /// kinds of tool (`KeeperSounds.tone(forTool:)`), the glyphs the Discord strip and Daphne's
@@ -100,11 +104,15 @@ final class TurnWork {
     /// Which turn a guest turn answers, by the refs it names: the harness's turns know their
     /// nonces.
     private var nonceOf: (TurnRef) -> String? = { _ in nil }
+    /// How many characters of the reply the guest has written so far (`Harness.guestWriting`),
+    /// which says where a step it begins stands in the reply.
+    private var written: () -> Int = { 0 }
 
     /// Follows the chat's guest beside Topo and the keeper's sounds: what the harness was already
     /// telling is told on, and the work hears of it after.
     func follow(_ harness: Harness, login: LoginLife = .shared) {
         nonceOf = { [weak harness] ref in harness?.turns.first { $0.ref == ref }?.nonce }
+        written = { [weak harness] in harness?.guestWriting?.count ?? 0 }
         let before = harness.onGuest
         harness.onGuest = { [weak self] activity in
             before?(activity)
@@ -128,20 +136,21 @@ final class TurnWork {
             if let nonce { begin(nonce) }
         case .update(.event(let event)):
             guard let live else { return }
-            take(event, into: live)
+            take(event, into: live, at: written())
         case .update(.ended), .gone:
             live = nil
             grew(nil, by: 0)
         }
     }
 
-    func take(_ event: StreamEvent, into nonce: String) {
+    /// One event of the guest's turn under `nonce`, `at` characters into its reply's words.
+    func take(_ event: StreamEvent, into nonce: String, at: Int = 0) {
         switch event {
         case .thought(let text):
-            steps[nonce, default: []].append(WorkStep(id: "\(nonce)-\(steps[nonce]?.count ?? 0)", kind: .thought(text: text)))
+            steps[nonce, default: []].append(WorkStep(id: "\(nonce)-\(steps[nonce]?.count ?? 0)", kind: .thought(text: text), at: at))
             grew(nonce, by: text?.count ?? 0)
         case .toolInput(let id, let name, let summary, let input):
-            steps[nonce, default: []].append(WorkStep(id: id, kind: .call(name: name, summary: summary, input: input)))
+            steps[nonce, default: []].append(WorkStep(id: id, kind: .call(name: name, summary: summary, input: input), at: at))
             grew(nonce, by: input.count + summary.count)
         case .toolResult(let isError, let text, let id?):
             guard var list = steps[nonce], let i = list.firstIndex(where: { $0.id == id && $0.isCall }) else { return }
@@ -160,9 +169,9 @@ final class TurnWork {
         case .began:
             live = nonce
             begin(nonce)
-        case .call(let id, let name, let summary):
+        case .call(let id, let name, let summary, let at):
             guard steps[nonce] != nil, steps[nonce]?.contains(where: { $0.id == id }) == false else { return }
-            steps[nonce]?.append(WorkStep(id: id, kind: .call(name: name, summary: summary, input: ""), remote: .waiting))
+            steps[nonce]?.append(WorkStep(id: id, kind: .call(name: name, summary: summary, input: ""), remote: .waiting, at: at))
             grew(nonce, by: summary.count)
         case .result(let id, let ok, let size):
             guard var list = steps[nonce], let i = list.firstIndex(where: { $0.id == id && $0.isCall }) else { return }

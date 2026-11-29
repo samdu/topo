@@ -1626,7 +1626,8 @@ final class HarnessIntegrationTests: XCTestCase {
     }
 
     /// A hub's calls reach the work row under the nonce of the person's turn the stream is for,
-    /// and the stream's end with them; a call with no id reaches nothing.
+    /// each with how much of the reply was written as it began, and the stream's end with them; a
+    /// call with no id reaches nothing.
     func testAHubsCallsReachTheWorkUnderThePersonsNonce() async throws {
         let db = InMemoryRecordDatabase()
         let (hubID, _) = try await hubClaim(db, endpoint: "192.168.1.20:50123")
@@ -1641,6 +1642,8 @@ final class HarnessIntegrationTests: XCTestCase {
             guard let person = try? await newestPerson(db) ?? nil else { return false }
             await frames(.turn([person.ref]))
             await frames(.using(name: "Read", path: nil))
+            await frames(.message)
+            await frames(.text("Looking."))
             await frames(.using(name: "Bash", path: nil, id: "toolu_a", summary: "List"))
             await frames(.used(id: "toolu_a", ok: false, size: 7))
             await frames(.message)
@@ -1652,7 +1655,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let nonce = phone.willSend("hi?")
         await phone.retry()
         try await eventually("the calls told") { work.count == 3 }
-        XCTAssertEqual(work, ["\(nonce) began", "\(nonce) call(id: \"toolu_a\", name: \"Bash\", summary: \"List\")",
+        XCTAssertEqual(work, ["\(nonce) began", "\(nonce) call(id: \"toolu_a\", name: \"Bash\", summary: \"List\", at: 8)",
                               "\(nonce) result(id: \"toolu_a\", ok: false, size: 7)"])
         nudges.release()
         try await eventually("the end told") { work.last == "\(nonce) ended" }

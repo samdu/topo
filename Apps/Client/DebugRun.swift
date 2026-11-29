@@ -131,8 +131,20 @@ enum DebugRun {
     /// `TOPO_DEBUG_WORK=steps`: the transcript's work row under the last turn of the person's
     /// draws these steps (`ChatView.shownWork`), so the row's three depths can be opened with no
     /// guest behind them: a thought with its text, calls that worked and one that failed, and a
-    /// result long enough to open on its sheet. Nil when the variable is absent or names none.
+    /// result long enough to open on its sheet. `between`: two calls before the reply's first word
+    /// and one after its first paragraph, which `TOPO_DEBUG_TRANSCRIPT=between`'s last reply is
+    /// cut at (`ReplyLayout`). Nil when the variable is absent or names none.
     static func work(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> [WorkStep]? {
+        if environment[workVariable] == "between" {
+            return [
+                WorkStep(id: "b1", kind: .call(name: "Grep", summary: "WARN", input: "pattern: WARN"),
+                         outcome: .init(ok: true, bytes: 2, text: "38")),
+                WorkStep(id: "b2", kind: .call(name: "Read", summary: "today.log", input: "file_path: /root/work/today.log"),
+                         outcome: .init(ok: true, bytes: 4, text: "rows")),
+                WorkStep(id: "b3", kind: .call(name: "WebSearch", summary: "certificate rotation warning", input: "query: certificate rotation warning"),
+                         outcome: .init(ok: true, bytes: 5, text: "found"), at: PreviewTurns.betweenFirst.count),
+            ]
+        }
         guard environment[workVariable] == "steps" else { return nil }
         let log = (1...60).map { "2026-11-27T09:\(String(format: "%02d", $0)):04Z warn rotating serving certificate (\($0) of 60)" }
             .joined(separator: "\n")
@@ -153,7 +165,7 @@ enum DebugRun {
         ]
     }
 
-    /// `TOPO_DEBUG_TRANSCRIPT=<empty|long|full|continuity|continuity-short|ragged|left|links|blocks>`: the chat draws these fixture turns
+    /// `TOPO_DEBUG_TRANSCRIPT=<empty|long|full|continuity|continuity-short|ragged|left|links|blocks|between>`: the chat draws these fixture turns
     /// (`PreviewTurns`) in place of the log's, so a UI suite can put Topo over a transcript of a
     /// known shape — nothing, turns with gaps beside them, and turns that leave no gap at all —
     /// whatever the account's log holds. Only what is drawn changes: the harness, the log and the
@@ -171,6 +183,7 @@ enum DebugRun {
         case "left": PreviewTurns.left
         case "links": PreviewTurns.links
         case "blocks": blocks
+        case "between": PreviewTurns.between
         default: nil
         }
     }

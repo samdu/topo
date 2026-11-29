@@ -710,7 +710,7 @@ struct ChatView: View {
         // What is being written for words not in the log yet is drawn under those words.
         guard let writing = harness.writing, !writing.isEmpty, !harness.writingAhead else { return harness.turns + behind }
         return harness.turns + behind + [Turn(ref: Self.writingRef, parents: [], role: .assistant, text: writing, at: Date(),
-                                              nonce: "writing")]
+                                              nonce: TranscriptView.writingNonce)]
     }
 
     /// What the guest did before each reply, by the person's nonce: this device's `TurnWork`, or

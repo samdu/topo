@@ -119,6 +119,14 @@ enum PreviewTurns {
         """),
     ])
 
+    /// A reply written in two messages with a search between them: its first paragraph is
+    /// `betweenFirst`, which `TOPO_DEBUG_WORK=between`'s search is drawn after.
+    static let betweenFirst = "The warnings doubled overnight: 38 today against 19 a week ago."
+    static let between: [Turn] = make([
+        (.person, "Why did the log double?"),
+        (.assistant, betweenFirst + "\n\nThey are the scheduled certificate rotation, so nothing to worry about."),
+    ])
+
     /// Replies with a link in them: one whose first words are not the link, and one whose linked
     /// words run past the end of a line on any phone, so the link is on two lines. What a UI
     /// suite taps to hold that the linked words are the tap target and the words round them are
