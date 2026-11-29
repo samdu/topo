@@ -114,7 +114,8 @@ final class HarnessIntegrationTests: XCTestCase {
 
     /// Another device's lease, claimed over whoever holds it: a hub waking, or a device with no socket.
     fileprivate func claim(_ database: any RecordDatabase, as device: String) async throws -> PrimaryLease {
-        let lease = PrimaryLease(database: database, device: DeviceID(device), endpoint: nil, probe: NoSocketProbe(),
+        let lease = PrimaryLease(database: database, device: DeviceID(device), endpoint: nil,
+                                 answers: HubLeaseProbe.isHub(DeviceID(device)), probe: NoSocketProbe(),
                                  sleep: parked)
         guard case .primary = try await lease.acquire() else {
             XCTFail("\(device) should have claimed the lease")
