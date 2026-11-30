@@ -160,6 +160,8 @@ struct MindSection: View {
         switch hub.mind?.phase {
         case nil, .off?:
             Label("Starting…", systemImage: "circle.dotted")
+        case .fetching?:
+            Label("Fetching Claude Code for this Mac…", systemImage: "arrow.down.circle")
         case .starting?:
             Label("Starting the mind…", systemImage: "circle.dotted")
         case .deferring?:
@@ -193,6 +195,7 @@ struct MindSection: View {
         case .notStarted(let why): "Claude Code could not be started: \(why)"
         case .ledgerUnreadable(let why): "The mind's record could not be read: \(why)"
         case .home(let why): "The mind's home could not be made: \(why)"
+        case .fetch(let why): "This Mac has no Claude Code and it could not be fetched: \(why)"
         case .stalled(.silent(let bound)): "Claude Code went silent for \(bound.formatted(.units(allowed: [.minutes, .seconds]))) on a turn, so the mind stopped and the phone answers it."
         case .stalled(.tooLong(let bound)): "A turn ran past \(bound.formatted(.units(allowed: [.minutes, .seconds]))), so the mind stopped and the phone answers it."
         case .failing(let count): "Claude Code failed \(count) turns in a row, so the mind stopped and the phone answers."
