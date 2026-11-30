@@ -17,9 +17,12 @@ struct TopoHubApp: App {
     @NSApplicationDelegateAdaptor(HubAppDelegate.self) private var delegate
     @State private var hub: HubModel
 
-    /// The hub runs from launch, not from the first time the menu opens. The Claude.ai tokens an
+    /// The hub runs from launch, not from the first time the menu opens, and only once it is the
+    /// one hub on this Mac (`HubSingle`). The Claude.ai tokens an
     /// earlier build kept in the keychain go at the first launch: nothing here signs in now.
     init() {
+        HubKeeping.answer(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
+        HubSingle.settle()
         LoginMigration.run { item, error in
             Logger(subsystem: "zone.hexagon.topo.hub", category: "auth")
                 .error("login migration: the keychain kept \(item.account, privacy: .public) (\(String(describing: error), privacy: .public)); tried again next launch")
@@ -27,6 +30,15 @@ struct TopoHubApp: App {
         let model = HubModel()
         HubAppDelegate.hub = model
         model.start()
+        // Not NSApplication.terminate: its wait for the quit's reply blocks the queue the quit
+        // runs on. Quit's work, then the exit.
+        HubSingle.started {
+            Task { @MainActor in
+                await model.quit()
+                Logger(subsystem: "zone.hexagon.topo.hub", category: "keeping").notice("hub: quit after SIGTERM")
+                exit(0)
+            }
+        }
         _hub = State(initialValue: model)
     }
 
@@ -55,6 +67,8 @@ struct HubMenu: View {
             StatusLine()
             Divider()
             MindSection()
+            Divider()
+            KeepingSection()
             Divider()
             DevicesList()
             Divider()
