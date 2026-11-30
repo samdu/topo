@@ -16,6 +16,11 @@ public enum MindHome {
             .appending(path: "Library/Application Support/Topo Hub", directoryHint: .isDirectory)
     }
 
+    /// The root a hub on the in-memory store keeps beside the real one, or the real one.
+    public static func root(memory: Bool) -> URL {
+        memory ? root.deletingLastPathComponent().appending(path: "Topo Hub (memory store)", directoryHint: .isDirectory) : root
+    }
+
     /// Where the hub puts the mind's own commands (`topo`), first on its path.
     public static var bin: URL { root.appending(path: "bin", directoryHint: .isDirectory) }
     public static var work: URL { root.appending(path: "home", directoryHint: .isDirectory) }

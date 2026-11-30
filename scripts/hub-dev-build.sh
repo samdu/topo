@@ -24,7 +24,8 @@
 #
 # Derived data and packages are under build/hub; the packages are kept for the pins they were
 # resolved from and made afresh for any other, as scripts/archive-upload.sh keeps them. The product
-# is checked before its path is printed: signed by the team, the entitlements above, and a profile
+# is checked before its path is printed: signed by the team, the entitlements above, the launch
+# agent that keeps it running (docs/hub.md, *Kept running*) in the bundle, and a profile
 # that lists this Mac, without which the app is killed at launch.
 set -euo pipefail
 
@@ -97,5 +98,10 @@ security cms -D -i "$app/Contents/embedded.provisionprofile" > "$profile" 2>/dev
 mac="$(system_profiler SPHardwareDataType | awk -F': ' '/Provisioning UDID/ {print $2}')"
 [ -n "$mac" ] && plist -c "Print :ProvisionedDevices" "$profile" | grep -qx "    $mac" \
   || { echo "the profile in $app does not list this Mac ($mac): it would be killed at launch" >&2; exit 1; }
+
+# The launch agent the menu's switch registers by name, with the label the hub knows itself by.
+agent="$app/Contents/Library/LaunchAgents/zone.hexagon.topo.hub.agent.plist"
+[ "$(plist -c 'Print :Label' "$agent" 2>/dev/null)" = zone.hexagon.topo.hub.agent ] \
+  || { echo "$app carries no launch agent zone.hexagon.topo.hub.agent" >&2; exit 1; }
 
 echo "$app"
