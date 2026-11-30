@@ -37,6 +37,9 @@ public struct ClaudeFetch: Sendable {
     public static let channel = "stable"
     /// A download of some 200 MB and the install after it.
     public static let bound: Duration = .seconds(600)
+    /// Where the script may be answered from: its own address, and the host that address sends
+    /// a request on to (`downloads.claude.ai`, where the releases are).
+    static let hosts: Set<String> = ["claude.ai", "downloads.claude.ai"]
     /// The script is a few kilobytes; more than this is not it.
     static let largest = 1 << 20
 
@@ -55,6 +58,8 @@ public struct ClaudeFetch: Sendable {
     public var download: @Sendable () async throws -> Data
     /// The shell the script is run with, and its arguments before the script's path.
     public var shell: (executable: String, arguments: [String])
+    /// Told the installer's process as it starts, for the suites.
+    var started: @Sendable (MindProcess) -> Void = { _ in }
 
     public init(claude: URL = NativeBrain.Configuration.defaultClaude,
                 home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -74,7 +79,8 @@ public struct ClaudeFetch: Sendable {
     /// Fetches Claude Code when there is none, and returns once an executable stands at the
     /// path. The script is run from a file written whole, never from a pipe, which would run
     /// whatever part of it arrived; the installer is ended, with everything it started, at the
-    /// bound and when the task is cancelled.
+    /// bound, when the task is cancelled, and by its watcher when this process dies under it
+    /// (`MindProcess`'s lifeline), so a hub started again never runs a second beside the first.
     public func run() async throws {
         guard isNeeded else { return }
         let script: Data
@@ -90,7 +96,8 @@ public struct ClaudeFetch: Sendable {
         try script.write(to: file, options: .atomic)
         let process = try MindProcess(executable: shell.executable, arguments: shell.arguments + [file.path, Self.channel],
                                       environment: ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"],
-                                      directory: scratch.path)
+                                      directory: scratch.path, lifeline: true)
+        started(process)
         process.closeInput()
         // Set before the installer is ended at the bound, so its exit by that signal is not read
         // as its own.
@@ -130,7 +137,10 @@ public struct ClaudeFetch: Sendable {
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 60
         let (data, response) = try await URLSession(configuration: configuration).data(from: url)
-        guard let http = response as? HTTPURLResponse, http.url?.scheme == "https" else { throw Failure.download("no https answer") }
+        guard let http = response as? HTTPURLResponse, let answered = http.url, answered.scheme == "https",
+              hosts.contains(answered.host() ?? "") else {
+            throw Failure.download("answered from \((response.url?.host()).map { "\($0), which is not Anthropic's" } ?? "nowhere")")
+        }
         guard http.statusCode == 200 else { throw Failure.download("HTTP \(http.statusCode)") }
         return data
     }

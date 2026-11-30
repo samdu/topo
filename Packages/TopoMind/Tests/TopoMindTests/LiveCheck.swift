@@ -94,6 +94,9 @@ import TopoTurn
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
         let claude = home.appending(path: ".local/bin/claude")
+        // A profile of the person's, to see whether the installer writes to it.
+        let profile = home.appending(path: ".zshrc")
+        try Data().write(to: profile)
         let fetch = ClaudeFetch(claude: claude, home: home)
         #expect(fetch.isNeeded)
         let began = ContinuousClock.now
@@ -108,6 +111,7 @@ import TopoTurn
         version.waitUntilExit()
         let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         print("LIVE fetch took=\(ContinuousClock.now - began) version=\(said.trimmingCharacters(in: .whitespacesAndNewlines)) home=\((try? FileManager.default.subpathsOfDirectory(atPath: home.path).filter { $0.split(separator: "/").count <= 3 }) ?? [])")
+        print("LIVE fetch profile=\((try? String(contentsOf: profile, encoding: .utf8)) ?? "gone") settings=\((try? String(contentsOf: home.appending(path: ".claude/settings.json"), encoding: .utf8)) ?? "none") config=\((try? String(contentsOf: home.appending(path: ".claude.json"), encoding: .utf8).prefix(600)).map(String.init) ?? "none")")
         #expect(version.terminationStatus == 0)
     }
 }

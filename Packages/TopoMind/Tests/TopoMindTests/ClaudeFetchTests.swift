@@ -71,6 +71,25 @@ import TopoCore
         #expect(ContinuousClock.now - began < .seconds(10))
     }
 
+    /// What the hub's death does: the lifeline's write end closes, and the watcher ends the
+    /// installer and what it started, so a hub started again finds none running.
+    @Test func anInstallerWhoseHubDiesIsEndedByItsWatcher() async throws {
+        let mark = home.appending(path: "child.pid")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        var fetch = fetch("sleep 300 & echo $! > '\(mark.path)'; wait")
+        let seen = OSAllocatedUnfairLock<MindProcess?>(initialState: nil)
+        fetch.started = { process in seen.withLock { $0 = process } }
+        let running = fetch
+        let task = Task { try await running.run() }
+        #expect(await eventually(5) { FileManager.default.fileExists(atPath: mark.path) && seen.withLock { $0 != nil } })
+        let process = try #require(seen.withLock { $0 })
+        #expect(process.watcherPID != nil)
+        process.cutLifeline()
+        await #expect(throws: ClaudeFetch.Failure.self) { try await task.value }
+        let child = try #require(pid_t(try String(contentsOf: mark, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(await eventually(5) { kill(child, 0) != 0 })
+    }
+
     @Test func whatIsNotTheInstallersScriptIsNotRun() async {
         let page = ClaudeFetch(claude: claude, home: home, download: { Data("<html>touch \(home.path)/ran</html>".utf8) })
         await #expect(throws: ClaudeFetch.Failure.script("no shell script")) { try await page.run() }
@@ -146,11 +165,19 @@ import TopoCore
 
     @Test func theSwitchTurnedOffMidFetchClaimsNothingAfterIt() async throws {
         let h = try HubRig(), seen = Fetched()
-        let hub = hub(h, needed: true, seen: seen) { try await Task.sleep(for: .seconds(1)) }
+        // A fetch that would run a minute: the switch going off cancels it, and returns only
+        // once it has ended, so a switch turned on again never fetches beside it.
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let hub = hub(h, needed: true, seen: seen) {
+            do { try await Task.sleep(for: .seconds(60)) } catch { cancelled.withLock { $0 = true }; throw error }
+        }
         await hub.turnOn()
         #expect(await eventually { await hub.snapshot().phase == .fetching })
+        let began = ContinuousClock.now
         await hub.turnOff()
-        try await Task.sleep(for: .seconds(1.5))
+        #expect(ContinuousClock.now - began < .seconds(10))
+        #expect(cancelled.withLock { $0 })
+        try await Task.sleep(for: .seconds(0.5))
         #expect(await hub.snapshot().phase == .off)
         #expect(seen.logins.withLock { $0 } == 0)
         #expect(await h.lease() == nil)
