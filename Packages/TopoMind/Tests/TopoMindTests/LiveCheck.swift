@@ -85,4 +85,30 @@ import TopoTurn
         #expect(second.contains("topo-42"))
     }
 }
+/// Anthropic's real installer into a scratch home, never the person's: `TOPO_MIND_LIVE=1 swift
+/// test -Xswiftc -DTOPO_MIND_LIVE --filter LiveFetch`. It downloads Claude Code, some 200 MB.
+@Suite struct LiveFetch {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TOPO_MIND_LIVE"] == "1"))
+    func theRealInstallerPutsClaudeWhereTheMindLooks() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "topo-fetch-live-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let claude = home.appending(path: ".local/bin/claude")
+        let fetch = ClaudeFetch(claude: claude, home: home)
+        #expect(fetch.isNeeded)
+        let began = ContinuousClock.now
+        try await fetch.run()
+        #expect(!fetch.isNeeded)
+        let version = Process(), out = Pipe()
+        version.executableURL = claude
+        version.arguments = ["--version"]
+        version.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+        version.standardOutput = out
+        try version.run()
+        version.waitUntilExit()
+        let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        print("LIVE fetch took=\(ContinuousClock.now - began) version=\(said.trimmingCharacters(in: .whitespacesAndNewlines)) home=\((try? FileManager.default.subpathsOfDirectory(atPath: home.path).filter { $0.split(separator: "/").count <= 3 }) ?? [])")
+        #expect(version.terminationStatus == 0)
+    }
+}
 #endif

@@ -522,6 +522,7 @@ final class HubModel {
             brain: NativeBrain(configuration),
             login: { await MindLogin.check(configuration) },
             prepare: { try MindHome.prepare(work: work, config: config) },
+            fetch: ClaudeFetch.applies(claude: configuration.claude, memory: store == .memory) ? HubMind.Fetch(ClaudeFetch(claude: configuration.claude)) : nil,
             model: { UserDefaults.standard.string(forKey: HubModel.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default },
             replied: { [database, device, store] reply in
                 // The reply's opening, as a notification on the person's devices: a device with

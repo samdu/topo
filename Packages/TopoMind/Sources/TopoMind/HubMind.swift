@@ -50,9 +50,24 @@ public actor HubMind {
         case coming
     }
 
+    /// Claude Code's fetch as the mind's start runs it: whether there is none, and the fetch.
+    public struct Fetch: Sendable {
+        public var needed: @Sendable () -> Bool
+        public var run: @Sendable () async throws -> Void
+        public init(needed: @escaping @Sendable () -> Bool, run: @escaping @Sendable () async throws -> Void) {
+            self.needed = needed
+            self.run = run
+        }
+        public init(_ fetch: ClaudeFetch) {
+            self.init(needed: { fetch.isNeeded }, run: { try await fetch.run() })
+        }
+    }
+
     public enum Phase: Sendable, Equatable {
         /// Turned off: no lease is claimed and no mind runs.
         case off
+        /// Fetching Claude Code for a Mac with none (`ClaudeFetch`), before anything is asked of it.
+        case fetching
         /// Asking the login, starting the process, taking the lease.
         case starting
         /// Started, and holding off the start's takeover while a phone answers the person's turn
@@ -74,6 +89,8 @@ public actor HubMind {
         case ledgerUnreadable(String)
         /// The mind's home could not be made.
         case home(String)
+        /// This Mac has no Claude Code and it could not be fetched (`ClaudeFetch.Failure`).
+        case fetch(String)
         /// A turn was given up on (`NativeBrainError.stalled`): Claude Code went silent on it, or it
         /// ran past its bound. The phone answers it once the lease lapses.
         case stalled(NativeBrainError.Stall)
@@ -136,6 +153,7 @@ public actor HubMind {
     private let log: TurnLog
     private let login: @Sendable () async -> MindLogin
     private let prepare: @Sendable () throws -> Void
+    private let fetch: Fetch?
     private let model: @Sendable () -> ClaudeModel
     private let poll: Duration
     private let answeringPoll: Duration
@@ -185,6 +203,8 @@ public actor HubMind {
     ///   - endpoint: where this Mac answers lease probes.
     ///   - login: asks Claude Code whether it is signed in (`MindLogin.check`).
     ///   - prepare: makes the mind's home (`MindHome.prepare`) before anything starts.
+    ///   - fetch: Claude Code's fetch for a Mac with none (`ClaudeFetch`), run after `prepare` and
+    ///     before Claude Code is asked anything; nil where nothing is ever fetched.
     ///   - model: the menu's picker: the model where no device has said one (`ModelChoice`).
     ///   - poll: the backstop interval between passes.
     ///   - leaseSleep: how the lease's heartbeats wait; tests drive it.
@@ -192,7 +212,7 @@ public actor HubMind {
     ///   - observe: told every change, on no particular actor.
     public init(database: any RecordDatabase, device: DeviceID, endpoint: String?, probe: any LeaseProbe,
                 brain: NativeBrain, login: @escaping @Sendable () async -> MindLogin,
-                prepare: @escaping @Sendable () throws -> Void = {},
+                prepare: @escaping @Sendable () throws -> Void = {}, fetch: Fetch? = nil,
                 model: @escaping @Sendable () -> ClaudeModel, timing: LeaseTiming = .standard,
                 poll: Duration = HubMind.standardPoll, answeringPoll: Duration? = nil,
                 holdBound: Duration = HubMind.standardHoldBound, holdCheck: Duration = HubMind.standardHoldCheck,
@@ -212,6 +232,7 @@ public actor HubMind {
         self.log = TurnLog(database: timedDatabase)
         self.login = login
         self.prepare = prepare
+        self.fetch = fetch
         self.model = model
         self.poll = poll
         self.answeringPoll = answeringPoll ?? min(poll, HubMind.standardAnsweringPoll)
@@ -543,6 +564,23 @@ public actor HubMind {
         } catch {
             await halt(.home(String(describing: error)), g)
             return
+        }
+        // Before the login is asked, which is asked of Claude Code itself, and before any claim:
+        // a Mac with no Claude Code holds no lease while it fetches one, and a fetch that failed
+        // is a stop the person tries again, not one the loop does.
+        if let fetch, fetch.needed() {
+            phase = .fetching
+            await publish()
+            do {
+                try await fetch.run()
+            } catch {
+                guard current(g) else { return }
+                await halt(.fetch(String(describing: error)), g)
+                return
+            }
+            guard current(g) else { return }
+            phase = .starting
+            await publish()
         }
         let login = await self.login()
         guard current(g) else { return }
@@ -910,6 +948,7 @@ public actor HubMind {
         case .notStarted: "notStarted"
         case .ledgerUnreadable: "ledgerUnreadable"
         case .home: "home"
+        case .fetch: "fetch"
         case .stalled(.silent): "stalled silent"
         case .stalled(.tooLong): "stalled tooLong"
         case .failing: "failing"
@@ -922,6 +961,7 @@ extension HubMind.Phase {
     public var name: String {
         switch self {
         case .off: "off"
+        case .fetching: "fetching"
         case .starting: "starting"
         case .deferring: "deferring"
         case .answering: "answering"

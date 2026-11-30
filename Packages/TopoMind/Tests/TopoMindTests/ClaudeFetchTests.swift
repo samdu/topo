@@ -1,0 +1,158 @@
+import Foundation
+import os
+import Testing
+import TopoCore
+@testable import TopoMind
+
+/// The fetch against an installer of the suite's own: no test here reaches the network or the
+/// person's home.
+@Suite struct ClaudeFetchTests {
+    private let home = FileManager.default.temporaryDirectory.appending(path: "topo-fetch-\(UUID().uuidString)", directoryHint: .isDirectory)
+    private var claude: URL { home.appending(path: ".local/bin/claude") }
+
+    /// An installer that does what `body` says, with the home and the channel it was given.
+    private func fetch(_ body: String, bound: Duration = .seconds(20), downloads: OSAllocatedUnfairLock<Int>? = nil) -> ClaudeFetch {
+        ClaudeFetch(claude: claude, home: home, bound: bound, download: {
+            downloads?.withLock { $0 += 1 }
+            return Data("#!/bin/bash\n\(body)\n".utf8)
+        })
+    }
+
+    private static let installs = #"mkdir -p "$HOME/.local/bin" && printf '#!/bin/sh\necho %s\n' "$1" > "$HOME/.local/bin/claude" && chmod +x "$HOME/.local/bin/claude""#
+
+    @Test func aMacWithNoneIsGivenOneFromTheStableChannelInItsOwnHome() async throws {
+        let fetch = fetch(Self.installs)
+        #expect(fetch.isNeeded)
+        try await fetch.run()
+        #expect(!fetch.isNeeded)
+        #expect(try String(contentsOf: claude, encoding: .utf8).contains("echo stable"))
+    }
+
+    @Test func aMacWithOneDownloadsAndRunsNothing() async throws {
+        try FileManager.default.createDirectory(at: claude.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\necho mine\n".utf8).write(to: claude)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+        let downloads = OSAllocatedUnfairLock(initialState: 0)
+        try await fetch("rm -rf \"$HOME\"", downloads: downloads).run()
+        #expect(downloads.withLock { $0 } == 0)
+        #expect(try String(contentsOf: claude, encoding: .utf8).contains("echo mine"))
+    }
+
+    @Test func anInstallerThatFailsSaysItsCodeAndItsLastWord() async {
+        await #expect(throws: ClaudeFetch.Failure.installer(3, "not available in your region")) {
+            try await fetch("echo first >&2; echo 'not available in your region' >&2; exit 3").run()
+        }
+        #expect(fetch("").isNeeded)
+    }
+
+    @Test func anInstallerThatSaysDoneAndLeavesNoClaudeIsAFailure() async {
+        await #expect(throws: ClaudeFetch.Failure.missing(claude.path)) { try await fetch("exit 0").run() }
+    }
+
+    @Test func anInstallerPastItsBoundIsEndedWithWhatItStarted() async throws {
+        let mark = home.appending(path: "child.pid")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let began = ContinuousClock.now
+        await #expect(throws: ClaudeFetch.Failure.unfinished(.milliseconds(500))) {
+            try await fetch("sleep 300 & echo $! > '\(mark.path)'; wait", bound: .milliseconds(500)).run()
+        }
+        #expect(ContinuousClock.now - began < .seconds(10))
+        let child = try #require(pid_t(try String(contentsOf: mark, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(await eventually(5) { kill(child, 0) != 0 })
+    }
+
+    @Test func aCancelledFetchEndsTheInstaller() async throws {
+        let fetch = fetch("sleep 300")
+        let began = ContinuousClock.now
+        let task = Task { try await fetch.run() }
+        try await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(ContinuousClock.now - began < .seconds(10))
+    }
+
+    @Test func whatIsNotTheInstallersScriptIsNotRun() async {
+        let page = ClaudeFetch(claude: claude, home: home, download: { Data("<html>touch \(home.path)/ran</html>".utf8) })
+        await #expect(throws: ClaudeFetch.Failure.script("no shell script")) { try await page.run() }
+        let huge = ClaudeFetch(claude: claude, home: home, download: { Data(count: ClaudeFetch.largest + 1) })
+        await #expect(throws: ClaudeFetch.Failure.script("\(ClaudeFetch.largest + 1) bytes")) { try await huge.run() }
+        #expect(!FileManager.default.fileExists(atPath: home.appending(path: "ran").path))
+    }
+
+    @Test func aDownloadThatFailsIsSaidAsOne() async {
+        let offline = ClaudeFetch(claude: claude, home: home, download: { throw URLError(.notConnectedToInternet) })
+        await #expect(throws: ClaudeFetch.Failure.self) { try await offline.run() }
+    }
+
+    @Test func onlyTheRealStoresMindOnTheInstallersPathFetches() {
+        let standard = NativeBrain.Configuration.defaultClaude
+        #expect(ClaudeFetch.applies(claude: standard, memory: false))
+        #expect(!ClaudeFetch.applies(claude: standard, memory: true))
+        #expect(!ClaudeFetch.applies(claude: URL(fileURLWithPath: "/tmp/fake-claude"), memory: false))
+    }
+}
+
+/// The fetch in the mind's start.
+@Suite struct HubFetchTests {
+    private final class Fetched: Sendable {
+        let runs = OSAllocatedUnfairLock(initialState: 0)
+        let logins = OSAllocatedUnfairLock(initialState: 0)
+    }
+
+    private func hub(_ h: HubRig, needed: Bool, seen: Fetched, run: @escaping @Sendable () async throws -> Void = {}) -> HubMind {
+        let configuration = h.configuration
+        return HubMind(database: h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(), brain: h.brain,
+                       login: { seen.logins.withLock { $0 += 1 }; return await MindLogin.check(configuration) },
+                       fetch: HubMind.Fetch(needed: { needed }, run: { seen.runs.withLock { $0 += 1 }; try await run() }),
+                       model: { .sonnet }, timing: fast, poll: .milliseconds(100))
+    }
+
+    @Test func aFetchThatFailsStopsTheMindBeforeClaudeCodeIsAskedOrTheLeaseClaimed() async throws {
+        let h = try HubRig(), seen = Fetched()
+        let hub = hub(h, needed: true, seen: seen) { throw ClaudeFetch.Failure.installer(1, "no network") }
+        try await h.phoneSays("hello")
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().phase == .stopped(.fetch("the installer exited 1: no network")) })
+        try await Task.sleep(for: .seconds(0.5))
+        #expect(seen.runs.withLock { $0 } == 1)
+        #expect(seen.logins.withLock { $0 } == 0)
+        #expect(await h.lease() == nil)
+        #expect(h.rig.launches.isEmpty)
+        await hub.turnOff()
+    }
+
+    @Test func aMindFetchesOnceSaysSoAndThenStartsAsEver() async throws {
+        let h = try HubRig(), seen = Fetched()
+        let gate = OSAllocatedUnfairLock(initialState: false)
+        let hub = hub(h, needed: true, seen: seen) { while !gate.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) } }
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().phase == .fetching })
+        #expect(seen.logins.withLock { $0 } == 0)
+        #expect(await h.lease() == nil)
+        gate.withLock { $0 = true }
+        #expect(await eventually { await hub.snapshot().phase == .answering })
+        #expect(seen.runs.withLock { $0 } == 1)
+        await hub.turnOff()
+    }
+
+    @Test func aMacWithClaudeCodeFetchesNothing() async throws {
+        let h = try HubRig(), seen = Fetched()
+        let hub = hub(h, needed: false, seen: seen)
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().phase == .answering })
+        #expect(seen.runs.withLock { $0 } == 0)
+        await hub.turnOff()
+    }
+
+    @Test func theSwitchTurnedOffMidFetchClaimsNothingAfterIt() async throws {
+        let h = try HubRig(), seen = Fetched()
+        let hub = hub(h, needed: true, seen: seen) { try await Task.sleep(for: .seconds(1)) }
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().phase == .fetching })
+        await hub.turnOff()
+        try await Task.sleep(for: .seconds(1.5))
+        #expect(await hub.snapshot().phase == .off)
+        #expect(seen.logins.withLock { $0 } == 0)
+        #expect(await h.lease() == nil)
+    }
+}
