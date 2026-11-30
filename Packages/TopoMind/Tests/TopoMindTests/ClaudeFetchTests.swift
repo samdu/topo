@@ -138,10 +138,14 @@ import TopoCore
     @Test func aFetchThatWaitedForAnotherRunsNothingWhenThatOneInstalled() async throws {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let downloads = OSAllocatedUnfairLock(initialState: 0)
-        let first = fetch("sleep 1; " + Self.installs, downloads: downloads)
+        // The second begins once the first's installer is running, so the first holds the lock.
+        let (running, began) = AsyncStream<Void>.makeStream()
+        var first = fetch("sleep 1; " + Self.installs, downloads: downloads)
+        first.started = { _ in began.yield() }
         let second = fetch("exit 9", downloads: downloads)
-        async let one: Void = first.run()
-        try await Task.sleep(for: .milliseconds(300))
+        let holder = first
+        async let one: Void = holder.run()
+        for await _ in running { break }
         try await second.run()
         try await one
         #expect(downloads.withLock { $0 } == 1)
@@ -156,6 +160,52 @@ import TopoCore
         #expect(!ClaudeFetch.allows(URL(string: "https://example.com/install.sh")))
         #expect(!ClaudeFetch.allows(nil))
         await #expect(throws: ClaudeFetch.Failure.self) { _ = try await ClaudeFetch.downloaded(from: URL(string: "https://example.com/install.sh")!) }
+    }
+
+    /// Answers of the suite's own for Anthropic's addresses: no request leaves the process.
+    final class Answers: URLProtocol, @unchecked Sendable {
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+        override func startLoading() {
+            let url = request.url!
+            func answer(_ status: Int, _ headers: [String: String] = [:], _ body: String = "") {
+                let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+                if let to = headers["Location"].flatMap(URL.init(string:)) {
+                    // A redirect the session follows stops this load; one it refuses is answered
+                    // with the redirect itself, as the system's own loader answers it.
+                    client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: to), redirectResponse: response)
+                }
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            switch (url.host() ?? "", url.path) {
+            case ("claude.ai", "/install.sh"): answer(302, ["Location": "https://downloads.claude.ai/bootstrap.sh"])
+            case ("claude.ai", "/elsewhere.sh"): answer(302, ["Location": "https://example.com/hop.sh"])
+            case ("example.com", _): answer(302, ["Location": "https://downloads.claude.ai/bootstrap.sh"])
+            case ("downloads.claude.ai", "/bootstrap.sh"): answer(200, [:], "#!/bin/bash\n")
+            default: answer(404)
+            }
+        }
+    }
+
+    private var answered: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [Answers.self]
+        return configuration
+    }
+
+    @Test func aRedirectToAnthropicsOtherHostIsFollowedAndOneThroughAnotherHostIsNot() async throws {
+        let script = try await ClaudeFetch.downloaded(from: URL(string: "https://claude.ai/install.sh")!, configuration: answered)
+        #expect(String(decoding: script, as: UTF8.self) == "#!/bin/bash\n")
+        // The chain would end at Anthropic's host with the script: the hop elsewhere is what refuses it.
+        await #expect(throws: ClaudeFetch.Failure.self) {
+            _ = try await ClaudeFetch.downloaded(from: URL(string: "https://claude.ai/elsewhere.sh")!, configuration: answered)
+        }
+        await #expect(throws: ClaudeFetch.Failure.download("HTTP 404")) {
+            _ = try await ClaudeFetch.downloaded(from: URL(string: "https://claude.ai/missing.sh")!, configuration: answered)
+        }
     }
 
     @Test func whatIsNotTheInstallersScriptIsNotRun() async {

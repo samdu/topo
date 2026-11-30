@@ -62,7 +62,8 @@ public struct ClaudeFetch: Sendable {
     /// The home the installer installs into: the person's.
     public var home: URL
     public var bound: Duration
-    /// The one installer's lock (`run`): beside the hub's own files in the person's home.
+    /// The one installer's lock (`run`): in the hub's folder (`MindHome.root`) of the home the
+    /// installer installs into, so a fetch into a scratch home never takes the person's.
     public var lock: URL { home.appending(path: "Library/Application Support/Topo Hub/claude-fetch.lock") }
     public var patience: Duration = ClaudeFetch.patience
     /// The installer's script, whole.
@@ -197,7 +198,10 @@ public struct ClaudeFetch: Sendable {
 
     /// The script from Anthropic's address over https, whole, or a failure that says why.
     public static func downloaded(from url: URL) async throws -> Data {
-        let configuration = URLSessionConfiguration.ephemeral
+        try await downloaded(from: url, configuration: .ephemeral)
+    }
+
+    static func downloaded(from url: URL, configuration: URLSessionConfiguration) async throws -> Data {
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 60
         guard allows(url) else { throw Failure.download("\(url.host() ?? "no host") is not Anthropic's") }
