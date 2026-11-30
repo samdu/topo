@@ -32,6 +32,28 @@ public enum HubInstance {
     /// real it would take the real store's lock, and the lease with the mind's switch on.
     public static func registers(memory: Bool) -> Bool { !memory }
 
+    /// What the hub's own executable is asked from a shell, in place of running as a hub:
+    /// `TopoHub --keep on`, `off` or `status` (`docs/hub.md`, *Kept running*). A Mac with nobody
+    /// at its screen has no menu to turn the switch in.
+    public enum Ask: Sendable, Equatable {
+        case keep(Bool)
+        case status
+        /// `--keep` with anything else after it.
+        case unknown(String)
+
+        /// Nil when the arguments ask nothing, which is a hub's ordinary launch.
+        public static func read(arguments: [String]) -> Ask? {
+            guard let flag = arguments.firstIndex(of: "--keep") else { return nil }
+            let word = arguments.indices.contains(flag + 1) ? arguments[flag + 1] : ""
+            switch word {
+            case "on": return .keep(true)
+            case "off": return .keep(false)
+            case "status": return .status
+            default: return .unknown(word)
+            }
+        }
+    }
+
     public enum Settled: Sendable {
         /// This process is the one hub, for as long as it keeps the lock.
         case run(HubLock)

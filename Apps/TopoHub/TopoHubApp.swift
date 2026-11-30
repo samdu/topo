@@ -21,6 +21,7 @@ struct TopoHubApp: App {
     /// one hub on this Mac (`HubSingle`). The Claude.ai tokens an
     /// earlier build kept in the keychain go at the first launch: nothing here signs in now.
     init() {
+        HubKeeping.answer(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
         HubSingle.settle()
         LoginMigration.run { item, error in
             Logger(subsystem: "zone.hexagon.topo.hub", category: "auth")

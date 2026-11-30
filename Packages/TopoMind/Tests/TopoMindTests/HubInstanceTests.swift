@@ -116,6 +116,16 @@ import Testing
         running.release()
     }
 
+    @Test func theExecutableIsAskedToKeepOnlyByItsOwnFlag() {
+        #expect(HubInstance.Ask.read(arguments: ["TopoHub"]) == nil)
+        #expect(HubInstance.Ask.read(arguments: ["TopoHub", "-NSDocumentRevisionsDebugMode", "YES"]) == nil)
+        #expect(HubInstance.Ask.read(arguments: ["TopoHub", "--keep", "on"]) == .keep(true))
+        #expect(HubInstance.Ask.read(arguments: ["TopoHub", "--keep", "off"]) == .keep(false))
+        #expect(HubInstance.Ask.read(arguments: ["TopoHub", "--keep", "status"]) == .status)
+        #expect(HubInstance.Ask.read(arguments: ["TopoHub", "--keep"]) == .unknown(""))
+        #expect(HubInstance.Ask.read(arguments: ["TopoHub", "--keep", "yes"]) == .unknown("yes"))
+    }
+
     @Test func onlyAHubOnTheRealStoreRegistersTheAgent() {
         #expect(HubInstance.registers(memory: false))
         #expect(!HubInstance.registers(memory: true))

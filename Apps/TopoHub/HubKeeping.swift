@@ -130,6 +130,48 @@ final class HubKeeping {
     }
 }
 
+extension HubKeeping {
+    /// The system's word for the agent, as the shell is told it.
+    static func name(of status: SMAppService.Status) -> String {
+        switch status {
+        case .enabled: "enabled"
+        case .notRegistered: "not registered"
+        case .requiresApproval: "turned off in System Settings"
+        case .notFound: "not found"
+        @unknown default: "unknown"
+        }
+    }
+
+    /// The executable asked from a shell (`HubInstance.Ask`): the switch turned as the menu
+    /// turns it, the system's word printed, and the exit; no hub is started. Exit 0 when the
+    /// system says what was asked for, 1 when it does not or the switch was refused, 2 for an
+    /// ask that is none. Returns when the arguments ask nothing.
+    static func answer(arguments: [String], environment: [String: String]) {
+        guard let ask = HubInstance.Ask.read(arguments: arguments) else { return }
+        let memory = HubLaunch(environment: environment, entitled: HubIdentity.hasCloudKitEntitlement).store == .memory
+        let keeping = HubKeeping()
+        func say(_ line: String, to stream: UnsafeMutablePointer<FILE> = stdout) { fputs(line + "\n", stream); fflush(stream) }
+        switch ask {
+        case .unknown(let word):
+            say("usage: TopoHub --keep on|off|status (not '\(word)')", to: stderr)
+            exit(2)
+        case .status:
+            keeping.read()
+            say("kept: \(name(of: keeping.status))")
+            exit(0)
+        case .keep(let on):
+            guard !on || HubInstance.registers(memory: memory) else {
+                say("not from a hub on the in-memory store: the hub macOS keeps is not this one", to: stderr)
+                exit(1)
+            }
+            keeping.set(on, memory: memory)
+            if let failure = keeping.failure { say("failed: \(failure)", to: stderr) }
+            say("kept: \(name(of: keeping.status))")
+            exit(keeping.failure == nil && (keeping.status == .enabled) == on ? 0 : 1)
+        }
+    }
+}
+
 /// The switch, and what stands between it and the system keeping the hub.
 struct KeepingSection: View {
     @Environment(HubModel.self) private var hub
