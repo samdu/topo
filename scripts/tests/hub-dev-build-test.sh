@@ -4,7 +4,8 @@
 # provisioning updates, into derived data and packages under build/hub, with entitlements made from
 # the committed file without the sandbox and with development push and container environment; no
 # exported secret reaches xcodebuild; the app's path is printed when the product is signed by the
-# team, entitled so and provisioned for this Mac, and each of those missing fails naming it; and
+# team, entitled so, provisioned for this Mac and carrying the launch agent under its label, and
+# each of those missing fails naming it; and
 # nothing opens or launches the app.
 #
 #   scripts/tests/hub-dev-build-test.sh
@@ -59,6 +60,11 @@ cp "$entitlements" "$app/entitlements"
 [ -z "${DROP-}" ] || /usr/libexec/PlistBuddy -c "Delete :$DROP" "$app/entitlements" >/dev/null
 [ -z "${SANDBOXED-}" ] || /usr/libexec/PlistBuddy -c "Add :com.apple.security.app-sandbox bool true" "$app/entitlements" >/dev/null
 [ -n "${UNPROVISIONED-}" ] || touch "$app/Contents/embedded.provisionprofile"
+if [ -z "${AGENTLESS-}" ]; then
+  mkdir -p "$app/Contents/Library/LaunchAgents"
+  /usr/libexec/PlistBuddy -c "Add :Label string ${AGENT_LABEL-zone.hexagon.topo.hub.agent}" \
+    "$app/Contents/Library/LaunchAgents/zone.hexagon.topo.hub.agent.plist" >/dev/null
+fi
 FAKE
 cat > "$work/bin/codesign" <<'FAKE'
 #!/usr/bin/env bash
@@ -123,6 +129,8 @@ refused "a sandboxed product" "is sandboxed" SANDBOXED=1
 refused "no container" "not entitled to iCloud.zone.hexagon.topo" DROP=com.apple.developer.icloud-container-identifiers
 refused "no profile" "no provisioning profile" UNPROVISIONED=1
 refused "a profile without this Mac" "does not list this Mac" LISTED=00006000-OTHER
+refused "no launch agent" "carries no launch agent" AGENTLESS=1
+refused "a launch agent under another label" "carries no launch agent" AGENT_LABEL=zone.hexagon.topo.other
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
