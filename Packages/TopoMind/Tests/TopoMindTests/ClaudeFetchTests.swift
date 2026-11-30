@@ -90,6 +90,74 @@ import TopoCore
         #expect(await eventually(5) { kill(child, 0) != 0 })
     }
 
+    /// The shell gone and a child of its left: the fetch ends the child before it answers.
+    @Test func whatAnInstallerLeavesRunningIsEndedWhenItsShellExits() async throws {
+        let mark = home.appending(path: "child.pid")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        await #expect(throws: ClaudeFetch.Failure.self) {
+            try await fetch("sleep 300 & echo $! > '\(mark.path)'; exit 1").run()
+        }
+        let child = try #require(pid_t(try String(contentsOf: mark, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(kill(child, 0) != 0)
+    }
+
+    @Test func theInstallerRunsInThePersonsHome() async throws {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try await fetch("pwd -P > where; " + Self.installs).run()
+        let said = try String(contentsOf: home.appending(path: "where"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(URL(fileURLWithPath: said).resolvingSymlinksInPath().path == home.resolvingSymlinksInPath().path)
+    }
+
+    /// The lock outlives the fetch's own hold of it while anything the installer started lives,
+    /// as after a hub's death: a second fetch starts no installer beside it, and says so.
+    @Test func aSecondFetchRunsNoInstallerWhileOneStartedEarlierLives() async throws {
+        let mark = home.appending(path: "child.pid")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        // A child in a session of its own, which no teardown of the group reaches, as a hub's
+        // death with its watcher not yet run leaves the whole installer.
+        var first = fetch("/usr/bin/perl -e 'use POSIX; setsid(); open(F, \">\", \"\(mark.path).part\"); print F $$; close F; rename(\"\(mark.path).part\", \"\(mark.path)\"); exec \"/bin/sleep\", \"300\"' & while [ ! -s '\(mark.path)' ]; do sleep 0.05; done; exit 1")
+        first.patience = .seconds(1)
+        await #expect(throws: ClaudeFetch.Failure.self) { try await first.run() }
+        let child = try #require(pid_t(try String(contentsOf: mark, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { kill(child, SIGKILL) }
+        let downloads = OSAllocatedUnfairLock(initialState: 0)
+        var second = fetch(Self.installs, downloads: downloads)
+        second.patience = .seconds(1)
+        try #require(kill(child, 0) == 0)
+        await #expect(throws: ClaudeFetch.Failure.another(.seconds(1))) { try await second.run() }
+        #expect(downloads.withLock { $0 } == 0)
+        #expect(second.isNeeded)
+        // Once it has gone the lock is free, and the fetch runs.
+        kill(child, SIGKILL)
+        second.patience = .seconds(10)
+        try await second.run()
+        #expect(!second.isNeeded)
+    }
+
+    /// A fetch that waited for another's installer finds the `claude` it left and runs nothing.
+    @Test func aFetchThatWaitedForAnotherRunsNothingWhenThatOneInstalled() async throws {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let downloads = OSAllocatedUnfairLock(initialState: 0)
+        let first = fetch("sleep 1; " + Self.installs, downloads: downloads)
+        let second = fetch("exit 9", downloads: downloads)
+        async let one: Void = first.run()
+        try await Task.sleep(for: .milliseconds(300))
+        try await second.run()
+        try await one
+        #expect(downloads.withLock { $0 } == 1)
+        #expect(!second.isNeeded)
+    }
+
+    @Test func theScriptIsAskedOfAndAnsweredByAnthropicsHostsOverHTTPSAlone() async {
+        #expect(ClaudeFetch.allows(URL(string: "https://claude.ai/install.sh")))
+        #expect(ClaudeFetch.allows(URL(string: "https://downloads.claude.ai/claude-code-releases/bootstrap.sh")))
+        #expect(!ClaudeFetch.allows(URL(string: "http://claude.ai/install.sh")))
+        #expect(!ClaudeFetch.allows(URL(string: "https://claude.ai.example.com/install.sh")))
+        #expect(!ClaudeFetch.allows(URL(string: "https://example.com/install.sh")))
+        #expect(!ClaudeFetch.allows(nil))
+        await #expect(throws: ClaudeFetch.Failure.self) { _ = try await ClaudeFetch.downloaded(from: URL(string: "https://example.com/install.sh")!) }
+    }
+
     @Test func whatIsNotTheInstallersScriptIsNotRun() async {
         let page = ClaudeFetch(claude: claude, home: home, download: { Data("<html>touch \(home.path)/ran</html>".utf8) })
         await #expect(throws: ClaudeFetch.Failure.script("no shell script")) { try await page.run() }
