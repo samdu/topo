@@ -132,9 +132,10 @@ final class MindProcess: @unchecked Sendable {
     private var watcher: (pid: pid_t, lifeline: Int32)?
 
     /// Spawns `executable` with `arguments` and exactly `environment`, in `directory`, with a
-    /// watcher beside it when `lifeline` is set.
+    /// watcher beside it when `lifeline` is set. Every descriptor of this process is closed in it
+    /// but its three pipes and those in `inheriting`, which it and what it starts keep.
     init(executable: String, arguments: [String], environment: [String: String], directory: String,
-         lifeline: Bool = false) throws {
+         lifeline: Bool = false, inheriting: [Int32] = []) throws {
         var stdinPipe: [Int32] = [-1, -1], stdoutPipe: [Int32] = [-1, -1], stderrPipe: [Int32] = [-1, -1]
         guard pipe(&stdinPipe) == 0, pipe(&stdoutPipe) == 0, pipe(&stderrPipe) == 0 else {
             throw MindProcessError.spawn(executable, errno)
@@ -151,6 +152,7 @@ final class MindProcess: @unchecked Sendable {
         posix_spawn_file_actions_adddup2(&actions, stdoutPipe[1], 1)
         posix_spawn_file_actions_adddup2(&actions, stderrPipe[1], 2)
         posix_spawn_file_actions_addchdir_np(&actions, directory)
+        inheriting.forEach { posix_spawn_file_actions_addinherit_np(&actions, $0) }
 
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)

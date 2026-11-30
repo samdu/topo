@@ -637,6 +637,12 @@ targets:
       # The mark itself, read at launch rather than copied into Swift.
       - path: Design/topo-mark.svg
         buildPhase: resources
+      # The launch agent SMAppService registers by name (HubKeeping), where it looks for it.
+      - path: Apps/TopoHubAgent/zone.hexagon.topo.hub.agent.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
     dependencies:
       - package: TopoAuth
       - package: TopoCore
