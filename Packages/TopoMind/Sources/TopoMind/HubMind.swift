@@ -357,6 +357,17 @@ public actor HubMind {
         waiting?.cancel()
     }
 
+    /// Whether nothing of a turn is in hand: no pass running, asked for or waited for, and the
+    /// mind not fetching Claude Code, starting or holding off. What an update waits for before it
+    /// replaces the hub (`HubUpdates`); a pass that begins after the answer ends as a quit ends it.
+    public var rests: Bool {
+        guard !passing, requested == nil, coming == nil else { return false }
+        switch phase {
+        case .fetching, .starting, .deferring: return false
+        case .off, .answering, .asleep, .stopped: return true
+        }
+    }
+
     /// A phone's heads-up that the person's turn under `mark` is being saved now, for the lease
     /// `holder` at `epoch` (`HubNudge.Coming`): a pass begins at once, renews the lease and reads
     /// the log while the save is out, and waits for word of the save (`ComingTurn.saved`), the

@@ -1,0 +1,91 @@
+import AppKit
+import OSLog
+import ServiceManagement
+import Sparkle
+import TopoMind
+
+/// The hub's updates (`docs/hub.md`, *Updates*): Sparkle asks the feed in the hub's property list
+/// (`SUFeedURL`) hourly, takes only an archive signed by the key beside it (`SUPublicEDKey`),
+/// downloads it without asking, and hands the install here, which runs it at the first refresh
+/// that finds the mind at rest. A hub on the in-memory store asks nothing: the updater's relaunch
+/// carries none of that hub's environment, so the hub it opened would be on the real store.
+@MainActor @Observable
+final class HubUpdates: NSObject, SPUUpdaterDelegate {
+    private nonisolated static let log = Logger(subsystem: "zone.hexagon.topo.hub", category: "updates")
+
+    @ObservationIgnored private var controller: SPUStandardUpdaterController?
+    /// Installs the downloaded update and relaunches, with no window: Sparkle's own block, kept
+    /// until the mind rests.
+    @ObservationIgnored private var install: (() -> Void)?
+    @ObservationIgnored private var kept = false
+    private(set) var runs = false
+    /// The version downloaded and waiting for the mind to rest, for the log.
+    private(set) var waiting: String?
+
+    func start(memory: Bool, environment: [String: String]) {
+        guard !memory, controller == nil else { return }
+        kept = HubInstance.isKept(environment: environment)
+        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+        runs = true
+    }
+
+    /// The menu's row: Sparkle's own windows, for a person at this Mac.
+    func check() { controller?.checkForUpdates(nil) }
+
+    /// Called at each refresh with whether the mind rests (`HubMind.rests`): a downloaded update
+    /// is installed then and not under a turn.
+    func settle(resting: Bool) {
+        guard resting, let install else { return }
+        self.install = nil
+        Self.log.notice("updates: the mind rests; installing \(self.waiting ?? "the update", privacy: .public)")
+        install()
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        install = immediateInstallHandler
+        waiting = item.displayVersionString
+        Self.log.notice("updates: \(item.displayVersionString, privacy: .public) (\(item.versionString, privacy: .public)) is downloaded; waiting for the mind to rest")
+        return true
+    }
+
+    /// A kept hub leaves the mark its relaunch hands back by (`handBack`).
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        guard kept else { return }
+        UserDefaults.standard.set(true, forKey: HubInstance.handBackKey)
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        let error = error as NSError
+        // Nothing newer in the feed is an abort to Sparkle and no fault.
+        guard error.domain != SUSparkleErrorDomain || error.code != 1001 else { return }
+        Self.log.error("updates: \(error.domain, privacy: .public) \(error.code, privacy: .public): \(error.localizedDescription, privacy: .public)")
+    }
+
+    /// At a hub's first line. The updater relaunches the hub itself, which is no launch of
+    /// launchd's, so nothing would start that hub again after a crash: where the hub it replaced
+    /// was the kept one and left the mark, this launch asks launchd to start the agent and exits,
+    /// having started nothing. A start launchd refuses leaves this launch to run as the hub.
+    static func handBack(environment: [String: String], defaults: UserDefaults = .standard) {
+        let marked = defaults.bool(forKey: HubInstance.handBackKey)
+        guard marked else { return }
+        defaults.removeObject(forKey: HubInstance.handBackKey)
+        let registered = SMAppService.agent(plistName: HubInstance.agentPlist).status == .enabled
+        guard HubInstance.handsBack(marked: marked, kept: HubInstance.isKept(environment: environment), registered: registered) else { return }
+        let start = Process()
+        start.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        start.arguments = ["kickstart", "gui/\(getuid())/\(HubInstance.agentLabel)"]
+        do {
+            try start.run()
+            start.waitUntilExit()
+        } catch {
+            log.error("updates: launchctl could not be run (\(String(describing: error), privacy: .public)); this launch runs as the hub")
+            return
+        }
+        guard start.terminationStatus == 0 else {
+            log.error("updates: launchd did not start the kept hub (launchctl \(start.terminationStatus, privacy: .public)); this launch runs as the hub")
+            return
+        }
+        log.notice("updates: updated; the kept hub is started and this launch exits")
+        exit(0)
+    }
+}

@@ -275,6 +275,7 @@
 		5ADB9E3D8ACFC40D15A2B63E /* Harness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A03F8DA19F37B857BA8F079 /* Harness.swift */; };
 		5AE26F89BB6C5FAD78CC6E2F /* MarkdownText.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7AB34A8DDAD58852FF0949E /* MarkdownText.swift */; };
 		5B4CD61B9CCECC430AEEDE80 /* ComposerAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = EADCB3AFEFCD27C555352C53 /* ComposerAttachments.swift */; };
+		5B5890B3151DEA48E7FB7804 /* HubUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9918CB256592A5565BCCE2A4 /* HubUpdates.swift */; };
 		5C3D41F423BAB30C7913C372 /* SurfaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A5054B6ADCFC7118E2C6A1E /* SurfaceStore.swift */; };
 		5C9A05C598E1298DDCD4EE64 /* MascotCadenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DB9C361CC5667B26445644C /* MascotCadenceTests.swift */; };
 		5CAFD5862DC2B9484E9493EF /* womble.css in Resources */ = {isa = PBXBuildFile; fileRef = C29E502597377F5D2A77876B /* womble.css */; };
@@ -368,6 +369,7 @@
 		7D8506905440A82273F67E80 /* accessoryCircular.json in Resources */ = {isa = PBXBuildFile; fileRef = 1FBDF863613C6427982D813B /* accessoryCircular.json */; };
 		7DCF2A9E6AFD219505430A89 /* TurnWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CE876705729DEEE11391AD2 /* TurnWork.swift */; };
 		7E98663347BABCF07C89A28B /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E8609DA501D2B619A3B4BB /* DiagnosticsView.swift */; };
+		7F7FA243CE6379B5891ADA32 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 4B998F09B172529465571D39 /* Sparkle */; };
 		7F8BA2FB70A0DF3A33D52F07 /* TurnWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CE876705729DEEE11391AD2 /* TurnWork.swift */; };
 		7FADAD58D7CA76687790DE19 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3A03D6163E6AC87912A0A8E /* SettingsView.swift */; };
 		7FC511CC16D5D339A6795596 /* Mascot.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3F572EF397E4BF9E7FF6685 /* Mascot.swift */; };
@@ -1159,6 +1161,7 @@
 		9821C547C8C88D0A2C6D265A /* PerfRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfRun.swift; sourceTree = "<group>"; };
 		982C233854D42AF9103300EB /* licence-kokoroane-v3-notice.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "licence-kokoroane-v3-notice.txt"; sourceTree = "<group>"; };
 		98D3BE114E74EF949FD68B7B /* AudioLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioLog.swift; sourceTree = "<group>"; };
+		9918CB256592A5565BCCE2A4 /* HubUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubUpdates.swift; sourceTree = "<group>"; };
 		99296C045628A368812315E3 /* Topo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Topo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		996EA9E8F3A45CAAB86EE482 /* ScreenWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenWatch.swift; sourceTree = "<group>"; };
 		999383D4C5743811758B9CEF /* MarkdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTests.swift; sourceTree = "<group>"; };
@@ -1414,6 +1417,7 @@
 				7CAD541097EC82CA2970AB43 /* TopoTurn in Frameworks */,
 				0F1EBF8B507A94C7810D3587 /* TopoMind in Frameworks */,
 				9B5D98DD754C70FAB659A9E8 /* TopoTools in Frameworks */,
+				7F7FA243CE6379B5891ADA32 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1656,6 +1660,7 @@
 				7D9E3B6B10DA053C8B6FE8DA /* HubPortMapping.swift */,
 				7DAF4F582AA9DEC3750965B0 /* HubPush.swift */,
 				8697C01B03B7924F40186B92 /* HubTools.swift */,
+				9918CB256592A5565BCCE2A4 /* HubUpdates.swift */,
 				B2F92FDD0A90790863EA800E /* Info.plist */,
 				11800CD3827F773B71C8B1B7 /* QRImage.swift */,
 				631F54F3CC1F646736B81799 /* SurfacePages.swift */,
@@ -2315,6 +2320,7 @@
 				69FF2DA7C1EAA87E6FD7BA22 /* TopoTurn */,
 				B2EC1288DD8D6AD08AB86133 /* TopoMind */,
 				AE3BF7BDB055424FF3ECEA24 /* TopoTools */,
+				4B998F09B172529465571D39 /* Sparkle */,
 			);
 			productName = TopoHub;
 			productReference = BE9C965D7E36544A4F9526C9 /* TopoHub.app */;
@@ -2656,6 +2662,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				103CF933AED6235CE3C80367 /* XCRemoteSwiftPackageReference "FluidAudio" */,
+				BA4BF67F73C4407DB0EA7AF5 /* XCRemoteSwiftPackageReference "Sparkle" */,
 				EE8A40BB664619ABAB131025 /* XCLocalSwiftPackageReference "Packages/PhononTTS" */,
 				44BFC1A6FFE8F646066FC6D3 /* XCLocalSwiftPackageReference "Packages/TopoAuth" */,
 				1E536CC259DF31745E68DDFA /* XCLocalSwiftPackageReference "Packages/TopoCore" */,
@@ -3091,6 +3098,7 @@
 				DD18271C41283DB8859EB52F /* HubPortMapping.swift in Sources */,
 				AA35BFC7CCB9C02ED424A310 /* HubPush.swift in Sources */,
 				7695D80B3970D3FD9FB67245 /* HubTools.swift in Sources */,
+				5B5890B3151DEA48E7FB7804 /* HubUpdates.swift in Sources */,
 				57A02AD74FF8C5FD0E586035 /* Look.swift in Sources */,
 				3535E85112598C5CFC84FDF5 /* LookDocument.swift in Sources */,
 				3BB50E214E3CCDE7B541504F /* OctopusMark.swift in Sources */,
@@ -3685,6 +3693,8 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.hub;
 				SDKROOT = macosx;
+				TOPO_UPDATE_FEED = "https://topo.hexagon.zone/hub/appcast.xml";
+				TOPO_UPDATE_KEY = "4Nx68oOGMP/YOMhkSX3YLwORqq5ppYqHOqblDHt90/0=";
 			};
 			name = Debug;
 		};
@@ -4253,6 +4263,8 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.hub;
 				SDKROOT = macosx;
+				TOPO_UPDATE_FEED = "https://topo.hexagon.zone/hub/appcast.xml";
+				TOPO_UPDATE_KEY = "4Nx68oOGMP/YOMhkSX3YLwORqq5ppYqHOqblDHt90/0=";
 			};
 			name = Release;
 		};
@@ -4588,6 +4600,14 @@
 				Diarizer,
 			);
 		};
+		BA4BF67F73C4407DB0EA7AF5 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.10.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -4618,6 +4638,11 @@
 		45B7067577746DC49D3FFD8F /* TopoAuth */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = TopoAuth;
+		};
+		4B998F09B172529465571D39 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BA4BF67F73C4407DB0EA7AF5 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
 		};
 		5A4E38620A9CC6B4ED612A12 /* TopoAuth */ = {
 			isa = XCSwiftPackageProductDependency;

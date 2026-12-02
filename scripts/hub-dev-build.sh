@@ -2,6 +2,11 @@
 # Builds TopoHub signed for development, in Release, and prints the path of the built app.
 #
 #   scripts/hub-dev-build.sh
+#   BUILD=42 scripts/hub-dev-build.sh         # the build number (CFBundleVersion); 1 without it
+#
+# TOPO_UPDATE_FEED and TOPO_UPDATE_KEY, when set, replace the feed the built hub asks for updates
+# and the key they must be signed by (project.yml's, docs/hub.md, *Updates*): a trial against a
+# feed and a key of one's own.
 #
 # The project builds the hub unsigned in practice, with the committed entitlements: sandboxed,
 # and with no iCloud on an unsigned product, so it runs against the in-memory database. This build
@@ -36,7 +41,7 @@ source "$root/scripts/secret-env.sh"
 
 case "${1-}" in
   "") ;;
-  -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
 
@@ -78,7 +83,10 @@ cp "$pins" "$packages/Package.resolved" 2>/dev/null || true
   CODE_SIGN_STYLE=Automatic \
   DEVELOPMENT_TEAM="$team" \
   CODE_SIGN_IDENTITY="Apple Development" \
-  CODE_SIGN_ENTITLEMENTS="$entitlements"
+  CODE_SIGN_ENTITLEMENTS="$entitlements" \
+  CURRENT_PROJECT_VERSION="${BUILD:-1}" \
+  ${TOPO_UPDATE_FEED:+TOPO_UPDATE_FEED="$TOPO_UPDATE_FEED"} \
+  ${TOPO_UPDATE_KEY:+TOPO_UPDATE_KEY="$TOPO_UPDATE_KEY"}
 
 # The product is the proof, not the settings.
 [ -d "$app" ] || { echo "no app at $app" >&2; exit 1; }
@@ -103,5 +111,9 @@ mac="$(system_profiler SPHardwareDataType | awk -F': ' '/Provisioning UDID/ {pri
 agent="$app/Contents/Library/LaunchAgents/zone.hexagon.topo.hub.agent.plist"
 [ "$(plist -c 'Print :Label' "$agent" 2>/dev/null)" = zone.hexagon.topo.hub.agent ] \
   || { echo "$app carries no launch agent zone.hexagon.topo.hub.agent" >&2; exit 1; }
+
+# The build number asked for, in the product: Sparkle orders builds by it.
+[ "$(plist -c 'Print :CFBundleVersion' "$app/Contents/Info.plist" 2>/dev/null)" = "${BUILD:-1}" ] \
+  || { echo "$app is not build ${BUILD:-1}" >&2; exit 1; }
 
 echo "$app"
