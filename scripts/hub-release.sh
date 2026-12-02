@@ -51,6 +51,14 @@ identity="Developer ID Application: Sam du Rose ($team)"
 profile="Topo Hub Developer ID"
 keychain="$HOME/Library/Keychains/topo-release.keychain-db"
 build="${BUILD:-$(( ($(date +%s) - 1767225600) / 60 ))}"
+# A notarised image is one that may be published, and its source is the commit it was cut at:
+# a clean tree whose commit is on GitHub (as scripts/archive-upload.sh asks of a TestFlight build).
+if [ "${NOTARISE:-1}" != 0 ]; then
+  [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] \
+    || { echo "the tree has uncommitted changes; a release cut from it has no commit that is its source" >&2; exit 1; }
+  [ -n "$(git -C "$root" branch -r --contains "$(git -C "$root" rev-parse HEAD)")" ] \
+    || { echo "$(git -C "$root" rev-parse --short HEAD) is on no remote branch; push it first" >&2; exit 1; }
+fi
 [[ "$build" =~ ^[1-9][0-9]*$ ]] || { echo "BUILD is not a number: $build" >&2; exit 2; }
 url="${URL:-https://topo.hexagon.zone/hub/}"
 [[ "$url" == */ ]] || { echo "URL does not end in /: $url" >&2; exit 2; }
