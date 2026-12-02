@@ -90,6 +90,36 @@ final class ReplyLayoutTests: XCTestCase {
         let layout = ReplyLayout.of(text, steps: [step("a", at: 5), step("b", at: 6), step("c", at: 13)])
         XCTAssertEqual(layout.parts.map(\.text), ["Para1", "Para2"])
         XCTAssertEqual(layout.parts.map { $0.steps.map(\.id) }, [["a", "b"], ["c"]])
-        XCTAssertEqual(ReplyLayout.breaks(Array(text)), [5])
+        XCTAssertEqual(ReplyLayout.breaks(text, Array(text)).map(\.cut), [5])
+    }
+
+    /// Four spaces before backticks make code, not a fence: the reply is not taken for one fence
+    /// from there to its end.
+    func testIndentedBackticksAreCodeAndOpenNoFence() {
+        let text = "Intro.\n\n    ```\n\nAfter.\n\nMore."
+        let layout = ReplyLayout.of(text, steps: [step("a", at: "Intro.\n\n    ```\n\nAfter.".count)])
+        XCTAssertEqual(layout.parts.map(\.text), ["Intro.\n\n    ```\n\nAfter.", "More."])
+        XCTAssertEqual(layout.parts.map { $0.steps.map(\.id) }, [["a"], []])
+    }
+
+    func testABlankLineOfSpacesIsABreak() {
+        let layout = ReplyLayout.of("One.\n \nTwo.\n\nThree.", steps: [step("a", at: "One.".count)])
+        XCTAssertEqual(layout.parts.map(\.text), ["One.", "Two.\n\nThree."])
+        XCTAssertEqual(layout.parts.first?.steps.map(\.id), ["a"])
+    }
+
+    /// An indented code block with a blank line in it is one block, numbered once.
+    func testAnIndentedCodeBlockIsNotCut() {
+        let text = "    alpha\n\n    beta\n\nDone."
+        let layout = ReplyLayout.of(text, steps: [step("a", at: "    alpha".count)])
+        XCTAssertEqual(layout.lead.map(\.id), ["a"])
+        XCTAssertEqual(layout.parts, [.init(text: text, steps: [])])
+    }
+
+    /// A list is one block: a step between its items is drawn before it, so its numbers stand.
+    func testAListIsNotCut() {
+        let text = "Steps:\n\n1. a\n\n2. b\n\nEnd."
+        let layout = ReplyLayout.of(text, steps: [step("a", at: "Steps:\n\n1. a".count)])
+        XCTAssertEqual(layout.parts.map(\.text), ["Steps:", "1. a\n\n2. b\n\nEnd."])
     }
 }
