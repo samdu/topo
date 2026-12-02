@@ -71,10 +71,16 @@ final class HubUpdates: NSObject, SPUUpdaterDelegate {
         Self.log.error("updates: \(error.domain, privacy: .public) \(error.code, privacy: .public): \(error.localizedDescription, privacy: .public)")
     }
 
+    /// How long the hand-back waits for launchd: past the 60 s it holds a job that ran under its
+    /// minimum, and no longer, since a hub that waits for ever is no hub.
+    private nonisolated static let handBackBound: TimeInterval = 90
+
     /// At a hub's first line. The updater relaunches the hub itself, which is no launch of
     /// launchd's, so nothing would start that hub again after a crash: where the hub it replaced
     /// was the kept one and left the mark, this launch asks launchd to start the agent and exits,
-    /// having started nothing. A start launchd refuses leaves this launch to run as the hub.
+    /// having started nothing. A start launchd refuses, or does not answer within `handBackBound`,
+    /// leaves this launch to run as the hub; a kept hub launchd starts after that asks this one
+    /// to quit (`HubSingle.settle`).
     static func handBack(environment: [String: String], defaults: UserDefaults = .standard) {
         let marked = defaults.bool(forKey: HubInstance.handBackKey)
         guard marked else { return }
@@ -84,11 +90,19 @@ final class HubUpdates: NSObject, SPUUpdaterDelegate {
         let start = Process()
         start.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         start.arguments = ["kickstart", "gui/\(getuid())/\(HubInstance.agentLabel)"]
+        // launchd answers a kickstart once the job is running, and holds one for a job that ran
+        // under its minimum (60 s) until that is up; a job it cannot start it never answers.
+        let done = DispatchSemaphore(value: 0)
+        start.terminationHandler = { _ in done.signal() }
         do {
             try start.run()
-            start.waitUntilExit()
         } catch {
             log.error("updates: launchctl could not be run (\(String(describing: error), privacy: .public)); this launch runs as the hub")
+            return
+        }
+        guard done.wait(timeout: .now() + handBackBound) == .success else {
+            start.terminate()
+            log.error("updates: launchd did not answer within \(Int(handBackBound), privacy: .public) s; this launch runs as the hub")
             return
         }
         guard start.terminationStatus == 0 else {

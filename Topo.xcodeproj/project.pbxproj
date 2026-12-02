@@ -53,6 +53,7 @@
 		0FEE95E130EFDE926BB8CB0F /* GuestDNSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE4006DA9780D0A37EBCACB7 /* GuestDNSTests.swift */; };
 		10356762FE3EC781DA7DB5B8 /* SurfaceTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = B59D8288DCDF5BE095E92256 /* SurfaceTokens.swift */; };
 		10507D867F492EB5635BF1EA /* InMemoryBookmarkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DB0EC4398EEE02968CFDD97 /* InMemoryBookmarkStore.swift */; };
+		106417742B075A537E11A164 /* THIRD-PARTY in Resources */ = {isa = PBXBuildFile; fileRef = 2FD4079560A6CA3A8CDC3922 /* THIRD-PARTY */; };
 		10D6FD035A102C6FBE532658 /* MarkdownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 999383D4C5743811758B9CEF /* MarkdownTests.swift */; };
 		1116DAB18DB4D2364E776127 /* Fixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DDAC8EACAE809E951210532 /* Fixture.swift */; };
 		111725BB3766B410D0622B4A /* ShareSheetModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6631EE45BF498BF29CE5CE56 /* ShareSheetModel.swift */; };
@@ -2713,6 +2714,7 @@
 			files = (
 				6D6F51A6884E7842339B80AC /* Assets.xcassets in Resources */,
 				AEDBC2E2814F7E6370987732 /* PrivacyInfo.xcprivacy in Resources */,
+				106417742B075A537E11A164 /* THIRD-PARTY in Resources */,
 				9040B9EE59A3C73B93E3DE32 /* index.html in Resources */,
 				E942602EA806665C4E0B77D5 /* topo-mark.svg in Resources */,
 				5CAFD5862DC2B9484E9493EF /* womble.css in Resources */,

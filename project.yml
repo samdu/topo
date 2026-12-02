@@ -642,6 +642,9 @@ targets:
       - path: Design/topo-mark.svg
         buildPhase: resources
       # The launch agent SMAppService registers by name (HubKeeping), where it looks for it.
+      # The notices that travel with the binary, Sparkle's among them.
+      - path: THIRD-PARTY
+        buildPhase: resources
       - path: Apps/TopoHubAgent/zone.hexagon.topo.hub.agent.plist
         buildPhase:
           copyFiles:

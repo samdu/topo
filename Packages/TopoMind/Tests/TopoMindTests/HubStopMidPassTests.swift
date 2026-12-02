@@ -95,6 +95,32 @@ final class SelfProbe: LeaseProbe, @unchecked Sendable {
         #expect(try #require(await h.lease()).isExpired(at: Date()), "the lease is still being renewed after the switch went off")
     }
 
+    /// What an update waits for (`HubMind.rests`): a mind that is off or answering with nothing
+    /// in hand rests, and one with a pass in flight does not.
+    @Test func theMindRestsOnlyWithNoPassInHand() async throws {
+        let h = try HubRig()
+        let gate = PassGate(h.db)
+        let probe = SelfProbe()
+        let configuration = h.configuration
+        let hub = HubMind(database: gate, device: h.hubID, endpoint: "127.0.0.1:1", probe: probe,
+                          brain: h.brain, login: { await MindLogin.check(configuration) },
+                          model: { .sonnet }, timing: LeaseTiming(duration: 8, heartbeat: 4), poll: .milliseconds(100))
+        probe.hub = hub
+        #expect(await hub.rests, "a mind that is off does not rest")
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().phase == .answering })
+        #expect(await eventually { await hub.rests }, "a mind answering with nothing to answer does not rest")
+        gate.arm(.logRead, saying: "hello there")
+        try await h.phoneSays("hello there")
+        #expect(await eventually { gate.holding })
+        // Mutant: `rests` answered from the phase alone.
+        #expect(!(await hub.rests), "a mind with a pass in flight rests")
+        gate.release()
+        #expect(await eventually { await hub.rests }, "the mind never rests after its pass")
+        await hub.turnOff()
+        #expect(await hub.rests)
+    }
+
     @Test func switchOffWhileAPassRenewsTheLeaseLeavesNoLeaseHeld() async throws {
         try await switchOff(during: .leaseSave)
     }
