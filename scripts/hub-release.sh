@@ -1,28 +1,40 @@
 #!/usr/bin/env bash
-# Cuts a release of TopoHub into build/hub/release and publishes nothing: the hub built and signed
-# by scripts/hub-dev-build.sh at a build number that only rises, in a disk image a person drags to
-# Applications from, and the feed Sparkle reads (docs/hub.md, *Updates*) naming that image, signed
-# by the update key.
+# Cuts a release of TopoHub into build/hub/release and publishes nothing: the hub archived and
+# signed with the team's Developer ID at a build number that only rises, in a disk image a person
+# drags to Applications from, notarised by Apple and stapled, and the feed Sparkle reads
+# (docs/hub.md, *Updates*) naming that image, signed by the update key.
 #
 #   scripts/hub-release.sh
 #   BUILD=42 scripts/hub-release.sh           # a build number of your choosing
-#   URL=http://127.0.0.1:8000/ KEY_FILE=key scripts/hub-release.sh   # a trial's feed and key
+#   NOTARISE=0 URL=http://127.0.0.1:8000/ KEY_FILE=key scripts/hub-release.sh   # a trial
 #
 # The build number is the minutes since 2026, as scripts/archive-upload.sh numbers the phone's.
-# The image is TopoHub-<build>.dmg: the app beside a link to /Applications, signed as the app is.
+# The hub is exported from its archive for Developer ID distribution, which signs it and what
+# Sparkle nests in it with the hardened runtime: by the identity in the keychain
+# ~/Library/Keychains/topo-release.keychain-db, unlocked here with the vault's password for it
+# (op://Homelab/topo-developer-id), under the profile "Topo Hub Developer ID". That profile is
+# for CloudKit's production environment and Apple's production push, so this hub reads the
+# records a TestFlight or App Store phone writes and none a development-signed one does. Its
+# entitlements are made here from Apps/TopoHub/TopoHub.entitlements, without the app sandbox,
+# since the mind's `claude` reads the person's files.
+#
+# The image is TopoHub-<build>.dmg: the app beside a link to /Applications, signed as the app is,
+# sent to Apple's notary with the App Store Connect key of the vault (the ASC_KEY_* variables
+# scripts/archive-upload.sh reads) and stapled. NOTARISE=0 leaves that out, for a trial: such an
+# image is refused by Gatekeeper on any Mac that downloaded it.
+#
 # The feed is appcast.xml, written by Sparkle's own generate_appcast (the pinned package's, from
 # the build's packages) over every image in the folder, each entry carrying the image's EdDSA
-# signature and its address under URL (https://topo.hexagon.zone/hub/ without it). The folder is
-# what a publish serves at that address, whole.
+# signature and its address under URL (https://topo.hexagon.zone/hub/ without it), and
+# TopoHub.dmg is a copy of the newest image, for a page's one link. The folder is what a publish
+# serves at that address, whole.
 #
-# The key is the vault's (op://Homelab/topo-hub-sparkle-key/private-key) and reaches
-# generate_appcast on its standard input: never an argument, the environment, a file here or a
-# keychain. KEY_FILE names a file holding another, for a trial. The hub built must carry that
-# key's public half, or no hub would take the update, and the image's signature is verified
-# against it before the script says it is done.
-#
-# It builds with the development identity, so the image runs on the Macs the team's profile
-# lists and no other; it is not notarised.
+# The update key is the vault's (op://Homelab/topo-hub-sparkle-key/private-key) and reaches
+# Sparkle's tools on their standard input: never an argument, the environment, a file here or a
+# keychain. KEY_FILE names a file holding another, for a trial, whose public half the hub is then
+# built with, as it is built to ask URL's feed. The hub built must carry the public half of the
+# key that signed, or no hub would take the update, and the image's signature is verified against
+# the key before the script says it is done.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,15 +42,20 @@ cd "$root"
 
 case "${1-}" in
   "") ;;
-  -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
 
+team=4A5NSJ6Y3G
+identity="Developer ID Application: Sam du Rose ($team)"
+profile="Topo Hub Developer ID"
+keychain="$HOME/Library/Keychains/topo-release.keychain-db"
 build="${BUILD:-$(( ($(date +%s) - 1767225600) / 60 ))}"
 [[ "$build" =~ ^[1-9][0-9]*$ ]] || { echo "BUILD is not a number: $build" >&2; exit 2; }
 url="${URL:-https://topo.hexagon.zone/hub/}"
 [[ "$url" == */ ]] || { echo "URL does not end in /: $url" >&2; exit 2; }
-out="$root/build/hub/release"
+work="$root/build/hub"
+out="$work/release"
 image="$out/TopoHub-$build.dmg"
 mkdir -p "$out"
 [ ! -e "$image" ] || { echo "$image is already there: a build number is used once" >&2; exit 1; }
@@ -48,11 +65,82 @@ newest="$(ls "$out" | sed -n 's/^TopoHub-\([0-9][0-9]*\)\.dmg$/\1/p' | sort -n |
 key() {
   if [ -n "${KEY_FILE-}" ]; then cat "$KEY_FILE"; else op read 'op://Homelab/topo-hub-sparkle-key/private-key'; fi
 }
+public="$(key | "$root/scripts/ed-public.swift")"
 
-app="$(BUILD="$build" "$root/scripts/hub-dev-build.sh" | tail -1)"
-[ -d "$app" ] || { echo "the build printed no app" >&2; exit 1; }
-tools="$root/build/hub/packages/artifacts/sparkle/Sparkle/bin"
-[ -x "$tools/generate_appcast" ] && [ -x "$tools/sign_update" ] || { echo "no Sparkle tools at $tools" >&2; exit 1; }
+# The identity's keychain, unlocked for this run.
+security unlock-keychain -p "$(op read 'op://Homelab/topo-developer-id/keychain-password')" "$keychain"
+
+# xcodebuild writes its environment into the build description: secrets are kept out of it.
+source "$root/scripts/secret-env.sh"
+
+# Every scheme resolves the packages whose frameworks these make, the hub's included.
+"$root/scripts/build-ish.sh"
+"$root/scripts/fetch-phonon.sh"
+
+plist() { /usr/libexec/PlistBuddy "$@"; }
+entitlements="$work/TopoHub-release.entitlements"
+cp Apps/TopoHub/TopoHub.entitlements "$entitlements"
+plist -c 'Delete :com.apple.security.app-sandbox' "$entitlements" 2>/dev/null || true
+plist -c 'Add :com.apple.developer.aps-environment string production' "$entitlements"
+plist -c 'Add :com.apple.developer.icloud-container-environment string Production' "$entitlements"
+
+# Package state per pin, as scripts/archive-upload.sh keeps it (docs/testing.md).
+pins=Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+packages="$work/packages"
+pins_now="$(jq -cS 'del(.originHash)' "$pins" 2>/dev/null)" && pins_kept="$(jq -cS 'del(.originHash)' "$packages/Package.resolved" 2>/dev/null)" \
+  && [ -n "$pins_now" ] && [ "$pins_now" = "$pins_kept" ] \
+  || { rm -f "$packages/Package.resolved"; rm -rf "$packages"; }
+mkdir -p "$packages"
+cp "$pins" "$packages/Package.resolved" 2>/dev/null || true
+
+archive="$work/TopoHub.xcarchive"
+exported="$work/export"
+rm -rf "$archive" "$exported"
+"${scrubbed[@]}" xcodebuild archive \
+  -project Topo.xcodeproj \
+  -scheme TopoHub \
+  -configuration Release \
+  -destination 'generic/platform=macOS' \
+  -archivePath "$archive" \
+  -derivedDataPath "$work/DerivedData-release" \
+  -clonedSourcePackagesDirPath "$packages" \
+  CODE_SIGN_STYLE=Manual \
+  DEVELOPMENT_TEAM="$team" \
+  CODE_SIGN_IDENTITY="$identity" \
+  TOPO_HUB_PROFILE="$profile" \
+  CODE_SIGN_ENTITLEMENTS="$entitlements" \
+  ENABLE_HARDENED_RUNTIME=YES \
+  OTHER_CODE_SIGN_FLAGS="--keychain $keychain" \
+  CURRENT_PROJECT_VERSION="$build" \
+  TOPO_UPDATE_KEY="$public" \
+  ${URL:+TOPO_UPDATE_FEED="${url}appcast.xml"}
+
+options="$work/export-options.plist"
+rm -f "$options"
+plist -c 'Add :method string developer-id' -c "Add :teamID string $team" -c 'Add :signingStyle string manual' \
+  -c "Add :signingCertificate string $identity" -c 'Add :provisioningProfiles dict' \
+  -c "Add :provisioningProfiles:zone.hexagon.topo.hub string $profile" "$options" >/dev/null
+"${scrubbed[@]}" xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$exported"
+app="$exported/TopoHub.app"
+
+# The product is the proof, not the settings.
+[ -d "$app" ] || { echo "no app at $app" >&2; exit 1; }
+codesign --verify --deep --strict "$app" || { echo "$app does not verify" >&2; exit 1; }
+signed="$(codesign -dvv "$app" 2>&1)"
+grep -qx "Authority=$identity" <<<"$signed" || { echo "$app is not signed by $identity" >&2; exit 1; }
+grep -q 'flags=.*runtime' <<<"$signed" || { echo "$app has no hardened runtime" >&2; exit 1; }
+built="$work/built-release.entitlements"
+codesign -d --entitlements - --xml "$app" 2>/dev/null > "$built"
+entitled() { plist -c "Print :$1" "$built" 2>/dev/null; }
+[ "$(entitled com.apple.developer.aps-environment)" = production ] || { echo "$app has no production push entitlement" >&2; exit 1; }
+[ "$(entitled com.apple.developer.icloud-container-environment)" = Production ] || { echo "$app is not entitled to the production container environment" >&2; exit 1; }
+[ -z "$(entitled com.apple.security.app-sandbox)" ] || { echo "$app is sandboxed" >&2; exit 1; }
+[ -z "$(entitled com.apple.security.get-task-allow)" ] || { echo "$app can be debugged, which the notary refuses" >&2; exit 1; }
+info="$app/Contents/Info.plist"
+[ "$(plist -c 'Print :CFBundleVersion' "$info")" = "$build" ] || { echo "$app is not build $build" >&2; exit 1; }
+[ "$(plist -c 'Print :SUPublicEDKey' "$info")" = "$public" ] || { echo "$app carries another update key than the one that signs" >&2; exit 1; }
+[ "$(plist -c 'Print :Label' "$app/Contents/Library/LaunchAgents/zone.hexagon.topo.hub.agent.plist" 2>/dev/null)" = zone.hexagon.topo.hub.agent ] \
+  || { echo "$app carries no launch agent zone.hexagon.topo.hub.agent" >&2; exit 1; }
 
 # The image: the app and where it goes, signed by the identity the app is.
 stage="$(mktemp -d)"
@@ -60,25 +148,33 @@ trap 'rm -rf "$stage"' EXIT
 ditto "$app" "$stage/Topo Hub.app"
 ln -s /Applications "$stage/Applications"
 hdiutil create -quiet -volname "Topo Hub" -srcfolder "$stage" -fs APFS -format ULFO "$image"
-identity="$(codesign -dvv "$app" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
-[ -n "$identity" ] || { echo "$app names no signing identity" >&2; exit 1; }
-codesign --sign "$identity" --timestamp=none "$image"
+codesign --sign "$identity" --keychain "$keychain" --timestamp "$image"
 
-# The feed, over every image in the folder.
+if [ "${NOTARISE:-1}" != 0 ]; then
+  : "${ASC_KEY_ID:?the notary wants ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH}" "${ASC_ISSUER_ID:?}" "${ASC_KEY_PATH:?}"
+  xcrun notarytool submit "$image" --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait \
+    | tee "$work/notary.log"
+  grep -q 'status: Accepted' "$work/notary.log" || { echo "the notary did not accept $image ($work/notary.log)" >&2; rm -f "$image"; exit 1; }
+  xcrun stapler staple "$image"
+  spctl --assess --type open --context context:primary-signature "$image" \
+    || { echo "Gatekeeper refuses $image" >&2; rm -f "$image"; exit 1; }
+fi
+
+# The feed, over every image in the folder, and the page's one link.
+tools="$packages/artifacts/sparkle/Sparkle/bin"
+[ -x "$tools/generate_appcast" ] && [ -x "$tools/sign_update" ] || { echo "no Sparkle tools at $tools" >&2; exit 1; }
+rm -f "$out/TopoHub.dmg"
 key | "$tools/generate_appcast" --ed-key-file - --download-url-prefix "$url" -o "$out/appcast.xml" "$out"
+cp "$image" "$out/TopoHub.dmg"
 
-# The proof is the feed and the product: the entry, its signature over this image by the key the
-# built hub carries.
-entry="$(xmllint --xpath "//item[*[local-name()='version']='$build' or enclosure/@*[local-name()='version']='$build']" "$out/appcast.xml" 2>/dev/null)" \
+# The entry, and its signature over this image by the key the built hub carries.
+entry="$(xmllint --xpath "//item[enclosure[contains(@url,'TopoHub-$build.dmg')]]" "$out/appcast.xml" 2>/dev/null)" \
   || { echo "appcast.xml has no entry for build $build" >&2; exit 1; }
 grep -q "url=\"${url}TopoHub-$build.dmg\"" <<<"$entry" || { echo "the entry for build $build does not name ${url}TopoHub-$build.dmg" >&2; exit 1; }
 signature="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<<"$entry" | head -1)"
 [ -n "$signature" ] || { echo "the entry for build $build carries no signature" >&2; exit 1; }
 key | "$tools/sign_update" --ed-key-file - --verify "$image" "$signature" \
   || { echo "the signature in appcast.xml is not this key's over $image" >&2; exit 1; }
-carried="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist")"
-public="$(key | "$root/scripts/ed-public.swift")"
-[ "$carried" = "$public" ] || { echo "the hub built carries another key ($carried) than the one that signed" >&2; exit 1; }
 
 echo "$image"
 echo "$out/appcast.xml"

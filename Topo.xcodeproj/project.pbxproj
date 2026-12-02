@@ -3692,6 +3692,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.hub;
+				PROVISIONING_PROFILE_SPECIFIER = "$(TOPO_HUB_PROFILE)";
 				SDKROOT = macosx;
 				TOPO_UPDATE_FEED = "https://topo.hexagon.zone/hub/appcast.xml";
 				TOPO_UPDATE_KEY = "4Nx68oOGMP/YOMhkSX3YLwORqq5ppYqHOqblDHt90/0=";
@@ -4262,6 +4263,7 @@
 					"@executable_path/../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.hub;
+				PROVISIONING_PROFILE_SPECIFIER = "$(TOPO_HUB_PROFILE)";
 				SDKROOT = macosx;
 				TOPO_UPDATE_FEED = "https://topo.hexagon.zone/hub/appcast.xml";
 				TOPO_UPDATE_KEY = "4Nx68oOGMP/YOMhkSX3YLwORqq5ppYqHOqblDHt90/0=";
