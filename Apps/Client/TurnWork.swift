@@ -249,6 +249,7 @@ final class TurnWork {
 
     /// A turn begun again (an answer asked for again) starts its steps again.
     func begin(_ nonce: String) {
+        close(nonce)
         steps[nonce] = []
         sizes[nonce] = 0
         order.removeAll { $0 == nonce }
@@ -272,9 +273,18 @@ final class TurnWork {
     }
 
     private func drop(_ nonce: String) {
+        close(nonce)
         steps[nonce] = nil
         sizes[nonce] = nil
         if latest == nonce { latest = nil }
+    }
+
+    /// A turn's rows and steps no longer held open: its steps are going, or beginning again under
+    /// the same ids.
+    private func close(_ nonce: String) {
+        guard let ids = steps[nonce]?.map(\.id), !ids.isEmpty else { return }
+        opened.rows.subtract(ids)
+        opened.steps.subtract(ids)
     }
 
     /// Everything, at the end of a login.

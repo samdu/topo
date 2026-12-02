@@ -84,4 +84,12 @@ final class ReplyLayoutTests: XCTestCase {
         XCTAssertNil(TranscriptView(turns: [person, writing], work: ["n1": steps]).laid.layouts["n1"],
                      "with no turn named, the written reply is drawn whole")
     }
+
+    func testTwoStepsInOneRunOfNewlinesAreCutOnceWhereItBegins() {
+        let text = "Para1\n\n\nPara2"
+        let layout = ReplyLayout.of(text, steps: [step("a", at: 5), step("b", at: 6), step("c", at: 13)])
+        XCTAssertEqual(layout.parts.map(\.text), ["Para1", "Para2"])
+        XCTAssertEqual(layout.parts.map { $0.steps.map(\.id) }, [["a", "b"], ["c"]])
+        XCTAssertEqual(ReplyLayout.breaks(Array(text)), [5])
+    }
 }

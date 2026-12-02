@@ -41,15 +41,18 @@ struct ReplyLayout: Equatable {
         }
         var parts: [Part] = []
         var start = 0
-        for cut in at.keys.sorted() {
+        for key in at.keys.sorted() {
+            // A cut never stands before where the last one left off: the newlines after a cut
+            // are skipped, and `breaks` names a run of them once.
+            let cut = max(key, start)
             let words = String(chars[start..<cut]).trimmingCharacters(in: .newlines)
             if words.isEmpty, let last = parts.popLast() {
                 // Nothing written between two cuts: their steps are one run.
-                parts.append(Part(text: last.text, steps: last.steps + (at[cut] ?? [])))
+                parts.append(Part(text: last.text, steps: last.steps + (at[key] ?? [])))
             } else if words.isEmpty {
-                lead += at[cut] ?? []
+                lead += at[key] ?? []
             } else {
-                parts.append(Part(text: words, steps: at[cut] ?? []))
+                parts.append(Part(text: words, steps: at[key] ?? []))
             }
             start = cut
             while start < chars.count, chars[start].isNewline { start += 1 }
@@ -59,8 +62,9 @@ struct ReplyLayout: Equatable {
         return ReplyLayout(lead: lead, parts: parts)
     }
 
-    /// Every place a paragraph break stands in `chars` outside a code fence: each newline that a
-    /// second newline follows, so a step is cut at the last of them at or before it.
+    /// Every place a paragraph break stands in `chars` outside a code fence: the first newline of
+    /// each run of two or more, so a step is cut at the last of them at or before it, and a step
+    /// inside a run of three or more newlines is cut where the run begins.
     static func breaks(_ chars: [Character]) -> [Int] {
         var breaks: [Int] = []
         var fence: String?
@@ -72,7 +76,7 @@ struct ReplyLayout: Equatable {
             } else if let marker = Self.fence(line) {
                 fence = marker
             }
-            if fence == nil, i + 1 < chars.count, chars[i + 1].isNewline { breaks.append(i) }
+            if fence == nil, i + 1 < chars.count, chars[i + 1].isNewline, i == 0 || !chars[i - 1].isNewline { breaks.append(i) }
             lineStart = i + 1
         }
         return breaks
