@@ -19,8 +19,8 @@
 # since the mind's `claude` reads the person's files.
 #
 # The image is TopoHub-<build>.dmg: the app beside a link to /Applications, signed as the app is,
-# sent to Apple's notary with the App Store Connect key of the vault (the ASC_KEY_* variables
-# scripts/archive-upload.sh reads) and stapled. NOTARISE=0 leaves that out, for a trial: such an
+# sent to Apple's notary with the App Store Connect key of the vault (op://Homelab/Topo App Store
+# Connect) and stapled. NOTARISE=0 leaves that out, for a trial: such an
 # image is refused by Gatekeeper on any Mac that downloaded it.
 #
 # The feed is appcast.xml, written by Sparkle's own generate_appcast (the pinned package's, from
@@ -152,9 +152,14 @@ hdiutil create -quiet -volname "Topo Hub" -srcfolder "$stage" -fs APFS -format U
 codesign --sign "$identity" --keychain "$keychain" --timestamp "$image"
 
 if [ "${NOTARISE:-1}" != 0 ]; then
-  : "${ASC_KEY_ID:?the notary wants ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH}" "${ASC_ISSUER_ID:?}" "${ASC_KEY_PATH:?}"
-  xcrun notarytool submit "$image" --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait \
-    | tee "$work/notary.log"
+  # The App Store Connect key, from the vault in whatever shape it was kept (scripts/asc-pem.sh),
+  # in a file for the notary's tool and nowhere after.
+  asc() { op read "op://Homelab/Topo App Store Connect/$1"; }
+  ( umask 077; asc private_key | "$root/scripts/asc-pem.sh" > "$stage/AuthKey.p8" ) \
+    || { echo "the App Store Connect API key is not a .p8 in any shape scripts/asc-pem.sh reads" >&2; rm -f "$image"; exit 1; }
+  xcrun notarytool submit "$image" --key "$stage/AuthKey.p8" --key-id "$(asc key_id)" --issuer "$(asc issuer_id)" --wait \
+    > "$work/notary.log" 2>&1 || true
+  cat "$work/notary.log"
   grep -q 'status: Accepted' "$work/notary.log" || { echo "the notary did not accept $image ($work/notary.log)" >&2; rm -f "$image"; exit 1; }
   xcrun stapler staple "$image"
   spctl --assess --type open --context context:primary-signature "$image" \
