@@ -51,12 +51,9 @@ import TopoCoreTesting
         // A handshake that failed is not a hub off the network: the right key is tried at once.
         #expect(await HubNudge.send(for: lease(port), mark: "ab12cd34", key: right) == .read)
         // The hub counts the failed handshake, and not the one that opened the channel.
-        var failed = await server.handshakesFailed
-        for _ in 0..<200 where failed == 0 {
-            try await Task.sleep(for: .milliseconds(10))
-            failed = await server.handshakesFailed
-        }
-        #expect(failed == 1)
+        // The count is made on the server's side of a connection the client has already left, so it is waited for.
+        #expect(await eventually(30) { await server.handshakesFailed > 0 })
+        #expect(await server.handshakesFailed == 1)
     }
 
     /// Another hub's key is never offered to this hub's endpoint.
