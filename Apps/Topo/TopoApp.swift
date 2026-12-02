@@ -3,6 +3,7 @@ import CallKit
 import SwiftUI
 import TopoAuth
 import TopoCore
+import TopoLink
 import TopoTools
 
 @main
@@ -22,6 +23,7 @@ struct TopoApp: App {
     private let endpoint: Endpoint
     /// Topo on the composer's glass: the chat's harness moves him, and so do the guest's turns.
     @State private var mascot: Mascot
+    @State private var work: TurnWork
     @State private var widgetCues: WidgetCues
     @State private var shares: ShareInbox
     @State private var attachments: ComposerAttachments
@@ -66,6 +68,10 @@ struct TopoApp: App {
         mascot.follow(harness)
         _harness = State(initialValue: harness)
         _mascot = State(initialValue: mascot)
+        // What the guest does between the words of each turn, for the transcript's work row.
+        let work = TurnWork()
+        work.follow(harness)
+        _work = State(initialValue: work)
         let memory = Memory.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone)
         _memory = State(initialValue: memory)
         // The guest's mount of the memory follows the same home the mirror runs against.
@@ -123,6 +129,63 @@ struct TopoApp: App {
         // A control's request to the home network asks for local network access in the
         // foreground only, since a background one while it is undetermined is denied unasked.
         LocalNetworkAccess.shared.isActive = { UIApplication.shared.applicationState == .active }
+        // A limb's turn tells the hub that holds the lease that the log moved, over the LAN
+        // (`HubNudge`), and asks for the reply as the hub's mind writes it, on the hub's channel,
+        // which the hub's key in the zone opens (`NudgeKeys`, read once a lease epoch); a hub with
+        // no key is sent nothing. Only with local network access: once the key is in hand, the
+        // first time a hub's lease names an endpoint and the access was never asked for, it is
+        // asked for now, the app being in front since the person just sent the turn
+        // (`LocalNetworkAccess.askForHub`), and the nudge goes once it is allowed. The turn waits
+        // for none of this: its send was over when the turn was saved. A refusal is kept and never
+        // asked again; the hub then finds the turn by its poll and push.
+        let nudgeRecords = AppRecords.database()
+        RemoteCallRunner.shared.install(tools: GuestResident.shared.toolTable, database: nudgeRecords)
+        // While a hub answers a turn this phone sent, its mind may ask this phone for a tool: the
+        // slot is watched from the hand-over, by the heads-up's connection or the nudge's, until
+        // the reply is here.
+        harness.onHubTurn = { [weak harness] in
+            RemoteCallRunner.shared.watch(while: { harness?.hubAtWork ?? false })
+        }
+        harness.nudge = { lease, mark, frames in
+            guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return false }
+            let answer = await HubNudge.send(for: lease, mark: mark, keys: .shared, in: nudgeRecords, reachable: { host, _ in
+                let state = await LocalNetworkAccess.shared.askForHub(host: host, port: port)
+                guard state == .allowed else {
+                    Perf.mark("nudge.skipped localNetwork \((state ?? .notAsked).rawValue.replacingOccurrences(of: " ", with: ""))")
+                    return false
+                }
+                return true
+            }, stream: frames)
+            if case .unreached(let why) = answer, why != "gated" { Perf.mark("nudge.unreached \(why)") }
+            return answer == .read
+        }
+        // A call of a hub's reply opened in the work row is asked of the hub in full, over the same
+        // channel, with the access the nudge already has (`HubNudge.step`).
+        harness.askStep = { lease, mark, id in
+            guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return .unreached }
+            let answer = await HubNudge.step(for: lease, mark: mark, id: id, keys: .shared, in: nudgeRecords, reachable: { host, _ in
+                await LocalNetworkAccess.shared.askForHub(host: host, port: port) == .allowed
+            })
+            switch answer {
+            case .step(let step): return .step(step)
+            case .no: return .gone
+            case .unreached(let why):
+                Perf.mark("step.unreached \(why)")
+                return .unreached
+            }
+        }
+        // As the words of a turn for that hub go on the line, the hub is told the turn is being
+        // saved (`HubNudge.Coming`), on the same channel and with the key kept for the lease's
+        // epoch, only once local network access is allowed: nothing here reads the zone or asks
+        // the person, so the save waits on none of it, and the nudge after the save goes down
+        // the heads-up's connection when the hub took it.
+        harness.headsUp = { lease, mark in
+            guard LocalNetworkAccess.shared.state == .allowed else {
+                Perf.mark("turn.coming.skipped turn=\(mark) localNetwork")
+                return nil
+            }
+            return HubNudge.Coming.begin(for: lease, mark: mark, keys: .shared)
+        }
         // A widget's run control reaches the same tools, with `home` refusing a lock's and a
         // door's target; a turn control's cue goes on this harness's line.
         let widgetTable = WidgetActions.table(GuestResident.shared.toolTable)
@@ -295,7 +358,7 @@ struct TopoApp: App {
     /// The app: the chat and everything the scene's phases drive.
     private var chat: some View {
         RootView().environment(signIn).environment(harness).environment(roleSelector)
-            .environment(voice).environment(speaker).environment(conversation).environment(memory).environment(mascot)
+            .environment(voice).environment(speaker).environment(conversation).environment(memory).environment(mascot).environment(work)
             .environment(connections).environment(attachments)
             // An image a turn carries is drawn from the guest's home, which is on this phone; the
             // root hands it to the signed-in chat alone (`RootView`).
@@ -317,11 +380,13 @@ struct TopoApp: App {
             // the acceleration, so it is not the screen's to report.
             .onChange(of: signIn.phase, initial: true) { was, phase in
                 MemoryWake.follow(signedIn: phase == .signedIn, memory: memory)
+                RemoteCallRunner.shared.follow(signedIn: phase == .signedIn)
                 defaultSurface.follow(from: was, to: phase, latest: harness.turns.last { $0.role == .assistant })
                 controlDefaults.follow(from: was, to: phase)
                 shares.follow(from: was, to: phase, guestIsHere: roleSelector.role == .primary)
                 guard phase == .signedIn else { return }
                 Task { try? await NotePush.ensureSubscription() }
+                Task { await RemotePushes.ensureSubscriptions() }
                 // What the watch is owed of the slots: a sign-out's deletes, then any record
                 // behind its file.
                 Task { await SurfaceSync.shared.flush() }
@@ -342,6 +407,8 @@ struct TopoApp: App {
                 audio.warmRecord(phase == .active)
                 if phase == .active {
                     Perf.mark("scene.active")
+                    // A hub's call written while Topo was away, if it is still in time.
+                    Task { await RemoteCallRunner.shared.check(via: "front") }
                     Task { await widgetCues.drain() }
                     // An activity past its until goes; the rest are polled again.
                     Task { await ActivityKeeper.shared.resume() }
@@ -350,6 +417,8 @@ struct TopoApp: App {
                     // A copy of a still whose ten minutes ran out while Topo was suspended goes now.
                     Task.detached(priority: .utility) { ScreenTool.sweep(under: GuestResident.homeDirectory) }
                     LocalNetworkAccess.shared.becameActive()
+                    // Back in front, perhaps on another network: a hub not reached lately is tried.
+                    HubNudge.Unreached.shared.forget()
                     voice.prepare()
                     endpoint.prepare()
                     speaker.prepare()
@@ -380,5 +449,12 @@ struct TopoApp: App {
             .task { await debugUserland() }
             .task { await debugGuestTurn() }
             .task { await debugConnections() }
+    }
+}
+
+/// The heads-up the harness holds for a turn on the line is the channel's (`HubNudge.Coming`).
+extension HubNudge.Coming: HubHeadsUp {
+    func saved(_ ref: TurnRef, frames: @escaping @Sendable (ReplyFrame) async -> Void) async -> Bool? {
+        await nudged(ref, stream: frames)
     }
 }

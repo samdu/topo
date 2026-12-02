@@ -1,0 +1,152 @@
+import Foundation
+import TopoCore
+import TopoCoreTesting
+import TopoTools
+import XCTest
+
+@testable import Topo
+
+/// A tool that waits to be let go, then checks for cancellation before its effect, as every
+/// phone tool does before its write.
+private final class HeldTool: Tool, @unchecked Sendable {
+    let name: String
+    let summary = "a tool the test holds"
+    let usage = "anything"
+    private let lock = NSLock()
+    private var _entered = false
+    private var _released: Bool
+    private var _effects = 0
+    var entered: Bool { lock.withLock { _entered } }
+    var effects: Int { lock.withLock { _effects } }
+
+    init(_ name: String, held: Bool = false) {
+        self.name = name
+        _released = !held
+    }
+
+    func release() { lock.withLock { _released = true } }
+
+    func run(_ arguments: [String]) async -> ToolReply {
+        lock.withLock { _entered = true }
+        while !lock.withLock({ _released }) { try? await Task.sleep(for: .milliseconds(10)) }
+        if Task.isCancelled { return PhoneTool.late }
+        lock.withLock { _effects += 1 }
+        return .ok("done\n")
+    }
+}
+
+/// The in-memory store, running a hook as a save of the call's slot is sent.
+private actor SlotSaves: ForwardingDatabase {
+    let inner = InMemoryRecordDatabase()
+    nonisolated var base: any RecordDatabase { inner }
+    private var hook: (@Sendable () async -> Void)?
+    func onSave(_ run: (@Sendable () async -> Void)?) { hook = run }
+
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        let saved = try await base.save(records)
+        if records.contains(where: { $0.type == RemoteCall.recordType }), let run = hook {
+            hook = nil
+            await run()
+        }
+        return saved
+    }
+}
+
+/// The phone's end of a call a hub's mind asks of it: what a login's end does to one claimed or
+/// running, and which tools a Mac may ask for at all.
+@MainActor
+final class RemoteCallRunnerTests: XCTestCase {
+    private let phone = DeviceID("ios-test")
+    private let hub = DeviceID("mac-test")
+
+    /// The hub's side of a call, as `topo --device` makes it: returns once the call is in the
+    /// slot, with the task that waits for its answer.
+    private func ask(_ argv: [String], in database: any RecordDatabase) async throws -> Task<RemoteCall, any Error> {
+        let slot = RemoteCall.recordID(for: phone)
+        let before = try await database.fetch(slot)?.changeTag
+        let phone = self.phone, hub = self.hub
+        let asking = Task { try await RemoteCalls.call(argv, on: phone, from: hub, in: database, interval: 0.05) }
+        for _ in 0..<500 {
+            if let tag = try await database.fetch(slot)?.changeTag, tag != before { return asking }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("the call never reached the slot")
+        return asking
+    }
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<500 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
+    /// Mutant: a login's end that stops the watch and leaves the tool a push or the app's coming
+    /// to the front started, which takes its effect once the person answers its prompt.
+    func testACallRunningWhenTheLoginEndsIsCancelledAndTakesNoEffect() async throws {
+        let login = LoginLife()
+        let database = InMemoryRecordDatabase()
+        let tool = HeldTool("notify", held: true)
+        let runner = RemoteCallRunner(login: login, device: phone)
+        runner.install(tools: [tool], database: database)
+        runner.follow(signedIn: true)
+        let asking = try await ask(["notify", "hello"], in: database)
+        let check = Task { await runner.check(via: "push") }
+        let entered = await eventually { tool.entered }
+        XCTAssertTrue(entered)
+        login.end()
+        tool.release()
+        await check.value
+        XCTAssertEqual(tool.effects, 0, "the tool took its effect after the login ended")
+        let answered = try await asking.value
+        XCTAssertEqual(answered.state, .done)
+        XCTAssertEqual(answered.status, Int64(ToolReply.refused))
+        XCTAssertEqual(answered.text, "topo: signed out on that device while the call ran\n")
+    }
+
+    /// Mutant: the login judged before the slot is read and not after the claim, so a call
+    /// claimed as the login ends runs its tool.
+    func testACallClaimedAsTheLoginEndsRunsNothing() async throws {
+        let login = LoginLife()
+        let database = SlotSaves()
+        let tool = HeldTool("notify")
+        let runner = RemoteCallRunner(login: login, device: phone)
+        runner.install(tools: [tool], database: database)
+        runner.follow(signedIn: true)
+        let asking = try await ask(["notify", "hello"], in: database)
+        // The next save of the slot is the runner's claim.
+        await database.onSave { await MainActor.run { login.end() } }
+        await runner.check(via: "push")
+        XCTAssertFalse(tool.entered, "the tool ran for a call claimed as the login ended")
+        let answered = try await asking.value
+        XCTAssertEqual(answered.status, Int64(ToolReply.refused))
+        XCTAssertEqual(answered.text, "topo: signed out on that device\n")
+    }
+
+    /// Mutant: a tool a Mac may not have (`control`, whose request sends a secret the phone
+    /// keeps; `github` and `secret`, whose answers are tokens) added to `allowed`.
+    func testAToolAMacMayNotAskForIsNotRun() async throws {
+        let excluded = ["github", "secret", "files", "screen", "open-url", "photos", "context", "control"]
+        XCTAssertTrue(RemoteCallRunner.allowed.isDisjoint(with: excluded))
+        let login = LoginLife()
+        let database = InMemoryRecordDatabase()
+        let tools = (excluded + ["notify"]).map { HeldTool($0) }
+        let runner = RemoteCallRunner(login: login, device: phone)
+        runner.install(tools: tools, database: database)
+        runner.follow(signedIn: true)
+        for tool in tools {
+            let asking = try await ask([tool.name, "anything"], in: database)
+            await runner.check(via: "push")
+            let answered = try await asking.value
+            XCTAssertEqual(answered.state, .done)
+            if tool.name == "notify" {
+                XCTAssertEqual(tool.effects, 1)
+                XCTAssertEqual(answered.status, 0)
+            } else {
+                XCTAssertFalse(tool.entered, "\(tool.name) ran for a Mac")
+                XCTAssertNotEqual(answered.status, 0, "\(tool.name) was answered as run")
+            }
+        }
+    }
+}

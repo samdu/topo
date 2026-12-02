@@ -13,13 +13,20 @@ public struct BrainRequest: Sendable, Equatable {
     /// The reply's nonce (`TurnRunner.replyNonce(for:)`), the same on every device.
     public var nonce: String
     public var model: ClaudeModel
+    /// How long before the ask the lease last answered this pass that it is this device's, in
+    /// seconds (`TurnRunner.answerPending`): never more than `TurnRunner.askWithin` of the lease's
+    /// timing. Nil for a request no pass made, or one asked after the person's turn was saved
+    /// under the lease in the same batch (`run`).
+    public var leaseAge: TimeInterval?
 
-    public init(context: [Turn], answering: [Turn], parents: [TurnRef], nonce: String, model: ClaudeModel) {
+    public init(context: [Turn], answering: [Turn], parents: [TurnRef], nonce: String, model: ClaudeModel,
+                leaseAge: TimeInterval? = nil) {
         self.context = context
         self.answering = answering
         self.parents = parents
         self.nonce = nonce
         self.model = model
+        self.leaseAge = leaseAge
     }
 }
 
@@ -62,6 +69,10 @@ public protocol Brain: Sendable {
     /// given them, and from now is not, and false when it has them or may — an input recorded
     /// for them, which may already be with the model. What a cancel asks before it acts, since
     /// words the model has received cannot be called back.
+    /// Whether the brain has been given the words said under `nonce` and their reply is not in
+    /// the log: it has begun on them, tools and all, so a turn of theirs is never handed to
+    /// another device to answer. False when it cannot tell.
+    func began(nonce: String) async -> Bool
     func claim(nonce: String) async -> Bool
     /// A claim that came to nothing — the words stay on the line — so they may be given again.
     func unclaim(nonce: String) async
@@ -91,6 +102,7 @@ extension Brain {
     public func hear(_ words: String, nonce: String, context: [Turn]?, model: ClaudeModel) async -> Bool { false }
     public func bind(nonce: String, person: Turn, reply: String) async {}
     public func withdrawn(nonce: String) async {}
+    public func began(nonce: String) async -> Bool { false }
     public func claim(nonce: String) async -> Bool { true }
     public func unclaim(nonce: String) async {}
     public func stopHearing(nonce: String) async {}

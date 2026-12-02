@@ -769,7 +769,7 @@ suite_scripts() {
     status=0
     names=()
     started=()
-    for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload \
+    for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload hub-dev-build hub-mind \
                 suite-gate ci-require-tests check-built-plist check-built-assets maps-opens-nothing places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
                 model-manifest review-prompt review-cap validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall; do
       if [ ! -x "scripts/tests/$test-test.sh" ]; then
@@ -816,7 +816,7 @@ suite_others() {
   # of a handful the whole process shares, so anything that blocks one stops every other task
   # too. Pinned, that is a suite that hangs rather than one that is slow on a Mac with cores to
   # hide it, and the bound turns the hang into a failure with a log.
-  for package in TopoAuth TopoCore TopoLink TopoMascot TopoProxy TopoTurn; do
+  for package in TopoAuth TopoCore TopoLink TopoMascot TopoMind TopoProxy TopoTurn; do
     say "swift test ($package)"
     if [ ! -f "Packages/$package/Package.swift" ]; then
       err "Packages/$package/Package.swift is missing."

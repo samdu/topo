@@ -75,8 +75,25 @@ final class Harness {
     /// The reply the guest is writing now, as far as it has got, drawn under the transcript
     /// before it is whole and before it is in the log: the words of every message of the turn
     /// so far, so what was said before a tool call stays while the tool runs and after. It is
-    /// not a turn: it goes when the reply lands in the transcript and when the turn fails.
-    private(set) var writing: String?
+    /// not a turn: it goes when the reply lands in the transcript and when the turn fails. The
+    /// guest's own reply, or, while a hub answers a limb's turn of this device's and streams its
+    /// reply (`streamed`), the hub's: one row, drawn the same way.
+    var writing: String? { guestWriting ?? streamedWriting }
+    /// What the guest has written of the turn it is answering (`writing`).
+    private(set) var guestWriting: String?
+    /// What a hub's mind has written of the reply to a limb's turn of this device's, as streamed
+    /// over the nudge (`followHub`): the words of the first reply streamed whose turn the log
+    /// holds no reply to yet. Provisional: the log's reply replaces it in the same moment it is
+    /// shown, and it gives way once the log has gone on from the turn in any other way.
+    private(set) var streamedWriting: String?
+    /// The replies hubs are streaming for this device's limb turns, oldest first, by the person's
+    /// turn (`Streamed`); the first one with words whose turn the log holds no reply to and has not
+    /// gone on from is what `streamedWriting` draws (`rowStream`).
+    @ObservationIgnored private var streamed: [Streamed] = []
+    /// Streams that gave way to this device's own answering and were read as they came: off the
+    /// row already, their readers are told they ended once the next read of the log has offered
+    /// whatever reply landed for them (`dropStreamed(endingAfterRead:)`).
+    @ObservationIgnored private var streamsEnding: [Streamed] = []
     /// The guest's finished replies to words said on this device whose turns the log does not
     /// hold yet, by the person's nonce: iCloud is behind, and each is drawn under its words until
     /// the turn lands (`replies`).
@@ -174,7 +191,9 @@ final class Harness {
     /// is coming for it, and the screen's error line is not a place to work out whose. Told too
     /// of a turn the guest finished while iCloud had not taken it, its reply read as it was
     /// written: nothing more is coming to wait for. Not called for a turn another primary is
-    /// answering, whose reply is still on its way.
+    /// answering, whose reply is still on its way, unless the hub answering it streamed its reply
+    /// and then said its answer ended without one (`ReplyFrame.cut`): a reply that comes later
+    /// lands in the log as any does.
     var onTurnFailed: (@MainActor (String) -> Void)?
     /// Told the nonce of a turn that failed for the person — the attempt threw, or saving their
     /// words did — before what was drawn of its reply is dropped (`onWriting` with nil) and
@@ -183,8 +202,39 @@ final class Harness {
     /// result while its reply is being read, before that reading is told the words have stopped
     /// (a guest that exited or went silent is not that end: its transcript may hold the reply).
     /// Not told of a turn another device answered (displaced, or not this device's to answer)
-    /// or one the guest finished with iCloud behind, which end the same wait and are no failure.
+    /// or one the guest finished with iCloud behind, which end the same wait and are no failure;
+    /// told of a limb's turn whose hub streamed its reply and then said its answer ended without
+    /// one (`ReplyFrame.cut`), before the stream's reader is told the words stopped.
     var onTurnFailure: (@MainActor (String) -> Void)?
+    /// What a hub's mind is doing on a turn this phone handed it, as its stream says
+    /// (`ReplyFrame`): begun, thinking, a tool's name and file, a result gone back, and gone. For
+    /// Topo on the glass alone; nothing of the guest's listens.
+    var onHub: (@MainActor (GuestActivity) -> Void)?
+    /// The tool calls a hub's mind makes on a turn this phone handed it, for the transcript's
+    /// work row (`TurnWork`), by the person's nonce of the turn the stream is for: the reply
+    /// begun, each call's name and summary, each outcome and size, and the stream's end. The
+    /// calls in full stay on the hub until asked for (`askHubStep`).
+    var onHubWork: (@MainActor (_ nonce: String, _ work: HubWork) -> Void)?
+    /// What a hub's stream says of its mind's work on a turn (`onHubWork`).
+    enum HubWork: Equatable, Sendable {
+        case began
+        case call(id: String, name: String, summary: String)
+        case result(id: String, ok: Bool, size: Int)
+        case ended
+    }
+    /// What a hub answered when asked for one call in full (`askHubStep`).
+    enum HubStepAnswer: Equatable, Sendable {
+        case step(StepContent)
+        /// The hub answered `no`: it keeps no such call (let go, its mind stopped or slept since,
+        /// another lease, its streaming turned off, a hub built before the steps). For good.
+        case gone
+        /// No answer from the hub: not reached, busy, an answer it could not read, or no lease
+        /// or way to ask. The line may ask again.
+        case unreached
+    }
+    /// Asks the hub holding `lease` for one call in full of the reply it streamed for the turn
+    /// under `mark` (`HubNudge.step`; the app sets it). Nil: no hub is asked.
+    var askStep: (@Sendable (_ lease: Lease, _ mark: String, _ id: String) async -> HubStepAnswer)?
     /// The replies to spoken turns that no handler has taken, oldest first: what a relaunch finds
     /// owed, and what the install above reads the newest of.
     private var owedAloud: [Turn] {
@@ -232,8 +282,51 @@ final class Harness {
     /// device's primary and the reply is on its way. Cleared by the next send.
     private(set) var info: String?
     private var inFlight: Task<Bool, Never>?
+    /// The person's choice of model being said for the turn in flight, begun with it when this
+    /// device last found another answering (`sayChoice`).
+    private var choiceSaid: Task<Void, Never>?
     /// The answering passes running now, which a sign-out cancels as it cancels the turn in flight.
     private var passes: Set<Task<Void, Never>> = []
+    /// Tells the hub that holds the lease that the log moved, and answers true once the hub's pass
+    /// after it has ended (`HubNudge`, over the LAN; the app sets it, and it says no without trying
+    /// while this phone has no local network access to ask with). Each piece of the reply the hub
+    /// streams for the turn is handed to `frames` as it arrives, in order. Nil: no nudge, and the
+    /// hub finds the turn by its poll or push as it always can.
+    var nudge: (@Sendable (_ lease: Lease, _ mark: String, _ frames: @escaping @Sendable (ReplyFrame) async -> Void) async -> Bool)?
+    /// The nudges waiting for their hub's answer, which a sign-out or a demotion cancels.
+    private var nudges: [UUID: Task<Void, Never>] = [:]
+    /// Tells the hub that holds `lease` that the turn under `mark` is being saved now
+    /// (`HubNudge.Coming`, on the nudge's channel), so the hub's pass gets ready while the save is
+    /// out; the app sets it. It returns at once, having awaited nothing: nil when nothing can be
+    /// sent without asking anything first (local network access not allowed), and otherwise a
+    /// heads-up whose connection is made in a task of its own, with the key kept for the lease's
+    /// epoch and no record read. It carries the lease and the turn's mark, never a word. Nil: no
+    /// heads-up, and the nudge after the save is the hub's first word of the turn.
+    var headsUp: (@MainActor (_ lease: Lease, _ mark: String) -> (any HubHeadsUp)?)?
+    /// The heads-up sent for words on the line, by their nonce, until the turn's save says what
+    /// becomes of it (`nudgeHub`): its connection carries the nudge, or it is closed.
+    private var comings: [String: any HubHeadsUp] = [:]
+    /// The hub's lease this device last wrote a limb's turn under (`nudgeHub`), which a heads-up
+    /// goes to. Cleared by a sign-out, a demotion, and any turn that does not find a hub holding it.
+    private var hubLease: Lease?
+    /// A limb's turns this device wrote for a hub to answer, by ref, with each turn's mark, until a
+    /// read finds their reply: the reply's arrival is a mark of its own (`turn.limb.reply.shown`).
+    private var limbTurns: [TurnRef: String] = [:]
+    /// When each limb's turn still without its reply was handed to a hub.
+    private var limbAsked: [TurnRef: Date] = [:]
+    /// How long a hub is taken to be at work on a turn whose reply has not come.
+    static let hubWorkBound: TimeInterval = 15 * 60
+    /// Whether a hub is at work on a turn this phone sent: a limb's turn has no reply yet and was
+    /// handed over within `hubWorkBound`. It does not ask the socket: a turn told by the heads-up
+    /// or the nudge, or whose connection has gone, is the hub's to answer all the same, and its
+    /// mind may ask this phone for a tool until it has.
+    var hubAtWork: Bool {
+        let now = Date()
+        return limbAsked.values.contains { now.timeIntervalSince($0) < Self.hubWorkBound }
+    }
+    /// Called when a turn is handed to a hub, by either way of telling it: what watches for the
+    /// hub's calls while `hubAtWork` starts here.
+    var onHubTurn: (() -> Void)?
     /// Counts sign-outs and demotions. A pass or a loop begun under an earlier count belongs to a
     /// login that has gone: it shows nothing and writes nothing, and the loop ends.
     private var login = 0
@@ -532,6 +625,13 @@ final class Harness {
     /// the loop's pause, each cancelled, and the count moved so none of them shows or writes
     /// anything once it wakes. The runner checks its task before each reply it appends.
     private func stopAnswering() {
+        nudges.values.forEach { $0.cancel() }
+        nudges = [:]
+        closeComings()
+        hubLease = nil
+        dropStreamed()
+        limbTurns = [:]
+        limbAsked = [:]
         login += 1
         reads += 1
         inFlight?.cancel()
@@ -617,7 +717,7 @@ final class Harness {
     var replies: [String: String] {
         // What the log is owed, less a reply another device was found to answer.
         var all = stillOwed.filter { !answeredElsewhere.contains($0.key) }
-        if let hearing, let writing, !writing.isEmpty, !said(hearing) { all[hearing] = writing }
+        if let hearing, let guestWriting, !guestWriting.isEmpty, !said(hearing) { all[hearing] = guestWriting }
         return all
     }
 
@@ -670,7 +770,13 @@ final class Harness {
             let dropped = turns.filter { transcript[$0.ref] == nil }.count
             if dropped > 0 { Perf.mark("chat.refresh.dropped \(dropped)") }
             turns = transcript.ordered
+            markLimbReplies(in: transcript)
+            // A reply a hub streamed goes in the same moment the log's turns are drawn, and its
+            // reader is told only once the landed reply has been offered (`seen`), so what was
+            // read as it streamed is not read again.
+            let landed = takeLanded()
             turns.forEach(seen)
+            endStreamed(landed + takeEnding())
             notice = TranscriptStore.notice(for: transcript)
             hasRead = true
             lastRead = transcript
@@ -718,8 +824,10 @@ final class Harness {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let outgoing = Outgoing(text: text, nonce: UUID().uuidString)
         guard !text.isEmpty else { return outgoing.nonce }
+        let first = pending.isEmpty && !busy
         pending.append(outgoing)
         Perf.mark("turn.line \(Self.turnMark(outgoing.nonce))")
+        tellHubComing(outgoing.nonce, first: first)
         return outgoing.nonce
     }
 
@@ -734,9 +842,35 @@ final class Harness {
         if holds(nonce) { return true }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        let first = pending.isEmpty && !busy
         pending.append(Outgoing(text: whole ? text : trimmed, nonce: nonce))
         Perf.mark("turn.line \(Self.turnMark(nonce))")
+        tellHubComing(nonce, first: first)
         return true
+    }
+
+    /// Tells the hub that answered this device's last limb's turn that the words just put on the
+    /// line are being saved (`headsUp`), so its pass is ready when the save lands. Only for words
+    /// put on an empty line with nothing being sent, whose save begins now, and only when this
+    /// device last found that hub answering and expects to again: a runner made, iCloud reached,
+    /// the hub's lease in hand. At most once for a nonce; nothing here waits on it, and a turn
+    /// whose heads-up failed goes exactly as one with none.
+    private func tellHubComing(_ nonce: String, first: Bool) {
+        guard let headsUp, standing == .elsewhere, comings[nonce] == nil else { return }
+        let mark = Self.turnMark(nonce)
+        let why: String? = !first ? "behind" : hubLease == nil ? "noLease" : runner == nil || unreached ? "unreached" : nil
+        if let why {
+            Perf.mark("turn.coming.skipped \(mark) \(why)")
+            return
+        }
+        guard let lease = hubLease, let coming = headsUp(lease, String(mark.dropFirst("turn=".count))) else { return }
+        comings[nonce] = coming
+    }
+
+    /// Every heads-up is closed: the hubs' waits for their turns end now.
+    private func closeComings() {
+        comings.values.forEach { $0.cancel() }
+        comings = [:]
     }
 
     /// What names a turn in its marks: `turn=` and the first eight letters or digits of its nonce,
@@ -870,6 +1004,7 @@ final class Harness {
             return false
         }
         pending.removeAll { $0.nonce == nonce }
+        comings.removeValue(forKey: nonce)?.cancel()
         takenBack.insert(nonce)
         failedNonces.remove(nonce)
         cutOffAhead.remove(nonce)
@@ -957,10 +1092,11 @@ final class Harness {
     }
 
     /// Keeps where the runner stands with the lease for the next launch, unless a sign-out or a
-    /// demotion has cleared it meanwhile.
+    /// demotion has cleared it meanwhile: what a turn or a pass found, and a hub's claim the
+    /// lease's own heartbeat found (`TurnRunner.currentStanding()`).
     private func keepStanding(of runner: TurnRunner, under login: Int) {
         Task { [weak self] in
-            let standing = await runner.standing
+            let standing = await runner.currentStanding()
             guard let self, self.login == login else { return }
             self.standing = standing
         }
@@ -978,9 +1114,16 @@ final class Harness {
         if let runner { return runner }
         let login = self.login
         // iCloud's patience, cut short when it fails outright.
-        let waiting = Task { [patience, mine = standing == .mine] in
-            if !mine { try? await Task.sleep(for: patience) }
-        }
+        let waiting = Task { [patience] in try? await Task.sleep(for: patience) }
+        // A launch that was the one answering kept that from before it could know whether the
+        // lease moved: it looks at the lease (`PrimaryLease.look()`, bounded), and the guest
+        // hears as soon as the look names nobody else answering, or fails.
+        let looking = standing == .mine ? Task { [lease = leaseOfThisDevice()] in
+            let clear: Bool
+            do { clear = try await lease.look() == nil } catch { clear = !(error is CancellationError) }
+            if clear, !Task.isCancelled { waiting.cancel() }
+        } : nil
+        defer { looking?.cancel() }
         let hearing = Task { [weak self] () -> Bool in
             await waiting.value
             guard let self, self.runner == nil, self.login == login else { return false }
@@ -1045,6 +1188,9 @@ final class Harness {
         Perf.mark("turn.attempt \(turnMark)")
         var ended = "ended"
         defer { Perf.mark("turn.attempt.end \(turnMark) \(ended)") }
+        // A heads-up the turn's save did not take up (`nudgeHub`) is closed as the attempt ends:
+        // the turn was answered here, failed, or went to another holder.
+        defer { comings.removeValue(forKey: attempt.nonce)?.cancel() }
         do {
             Perf.mark("turn.send")
             if runner == nil { status = "Reaching iCloud…" }
@@ -1066,14 +1212,23 @@ final class Harness {
             #if DEBUG
             await DebugRun.delayReply()
             #endif
+            // A device that last found another answering most likely writes this turn as a limb's
+            // for it: the person's choice of model is said beside the lease and the read rather
+            // than after them (`sayChoice`).
+            choiceSaid = standing == .elsewhere ? sayChoice() : nil
             let result = try await runner.run(text, model: model, nonce: attempt.nonce, known: known) { [weak self] step in
                 await self?.show(step, generation: generation)
             }
             // A sign-out during the turn cleared the screen; this result is not for it.
             guard inFlight == generation, !Task.isCancelled else { return false }
             handedBack = false
+            // This device answered: no hub is told of the next words.
+            hubLease = nil
+            // The reply is offered before any stream it replaces hears it ended, so what was read
+            // of a hub's stream of the same reply is not read again.
             show(result.person)
             show(result.assistant)
+            dropStreamed(endingAfterRead: true)
             Perf.mark("turn.reply.shown \(turnMark)")
             ended = "answered"
             if result.reply.context > 0 { context = result.reply.context }
@@ -1189,11 +1344,28 @@ final class Harness {
             // device is primary answers them there. Settled once they are in the log.
             do {
                 status = "Saving what you said…"
-                let transcript = try await log.read()
+                // The person's choice of model is what the other device answers this turn with:
+                // said before the turn is saved, while the log is read, so it is there to be read
+                // when that device answers. A choice that cannot be said leaves the turn to that
+                // device's own setting; the turn goes either way.
+                // Bounded per request, so a stalled save holds the turn no longer than the lease's
+                // patience; a choice that ran out is a choice unsaid.
+                let saying = choiceSaid ?? sayChoice()
+                choiceSaid = nil
+                // The read the runner made beside the lease, moments ago, is the one the turn
+                // continues; with none kept, the log is read now.
+                let kept = await self.runner?.takeRead()
+                let transcript: Transcript
+                if let kept { transcript = kept } else { transcript = try await log.read() }
+                await saying.value
                 // A sign-out during the read: the outbox went with it, and so do these words.
                 guard inFlight == generation, !Task.isCancelled, let writer else { return false }
-                let person = try await writer.append(.person, text, continuing: transcript, nonce: attempt.nonce)
+                // Read for this append, so the writer does not ask the log again for its next
+                // record; one written there since is the save's to find, and it writes nothing.
+                let person = try await writer.append(.person, text, continuing: transcript, nonce: attempt.nonce, justRead: true)
+                Perf.mark("turn.limb.saved \(turnMark)")
                 show(person)
+                nudgeHub(outcome, for: person)
                 info = Self.limbInfo(outcome)
                 status = nil
                 return true
@@ -1216,6 +1388,283 @@ final class Harness {
         }
         status = nil
         return false
+    }
+
+    /// The person's choice of model said in the zone (`ModelChoice`), one fetch by ID and a save
+    /// only when the record says otherwise, bounded per request by the lease's patience; a choice
+    /// that cannot be said is marked and leaves the turn to the answering device's own setting.
+    private func sayChoice() -> Task<Void, Never> {
+        let model = self.model, database = self.database.answering(within: LeaseTiming.standard.patience), device = self.device
+        return Task {
+            do { try await ModelChoice.say(model, by: device, to: database) } catch { Perf.mark("turn.model.unsaid") }
+        }
+    }
+
+    /// One tool call in full, by its id, of the reply a hub streamed for this phone's turn under
+    /// `nonce`, asked of the hub that holds the lease as this phone last found it (`hubLease`):
+    /// the hub keeps it in its memory, and this asks once per call opened. `.unreached` with no
+    /// hub lease or no way to ask; only the hub's `no` is `.gone`.
+    func askHubStep(nonce: String, id: String) async -> HubStepAnswer {
+        // No lease found, or no way to ask, is no answer from the Mac: the line may ask again.
+        guard let lease = hubLease, let askStep else { return .unreached }
+        let wire = String(Self.turnMark(nonce).dropFirst("turn=".count))
+        guard !wire.isEmpty else { return .unreached }
+        return await askStep(lease, wire, id)
+    }
+
+    /// A limb's turn is in the log for a hub to answer: the hub is told so over the LAN, and once
+    /// its pass has ended the log is read now rather than at the loop's next pass. Only a hub's
+    /// lease that names an endpoint is nudged, and nothing waits on it: what it carries is the
+    /// lease and the turn's mark, and a nudge that never arrives leaves the hub's poll and push and
+    /// this device's loop to bring the same reply.
+    ///
+    /// A heads-up sent for the turn to that same lease (`tellHubComing`) carries the nudge on its
+    /// connection, already open, naming the saved turn's ref; one the hub did not take, or whose
+    /// connection went, leaves the nudge to go as ever.
+    private func nudgeHub(_ outcome: LeaseOutcome, for person: Turn) {
+        var coming = comings.removeValue(forKey: person.nonce)
+        defer { coming?.cancel() }
+        let lease: Lease
+        switch outcome {
+        case .held(let held): lease = held
+        case .unreachable(let held): lease = held
+        case .primary, .contended:
+            hubLease = nil
+            return
+        }
+        guard HubLeaseProbe.answers(lease), lease.endpoint != nil else {
+            hubLease = nil
+            return
+        }
+        hubLease = lease
+        guard let nudge else { return }
+        let mark = Self.turnMark(person.nonce)
+        let wire = String(mark.dropFirst("turn=".count))
+        guard !wire.isEmpty else { return }
+        // Taken up only by the lease it was sent to; any other is closed as this returns.
+        let ahead = coming.flatMap { $0.lease.holder == lease.holder && $0.lease.epoch == lease.epoch ? $0 : nil }
+        if ahead != nil { coming = nil }
+        limbTurns[person.ref] = mark
+        limbAsked[person.ref] = Date()
+        onHubTurn?()
+        let login = self.login, id = UUID(), ref = person.ref, nonce = person.nonce
+        streamed.append(Streamed(nonce: person.nonce, ref: ref, mark: mark, login: login))
+        Perf.mark("turn.nudge.begin \(mark)")
+        nudges[id] = Task { [weak self] in
+            let frames: @Sendable (ReplyFrame) async -> Void = { [weak self] frame in
+                await self?.followHub(frame, for: ref, under: login)
+            }
+            let read: Bool
+            if let ahead, let answered = await ahead.saved(ref, frames: frames) {
+                read = answered
+            } else {
+                read = await nudge(lease, wire, frames)
+            }
+            guard let self else { return }
+            self.nudges[id] = nil
+            // The work row hears the hub's work on the turn is over however the nudge ended,
+            // cancelled included, so its calls can be opened; a sign-out has emptied it already.
+            self.onHubWork?(nonce, .ended)
+            guard self.login == login, !Task.isCancelled else { return }
+            Perf.mark("turn.nudge.end \(mark) \(read ? "read" : "no")")
+            // The hub's pass on the turn is over, whatever it came to.
+            self.onHub?(.gone(answering: [ref]))
+            // A nudge that streamed nothing leaves nothing to draw; one that streamed words keeps
+            // them until the log has the turn's reply or goes on from it some other way.
+            self.streamed.removeAll { $0.ref == ref && $0.answering == nil }
+            guard read else { return }
+            // The hub said its pass is over: its mind asks this phone for nothing more on the turn.
+            self.limbAsked[ref] = nil
+            // The hub's pass has ended: its reply, if it wrote one, is in the log now. The zone's
+            // change feed can be a moment behind the hub's save, so a streamed reply not found
+            // yet is read for again, a second apart, three times at most.
+            for attempt in 0..<4 {
+                if attempt > 0 {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard self.login == login, !Task.isCancelled,
+                          self.streamed.contains(where: { $0.ref == ref && $0.answering != nil }) else { return }
+                }
+                if self.answeringLoop { await self.wake() } else { await self.refresh() }
+                guard self.login == login, !Task.isCancelled else { return }
+            }
+        }
+    }
+
+    /// A reply a hub's mind is writing for a limb's turn of this device's (`ref`), as its nudge
+    /// streams it (`ReplyFrame`). What it has written is kept as the guest's writing is
+    /// (`ReplyWords`) and drawn in the same row; a spoken turn's is read as it comes through the
+    /// same reader (`onWriting`), each telling extending the last. Provisional: the log's reply
+    /// replaces it (`takeLanded`), and nothing is kept of it once the log has gone on from the turn.
+    private struct Streamed {
+        let nonce: String
+        let ref: TurnRef
+        /// `turn=` and the nonce's eight letters or digits, for the marks.
+        let mark: String
+        let login: Int
+        /// The person turns the reply answers, from its `.turn` frame; nil until one names `ref`.
+        var answering: [TurnRef]?
+        var words = ReplyWords()
+        /// A tool call began after the last words, so their last sentence is settled.
+        var settled = false
+        /// What the reader was last handed of it.
+        var handed: String?
+        /// Whether the turn was spoken, and so its reply read aloud, as the reply began.
+        var spoken = false
+        var drawnOnce = false
+        var text: String { words.text }
+    }
+
+    /// A piece of the reply a hub is streaming for the limb's turn `ref`. Nothing under another
+    /// login, for a turn this device holds no stream for, before a `.turn` that names `ref`, or
+    /// once this device answers again itself (`handedBack` false, or the stream dropped).
+    private func followHub(_ frame: ReplyFrame, for ref: TurnRef, under login: Int) {
+        guard self.login == login, handedBack, let i = streamed.firstIndex(where: { $0.ref == ref }) else { return }
+        // The log has the turn's reply or has gone on from it: the stream is late, and draws nothing.
+        guard !turns.contains(where: { $0.parents.contains(ref) }) else { return }
+        var entry = streamed[i]
+        switch frame {
+        case .turn(let refs):
+            guard refs.contains(ref) else {
+                entry.answering = nil
+                streamed[i] = entry
+                return
+            }
+            entry.answering = refs
+            entry.words = ReplyWords()
+            entry.settled = false
+            entry.handed = nil
+            entry.spoken = spokenNonces.contains(entry.nonce)
+            onHub?(.began(pid: nil, answering: refs))
+            onHubWork?(entry.nonce, .began)
+        case .message:
+            guard entry.answering != nil else { return }
+            entry.words.begin()
+            entry.settled = false
+        case .text(let more):
+            guard entry.answering != nil else { return }
+            if entry.text.isEmpty { Perf.mark("turn.stream.first \(entry.mark)") }
+            entry.words.append(more)
+            entry.settled = false
+        case .tool:
+            guard entry.answering != nil else { return }
+            entry.settled = !entry.text.isEmpty
+        case .thinking:
+            guard entry.answering != nil else { return }
+            onHub?(.update(.event(.thinking)))
+        case .using(let name, let path, let callID, let summary):
+            guard entry.answering != nil else { return }
+            onHub?(.update(.event(.toolUse(name: name, path: path))))
+            if let callID { onHubWork?(entry.nonce, .call(id: callID, name: name, summary: summary ?? "")) }
+        case .used(let callID, let ok, let size):
+            guard entry.answering != nil else { return }
+            onHub?(.update(.event(.toolResult(isError: ok == false, text: ""))))
+            if let callID { onHubWork?(entry.nonce, .result(id: callID, ok: ok ?? true, size: size ?? 0)) }
+        case .cut:
+            // The hub's mind was cut off on the reply, and none is to come from it: the row goes,
+            // and so does the spoken wait, as for a turn that failed here.
+            guard entry.answering != nil else { return }
+            streamed.remove(at: i)
+            Perf.mark("turn.stream.cut \(entry.mark)")
+            onHub?(.gone(answering: entry.answering ?? []))
+            onHubWork?(entry.nonce, .ended)
+            onTurnFailure?(entry.nonce)
+            if entry.handed != nil { onWriting?(nil, entry.nonce) }
+            onTurnFailed?(entry.nonce)
+            drawStreamed()
+            return
+        }
+        streamed[i] = entry
+        drawStreamed()
+    }
+
+    /// The stream the row draws: the first with words whose turn the log holds no reply to and
+    /// has not gone on from, so a stream left behind by its turn hides none after it.
+    private var rowStream: Int? {
+        let continued = Set(turns.flatMap(\.parents))
+        return streamed.firstIndex { $0.answering != nil && !$0.text.isEmpty && !continued.contains($0.ref) }
+    }
+
+    /// The row's stream (`rowStream`) is drawn, and its reader is handed what extends what it
+    /// was last handed. A stream drawn behind another is drawn and read once the one before it
+    /// gives way; one reply streamed down two limb turns' nudges (one reply continuing both) is
+    /// drawn and read from the first alone, and both give way together, since the log's reply
+    /// continues both turns.
+    private func drawStreamed() {
+        guard let i = rowStream else {
+            streamedWriting = nil
+            return
+        }
+        var entry = streamed[i]
+        if !entry.drawnOnce {
+            entry.drawnOnce = true
+            Perf.mark("turn.stream.drawn \(entry.mark)")
+        }
+        streamedWriting = entry.text
+        if entry.spoken, guestWriting == nil {
+            let text = entry.settled ? entry.text + "\n" : entry.text
+            if text != entry.handed, text.hasPrefix(entry.handed ?? "") {
+                entry.handed = text
+                onWriting?(text, entry.nonce)
+            }
+        }
+        streamed[i] = entry
+    }
+
+    /// The streams whose turn the log now has a reply to or has gone on from, taken off the row
+    /// at once: the caller tells their readers (`endStreamed`) after the reply has been offered.
+    private func takeLanded() -> [Streamed] {
+        guard !streamed.isEmpty else { return [] }
+        let continued = Set(turns.flatMap(\.parents))
+        let gone = streamed.filter { continued.contains($0.ref) }
+        guard !gone.isEmpty else { return [] }
+        streamed.removeAll { continued.contains($0.ref) }
+        // The row now draws the next stream's words, if one has any; its reader is handed them
+        // only once the landed reply has been offered and its own reader told (`endStreamed`).
+        streamedWriting = rowStream.map { streamed[$0].text }
+        return gone
+    }
+
+    /// The readers of streams that have gone hear that nothing more is coming: after the log's
+    /// reply was offered, which reads only what was not read as it streamed. Then the next
+    /// stream, if any, is drawn and read.
+    private func endStreamed(_ gone: [Streamed]) {
+        guard !gone.isEmpty else { return }
+        for entry in gone where entry.handed != nil { onWriting?(nil, entry.nonce) }
+        drawStreamed()
+    }
+
+    /// Every stream goes. With `endingAfterRead` (this device answering itself, the guest
+    /// beginning, a takeover adopted) the hub may have saved the reply a reader was reading as it
+    /// streamed, so the readers hear they ended only after the next read of the log has offered
+    /// it (`streamsEnding`), and what was read is not read again; without (a sign-out, a demotion)
+    /// nothing is offered after, and they hear it at once, with every stream still waiting to.
+    private func dropStreamed(endingAfterRead: Bool = false) {
+        let gone = streamed
+        streamed = []
+        streamedWriting = nil
+        if endingAfterRead {
+            streamsEnding += gone.filter { $0.handed != nil }
+        } else {
+            endStreamed(gone + takeEnding())
+        }
+    }
+
+    /// The streams waiting to be told they ended (`streamsEnding`) that `matching` takes, taken.
+    private func takeEnding(_ matching: (Streamed) -> Bool = { _ in true }) -> [Streamed] {
+        let taken = streamsEnding.filter(matching)
+        streamsEnding.removeAll(where: matching)
+        return taken
+    }
+
+    /// A read that brought the reply to a limb's turn this device wrote marks it, once.
+    private func markLimbReplies(in transcript: Transcript) {
+        guard !limbTurns.isEmpty else { return }
+        for turn in transcript.turns.values where turn.role == .assistant {
+            for parent in turn.parents {
+                limbAsked[parent] = nil
+                if let mark = limbTurns.removeValue(forKey: parent) { Perf.mark("turn.limb.reply.shown \(mark)") }
+            }
+        }
     }
 
     /// A step of the turn in flight, as words on the screen. The person's turn shows the moment
@@ -1290,7 +1739,7 @@ final class Harness {
             if hearing == nonce {
                 // The reply is whole and held by its nonce now, or there is none: either way
                 // the row for what is being written is done with. The reader is told below.
-                if reply != nil { writing = nil } else { dropWriting() }
+                if reply != nil { guestWriting = nil } else { dropWriting() }
                 hearing = nil
             }
             // A turn still being run hears of its end from the runner. One that is not — its
@@ -1328,22 +1777,30 @@ final class Harness {
             break
         }
         switch activity {
-        case .began(_, let answering, _):
+        case .began(_, let answering, let heard):
+            // Words given ahead that another device answers: nothing of the guest's turn on them
+            // is drawn or read, and the row stays whatever it is.
+            if let heard, answeredElsewhere.contains(heard) { return }
             // A reply is on its way for these: no longer stopped.
             replyFailed.subtract(answering)
-            writing = nil
+            // The guest answers here: a reply a hub streamed gives way to it, and its reader hears
+            // it ended after the next read, which offers a reply the hub saved meanwhile first.
+            dropStreamed(endingAfterRead: true)
+            guestWriting = nil
             handed = nil
             words = ReplyWords()
             if !answering.isEmpty { hearing = nil }
             writingSpoken = hearing.flatMap { spokenNonces.contains($0) ? $0 : nil }
                 ?? turns.last { answering.contains($0.ref) && spokenNonces.contains($0.nonce) }?.nonce
+            // The guest's own words of the same turn take over its reader at once.
+            if let writingSpoken { endStreamed(takeEnding { $0.nonce == writingSpoken }) }
         case .update(.event(.writingBegan)):
             words.begin()
         case .update(.event(.writing(let more))):
-            if writing == nil { Perf.mark("turn.text.first") }
+            if guestWriting == nil { Perf.mark("turn.text.first") }
             words.append(more)
             let written = words.text
-            writing = written
+            guestWriting = written
             hand(written)
         case .update(.event(.toolCallBegan)):
             // The message's words are whole, so their last sentence is too. A message that wrote
@@ -1380,7 +1837,7 @@ final class Harness {
 
     /// What was drawn of a reply goes, and whoever was reading it aloud is told no more comes.
     private func dropWriting() {
-        writing = nil
+        guestWriting = nil
         words = ReplyWords()
         if let writingSpoken { onWriting?(nil, writingSpoken) }
         writingSpoken = nil
@@ -1389,11 +1846,15 @@ final class Harness {
 
     private func show(_ turn: Turn) {
         // The row gives way to the turn; the reader hears of the end after the reply was offered.
-        if turn.role == .assistant { writing = nil }
+        if turn.role == .assistant { guestWriting = nil }
         defer { if turn.role == .assistant { dropWriting() } }
         guard !turns.contains(where: { $0.ref == turn.ref }) else { return }
         turns.append(turn)
         if turn.role == .assistant { replyFailed.subtract(turn.parents) }
+        // A streamed reply whose turn this continues goes as the turn is drawn, its reader told
+        // after the turn was offered (`settleStreamed`, deferred to after `seen`).
+        let gone = turn.role == .assistant ? takeLanded() : []
+        defer { endStreamed(gone) }
         // A reply in the log is drawn as the turn it is, and no longer as one iCloud is behind on.
         if turn.role == .assistant {
             for person in turns where person.role == .person && turn.parents.contains(person.ref) {
@@ -1469,6 +1930,9 @@ final class Harness {
                 // have found: a pass's failure is no longer true.
                 guard self.login == login else { return }
                 clearPassFailure()
+                // A hub's claim a heartbeat found while nothing was said is kept for the next
+                // launch, which would otherwise give the guest its first words ahead of the hub.
+                if let runner { keepStanding(of: runner, under: login) }
                 await refreshUnfinished()
             }
             served.forEach { $0.resume() }
@@ -1533,6 +1997,7 @@ final class Harness {
                 // This device answered: the lease is its own, and the line is given ahead again.
                 handedBack = false
                 show(reply)
+                dropStreamed(endingAfterRead: true)
                 // What this pass's write was about is in the log; a line stopped on a failure is
                 // not, and its failure stands until the drain.
                 if !hasWaiting { failure = nil }
@@ -1625,6 +2090,13 @@ final class Harness {
     /// device never yielded to.
     func adopt(_ lease: PrimaryLease) {
         self.lease = lease
+        // This device answers from here: nothing a hub streams is drawn, and a reader of one hears
+        // it ended after the next read, which offers a reply the hub saved meanwhile first.
+        nudges.values.forEach { $0.cancel() }
+        nudges = [:]
+        closeComings()
+        hubLease = nil
+        dropStreamed(endingAfterRead: true)
         // What was read before this device was last primary says nothing of the log now: another
         // device answered meanwhile. The transcript stays drawn; whether the log is empty is not
         // decided again until it has been read again.
@@ -1636,10 +2108,17 @@ final class Harness {
     private func makeRunner() async throws -> TurnRunner {
         let writer = try await log.writer(for: device)
         self.writer = writer
-        let lease = self.lease ?? PrimaryLease(database: database, device: device, endpoint: nil, probe: NoSocketProbe(),
-                                               sleep: leaseSleep)
+        return TurnRunner(log: log, writer: writer, lease: leaseOfThisDevice(), brain: brain, standing: standing)
+    }
+
+    /// The one lease of this device's the harness holds, made the first time it is asked for: the
+    /// look a launch makes before it has a runner and the runner it then makes share it.
+    private func leaseOfThisDevice() -> PrimaryLease {
+        if let lease { return lease }
+        let lease = PrimaryLease(database: database, device: device, endpoint: nil, probe: HubLeaseProbe(),
+                                 sleep: leaseSleep)
         self.lease = lease
-        return TurnRunner(log: log, writer: writer, lease: lease, brain: brain, standing: standing)
+        return lease
     }
 
     /// What the diagnostics screen shows: everything a failed or silent turn could be blamed on.
@@ -1694,9 +2173,14 @@ final class Harness {
     /// What the chat says when a turn went into the log for another device's primary to answer:
     /// the words are saved, who answers them, and that the reply comes here. It is a notice in the
     /// navigation bar, so it is short enough for two lines beside the badge on the narrowest phone.
+    /// A hub's lease is never out of reach: the phone has no socket to it, and the lease answers
+    /// a hub's only while it is fresh (`HubLeaseProbe`), which is the Mac answering.
     static func limbInfo(_ outcome: LeaseOutcome) -> String {
         switch outcome {
         case .primary: "Saved. The reply will appear here."
+        case .held(let lease) where HubLeaseProbe.answers(lease),
+             .unreachable(let lease) where HubLeaseProbe.answers(lease):
+            "Saved. Your Mac will answer here."
         case .held(let by): "Saved. \(by.holder.rawValue) will answer here."
         case .unreachable(let lease): "Saved. \(lease.holder.rawValue) will answer; it's out of reach now."
         case .contended: "Saved. Another device will answer here."
@@ -1810,5 +2294,19 @@ final class RecordingDatabase: RecordDatabase, @unchecked Sendable {
         default: "\(error)"
         }
     }
+}
+
+/// A heads-up to a hub (`Harness.headsUp`): its connection is the one the turn's nudge goes down
+/// once the turn is saved.
+protocol HubHeadsUp: AnyObject, Sendable {
+    /// The lease the heads-up was sent to.
+    var lease: Lease { get }
+    /// The turn is saved as `ref`: the nudge down the heads-up's connection, with the reply's
+    /// frames handed to `frames` as the hub streams them, answering true once the hub's pass has
+    /// ended. Nil for anything else (the hub did not take the heads-up, answered the line `no`, or
+    /// its connection went): the nudge goes the usual way.
+    func saved(_ ref: TurnRef, frames: @escaping @Sendable (ReplyFrame) async -> Void) async -> Bool?
+    /// Closes the heads-up: the hub's wait for its turn ends.
+    func cancel()
 }
 #endif

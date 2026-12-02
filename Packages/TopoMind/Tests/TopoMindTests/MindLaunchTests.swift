@@ -1,0 +1,58 @@
+import Foundation
+import Testing
+import TopoCore
+@testable import TopoMind
+
+@Suite struct MindLaunchTests {
+    @Test func takesAllowedPairsAndRefusesTheRest() {
+        let taken = MindLaunch.arguments(from: [
+            "--channels", "buddy-inbox", "--model", "opus", "--permission-mode", "bypassPermissions",
+            "--mcp-config", "--add-dir", "--add-dir", "/tmp/x", "--append-system-prompt", "", "stray",
+        ])
+        #expect(taken == ["--channels", "buddy-inbox", "--add-dir", "/tmp/x"])
+    }
+
+    @Test func developmentChannelsComeLastEachNameAnArgument() {
+        let taken = MindLaunch.arguments(from: [
+            "--dangerously-load-development-channels", "server:buddy-inbox server:other --model", "--add-dir", "/tmp/x",
+        ])
+        #expect(taken == ["--add-dir", "/tmp/x", "--dangerously-load-development-channels", "server:buddy-inbox", "server:other"])
+    }
+
+    @Test func aMissingOrMisshapenFileAddsNothing() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "launch-\(UUID().uuidString).json")
+        #expect(MindLaunch.arguments(at: file).isEmpty)
+        try Data("[1,2]".utf8).write(to: file)
+        #expect(MindLaunch.arguments(at: file).isEmpty)
+        try Data(#"{"arguments":["--add-dir","/tmp/y"]}"#.utf8).write(to: file)
+        #expect(MindLaunch.arguments(at: file) == ["--add-dir", "/tmp/y"])
+        try FileManager.default.removeItem(at: file)
+    }
+}
+
+@Suite struct MindStreamActivityTests {
+    @Test func aToolCallSaysItsNameAWrittenFileItsIdSummaryAndInput() {
+        let line = #"{"type":"assistant","message":{"id":"m","content":[{"type":"thinking","thinking":"secret"},{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"/a/b.swift","content":"x"}},{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"ls","description":"List the files"}}]}}"#
+        let events = MindStream.events(in: line)
+        #expect(events.contains(.thinking))
+        #expect(events.contains(.toolUse(name: "Write", path: "/a/b.swift", id: "toolu_w", summary: "b.swift",
+                                         input: "file_path: /a/b.swift\ncontent: x")))
+        #expect(events.contains(.toolUse(name: "Bash", path: nil, id: "toolu_b", summary: "List the files",
+                                         input: "command: ls\ndescription: List the files")))
+        // What it thought is no event's.
+        #expect(!events.contains { "\($0)".contains("secret") })
+    }
+
+    @Test func eachToolResultOfTheTurnsOwnIsToldAndASubagentsIsNot() {
+        let own = #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"out"},{"type":"tool_result","tool_use_id":"toolu_b","is_error":true,"content":[{"type":"text","text":"bad"},{"type":"image"}]}]}}"#
+        let sub = #"{"type":"user","parent_tool_use_id":"t1","message":{"content":[{"type":"tool_result","content":"out"}]}}"#
+        #expect(MindStream.events(in: own) == [.toolResult(id: "toolu_a", isError: false, text: "out", size: 3),
+                                               .toolResult(id: "toolu_b", isError: true, text: "bad", size: 3)])
+        #expect(MindStream.events(in: sub) == [.other("user")])
+        let long = String(repeating: "x", count: ToolStep.resultMax + 100)
+        guard case .toolResult(_, _, let text, let size)? = MindStream.events(in: #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"\#(long)"}]}}"#).first else {
+            Issue.record("no result"); return
+        }
+        #expect(text.count <= ToolStep.resultMax && text.count > ToolStep.resultMax - 100 && size == long.utf8.count, "the text is capped and the size is the whole")
+    }
+}

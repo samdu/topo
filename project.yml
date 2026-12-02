@@ -32,6 +32,9 @@ packages:
     path: Packages/TopoAuth
   TopoTurn:
     path: Packages/TopoTurn
+  # The mind on a Mac: the hub's native Claude Code and its answering loop (HubMind). The hub only.
+  TopoMind:
+    path: Packages/TopoMind
   # The guest: the iSH kernel and emulator of OpenMinis/ish-arm64 and the Swift over them. Its
   # framework is built by scripts/build-ish.sh, which has to have run before this project
   # resolves; the iOS app only.
@@ -111,6 +114,8 @@ targets:
         product: TopoCoreTesting
       - package: TopoAuth
       - package: TopoTurn
+      # The nudge to the hub that holds the lease (`HubNudge`), over the LAN.
+      - package: TopoLink
       - package: FluidAudio
       - package: PhononTTS
       - package: TopoUserland
@@ -241,7 +246,7 @@ targets:
         INFOPLIST_KEY_NSCameraUsageDescription: Topo takes a photo with the camera when you choose Take a photo beside the microphone.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Topo finds and looks at your photos when you ask it to, and saves a picture when you ask for one.
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Topo saves a picture to your photos when you ask it to.
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Topo sends the requests your controls make to devices on your home network.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Topo talks to your Mac on your home network, so its replies reach you as they are written, and sends the requests your controls make to devices there."
         INFOPLIST_KEY_UILaunchScreen_Generation: true
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
@@ -632,6 +637,12 @@ targets:
       # The mark itself, read at launch rather than copied into Swift.
       - path: Design/topo-mark.svg
         buildPhase: resources
+      # The launch agent SMAppService registers by name (HubKeeping), where it looks for it.
+      - path: Apps/TopoHubAgent/zone.hexagon.topo.hub.agent.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
     dependencies:
       - package: TopoAuth
       - package: TopoCore
@@ -639,6 +650,11 @@ targets:
       - package: TopoCore
         product: TopoCoreTesting
       - package: TopoLink
+      - package: TopoTurn
+      - package: TopoMind
+      # The tool service the mind's `topo` calls (HubTools).
+      - package: TopoProxy
+        product: TopoTools
     # XcodeGen writes this file from these properties on every generate.
     entitlements:
       path: Apps/TopoHub/TopoHub.entitlements

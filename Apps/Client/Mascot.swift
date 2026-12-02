@@ -120,7 +120,7 @@ enum MascotMapping {
             // What he carries is what is left after it.
             next.tokens = compacted.post
         case .text, .writing, .writingBegan, .toolCallBegan, .received, .backgroundTasks, .result, .controlResponse, .compactFailed,
-             .requestBegan, .requestEnded, .retry, .other, .malformed:
+             .requestBegan, .requestEnded, .retry, .other, .malformed, .toolInput, .thought:
             break
         }
         return next
@@ -249,6 +249,7 @@ final class Mascot {
     /// is at work for as long as a turn it sent is open, whatever screen is showing.
     func follow(_ harness: Harness) {
         harness.onGuest = { [self] activity in follow(activity) }
+        harness.onHub = { [self] activity in follow(activity) }
         watchTurn(of: harness)
     }
 

@@ -23,7 +23,8 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     /// come here.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
-        Self.inFront
+        // A reply's alert with Topo in front: the reply is on the screen.
+        ReplyPush.isReply(notification.request.content.userInfo) ? [] : Self.inFront
     }
 
     /// How a notification that comes due with the app in front is shown.
@@ -56,6 +57,11 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         if NotePush.isOurs(userInfo) {
             guard let handler = MemoryWake.handler else { return .noData }
             await handler()
+            return .newData
+        }
+        // A hub's call for this phone, or its alert, which wakes the same read of the slot.
+        if let via = RemotePushes.kind(userInfo) {
+            await RemoteCallRunner.shared.check(via: via)
             return .newData
         }
         return .noData
