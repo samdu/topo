@@ -178,7 +178,8 @@ fi
 tools="$packages/artifacts/sparkle/Sparkle/bin"
 [ -x "$tools/generate_appcast" ] && [ -x "$tools/sign_update" ] || { echo "no Sparkle tools at $tools" >&2; exit 1; }
 rm -f "$out/TopoHub.dmg"
-key | "$tools/generate_appcast" --ed-key-file - --download-url-prefix "$url" -o "$out/appcast.xml" "$out"
+# No deltas: the image is a few megabytes, and a delta needs every earlier image kept here.
+key | "$tools/generate_appcast" --ed-key-file - --maximum-deltas 0 --download-url-prefix "$url" -o "$out/appcast.xml" "$out"
 cp "$image" "$out/TopoHub.dmg"
 
 # The entry, and its signature over this image by the key the built hub carries.
