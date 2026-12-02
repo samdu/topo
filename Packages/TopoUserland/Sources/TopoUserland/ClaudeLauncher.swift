@@ -69,7 +69,7 @@ public struct ClaudeLauncher: ResidentLauncher {
 
     /// Claude Code's arguments: stream-json both ways (`--verbose` is what stream-json output
     /// requires), a message's text as it is written (`--include-partial-messages`), each input
-    /// echoed as its turn begins (`--replay-user-messages`, `StreamEvent.received`), permissions bypassed, the model when one is given, and the session to resume
+    /// echoed as its turn begins (`--replay-user-messages`, `StreamEvent.received`), each thinking block carrying the summary of what the model thought (`--thinking-display summarized`; current models leave it empty unless asked, and the work row draws it), permissions bypassed, the model when one is given, and the session to resume
     /// when there is one. Bypassed because the guest is the sandbox: what the mind can reach is
     /// decided by the holes poked in it (the mounts, the tool service), and nothing inside it
     /// prompts. The tools Claude Code adds that reach the person's claude.ai account rather than
@@ -83,7 +83,7 @@ public struct ClaudeLauncher: ResidentLauncher {
     /// fresh one, while a hook's output is added to the conversation on a resume as on a start.
     public static func arguments(model: String?, resume: String?, memory: Bool? = nil) -> [String] {
         var arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                         "--include-partial-messages", "--replay-user-messages",
+                         "--include-partial-messages", "--replay-user-messages", "--thinking-display", "summarized",
                          "--dangerously-skip-permissions", "--disallowedTools", disallowed.joined(separator: ",")]
         if let model { arguments += ["--model", model] }
         arguments += ["--settings", settings(memory: memory)]

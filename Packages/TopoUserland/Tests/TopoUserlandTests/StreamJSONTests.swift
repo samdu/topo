@@ -9,6 +9,23 @@ final class StreamJSONTests: XCTestCase {
         try Recording.lines(name).flatMap(StreamJSON.events(in:))
     }
 
+    /// A turn recorded from the guest's launch on the pinned Claude Code (2.1.316, `ClaudeLauncher`'s
+    /// arguments, `--thinking-display summarized`): the thinking block carries words, and none of
+    /// them reach what is written or the reply, which are the text deltas and text blocks alone.
+    func testASummarizedThoughtIsNeitherWrittenNorReplied() throws {
+        let events = try events("thinking-summarized")
+        let written = events.compactMap { if case .writing(let text) = $0 { return text } else { return nil } }.joined()
+        let replied = events.compactMap { if case .text(let text, _) = $0 { return text } else { return nil } }
+        XCTAssertEqual(written, "No, 391 is not prime: 17 × 23 = 391.")
+        XCTAssertEqual(replied, ["No, 391 is not prime: 17 × 23 = 391."])
+        XCTAssertTrue(events.contains(.thinking))
+        let thoughts = events.compactMap { if case .thought(let text) = $0 { return text } else { return nil } }
+        XCTAssertEqual(thoughts.count, 1, "the thinking block is one thought")
+        XCTAssertTrue(thoughts.first?.hasPrefix("I'm checking whether 391 is prime by testing divisors") == true,
+                      "the thought carries the summary's words")
+        XCTAssertFalse(written.contains("divisors"))
+    }
+
     func testARecordedTwoTurnSessionReadsAsItsTurns() throws {
         let events = try events("two-turns")
         let session = "00000000-0000-4000-8000-000000000001"
@@ -343,7 +360,8 @@ final class StreamJSONTests: XCTestCase {
     func testClaudeCodesArguments() {
         XCTAssertEqual(ClaudeLauncher.arguments(model: "claude-haiku-4-5-20251001", resume: nil),
                        ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                        "--include-partial-messages", "--replay-user-messages", "--dangerously-skip-permissions",
+                        "--include-partial-messages", "--replay-user-messages", "--thinking-display", "summarized",
+                        "--dangerously-skip-permissions",
                         "--disallowedTools", "SendToProject,SendToProjectContext",
                         "--model", "claude-haiku-4-5-20251001", "--settings", ClaudeLauncher.settings(memory: nil)])
         XCTAssertEqual(ClaudeLauncher.arguments(model: nil, resume: "S1").suffix(2), ["--resume", "S1"])

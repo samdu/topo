@@ -196,8 +196,10 @@ func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async
         await hub.turnOn()
         #expect(await started(hub))
         try await h.phoneSays("hello")
-        #expect(try await eventually(5) { try await h.replies().count == 1 })
-        #expect(await hub.snapshot().lastPass?.trigger == .poll)
+        #expect(try await eventually { try await h.replies().count == 1 })
+        // The reply is in the log before its pass is recorded as the last, so the record is waited
+        // for; nothing but the start and the poll begins a pass here, so it stays the poll's.
+        #expect(await eventually { await hub.snapshot().lastPass?.trigger == .poll })
         await hub.turnOff()
     }
 }
