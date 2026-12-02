@@ -45,8 +45,8 @@ final class HubModel {
     /// The screens in the house. A browse of the same Bonjour type the lease
     /// probe advertises on; the TXT record is what tells one from a device.
     let surfaces = SurfacesModel()
-    /// The hub's updates (`docs/hub.md`, *Updates*): asked for from `start`, installed at a
-    /// refresh that finds the mind at rest.
+    /// The hub's updates (`docs/hub.md`, *Updates*): asked for from `start`, installed once the
+    /// mind is at rest.
     let updates = HubUpdates()
     /// The web-page Wombles this Mac serves, and the token each is served
     /// under. Made in `init` because its reader is this hub's databases.
@@ -194,7 +194,7 @@ final class HubModel {
         watchSleep()
         listenForSignals()
         writeStatus()
-        updates.start(memory: store == .memory, environment: ProcessInfo.processInfo.environment)
+        updates.start(launch: launch, environment: ProcessInfo.processInfo.environment) { [weak self] in await self?.rests() ?? true }
         loop = Task { await run() }
     }
 
@@ -561,7 +561,6 @@ final class HubModel {
     private func refreshLease() async {
         if let record = try? await database.fetch(Lease.recordID) { lease = Lease(record: record) }
         if let hubMind { mind = await hubMind.snapshot() }
-        await updates.settle(resting: rests())
     }
 
     func refreshDevices() async {

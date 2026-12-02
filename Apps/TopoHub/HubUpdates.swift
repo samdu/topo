@@ -6,9 +6,9 @@ import TopoMind
 
 /// The hub's updates (`docs/hub.md`, *Updates*): Sparkle asks the feed in the hub's property list
 /// (`SUFeedURL`) hourly, takes only an archive signed by the key beside it (`SUPublicEDKey`),
-/// downloads it without asking, and hands the install here, which runs it at the first refresh
-/// that finds the mind at rest. A hub on the in-memory store asks nothing: the updater's relaunch
-/// carries none of that hub's environment, so the hub it opened would be on the real store.
+/// downloads it without asking, and hands the install here, which runs it the first time it
+/// finds the mind at rest. A hub built with no feed, and one on the in-memory store, ask nothing
+/// (`HubLaunch.updates`).
 @MainActor @Observable
 final class HubUpdates: NSObject, SPUUpdaterDelegate {
     private nonisolated static let log = Logger(subsystem: "zone.hexagon.topo.hub", category: "updates")
@@ -18,22 +18,32 @@ final class HubUpdates: NSObject, SPUUpdaterDelegate {
     /// until the mind rests.
     @ObservationIgnored private var install: (() -> Void)?
     @ObservationIgnored private var kept = false
+    @ObservationIgnored private var watch: Task<Void, Never>?
     private(set) var runs = false
     /// The version downloaded and waiting for the mind to rest, for the log.
     private(set) var waiting: String?
 
-    func start(memory: Bool, environment: [String: String]) {
-        guard !memory, controller == nil else { return }
+    /// `resting` is asked every 10 s while a downloaded update waits, on a timer of the updater's
+    /// own: a hub whose own start is failing still takes the release that mends it.
+    func start(launch: HubLaunch, environment: [String: String], resting: @escaping @MainActor () async -> Bool) {
+        guard controller == nil, launch.updates(feed: Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String) else { return }
         kept = HubInstance.isKept(environment: environment)
         controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
         runs = true
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard let self, self.install != nil else { continue }
+                self.settle(resting: await resting())
+            }
+        }
     }
 
     /// The menu's row: Sparkle's own windows, for a person at this Mac.
     func check() { controller?.checkForUpdates(nil) }
 
-    /// Called at each refresh with whether the mind rests (`HubMind.rests`): a downloaded update
-    /// is installed then and not under a turn.
+    /// With whether the mind rests (`HubMind.rests`): a downloaded update is installed then and
+    /// not under a turn.
     func settle(resting: Bool) {
         guard resting, let install else { return }
         self.install = nil

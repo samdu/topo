@@ -681,8 +681,10 @@ targets:
         # passes on the command line.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        # The hub's updates: the feed it asks, the key an update must be signed by (the public
-        # half of the vault's topo-hub-sparkle-key), asked hourly and downloaded without asking.
+        # The hub's updates: the feed it asks and the key an update must be signed by, asked
+        # hourly and downloaded without asking. Both are empty but in a build scripts/hub-release.sh
+        # cuts, and a hub with no feed asks for no update (HubUpdates): a development-signed hub
+        # is never replaced by a release.
         SUFeedURL: $(TOPO_UPDATE_FEED)
         SUPublicEDKey: $(TOPO_UPDATE_KEY)
         SUEnableAutomaticChecks: true
@@ -698,8 +700,8 @@ targets:
         # The hub's alone, named by scripts/hub-release.sh: a profile set on the command line
         # would be every target's, and a package's target takes none.
         PROVISIONING_PROFILE_SPECIFIER: $(TOPO_HUB_PROFILE)
-        TOPO_UPDATE_FEED: https://topo.hexagon.zone/hub/appcast.xml
-        TOPO_UPDATE_KEY: 4Nx68oOGMP/YOMhkSX3YLwORqq5ppYqHOqblDHt90/0=
+        TOPO_UPDATE_FEED: ""
+        TOPO_UPDATE_KEY: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 schemes:
   Topo:

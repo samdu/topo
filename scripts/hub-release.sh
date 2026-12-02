@@ -113,7 +113,7 @@ rm -rf "$archive" "$exported"
   OTHER_CODE_SIGN_FLAGS="--keychain $keychain" \
   CURRENT_PROJECT_VERSION="$build" \
   TOPO_UPDATE_KEY="$public" \
-  ${URL:+TOPO_UPDATE_FEED="${url}appcast.xml"}
+  TOPO_UPDATE_FEED="${url}appcast.xml"
 
 options="$work/export-options.plist"
 rm -f "$options"
@@ -138,6 +138,7 @@ entitled() { plist -c "Print :$1" "$built" 2>/dev/null; }
 [ -z "$(entitled com.apple.security.get-task-allow)" ] || { echo "$app can be debugged, which the notary refuses" >&2; exit 1; }
 info="$app/Contents/Info.plist"
 [ "$(plist -c 'Print :CFBundleVersion' "$info")" = "$build" ] || { echo "$app is not build $build" >&2; exit 1; }
+[ "$(plist -c 'Print :SUFeedURL' "$info")" = "${url}appcast.xml" ] || { echo "$app does not ask ${url}appcast.xml for updates" >&2; exit 1; }
 [ "$(plist -c 'Print :SUPublicEDKey' "$info")" = "$public" ] || { echo "$app carries another update key than the one that signs" >&2; exit 1; }
 [ "$(plist -c 'Print :Label' "$app/Contents/Library/LaunchAgents/zone.hexagon.topo.hub.agent.plist" 2>/dev/null)" = zone.hexagon.topo.hub.agent ] \
   || { echo "$app carries no launch agent zone.hexagon.topo.hub.agent" >&2; exit 1; }

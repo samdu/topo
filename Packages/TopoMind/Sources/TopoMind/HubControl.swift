@@ -18,6 +18,9 @@ public struct HubLaunch: Sendable, Equatable {
         /// `TOPO_HUB_SILENCE`, in seconds: the mind's silence bound, so a hang is given up on
         /// within a smoke test.
         public var silence: Duration?
+        /// `TOPO_HUB_UPDATES=1`: the hub asks its feed for updates, which a hub on the in-memory
+        /// store otherwise does not (`HubLaunch.updates`).
+        public var updates = false
     }
 
     public let store: Store
@@ -35,7 +38,18 @@ public struct HubLaunch: Sendable, Equatable {
         }
         controls = Controls(claude: environment["TOPO_HUB_CLAUDE"].map { URL(fileURLWithPath: $0) },
                             limbSays: environment["TOPO_HUB_LIMB_SAYS"],
-                            silence: environment["TOPO_HUB_SILENCE"].flatMap(Double.init).map { .milliseconds(Int($0 * 1000)) })
+                            silence: environment["TOPO_HUB_SILENCE"].flatMap(Double.init).map { .milliseconds(Int($0 * 1000)) },
+                            updates: environment["TOPO_HUB_UPDATES"] == "1")
+    }
+
+    /// Whether a hub built to ask `feed` (its `SUFeedURL`) asks it. A build with no feed, which
+    /// is every build but a release's, asks nothing, so a development-signed hub is never
+    /// replaced by a release. A hub on the in-memory store asks nothing either, since the
+    /// updater's relaunch carries none of its environment and the hub it opened would be on the
+    /// real store, unless a trial says so and carries the environment across itself.
+    public func updates(feed: String?) -> Bool {
+        guard let feed, !feed.isEmpty else { return false }
+        return store == .cloudKit || controls?.updates == true
     }
 
     /// The switch's key in the hub's defaults: `mind.on` for the real store, and one of the
