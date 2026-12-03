@@ -44,7 +44,7 @@ struct ReminderRecord: Sendable, Equatable {
     var notes: String?
 }
 
-/// The person's reminders, as `topo reminders` reaches them: EventKit on the phone
+/// The person's reminders, as `topo reminders` reaches them: EventKit on the phone and on the Mac's hub
 /// (`EventKitStore`), a fake in the suites.
 protocol ReminderStore: Sendable {
     func lists() async throws -> [CalendarRecord]
@@ -78,7 +78,7 @@ struct RemindersTool: Tool {
                                         add one (to the default list unless --list names one)
     topo reminders done ID              mark one done
 
-    DATE is 2026-09-27 (a day), 2026-09-27T14:30 (the phone's time zone) or 2026-09-27T14:30:00-07:00.
+    DATE is 2026-09-27 (a day), 2026-09-27T14:30 (this device's time zone) or 2026-09-27T14:30:00-07:00.
     """
 
     enum Call: Equatable {
@@ -218,7 +218,7 @@ struct CalendarTool: Tool {
     topo calendar add TITLE --start DATE --end DATE [--all-day] [--calendar NAME] [--location TEXT] [--notes TEXT]
                                         add one (to the default calendar unless --calendar names one)
 
-    DATE is 2026-09-27 (a day), 2026-09-27T14:30 (the phone's time zone) or 2026-09-27T14:30:00-07:00.
+    DATE is 2026-09-27 (a day), 2026-09-27T14:30 (this device's time zone) or 2026-09-27T14:30:00-07:00.
     An all-day event (both DATEs days, or --all-day) runs from --start's day through --end's day:
     --start 2026-09-29 --end 2026-09-29 is the one day.
     """
@@ -363,7 +363,7 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
             return found
         }
         let fallback = entity == .reminder ? store.defaultCalendarForNewReminders() : store.defaultCalendarForNewEvents
-        guard let fallback else { throw ToolFailure("this phone has no default \(entity == .reminder ? "list" : "calendar")") }
+        guard let fallback else { throw ToolFailure("this device has no default \(entity == .reminder ? "list" : "calendar")") }
         return fallback
     }
 

@@ -108,7 +108,7 @@ Something the mind did not hear from the person reaches it as a turn of the log.
 
 `topo inbox TEXT` is the door, for anything that should reach the mind the moment it happens.
 
-The hub ships no sources. The mind names them in `inbox.json` in its root (`InboxDocument`), per the person's instructions:
+The hub ships no sources of its own, and two of its tools serve as them: `topo calendar` and `topo reminders` (`CalendarTool`, `RemindersTool`, the phone's own, over the Mac's EventKit) read this Mac's calendar and reminders, each asking macOS's permission at its first call (`NSCalendarsFullAccessUsageDescription`, `NSRemindersFullAccessUsageDescription`, and the calendars entitlement, which covers both). A source run while that prompt is up is ended at the source's bound and tells nothing. The mind names its sources in `inbox.json` in its root (`InboxDocument`), per the person's instructions:
 
     {"sources": [{"name": "mail", "command": "…", "every": "15m", "urgent": false}],
      "flush": "2h", "quiet": {"from": "23:00", "to": "07:00"}}
