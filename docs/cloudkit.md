@@ -27,7 +27,7 @@ What the code writes and asks for, and so what each environment's schema has to 
 | topo | `ToolCall` | `call` String, `target` String, `caller` String, `argv` List\<String>, `state` String, `askedAt` Date/Time, `expiresAt` Date/Time, `sequence` Int64, `status` Int64, `text` String, `evidence` String | `sequence` queryable, sortable |
 | topo | `Alert` | `hub` String, `title` String, `body` String, `at` Date/Time, `sequence` Int64 | `sequence` queryable, sortable |
 | topo | `ReplyAlert` | `hub` String, `title` String, `body` String, `at` Date/Time, `sequence` Int64 | `sequence` queryable, sortable |
-| topo | `NudgeKey` | `hub` String, `identity` String, `secret` String, `port` Int64, `mintedAt` Date/Time | |
+| topo | `NudgeKey` | `hub` String, `identity` String, `secret` String, `port` Int64, `publicEndpoint` String, `mintedAt` Date/Time | |
 | topo | `Device` | `name` String, `kind` String, `publicKey` String, `endpoints` List\<String>, `pairedWith` List\<String>, `registeredAt` Date/Time, `seenAt` Date/Time | |
 | topo | `Surface` | `slot` String, `document` String, `revision` Int64, `updated` Date/Time, `runner` String, `imageNames` List\<String>, `images` List\<Asset>, `cleared` Int64 | `updated` queryable, sortable |
 | board | `Card` | `device` String, `sequence` Int64, `card` String, `owner` String, `body` String, `state` String, `parents` List\<String>, `at` Date/Time, `nonce` String | `device` queryable; `sequence` queryable, sortable |
