@@ -2,8 +2,13 @@
 import SwiftUI
 
 /// The ear's word list, edited in place: a name it keeps mangling goes in here and works from
-/// the next press. Opened from the settings sheet.
+/// the next press. Below it, how readily the list is matched (`NameMatch`), for a list whose names
+/// turn up in place of ordinary words, or are missed. Opened from the settings sheet.
 struct VocabularyView: View {
+    /// The slider's and the toggle's identifiers, for the UI suite.
+    static let nameMatch = "vocabulary-name-match"
+    static let keepHeard = "vocabulary-keep-heard"
+
     @Environment(VoiceInput.self) private var voice
     @Environment(\.dismiss) private var dismiss
     /// The field's draft, until Add spends it.
@@ -27,6 +32,20 @@ struct VocabularyView: View {
                     }
                 } footer: {
                     Text("Names and words the recogniser gets wrong, spelt the way you want them written. One applies from the next press; swipe to remove it. Spelling only, no sound-alikes: the matcher finds those itself. Kept on this device.")
+                }
+                Section {
+                    let match = voice.ear.vocabulary.match
+                    LabeledContent("Name match", value: NameMatch.said(match.similarity))
+                    Slider(
+                        value: Binding(get: { match.similarity }, set: { voice.ear.vocabulary.setSimilarity($0) }),
+                        in: NameMatch.range, step: NameMatch.step)
+                        .accessibilityIdentifier(VocabularyView.nameMatch)
+                        .accessibilityLabel("Name match")
+                    Toggle("Keep words heard clearly", isOn: Binding(
+                        get: { match.keepsHeard }, set: { voice.ear.vocabulary.setKeepsHeard($0) }))
+                        .accessibilityIdentifier(VocabularyView.keepHeard)
+                } footer: {
+                    Text("How alike a heard word must sound to one of these before it is written as that word. Lower it if a name keeps being missed; raise it if names turn up in place of ordinary words. Keep words heard clearly leaves a word the recogniser was sure of alone unless a name sounds very like it. \(NameMatch.said(NameMatch.standardSimilarity)) and on unless changed. Applies from the next press. Kept on this device.")
                 }
             }
             .navigationTitle("Vocabulary")

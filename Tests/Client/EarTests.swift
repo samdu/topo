@@ -6,6 +6,7 @@ import XCTest
 /// when told to, the way FluidAudio's does when its tokenizer is not where it expects.
 private actor FakeEngine: SpeechEngine {
     var rebuilds: [[String]] = []
+    var matches: [NameMatch] = []
     var refuseSessions = false
 
     func refuse() { refuseSessions = true }
@@ -14,8 +15,9 @@ private actor FakeEngine: SpeechEngine {
         onProgress("loaded")
     }
 
-    func rebuild(terms: [String], version: Int) async throws {
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {
         rebuilds.append(terms)
+        matches.append(match)
         if refuseSessions { throw EarError.unavailable("tokenizer.json not found") }
     }
 
@@ -46,33 +48,33 @@ final class EarTests: XCTestCase {
 
     func testAnEmptyVocabularyBuildsNoSession() async throws {
         let asked = Counter()
-        let engine = EarEngine(builder: { _ in asked.bump(); return StubBoost() })
-        try await engine.rebuild(terms: [], version: 1)
+        let engine = EarEngine(builder: { _, _ in asked.bump(); return StubBoost() })
+        try await engine.rebuild(terms: [], match: .standard, version: 1)
         let boosted = await engine.boosted
         XCTAssertFalse(boosted)
         XCTAssertEqual(asked.count, 0, "no session is built over nothing")
     }
 
     func testATermAddedLaterBuildsOneAndRemovingItClearsIt() async throws {
-        let engine = EarEngine(builder: { _ in StubBoost() })
-        try await engine.rebuild(terms: [], version: 1)
-        try await engine.rebuild(terms: ["Daphne"], version: 2)
+        let engine = EarEngine(builder: { _, _ in StubBoost() })
+        try await engine.rebuild(terms: [], match: .standard, version: 1)
+        try await engine.rebuild(terms: ["Daphne"], match: .standard, version: 2)
         var boosted = await engine.boosted
         XCTAssertTrue(boosted)
-        try await engine.rebuild(terms: [], version: 3)
+        try await engine.rebuild(terms: [], match: .standard, version: 3)
         boosted = await engine.boosted
         XCTAssertFalse(boosted, "removing the last term removes the boost")
     }
 
     func testASessionThatCannotBeBuiltLeavesTheOneStanding() async throws {
         let fail = Counter()
-        let engine = EarEngine(builder: { terms in
+        let engine = EarEngine(builder: { terms, _ in
             if terms.contains("broken") { fail.bump(); throw EarError.unavailable("tokenizer.json not found") }
             return StubBoost()
         })
-        try await engine.rebuild(terms: ["Daphne"], version: 1)
+        try await engine.rebuild(terms: ["Daphne"], match: .standard, version: 1)
         do {
-            try await engine.rebuild(terms: ["Daphne", "broken"], version: 2)
+            try await engine.rebuild(terms: ["Daphne", "broken"], match: .standard, version: 2)
             XCTFail("the failure is reported")
         } catch {}
         let boosted = await engine.boosted
@@ -80,7 +82,51 @@ final class EarTests: XCTestCase {
         XCTAssertEqual(fail.count, 1)
     }
 
+    func testTheSessionIsBuiltThroughTheGateItIsHanded() async throws {
+        let handed = Handed()
+        let engine = EarEngine(builder: { _, match in handed.keep(match); return StubBoost() })
+        let loose = NameMatch(similarity: 0.55, keepsHeard: false)
+        try await engine.rebuild(terms: ["Daphne"], match: loose, version: 1)
+        try await engine.rebuild(terms: ["Daphne"], match: .standard, version: 2)
+        XCTAssertEqual(handed.all, [loose, .standard])
+    }
+
     // MARK: Ear
+
+    func testMovingTheGateRebuildsOverTheSameList() async {
+        let engine = FakeEngine()
+        let vocabulary = Vocabulary(defaults: makeDefaults())
+        vocabulary.add("Daphne")
+        let ear = Ear(vocabulary: vocabulary, engine: engine)
+        ear.load(acoustic: URL(fileURLWithPath: "/parakeet"), spotter: URL(fileURLWithPath: "/ctc"))
+        await settle { ear.state == .ready && ear.spotterResident }
+        await settle { await engine.rebuilds.count == 1 }
+        vocabulary.setSimilarity(0.8)
+        await settle { await engine.rebuilds.count == 2 }
+        vocabulary.setKeepsHeard(false)
+        await settle { await engine.rebuilds.count == 3 }
+        let rebuilds = await engine.rebuilds
+        let matches = await engine.matches
+        XCTAssertEqual(rebuilds, [["Daphne"], ["Daphne"], ["Daphne"]])
+        XCTAssertEqual(matches, [.standard, NameMatch(similarity: 0.8, keepsHeard: true),
+                                 NameMatch(similarity: 0.8, keepsHeard: false)])
+    }
+
+    /// `topo voice` writes the defaults from the tool service's task, never through the store.
+    func testAGateWrittenStraightToTheDefaultsRebuildsToo() async {
+        let engine = FakeEngine()
+        let defaults = makeDefaults()
+        let vocabulary = Vocabulary(defaults: defaults)
+        vocabulary.add("Daphne")
+        let ear = Ear(vocabulary: vocabulary, engine: engine)
+        ear.load(acoustic: URL(fileURLWithPath: "/parakeet"), spotter: URL(fileURLWithPath: "/ctc"))
+        await settle { ear.state == .ready && ear.spotterResident }
+        await settle { await engine.rebuilds.count == 1 }
+        await Task.detached { defaults.set(0.75, forKey: NameMatch.similarityKey) }.value
+        await settle { await engine.rebuilds.count == 2 }
+        let matches = await engine.matches
+        XCTAssertEqual(matches.last, NameMatch(similarity: 0.75, keepsHeard: true))
+    }
 
     func testTheEarIsReadyWithoutAVocabularyAndTheSpotterIsToldSo() async {
         let engine = FakeEngine()
@@ -168,6 +214,14 @@ final class EarTests: XCTestCase {
         let base = store.directory(for: model).deletingLastPathComponent().deletingLastPathComponent()
         XCTAssertEqual(base.standardizedFileURL.path, support.standardizedFileURL.path)
     }
+}
+
+/// The gates a `@Sendable` builder was handed, in order.
+private final class Handed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var kept: [NameMatch] = []
+    var all: [NameMatch] { lock.withLock { kept } }
+    func keep(_ match: NameMatch) { lock.withLock { kept.append(match) } }
 }
 
 /// A count a `@Sendable` closure can bump.
