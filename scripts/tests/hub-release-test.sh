@@ -107,7 +107,10 @@ printf 'export OP_SERVICE_ACCOUNT_TOKEN=vault-token\nexport OTHER_SECRET=other\n
 feed '<item><sparkle:version>500</sparkle:version></item>' 200
 bare() { ( cd "$work/pushed" && env -i HOME="$home" PATH="$work/bin:/usr/bin:/bin" HUB_PUBLISH="$work/publish.sh" "$@" 2>&1 ); }
 out="$(bare OP_CONNECT_TOKEN=c OP_CONNECT_HOST=h BUILD=501 scripts/hub-release.sh --publish)"; code=$?
+# The scratch repo has no ed-public.swift, so the key's pipeline fails with its status and not op's;
+# what is shown is that the run ends there, at the first read the vault refused.
 [ "$code" -ne 0 ] && ok "a release the vault refuses fails" || fail "a release the vault refused passed"
+is "at its first read of the vault" "$(wc -l < "$work/saw" 2>/dev/null | tr -d ' ')" 1
 is "having asked the shim's op with the vault's token alone and no Connect" "$(head -1 "$work/saw" 2>/dev/null)" "token=vault-token connect= other="
 [ ! -e "$work/calls" ] && ok "and no other op" || fail "another op was asked: $(cat "$work/calls")"
 [ ! -e "$work/published" ] && ok "and nothing is published" || fail "a release that was not cut was published"
