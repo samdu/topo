@@ -1559,6 +1559,10 @@ class Shell:
         rename as the path that went and the path that came: a source moved out
         of the hub's paths is a change to the hub. A commit git does not know is
         an error, not an empty list."""
+        # Main's commit is GitHub's word, and a pass that has just merged has it
+        # before the checkout does.
+        if self.run(["git", "-C", checkout, "cat-file", "-e", main_sha + "^{commit}"], check=False).returncode != 0:
+            self.run(["git", "-C", checkout, "fetch", "--quiet", "origin", "main"], check=False, mutating=True)
         p = self.run(["git", "-C", checkout, "diff", "--name-only", "--no-renames", published, main_sha], check=False)
         if p.returncode != 0:
             raise RuntimeError(f"git could not compare {published[:7]} with {main_sha[:7]}: {p.stderr.strip()[-200:]}")
@@ -2205,8 +2209,17 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         why = decide_hub_release(cut, main_sha, differ, state)
         if why and sh.hub_releasing():
             say("hub-running:read", f"a release of the hub an earlier pass started is still running; none is started at {main_sha[:7]} until it ends")
-        elif why:
+        running = bool(why) and sh.hub_releasing()
+        if not running:
             state["fired"].pop("hub-running:read", None)
+        last = state["hub_release"].get(main_sha) or {}
+        if not why and touches_hub(differ) and last.get("ok") is not True and last.get("tries", 0) >= HUB_TRIES:
+            # Said while it stands: the last try may have ended with its pass, which reported nothing of it.
+            say("hub-unreleased:read", f"the hub at {main_sha[:7]} is not released after {HUB_TRIES} tries and is not tried again "
+                                       f"for this commit; its last log is {os.path.expanduser(HUB_WORKTREE)}.log")
+        if running:
+            say("hub-running:read", f"a release of the hub an earlier pass started is still running; none is started at {main_sha[:7]} until it ends")
+        elif why:
             # Recorded before it runs, with the try counted: a release that
             # times out, or a pass that dies under it, has still been tried.
             tries = state["hub_release"].get(main_sha, {}).get("tries", 0) + 1

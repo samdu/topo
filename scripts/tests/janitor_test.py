@@ -2601,6 +2601,8 @@ class WholePass(unittest.TestCase):
         p, calls = self.run_pass(s)
         self.assertNotIn("hub-release.sh --publish", calls)
         self.assertEqual(self.state_file()["hub_release"][LONG_MAIN]["tries"], janitor.HUB_TRIES)
+        self.assertIn(f"is not released after {janitor.HUB_TRIES} tries", Bridge.received[-1]["body"]["text"],
+                      "tries spent are said by the passes after, whatever the pass that spent them reported")
 
     def test_what_is_published_unread_releases_nothing(self):
         changed = "Packages/TopoMind/x.swift\n"

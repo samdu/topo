@@ -123,6 +123,23 @@ out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t NOTARISE=0 BUILD=501 scripts/hub-release.
 is "--publish of a trial is refused" "$code" 2
 [ ! -e "$work/saw" ] && [ ! -e "$work/calls" ] && ok "none of these reached the vault" || fail "a refusal reached the vault"
 
+# A commit already cut in this folder is published again and not cut again: the publish gets the
+# folder, and neither the feed nor the vault is asked.
+rel="$work/pushed/build/hub/release"
+mkdir -p "$rel" && echo 'build/' >> "$work/pushed/.git/info/exclude"
+printf '{"build": 499, "commit": "%s"}\n' "$(git -C "$work/pushed" rev-parse HEAD)" > "$rel/version.json"
+: > "$rel/TopoHub-499.dmg"; : > "$rel/appcast.xml"
+printf '#!/bin/sh\necho "published $1 token=${OP_SERVICE_ACCOUNT_TOKEN-}" >> "%s/published"\n' "$work" > "$work/publish.sh"
+rm -f "$work/saw" "$work/calls" "$work/published"; : > "$work/feed"
+out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t scripts/hub-release.sh --publish)"; code=$?
+is "a commit cut already is published again" "$code" 0
+case "$(cat "$work/published" 2>/dev/null)" in "published "*"/pushed/build/hub/release token=t") ok "from its folder, with the token" ;; *) fail "the publish got '$(cat "$work/published" 2>/dev/null)'" ;; esac
+[ ! -e "$work/saw" ] && [ ! -e "$work/calls" ] && [ -z "$(ls "$rel" | grep -v -e 499 -e appcast -e version)" ] && ok "and nothing is cut" || fail "a commit cut already was cut again"
+printf '{"build": 499, "commit": "0000000"}\n' > "$rel/version.json"; rm -f "$work/published"
+out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t scripts/hub-release.sh --publish)"; code=$?
+[ "$code" -ne 0 ] && [ ! -e "$work/published" ] && ok "a folder that holds another commit's release is not published for this one" || fail "another commit's release was published"
+rm -rf "$rel"
+
 seed="$(printf '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60' | xxd -r -p | base64)"
 want="$(printf 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a' | xxd -r -p | base64)"
 is "ed-public gives the seed's public half" "$(printf '%s\n' "$seed" | "$here/../ed-public.swift" 2>/dev/null)" "$want"

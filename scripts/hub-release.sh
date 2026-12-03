@@ -97,6 +97,24 @@ work="$root/build/hub"
 out="$work/release"
 image="$out/TopoHub-$build.dmg"
 mkdir -p "$out"
+# A commit is cut once. Where this folder already holds the release cut at this commit, whole (its
+# version.json is the cut's last write), --publish publishes that one again and cuts nothing: a
+# publish that failed with the feed already up would otherwise put a second build of one commit
+# before every hub.
+if [ -n "$publish" ] && [ -f "$out/version.json" ]; then
+  kept="$(/usr/bin/python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(0)
+if isinstance(d, dict) and d.get("commit") == sys.argv[2] and isinstance(d.get("build"), int): print(d["build"])
+' "$out/version.json" "$(git rev-parse HEAD)")"
+  if [ -n "$kept" ] && [ -f "$out/TopoHub-$kept.dmg" ] && [ -f "$out/appcast.xml" ]; then
+    echo "build $kept was cut at this commit; publishing it again, cutting nothing"
+    exec bash "$publish" "$out"
+  fi
+fi
 [ ! -e "$image" ] || { echo "$image is already there: a build number is used once" >&2; exit 1; }
 newest="$(ls "$out" | sed -n 's/^TopoHub-\([0-9][0-9]*\)\.dmg$/\1/p' | sort -n | tail -1)"
 [ -z "$newest" ] || [ "$build" -gt "$newest" ] || { echo "build $build is not after $newest, the newest in $out" >&2; exit 1; }
