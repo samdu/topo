@@ -92,23 +92,25 @@ public enum HubNudge {
 
     /// Asks the holder of `lease` for one tool call in full, by its `id`, of the reply it streamed
     /// for the turn under `mark` (`ProbeWire`'s `step`, `StepLine`), over the channel the key
-    /// opens, to the LAN host alone, with the key read as a nudge reads it. A step that fails
+    /// opens, at the candidates a nudge has (`candidates`: the LAN host while `reachable` allows,
+    /// and the key's public endpoint), with the key read as a nudge reads it. A step that fails
     /// leaves the kept key alone: only the nudge's failures drop it.
     public static func step(for lease: Lease, mark: String, id: String, keys: NudgeKeys, in database: any RecordDatabase,
                             reachable: @Sendable (_ host: String, _ port: UInt16) async -> Bool = { _, _ in true }) async -> StepAnswer {
         guard let endpoint = lease.endpoint, let (host, _) = hostAndPort(endpoint) else { return .unreached("noEndpoint") }
         guard case .key(let key, _) = await keys.key(for: lease, in: database) else { return .unreached("noKey") }
-        // A step goes over the LAN alone: never to the key's public endpoint.
-        guard await reachable(host, key.port) else { return .unreached("gated") }
+        // The local network gate is the LAN host's alone, as a nudge's is.
+        let lanAllowed = await reachable(host, key.port)
+        guard lanAllowed || key.publicEndpoint != nil else { return .unreached("gated") }
         // A step that fails leaves the kept key alone: the nudge's failures are what drop it.
-        return await step(for: lease, mark: mark, id: id, key: key)
+        return await step(for: lease, mark: mark, id: id, key: key, lan: lanAllowed)
     }
 
     static func step(for lease: Lease, mark: String, id: String, key: NudgeKey, connectBound: TimeInterval = connectBound,
                      answerBound: TimeInterval = stepBound, lan: Bool = true) async -> StepAnswer {
         guard ProbeWire.isMark(Substring(mark)), StepLine.isID(id) else { return .unreached("badRequest") }
         let connection: NWConnection
-        switch await connect(lease: lease, key: key, lan: lan, offLAN: false, connectBound: connectBound,
+        switch await connect(lease: lease, key: key, lan: lan, connectBound: connectBound,
                              label: "zone.hexagon.topo.link.step", made: { _ in true }) {
         case .failure(let failure): return .unreached(failure.kind)
         case .success(let made): connection = made
@@ -205,14 +207,13 @@ public enum HubNudge {
     /// Where a hub's channel may be: the lease's host at the key's port (the LAN, while `lan`
     /// says the local network may be asked) and the key's public endpoint (the hub's router's
     /// mapping), each with a name for marks.
-    /// With `offLAN` false, the LAN host alone: a step's fetch is never sent to the public endpoint.
-    static func candidates(lease: Lease, key: NudgeKey, lan: Bool, offLAN: Bool = true) -> [(name: String, endpoint: String, host: NWEndpoint.Host, port: NWEndpoint.Port)] {
+    static func candidates(lease: Lease, key: NudgeKey, lan: Bool) -> [(name: String, endpoint: String, host: NWEndpoint.Host, port: NWEndpoint.Port)] {
         var out: [(name: String, endpoint: String, host: NWEndpoint.Host, port: NWEndpoint.Port)] = []
         if lan, let endpoint = lease.endpoint, let (host, _) = SocketLeaseProbe.parse(endpoint),
            let port = NWEndpoint.Port(rawValue: key.port), key.port != 0 {
             out.append(("lan", endpoint, host, port))
         }
-        if offLAN, let endpoint = key.publicEndpoint, let (host, port) = SocketLeaseProbe.parse(endpoint) {
+        if let endpoint = key.publicEndpoint, let (host, port) = SocketLeaseProbe.parse(endpoint) {
             out.append(("public", endpoint, host, port))
         }
         return out
@@ -225,10 +226,10 @@ public enum HubNudge {
     /// says false once its caller is cancelled. With every candidate failed, the failure is a
     /// handshake's or an agreement's if any (the hub was reached and refused the key), else the
     /// last candidate's.
-    static func connect(lease: Lease, key: NudgeKey, lan: Bool, offLAN: Bool = true, connectBound: TimeInterval, label: String,
+    static func connect(lease: Lease, key: NudgeKey, lan: Bool, connectBound: TimeInterval, label: String,
                         made: @escaping @Sendable (NWConnection) -> Bool) async -> Result<NWConnection, ConnectFailure> {
         guard key.hub == lease.holder, key.port != 0 else { return .failure(ConnectFailure(kind: "noKey")) }
-        let all = candidates(lease: lease, key: key, lan: lan, offLAN: offLAN)
+        let all = candidates(lease: lease, key: key, lan: lan)
         guard !all.isEmpty else { return .failure(ConnectFailure(kind: "noEndpoint")) }
         let tried = all.filter { !Unreached.shared.recently($0.endpoint) }
         guard !tried.isEmpty else { return .failure(ConnectFailure(kind: "recently")) }

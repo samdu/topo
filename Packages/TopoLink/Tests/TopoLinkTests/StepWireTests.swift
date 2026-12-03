@@ -15,14 +15,24 @@ import TopoCoreTesting
         Lease(holder: hub, endpoint: "127.0.0.1:\(port)", epoch: epoch, expiresAt: Date().addingTimeInterval(60))
     }
 
-    /// A step is fetched over the LAN alone: the key's public endpoint, which a nudge also tries,
-    /// is never a step's candidate.
-    @Test func aStepNeverGoesToThePublicEndpoint() {
-        let key = NudgeKey(hub: hub, identity: "k", secret: Data(repeating: 7, count: 32), port: 4100,
-                           publicEndpoint: "203.0.113.9:4100")
-        #expect(HubNudge.candidates(lease: lease(4000), key: key, lan: true).map(\.name) == ["lan", "public"])
-        #expect(HubNudge.candidates(lease: lease(4000), key: key, lan: true, offLAN: false).map(\.name) == ["lan"])
-        #expect(HubNudge.candidates(lease: lease(4000), key: key, lan: false, offLAN: false).isEmpty)
+    /// A step goes wherever a nudge goes: with local network access refused it is fetched over
+    /// the key's public endpoint, and only a key with none is gated.
+    @Test func aStepGoesToThePublicEndpointAsANudgeDoes() async throws {
+        let thought = StepContent(input: "Weighing the 5 pm train.", ok: true)
+        let minted = NudgeKey.mint(hub: hub)
+        let server = try LeaseProbeServer(advertising: nil, key: minted, holds: { _, epoch in epoch == 3 },
+                                          nudged: { _, _, _, _ in false },
+                                          stepped: { _, _, mark, id in mark == "ab12cd34" && id == "thought-2" ? thought : nil })
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+        let bound = try #require(await server.securePort.map { minted.on(port: $0) })
+        let db = InMemoryRecordDatabase()
+        try await bound.save(to: db)
+        #expect(await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "thought-2", keys: NudgeKeys(), in: db,
+                                    reachable: { _, _ in false }) == .unreached("gated"))
+        try await bound.reached(at: "127.0.0.1:\(bound.port)").save(to: db)
+        #expect(await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "thought-2", keys: NudgeKeys(), in: db,
+                                    reachable: { _, _ in false }) == .step(thought))
     }
 
     @Test func aStepRequestIsParsedOnlyWhole() {
