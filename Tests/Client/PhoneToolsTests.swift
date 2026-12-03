@@ -417,15 +417,19 @@ final class PhoneToolsTests: XCTestCase {
     /// The inbox keeps a hash of each line, so a watched line may change only when its item does.
     /// Mutant: a moment written in the device's zone, which a change of zone tells again as news.
     func testAWatchedLineIsWrittenTheSameInAnyTimeZone() async {
-        let moment = Date(timeIntervalSince1970: 1_790_000_000)   // 2026-09-21T13:33:20Z
+        let moment = Date(timeIntervalSince1970: 1_790_000_000)   // 2026-09-21T14:13:20Z
         let event = EventRecord(id: "e1", title: "Dentist", calendar: "Home (iCloud)", start: moment, end: moment.addingTimeInterval(3600),
                                 allDay: false, location: "Valencia St")
-        XCTAssertEqual(CalendarTool.watched(event), "e1 | Dentist | 2026-09-21T13:33:20Z to 2026-09-21T14:33:20Z | Home (iCloud)")
+        XCTAssertEqual(CalendarTool.watched(event), "e1 | Dentist | 2026-09-21T14:13:20Z to 2026-09-21T15:13:20Z | Home (iCloud)")
         let zoned = ReminderRecord(id: "r1", title: "Call", list: "Home", due: ToolDates.Reading(date: moment, hasTime: true), done: false, notes: "long notes")
-        XCTAssertEqual(RemindersTool.watched(zoned), "r1 | Call | Home | due 2026-09-21T13:33:20Z")
+        XCTAssertEqual(RemindersTool.watched(zoned), "r1 | Call | Home | due 2026-09-21T14:13:20Z")
         var held = zoned
         held.dueHeld = "2026-09-21T09:00"
         XCTAssertEqual(RemindersTool.watched(held), "r1 | Call | Home | due 2026-09-21T09:00")
+        // An all-day event's days are the device's own, which is what EventKit hands a day in.
+        let day = Calendar.current.startOfDay(for: moment)
+        let visit = EventRecord(id: "e2", title: "Helen visits", calendar: "Home", start: day, end: day.addingTimeInterval(2 * 86400), allDay: true, location: nil)
+        XCTAssertEqual(CalendarTool.watched(visit), "e2 | Helen visits | all day \(ToolDates.day(day)) to \(ToolDates.day(day.addingTimeInterval(86400 + 3600))) | Home")
         XCTAssertEqual(RemindersTool.watched(ReminderRecord(id: "r2", title: "Someday", list: "Home", due: nil, done: false, notes: nil)),
                        "r2 | Someday | Home | no due date")
 
@@ -434,7 +438,7 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T09:05")
         XCTAssertEqual(EventKitStore.held(DateComponents(year: 2026, month: 9, day: 21), at: moment), "2026-09-21")
         floating.timeZone = TimeZone(identifier: "America/Los_Angeles")
-        XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T13:33:20Z")
+        XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T14:13:20Z")
     }
 
     /// Mutant: the watched listing left as long as the reminders are, which the inbox ends and
@@ -460,8 +464,10 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(again.text, reply.text)
 
         let events = Events()
-        let calendar = CalendarTool(store: events, authorizer: Permission("Calendars"), broker: PermissionBroker(), now: { noon })
-        XCTAssertEqual((await calendar.run(["--watch"])).text, "no events\n")
+        let now = noon
+        let calendar = CalendarTool(store: events, authorizer: Permission("Calendars"), broker: PermissionBroker(), now: { now })
+        let none = await calendar.run(["--watch"])
+        XCTAssertEqual(none.text, "no events\n")
         XCTAssertEqual(events.asked?.1, noon.addingTimeInterval(7 * 86400))
     }
 
