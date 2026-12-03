@@ -303,6 +303,9 @@ jobs:
             scripts/tests/review-prompt-test.sh scripts
             scripts/hub-dev-build.sh scripts
             scripts/tests/hub-dev-build-test.sh scripts
+            scripts/hub-release.sh scripts
+            scripts/ed-public.swift scripts
+            scripts/tests/hub-release-test.sh scripts
             scripts/hub-mind.sh scripts
             scripts/tests/hub-mind-test.sh scripts
             scripts/review-verdicts.sh scripts

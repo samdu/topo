@@ -22,6 +22,7 @@ struct TopoHubApp: App {
     /// earlier build kept in the keychain go at the first launch: nothing here signs in now.
     init() {
         HubKeeping.answer(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
+        HubUpdates.handBack(environment: ProcessInfo.processInfo.environment)
         HubSingle.settle()
         LoginMigration.run { item, error in
             Logger(subsystem: "zone.hexagon.topo.hub", category: "auth")
@@ -83,6 +84,9 @@ struct HubMenu: View {
                     Text("Unsigned build: records live in memory").font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if hub.updates.runs {
+                    Button("Check for Updates…") { hub.updates.check() }
+                }
                 Button("Quit") { NSApplication.shared.terminate(nil) }
             }
         }

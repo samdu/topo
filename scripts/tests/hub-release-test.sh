@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# scripts/hub-release.sh up to its first build step, in scratch repositories: a notarised release
+# is refused from a tree with uncommitted changes or an untracked file, from a commit on no remote
+# branch, for a URL that is not https, and at a build number not after the newest the published
+# feed names or with a feed that cannot be read (missing, an error, no XML, no build), before anything is read from the vault or built; a build number that is no number, a URL with no
+# closing slash and an argument it does not know are refused; and scripts/ed-public.swift gives
+# the public half of a seed (RFC 8032's first test vector) and refuses what is no seed. What the
+# script builds, signs, notarises and writes is proved by a release (docs/hub.md, *Updates*).
+#
+#   scripts/tests/hub-release-test.sh
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$here/lib.sh"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# op, security and xcodebuild that say they were reached, which no refusal may do.
+mkdir -p "$work/bin"
+for tool in op security xcodebuild; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$tool" "$work/calls" > "$work/bin/$tool"
+  chmod +x "$work/bin/$tool"
+done
+run() { ( cd "$1" && shift && PATH="$work/bin:$PATH" "$@" 2>&1 ); }
+
+repo "$here/../hub-release.sh" "$work/dirty"
+echo changed >> "$work/dirty/scripts/hub-release.sh"
+out="$(run "$work/dirty" scripts/hub-release.sh)"; code=$?
+is "a dirty tree is refused" "$code" 1
+case "$out" in *"uncommitted changes"*) ok "and says so" ;; *) fail "a dirty tree: said '$out'" ;; esac
+
+repo "$here/../hub-release.sh" "$work/untracked"
+mkdir -p "$work/untracked/Packages" && echo 'let x = 1' > "$work/untracked/Packages/New.swift"
+out="$(run "$work/untracked" scripts/hub-release.sh)"; code=$?
+is "an untracked file is refused" "$code" 1
+case "$out" in *"untracked files"*) ok "and says so" ;; *) fail "an untracked file: said '$out'" ;; esac
+
+# A pushed commit, and a feed answered by a curl of the test's: $work/feed's words and status.
+repo "$here/../hub-release.sh" "$work/pushed"
+git -C "$work/pushed" update-ref refs/remotes/origin/scratch HEAD
+printf '#!/bin/sh\ncat "%s"\n' "$work/feed" > "$work/bin/curl"
+chmod +x "$work/bin/curl"
+out="$(run "$work/pushed" env URL=http://example.com/hub/ scripts/hub-release.sh)"; code=$?
+is "a release with a feed in the clear is refused" "$code" 2
+feed() { printf '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>%s</channel></rss>\n%s' "$1" "$2" > "$work/feed"; }
+feed '<item><sparkle:version>500</sparkle:version></item><item><sparkle:version>90</sparkle:version></item>' 200
+out="$(run "$work/pushed" env BUILD=500 scripts/hub-release.sh)"; code=$?
+is "a build not after the newest published is refused" "$code" 1
+case "$out" in *"not after 500"*) ok "and names it" ;; *) fail "a published build: said '$out'" ;; esac
+# The newest named by an enclosure's attribute, quoted and spaced as XML allows.
+feed "<item><sparkle:version>500</sparkle:version></item><item><enclosure sparkle:version = '600'/></item>" 200
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a build not after an enclosure's version is refused" "$code" 1
+case "$out" in *"not after 600"*) ok "and names it" ;; *) fail "an enclosure's version: said '$out'" ;; esac
+printf 'oops\n502' > "$work/feed"
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed that answers an error is refused" "$code" 1
+printf 'none\n404' > "$work/feed"
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed that is not there is refused" "$code" 1
+printf '<rss><sparkle:version>500</sparkle:version>\n200' > "$work/feed"
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed that is not XML is refused" "$code" 1
+feed '<item><sparkle:version>-7</sparkle:version></item>' 200
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed with a build that is no number is refused" "$code" 1
+feed '<item><sparkle:version>500</sparkle:version></item>' 200
+out="$(run "$work/pushed" env FIRST=1 BUILD=1 scripts/hub-release.sh)"; code=$?
+is "FIRST=1 over a feed that is there is held to it" "$code" 1
+feed '<item><title>none</title></item>' 200
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed that names no build is refused" "$code" 1
+[ ! -e "$work/calls" ] && ok "none of these reached the vault" || fail "a refusal ran: $(cat "$work/calls")"
+# A build after the published ones, and FIRST=1 where no feed is, go on to the vault's key.
+feed '<item><sparkle:version>500</sparkle:version></item>' 200
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"
+grep -q '^op read' "$work/calls" 2>/dev/null && ok "a build after the published goes on" || fail "a later build did not go on: '$out'"
+rm -f "$work/calls"
+printf 'none\n404' > "$work/feed"
+out="$(run "$work/pushed" env FIRST=1 BUILD=1 scripts/hub-release.sh)"
+grep -q '^op read' "$work/calls" 2>/dev/null && ok "FIRST=1 lets a feed that is not there pass" || fail "a first release: '$out'"
+rm -f "$work/calls"
+
+repo "$here/../hub-release.sh" "$work/local"
+out="$(run "$work/local" scripts/hub-release.sh)"; code=$?
+is "a commit on no remote branch is refused" "$code" 1
+case "$out" in *"on no remote branch"*) ok "and says so" ;; *) fail "an unpushed commit: said '$out'" ;; esac
+
+out="$(run "$work/local" env NOTARISE=0 BUILD=x1 scripts/hub-release.sh)"; code=$?
+is "a build number that is no number is refused" "$code" 2
+out="$(run "$work/local" env NOTARISE=0 BUILD=7 URL=http://127.0.0.1:1 scripts/hub-release.sh)"; code=$?
+is "a URL with no closing slash is refused" "$code" 2
+out="$(run "$work/local" scripts/hub-release.sh --publish)"; code=$?
+is "an unknown argument is refused" "$code" 2
+[ ! -e "$work/calls" ] && ok "no refusal reached the vault, the keychain or a build" || fail "a refusal ran: $(cat "$work/calls")"
+
+seed="$(printf '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60' | xxd -r -p | base64)"
+want="$(printf 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a' | xxd -r -p | base64)"
+is "ed-public gives the seed's public half" "$(printf '%s\n' "$seed" | "$here/../ed-public.swift" 2>/dev/null)" "$want"
+printf 'not a key' | "$here/../ed-public.swift" >/dev/null 2>&1 && fail "ed-public took what is no seed" || ok "ed-public refuses what is no seed"
+
+[ "$failures" -eq 0 ] && echo "hub-release-test: all passed" || { echo "hub-release-test: $failures failed"; exit 1; }

@@ -32,6 +32,18 @@ public enum HubInstance {
     /// real it would take the real store's lock, and the lease with the mind's switch on.
     public static func registers(memory: Bool) -> Bool { !memory }
 
+    /// The defaults key a kept hub leaves as an update is about to replace and relaunch it
+    /// (`docs/hub.md`, *Updates*): the updater's relaunch is no launch of launchd's, so the hub it
+    /// opens hands back to the kept one.
+    public static let handBackKey = "hub.update.handBack"
+
+    /// Whether a hub at its launch starts the kept hub and exits in its place: an update left the
+    /// mark, launchd did not start this one, and the agent is still registered. Any other launch
+    /// is a hub's own.
+    public static func handsBack(marked: Bool, kept: Bool, registered: Bool) -> Bool {
+        marked && !kept && registered
+    }
+
     /// What the hub's own executable is asked from a shell, in place of running as a hub:
     /// `TopoHub --keep on`, `off` or `status` (`docs/hub.md`, *Kept running*). A Mac with nobody
     /// at its screen has no menu to turn the switch in.

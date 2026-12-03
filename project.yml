@@ -53,6 +53,10 @@ packages:
   # vocabulary-boosting API the ear drives by hand (VocabularyBoostingSession) is not the
   # version-stable part of the package, and a floating minor could move it. The iOS app only:
   # nothing on the wrist or the television transcribes, and the models are most of a gigabyte.
+  # The hub's updates (HubUpdates, docs/hub.md, *Updates*). The hub only.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: "2.10.1"
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
     exactVersion: "0.18.2"
@@ -638,6 +642,9 @@ targets:
       - path: Design/topo-mark.svg
         buildPhase: resources
       # The launch agent SMAppService registers by name (HubKeeping), where it looks for it.
+      # The notices that travel with the binary, Sparkle's among them.
+      - path: THIRD-PARTY
+        buildPhase: resources
       - path: Apps/TopoHubAgent/zone.hexagon.topo.hub.agent.plist
         buildPhase:
           copyFiles:
@@ -655,6 +662,7 @@ targets:
       # The tool service the mind's `topo` calls (HubTools).
       - package: TopoProxy
         product: TopoTools
+      - package: Sparkle
     # XcodeGen writes this file from these properties on every generate.
     entitlements:
       path: Apps/TopoHub/TopoHub.entitlements
@@ -672,6 +680,19 @@ targets:
       properties:
         LSUIElement: true
         CFBundleDisplayName: Topo Hub
+        # Never literals: Sparkle orders builds by CFBundleVersion, which scripts/hub-release.sh
+        # passes on the command line.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The hub's updates: the feed it asks and the key an update must be signed by, asked
+        # hourly and downloaded without asking. Both are empty but in a build scripts/hub-release.sh
+        # cuts, and a hub with no feed asks for no update (HubUpdates): a development-signed hub
+        # is never replaced by a release.
+        SUFeedURL: $(TOPO_UPDATE_FEED)
+        SUPublicEDKey: $(TOPO_UPDATE_KEY)
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 3600
         NSBonjourServices: [_topo._tcp]
         NSLocalNetworkUsageDescription: Topo Hub finds your other devices on this network and answers when they check it is here.
         ITSAppUsesNonExemptEncryption: false
@@ -679,6 +700,11 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.hub
         GENERATE_INFOPLIST_FILE: false
+        # The hub's alone, named by scripts/hub-release.sh: a profile set on the command line
+        # would be every target's, and a package's target takes none.
+        PROVISIONING_PROFILE_SPECIFIER: $(TOPO_HUB_PROFILE)
+        TOPO_UPDATE_FEED: ""
+        TOPO_UPDATE_KEY: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 schemes:
   Topo:

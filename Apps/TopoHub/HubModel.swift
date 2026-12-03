@@ -45,6 +45,9 @@ final class HubModel {
     /// The screens in the house. A browse of the same Bonjour type the lease
     /// probe advertises on; the TXT record is what tells one from a device.
     let surfaces = SurfacesModel()
+    /// The hub's updates (`docs/hub.md`, *Updates*): asked for from `start`, installed once the
+    /// mind is at rest.
+    let updates = HubUpdates()
     /// The web-page Wombles this Mac serves, and the token each is served
     /// under. Made in `init` because its reader is this hub's databases.
     private(set) var pages: SurfacePages!
@@ -191,6 +194,7 @@ final class HubModel {
         watchSleep()
         listenForSignals()
         writeStatus()
+        updates.start(launch: launch, environment: ProcessInfo.processInfo.environment) { [weak self] in await self?.rests() ?? true }
         loop = Task { await run() }
     }
 
@@ -277,6 +281,12 @@ final class HubModel {
         Perf.mark("hub.push.received")
         guard let hubMind else { return }
         Task { await hubMind.trigger(.push) }
+    }
+
+    /// Whether the mind has nothing of a turn in hand (`HubMind.rests`); true with no mind made.
+    func rests() async -> Bool {
+        guard let hubMind else { return true }
+        return await hubMind.rests
     }
 
     /// Quit: an inbox source's command still running ends with its group, the mind's process

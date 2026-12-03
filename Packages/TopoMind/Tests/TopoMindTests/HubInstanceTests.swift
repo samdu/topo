@@ -169,4 +169,29 @@ import Testing
     @Test func aLockThatCannotBeOpenedThrows() {
         #expect(throws: (any Error).self) { try HubLock.take(at: URL(fileURLWithPath: "/dev/null/hub.lock")) }
     }
+
+    /// The hub the updater opened hands back to launchd only when a kept hub left the mark, this
+    /// launch is not the kept one, and the agent is registered.
+    @Test func onlyAnUpdatedKeptHubsRelaunchHandsBack() {
+        #expect(HubInstance.handsBack(marked: true, kept: false, registered: true))
+        #expect(!HubInstance.handsBack(marked: false, kept: false, registered: true))
+        #expect(!HubInstance.handsBack(marked: true, kept: true, registered: true))
+        #expect(!HubInstance.handsBack(marked: true, kept: false, registered: false))
+    }
+
+    /// A hub asks a feed only when it was built with one, and on the in-memory store only when
+    /// a trial says so: a development build has none, so no release replaces it.
+    @Test func onlyABuildWithAFeedAsksIt() {
+        let feed = "https://topo.hexagon.zone/hub/appcast.xml"
+        let real = HubLaunch(environment: [:], entitled: true)
+        #expect(real.updates(feed: feed))
+        #expect(!real.updates(feed: nil))
+        #expect(!real.updates(feed: ""))
+        // The trial's variable is nothing on the real store.
+        #expect(!HubLaunch(environment: ["TOPO_HUB_UPDATES": "1"], entitled: true).updates(feed: ""))
+        #expect(!HubLaunch(environment: ["TOPO_STORE": "memory"], entitled: true).updates(feed: feed))
+        #expect(!HubLaunch(environment: [:], entitled: false).updates(feed: feed))
+        #expect(HubLaunch(environment: ["TOPO_STORE": "memory", "TOPO_HUB_UPDATES": "1"], entitled: true).updates(feed: feed))
+        #expect(!HubLaunch(environment: ["TOPO_STORE": "memory", "TOPO_HUB_UPDATES": "1"], entitled: true).updates(feed: nil))
+    }
 }
