@@ -174,6 +174,7 @@ enum LookDocument {
         r.indent("glyphSpacing", &value.glyphSpacing)
         r.indent("lineSpacing", &value.lineSpacing)
         r.indent("headingSpacing", &value.headingSpacing)
+        r.indent("inlineSpacing", &value.inlineSpacing)
         r.indent("failedMark", &value.failedMark)
         r.seconds("opening", &value.opening)
     }

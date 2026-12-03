@@ -48,6 +48,60 @@ final class WorkRowTests: XCTestCase {
         ChatReading.attach(app, "5 the whole result", to: self)
     }
 
+    /// A call made after the reply's first paragraph is drawn between its paragraphs, and the
+    /// calls before any word stay under the person's turn: the `between` fixture's reply with
+    /// `TOPO_DEBUG_WORK=between`'s steps.
+    func testACallMadeBetweenTwoParagraphsIsDrawnBetweenThem() throws {
+        let app = ChatReading.launch(transcript: "between", tuning: "", environment: ["TOPO_DEBUG_WORK": "between"])
+        let lead = app.buttons["2 calls"]
+        let middle = app.buttons["1 call"]
+        XCTAssertTrue(lead.waitForExistence(timeout: 60), "the row under the person's turn")
+        XCTAssertTrue(middle.waitForExistence(timeout: 10), "the row between the paragraphs")
+        let first = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "The warnings doubled")).firstMatch
+        let second = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "They are the scheduled")).firstMatch
+        XCTAssertTrue(first.exists && second.exists, "both paragraphs are drawn")
+        ChatReading.attach(app, "between", to: self)
+        XCTAssertLessThan(lead.frame.maxY, first.frame.minY, "the calls before any word are drawn above the reply")
+        XCTAssertGreaterThanOrEqual(middle.frame.minY, first.frame.maxY, "the search is drawn above the first paragraph's end")
+        XCTAssertLessThanOrEqual(middle.frame.maxY, second.frame.minY, "the search is drawn below the second paragraph's start")
+        middle.tap()
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "certificate rotation warning")).firstMatch
+            .waitForExistence(timeout: 10), "the row between the paragraphs opens to its step")
+    }
+
+    /// A row opened in the reply being written is still open once the log's reply is drawn in its
+    /// place: the `landing` fixture lands its reply, a paragraph longer, a moment after a row opens.
+    func testARowOpenedInTheReplyBeingWrittenStaysOpenWhenItLands() throws {
+        let app = ChatReading.launch(transcript: "between", tuning: "", environment: ["TOPO_DEBUG_WORK": "landing"])
+        let middle = app.buttons["1 call"]
+        XCTAssertTrue(middle.waitForExistence(timeout: 60), "the row in the reply being written")
+        XCTAssertFalse(app.staticTexts["That's all for now."].exists, "the reply landed before the row was opened")
+        middle.tap()
+        let line = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "certificate rotation warning")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 10), "the row opened to its step")
+        XCTAssertTrue(app.staticTexts["That's all for now."].waitForExistence(timeout: 15), "the reply did not land")
+        ChatReading.attach(app, "landed", to: self)
+        XCTAssertTrue(line.exists, "the row closed as the reply landed")
+    }
+
+    /// Holding a row drawn between a reply's words opens no menu of the reply's; holding the
+    /// reply's words does, and its Copy is the whole reply's (`TurnMenu.items`, handed the turn).
+    func testHoldingARowInAReplyOpensNoMenuAndHoldingItsWordsDoes() throws {
+        let app = ChatReading.launch(transcript: "between", tuning: "", environment: ["TOPO_DEBUG_WORK": "between"])
+        let middle = app.buttons["1 call"]
+        XCTAssertTrue(middle.waitForExistence(timeout: 60), "the row between the paragraphs")
+        middle.press(forDuration: 1.2)
+        XCTAssertFalse(app.buttons["Copy"].waitForExistence(timeout: 3), "holding the row opened the reply's menu")
+        // The press reached the row as a tap, if anything: close it again for the next hold.
+        if app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "certificate rotation warning")).firstMatch.exists {
+            middle.tap()
+        }
+        let first = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "The warnings doubled")).firstMatch
+        first.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5), "holding the reply's words opened no menu")
+        ChatReading.attach(app, "held words", to: self)
+    }
+
     /// The settings sheet's `Show Topo's steps` turned off takes the row away from the chat at
     /// once, and turned on again brings it back.
     func testTheSettingsSwitchHidesTheRowAndShowsItAgain() throws {

@@ -86,6 +86,9 @@ final class Harness {
     /// holds no reply to yet. Provisional: the log's reply replaces it in the same moment it is
     /// shown, and it gives way once the log has gone on from the turn in any other way.
     private(set) var streamedWriting: String?
+    /// The nonce of the person's turn whose stream `streamedWriting` draws: what the reply being
+    /// written is laid out with, since the next turn's stream may already have begun.
+    private(set) var streamedNonce: String?
     /// The replies hubs are streaming for this device's limb turns, oldest first, by the person's
     /// turn (`Streamed`); the first one with words whose turn the log holds no reply to and has not
     /// gone on from is what `streamedWriting` draws (`rowStream`).
@@ -218,7 +221,8 @@ final class Harness {
     /// What a hub's stream says of its mind's work on a turn (`onHubWork`).
     enum HubWork: Equatable, Sendable {
         case began
-        case call(id: String, name: String, summary: String)
+        /// A call begun `at` characters into the reply's words (`WorkStep.at`).
+        case call(id: String, name: String, summary: String, at: Int = 0)
         case result(id: String, ok: Bool, size: Int)
         case ended
     }
@@ -1554,7 +1558,7 @@ final class Harness {
         case .using(let name, let path, let callID, let summary):
             guard entry.answering != nil else { return }
             onHub?(.update(.event(.toolUse(name: name, path: path))))
-            if let callID { onHubWork?(entry.nonce, .call(id: callID, name: name, summary: summary ?? "")) }
+            if let callID { onHubWork?(entry.nonce, .call(id: callID, name: name, summary: summary ?? "", at: entry.text.count)) }
         case .used(let callID, let ok, let size):
             guard entry.answering != nil else { return }
             onHub?(.update(.event(.toolResult(isError: ok == false, text: ""))))
@@ -1592,6 +1596,7 @@ final class Harness {
     private func drawStreamed() {
         guard let i = rowStream else {
             streamedWriting = nil
+            streamedNonce = nil
             return
         }
         var entry = streamed[i]
@@ -1600,6 +1605,7 @@ final class Harness {
             Perf.mark("turn.stream.drawn \(entry.mark)")
         }
         streamedWriting = entry.text
+        streamedNonce = entry.nonce
         if entry.spoken, guestWriting == nil {
             let text = entry.settled ? entry.text + "\n" : entry.text
             if text != entry.handed, text.hasPrefix(entry.handed ?? "") {
@@ -1621,6 +1627,7 @@ final class Harness {
         // The row now draws the next stream's words, if one has any; its reader is handed them
         // only once the landed reply has been offered and its own reader told (`endStreamed`).
         streamedWriting = rowStream.map { streamed[$0].text }
+        streamedNonce = rowStream.map { streamed[$0].nonce }
         return gone
     }
 
@@ -1642,6 +1649,7 @@ final class Harness {
         let gone = streamed
         streamed = []
         streamedWriting = nil
+        streamedNonce = nil
         if endingAfterRead {
             streamsEnding += gone.filter { $0.handed != nil }
         } else {

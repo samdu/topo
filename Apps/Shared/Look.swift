@@ -910,6 +910,8 @@ extension Look {
         var glyphSpacing: CGFloat = 4
         var lineSpacing: CGFloat = 6
         var headingSpacing: CGFloat = 3
+        /// Between a reply's words and a row of the steps drawn between them (`TurnRow.Between`).
+        var inlineSpacing: CGFloat = 8
         /// The side of the mark on a failed call's glyph.
         var failedMark: CGFloat = 4
         /// How long a depth takes to open or close, in seconds.

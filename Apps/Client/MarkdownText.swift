@@ -23,6 +23,9 @@ struct MarkdownText: View {
     /// The code block of these words the voice has reached, if any: its enclosure pulses, and it
     /// is what Topo stands beside.
     var cue: CodeBlockCue?
+    /// How many code blocks the reply has before these words, when they are a part of it drawn
+    /// between its steps (`ReplyLayout`): each block's number is its number in the whole reply.
+    var codeBefore = 0
     @Environment(\.look) private var look
     @Environment(\.codeBlockAppeared) private var appeared
 
@@ -100,7 +103,7 @@ struct MarkdownText: View {
                 words(block.text, font: look.transcript.bodyFont, ink: ink(block))
             }
         case .code:
-            code(String(block.text.characters), number: block.codeNumber)
+            code(String(block.text.characters), number: block.codeNumber.map { $0 + codeBefore })
         case .table(let header, let rows):
             table(header: header, rows: rows, ink: ink(block))
         case .image(let source, let alt):
