@@ -29,7 +29,10 @@ public protocol Authorizer: Sendable {
 public actor PermissionBroker {
     private var asking: [String: Task<Bool, Never>] = [:]
 
-    public init() {}
+    /// The Mac's hub asks for the Mac's own permissions, whose switches are in System Settings.
+    private let mac: Bool
+
+    public init(mac: Bool = false) { self.mac = mac }
 
     /// Nil when the tool may go ahead; otherwise what the call answers.
     public func admit(_ authorizer: any Authorizer) async -> ToolReply? {
@@ -37,9 +40,9 @@ public actor PermissionBroker {
         case .granted:
             return nil
         case .denied:
-            return Self.refusal(authorizer.name)
+            return refusal(authorizer.name)
         case .restricted:
-            return Self.restricted(authorizer.name)
+            return mac ? Self.restrictedOnMac(authorizer.name) : Self.restricted(authorizer.name)
         case .undetermined:
             let prompt: Task<Bool, Never>
             if let pending = asking[authorizer.name] {
@@ -50,8 +53,20 @@ public actor PermissionBroker {
             }
             let granted = await prompt.value
             asking[authorizer.name] = nil
-            return granted ? nil : Self.refusal(authorizer.name)
+            return granted ? nil : refusal(authorizer.name)
         }
+    }
+
+    private func refusal(_ name: String) -> ToolReply {
+        mac ? Self.refusalOnMac(name) : Self.refusal(name)
+    }
+
+    static func refusalOnMac(_ name: String) -> ToolReply {
+        .denied("topo: Topo Hub is not allowed to use \(name) on this Mac. The person can allow it in System Settings, under Privacy & Security › \(name) › Topo Hub, with full access; ask them, rather than trying again.\n")
+    }
+
+    static func restrictedOnMac(_ name: String) -> ToolReply {
+        .denied("topo: \(name) is restricted on this Mac, so Topo Hub cannot use it. A restriction is lifted by whoever set it (Screen Time, or a profile of whoever manages the Mac); tell the person so, rather than trying again.\n")
     }
 
     /// Restricted is lifted where it was set, not under Topo's own settings.

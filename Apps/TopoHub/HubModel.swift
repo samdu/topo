@@ -443,7 +443,13 @@ final class HubModel {
                 return all
             }
             let token = ToolService.newToken()
+            // The Mac's own calendar and reminders, which an inbox source can read (`HubTools.skill`).
+            // Making them asks for nothing: the first call of each raises macOS's prompt.
+            let broker = PermissionBroker(mac: true)
+            let eventKit = EventKitStore()
             let service = try ToolService(tools: [
+                CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
+                RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
                 DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
                     UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
                 }),
