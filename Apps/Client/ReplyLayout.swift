@@ -66,10 +66,16 @@ struct ReplyLayout: Equatable {
     /// A part's words without the blank lines round them; a line's own indent stays, since it
     /// can make the line code.
     private static func trimmed(_ chars: ArraySlice<Character>) -> String {
-        var lines = String(chars).split(separator: "\n", omittingEmptySubsequences: false)
+        var lines = String(chars).split(omittingEmptySubsequences: false, whereSeparator: Self.endsLine)
         while let first = lines.first, first.allSatisfy(\.isWhitespace) { lines.removeFirst() }
         while let last = lines.last, last.allSatisfy(\.isWhitespace) { lines.removeLast() }
         return lines.joined(separator: "\n")
+    }
+
+    /// Whether a character ends a line as CommonMark counts them: a line feed, a carriage return,
+    /// or the two together, which Swift holds as one character.
+    private static func endsLine(_ c: Character) -> Bool {
+        c == "\n" || c == "\r" || c == "\r\n"
     }
 
     /// A place the reply can be cut: the newline ending one top-level block of its Markdown
@@ -108,7 +114,7 @@ struct ReplyLayout: Equatable {
         // Where each line begins and ends in `chars`, 1-based as the parse counts them.
         var starts = [0, 0]
         var ends = [0]
-        for i in chars.indices where chars[i] == "\n" || chars[i] == "\r\n" {
+        for i in chars.indices where Self.endsLine(chars[i]) {
             ends.append(i)
             starts.append(i + 1)
         }

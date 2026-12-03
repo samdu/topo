@@ -116,6 +116,23 @@ final class ReplyLayoutTests: XCTestCase {
         XCTAssertEqual(layout.parts, [.init(text: text, steps: [])])
     }
 
+    /// A carriage return alone ends a line, as it does for the parse.
+    func testACarriageReturnEndsALine() {
+        let layout = ReplyLayout.of("One.\r\rTwo.", steps: [step("a", at: "One.".count)])
+        XCTAssertEqual(layout.parts.map(\.text), ["One.", "Two."])
+        XCTAssertEqual(layout.parts.first?.steps.map(\.id), ["a"])
+        let mixed = ReplyLayout.of("One.\r\n\r\nTwo.\r\rThree.", steps: [step("b", at: "One.\r\n\r\nTwo.".count)])
+        XCTAssertEqual(mixed.parts.map(\.text), ["One.\n\nTwo.", "Three."])
+    }
+
+    /// A quote is one block: a step after its first paragraph is drawn before it.
+    func testAQuoteIsNotCut() {
+        let text = "Intro.\n\n> First.\n>\n> Second.\n\nEnd."
+        let layout = ReplyLayout.of(text, steps: [step("a", at: "Intro.\n\n> First.".count)])
+        XCTAssertEqual(layout.parts.map(\.text), ["Intro.", "> First.\n>\n> Second.\n\nEnd."])
+        XCTAssertEqual(layout.parts.first?.steps.map(\.id), ["a"])
+    }
+
     /// A list is one block: a step between its items is drawn before it, so its numbers stand.
     func testAListIsNotCut() {
         let text = "Steps:\n\n1. a\n\n2. b\n\nEnd."
