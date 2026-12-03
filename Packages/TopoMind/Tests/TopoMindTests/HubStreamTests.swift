@@ -72,8 +72,11 @@ final class Frames: @unchecked Sendable {
         // this call has no description, so no summary), then its outcome and size.
         let thoughts = frames.frames.filter { if case .thinking = $0 { true } else { false } }
         let told = frames.frames.filter { !pieces.contains($0) && !thoughts.contains($0) }
-        // The thought is told begun, then whole by its id, and no frame carries what it was.
-        #expect(thoughts == [.thinking(), .thinking(), .thinking(id: "thought-1")])
+        // The thought is told begun (at its block's start and again when whole), then by its id,
+        // the input's and its place, and no frame carries what it was.
+        #expect(thoughts.dropLast() == [.thinking(), .thinking()])
+        guard case .thinking(let thought?)? = thoughts.last, thought.hasPrefix("thought-"), thought.hasSuffix("-1"),
+              thought != "thought-1" else { Issue.record("no thought told by an id of its reply's: \(thoughts)"); return }
         #expect(!frames.frames.contains { String(decoding: $0.line, as: UTF8.self).contains("SECRET-THOUGHT") })
         guard case .using("Bash", nil, let id?, nil)? = told.first else { Issue.record("no call told: \(told)"); return }
         #expect(told == [.using(name: "Bash", path: nil, id: id), .used(id: id, ok: true, size: "file-a\nSECRET-OUT".utf8.count)])
@@ -83,9 +86,9 @@ final class Frames: @unchecked Sendable {
         let step = await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id)
         #expect(step == StepContent(input: "command: ls SECRET", output: "file-a\nSECRET-OUT", ok: true))
         // The thought's text is kept the same way, as a step whose input it is, done.
-        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: "thought-1")
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: thought)
                 == StepContent(input: "weigh SECRET-THOUGHT", output: "", ok: true))
-        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: "00000000", id: "thought-1") == nil)
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: "00000000", id: thought) == nil)
         #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: "00000000", id: id) == nil)
         #expect(await hub.step(holder: lease.holder, epoch: lease.epoch + 1, mark: mark, id: id) == nil)
         #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: "toolu_sub") == nil)
@@ -101,7 +104,7 @@ final class Frames: @unchecked Sendable {
         #expect(await stepRaced(hub, lease, mark, id) { await hub.turnOff() } == nil)
         // A mind stopped keeps no step, and no thought.
         #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) == nil)
-        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: "thought-1") == nil)
+        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: thought) == nil)
     }
 
     @Test func aStepAskedAsTheMindSleepsAnswersNothing() async throws {

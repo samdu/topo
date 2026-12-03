@@ -18,9 +18,9 @@ public enum ReplyFrame: Sendable, Equatable {
     case text(String)
     /// A tool call begun in the message: its words so far are whole (`StreamEvent.toolCallBegan`).
     case tool
-    /// The model is thinking: that it is, and nothing of what. From a hub that keeps its steps,
-    /// once a thought is whole, its id, by which its text is asked for (`StepLine`); with none, a
-    /// thought begun, for Topo's pose alone.
+    /// The model is thinking: that it is, and nothing of what. Sent with no id where a thought
+    /// begins and again when its block is whole, for Topo's pose alone; then, from a hub that
+    /// keeps its steps, with the thought's id, by which its text is asked for (`StepLine`).
     case thinking(id: String? = nil)
     /// A tool call made: the tool's name and, for a tool that writes a file, the file; from a hub
     /// that keeps its steps, the call's id and its summary (at most `ToolStep.summaryMax`
@@ -109,7 +109,7 @@ public enum ReplyFrame: Sendable, Equatable {
 /// and `out` with the next characters of the call's input and of what came back, in that order,
 /// then `end` with whether the call succeeded. The input as `ToolStep.render` writes it and the
 /// result as Claude Code returned it, each within `ToolStep`'s caps. A thought's answer is its
-/// text as `in`, no `out`, and an `end` that succeeded.
+/// text as `in`, an empty `out`, and an `end` that succeeded.
 public enum StepLine: Sendable, Equatable {
     case input(String)
     case output(String)

@@ -637,11 +637,12 @@ public actor NativeBrain: Brain {
                     case .thinking:
                         writes?(.thinking())
                     case .thought(let text):
-                        // A thought's id is its place among the turn's thoughts: no block carries one.
+                        // No block carries an id, so a thought's is the input's and its place among
+                        // the turn's thoughts: unique across replies, as a call's `toolu_…` is.
                         thoughts += 1
-                        let id = "thought-\(thoughts)"
-                        keeps?(.thought(id: id, text: text))
-                        writes?(.thinking(id: id))
+                        let thought = "thought-\(id)-\(thoughts)"
+                        keeps?(.thought(id: thought, text: text))
+                        writes?(.thinking(id: thought))
                     case .toolUse(let name, let path, let id, let summary, let input):
                         if let id { keeps?(.call(id: id, input: input)) }
                         writes?(.using(name: name, path: path, id: id, summary: id == nil || summary.isEmpty ? nil : summary))

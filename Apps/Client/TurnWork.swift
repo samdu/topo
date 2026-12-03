@@ -205,7 +205,8 @@ final class TurnWork {
 
     /// A hub's call or thought opened: its input and result, or its text, asked of the hub once,
     /// and kept as they come.
-    /// One asked while it runs waits for its result; an answer that lands after the login ended,
+    /// A call asked while it runs waits for its result, and a thought, whole when it is filed, is
+    /// asked at once; an answer that lands after the login ended,
     /// or for a step let go meanwhile, keeps nothing.
     func ask(_ id: String, of nonce: String) {
         guard let fetch, let i = steps[nonce]?.firstIndex(where: { $0.id == id }), let step = steps[nonce]?[i],
