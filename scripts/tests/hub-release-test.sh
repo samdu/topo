@@ -6,6 +6,7 @@
 # closing slash and an argument it does not know are refused; and scripts/ed-public.swift gives
 # the public half of a seed (RFC 8032's first test vector) and refuses what is no seed. What the
 # script builds, signs, notarises and writes is proved by a release (docs/hub.md, *Updates*).
+# --publish is run in launchd's environment as far as the vault, which the test's op refuses.
 #
 #   scripts/tests/hub-release-test.sh
 set -uo pipefail
@@ -90,9 +91,54 @@ out="$(run "$work/local" env NOTARISE=0 BUILD=x1 scripts/hub-release.sh)"; code=
 is "a build number that is no number is refused" "$code" 2
 out="$(run "$work/local" env NOTARISE=0 BUILD=7 URL=http://127.0.0.1:1 scripts/hub-release.sh)"; code=$?
 is "a URL with no closing slash is refused" "$code" 2
-out="$(run "$work/local" scripts/hub-release.sh --publish)"; code=$?
+out="$(run "$work/local" scripts/hub-release.sh --frobnicate)"; code=$?
 is "an unknown argument is refused" "$code" 2
 [ ! -e "$work/calls" ] && ok "no refusal reached the vault, the keychain or a build" || fail "a refusal ran: $(cat "$work/calls")"
+
+# --publish in launchd's environment, over a pushed commit and a published feed: the vault's token
+# is read out of ~/.bash_profile.local alone, the Connect variables are dropped, the shim's op is
+# the one asked, and nothing is published when the release was not cut (the shim's op fails here).
+home="$work/home"
+mkdir -p "$home/.local/shims"
+printf '#!/bin/sh\necho "token=${OP_SERVICE_ACCOUNT_TOKEN-} connect=${OP_CONNECT_TOKEN-}${OP_CONNECT_HOST-} other=${OTHER_SECRET-}" >> "%s/saw"\nexit 1\n' "$work" > "$home/.local/shims/op"
+printf '#!/bin/sh\necho published >> "%s/published"\n' "$work" > "$work/publish.sh"
+chmod +x "$home/.local/shims/op"
+printf 'export OP_SERVICE_ACCOUNT_TOKEN=vault-token\nexport OTHER_SECRET=other\n' > "$home/.bash_profile.local"
+feed '<item><sparkle:version>500</sparkle:version></item>' 200
+bare() { ( cd "$work/pushed" && env -i HOME="$home" PATH="$work/bin:/usr/bin:/bin" HUB_PUBLISH="$work/publish.sh" "$@" 2>&1 ); }
+out="$(bare OP_CONNECT_TOKEN=c OP_CONNECT_HOST=h BUILD=501 scripts/hub-release.sh --publish)"; code=$?
+# The scratch repo has no ed-public.swift, so the key's pipeline fails with its status and not op's;
+# what is shown is that the run ends there, at the first read the vault refused.
+[ "$code" -ne 0 ] && ok "a release the vault refuses fails" || fail "a release the vault refused passed"
+is "at its first read of the vault" "$(wc -l < "$work/saw" 2>/dev/null | tr -d ' ')" 1
+is "having asked the shim's op with the vault's token alone and no Connect" "$(head -1 "$work/saw" 2>/dev/null)" "token=vault-token connect= other="
+[ ! -e "$work/calls" ] && ok "and no other op" || fail "another op was asked: $(cat "$work/calls")"
+[ ! -e "$work/published" ] && ok "and nothing is published" || fail "a release that was not cut was published"
+rm -f "$work/saw"; : > "$home/.bash_profile.local"
+out="$(bare BUILD=501 scripts/hub-release.sh --publish)"; code=$?
+is "--publish with no token to read is refused" "$code" 1
+out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t HUB_PUBLISH="$work/none.sh" BUILD=501 scripts/hub-release.sh --publish)"; code=$?
+is "--publish with no publish script is refused" "$code" 1
+out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t NOTARISE=0 BUILD=501 scripts/hub-release.sh --publish)"; code=$?
+is "--publish of a trial is refused" "$code" 2
+[ ! -e "$work/saw" ] && [ ! -e "$work/calls" ] && ok "none of these reached the vault" || fail "a refusal reached the vault"
+
+# A commit already cut in this folder is published again and not cut again: the publish gets the
+# folder, and neither the feed nor the vault is asked.
+rel="$work/pushed/build/hub/release"
+mkdir -p "$rel" && echo 'build/' >> "$work/pushed/.git/info/exclude"
+printf '{"build": 499, "commit": "%s"}\n' "$(git -C "$work/pushed" rev-parse HEAD)" > "$rel/version.json"
+: > "$rel/TopoHub-499.dmg"; : > "$rel/appcast.xml"
+printf '#!/bin/sh\necho "published $1 token=${OP_SERVICE_ACCOUNT_TOKEN-}" >> "%s/published"\n' "$work" > "$work/publish.sh"
+rm -f "$work/saw" "$work/calls" "$work/published"; : > "$work/feed"
+out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t scripts/hub-release.sh --publish)"; code=$?
+is "a commit cut already is published again" "$code" 0
+case "$(cat "$work/published" 2>/dev/null)" in "published "*"/pushed/build/hub/release token=t") ok "from its folder, with the token" ;; *) fail "the publish got '$(cat "$work/published" 2>/dev/null)'" ;; esac
+[ ! -e "$work/saw" ] && [ ! -e "$work/calls" ] && [ -z "$(ls "$rel" | grep -v -e 499 -e appcast -e version)" ] && ok "and nothing is cut" || fail "a commit cut already was cut again"
+printf '{"build": 499, "commit": "0000000"}\n' > "$rel/version.json"; rm -f "$work/published"
+out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t scripts/hub-release.sh --publish)"; code=$?
+[ "$code" -ne 0 ] && [ ! -e "$work/published" ] && ok "a folder that holds another commit's release is not published for this one" || fail "another commit's release was published"
+rm -rf "$rel"
 
 seed="$(printf '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60' | xxd -r -p | base64)"
 want="$(printf 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a' | xxd -r -p | base64)"
