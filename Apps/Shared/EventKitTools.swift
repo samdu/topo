@@ -323,7 +323,7 @@ struct CalendarTool: Tool {
         case nil, "events":
             guard parsed.words.count <= 1 else { throw Misuse("calendar takes no \(parsed.words[1])") }
             let watch = parsed.flags.contains("watch")
-            try parsed.only(["from", "to", "calendar"] + (watch ? ["watch"] : []), for: "calendar")
+            try parsed.only(watch ? ["from", "to", "calendar", "watch"] : ["from", "to", "calendar"], for: "calendar")
             let from = try PhoneTool.date(parsed.options["from"], "--from")?.date ?? now()
             let to = try PhoneTool.date(parsed.options["to"], "--to")?.date ?? from.addingTimeInterval(7 * 86400)
             guard to > from else { throw ToolFailure("--to has to be after --from", status: ToolReply.usage) }
