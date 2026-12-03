@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -1354,6 +1355,13 @@ elif tool == "bash" and a[0].endswith("topo-suites-gate.sh"):
     code = S.get("gate", {}).get(a[2], 1)
     print({0: "green: fake", 1: "not green: fake"}.get(code, "unread: fake")); sys.exit(code)
 elif tool == "bash" and a[0].endswith("hub-release.sh"):
+    with open(os.environ["FAKE_LOG"], "a") as f: f.write("hub release cwd=" + os.getcwd() + "\n")
+    if S.get("hub_snapshot"):
+        import shutil; shutil.copy(os.environ["JANITOR_STATE"], S["hub_snapshot"])
+    if S.get("hub_hang"):
+        import subprocess, time
+        subprocess.Popen(["/bin/sh", "-c", "sleep 30; echo late > " + S["hub_hang"]])
+        time.sleep(30)
     print("fake hub release in " + os.getcwd()); sys.exit(S.get("hub_exit", 0))
 elif tool == "bash":
     if S.get("publish_snapshot"):
@@ -2550,9 +2558,13 @@ class WholePass(unittest.TestCase):
         s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="Apps/TopoHub/HubModel.swift\ndocs/hub.md\n")
         p, calls = self.run_pass(s)
         self.assertIn(f"released the hub at {LONG_MAIN[:7]}", Bridge.received[-1]["body"]["text"], p.stderr)
-        self.assertIn(f"--detach", calls)
-        self.assertIn(LONG_MAIN, calls)
+        added = re.search(r"worktree add --detach (\S*topo-hub-release) " + LONG_MAIN + r"\b", calls)
+        self.assertIsNotNone(added, calls)
+        tree = os.path.realpath(added.group(1))
         self.assertIn("hub-release.sh --publish", calls)
+        ran = re.search(r"hub release cwd=(.*)", calls)
+        self.assertEqual(os.path.realpath(ran.group(1)), tree, "the release runs in the worktree brought to main")
+        self.assertIn("--no-renames", calls, "a rename is both of its paths")
         self.assertTrue(self.state_file()["hub_release"][LONG_MAIN]["ok"])
         p, calls = self.run_pass(s)
         self.assertNotIn("hub-release.sh --publish", calls, "a commit released is never released again, though the page still names the old one")
@@ -2584,6 +2596,35 @@ class WholePass(unittest.TestCase):
             self.assertIn("could not check or release the hub", Bridge.received[-1]["body"]["text"], unread)
             self.assertEqual(self.state_file()["hub_release"], {}, unread)
             os.remove(self.state)
+
+    def test_the_try_is_on_disk_before_the_release_runs(self):
+        snap = os.path.join(self.work, "state-at-hub-release.json")
+        s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n", hub_snapshot=snap)
+        self.run_pass(s)
+        with open(snap) as f:
+            at = json.load(f)["hub_release"][LONG_MAIN]
+        self.assertEqual((at["ok"], at["tries"]), (None, 1), "a pass that dies under the release has counted its try")
+
+    def test_a_release_past_its_bound_is_ended_with_what_it_started(self):
+        late = os.path.join(self.work, "late")
+        s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n", hub_hang=late)
+        began = time.time()
+        p, calls = self.run_pass(s, extra=["--publish-timeout", "2"])
+        self.assertLess(time.time() - began, 28, "the pass does not wait for what the release started")
+        self.assertIs(self.state_file()["hub_release"][LONG_MAIN]["ok"], False)
+        self.assertIn("process group was ended", Bridge.received[-1]["body"]["text"])
+        time.sleep(max(0, 31 - (time.time() - began)))
+        self.assertFalse(os.path.exists(late), "the release's own child was ended with it")
+
+    def test_a_release_record_outlives_the_week_while_main_stays(self):
+        old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n")
+        with open(self.state, "w") as f:
+            json.dump({"hub_release": {LONG_MAIN: {"at": old, "ok": True, "tries": 1}}}, f)
+        for _ in range(2):
+            p, calls = self.run_pass(s)
+            self.assertNotIn("hub-release.sh --publish", calls)
+        self.assertIn(LONG_MAIN, self.state_file()["hub_release"])
 
     def test_a_dry_run_releases_nothing(self):
         p, calls = self.run_pass(self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n"), extra=["--dry-run"])

@@ -1555,9 +1555,11 @@ class Shell:
         return commit
 
     def hub_changed(self, checkout, published, main_sha):
-        """Every path that differs between the commit published and main. A
-        commit git does not know is an error, not an empty list."""
-        p = self.run(["git", "-C", checkout, "diff", "--name-only", published, main_sha], check=False)
+        """Every path that differs between the commit published and main, a
+        rename as the path that went and the path that came: a source moved out
+        of the hub's paths is a change to the hub. A commit git does not know is
+        an error, not an empty list."""
+        p = self.run(["git", "-C", checkout, "diff", "--name-only", "--no-renames", published, main_sha], check=False)
         if p.returncode != 0:
             raise RuntimeError(f"git could not compare {published[:7]} with {main_sha[:7]}: {p.stderr.strip()[-200:]}")
         return [l for l in p.stdout.splitlines() if l]
@@ -1573,8 +1575,36 @@ class Shell:
         p = self.run(argv, check=False, mutating=True)
         if p.returncode != 0:
             return False, (p.stdout + p.stderr)
-        p = self.run(["bash", *HUB_RELEASE], timeout=self.publish_timeout, check=False, mutating=True, cwd=path)
-        return p.returncode == 0, (p.stdout + p.stderr)
+        if self.dry:
+            self.log(f"dry-run: {shlex.join(['bash', *HUB_RELEASE])}")
+            return True, ""
+        # A session of its own, so the bound ends the build the script started
+        # and not the script alone: an xcodebuild left writing into the worktree
+        # would run under the next try's.
+        try:
+            child = subprocess.Popen(["bash", *HUB_RELEASE], cwd=path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, errors="replace", start_new_session=True)
+        except OSError as ex:
+            return False, str(ex)
+        try:
+            out, _ = child.communicate(timeout=self.publish_timeout)
+            return child.returncode == 0, out
+        except subprocess.TimeoutExpired:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(child.pid, sig)
+                except OSError:
+                    break
+                try:
+                    child.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+            try:
+                os.killpg(child.pid, signal.SIGKILL)   # whatever of the group outlived its leader
+            except OSError:
+                pass
+            out, _ = child.communicate()
+            return False, (out or "") + f"\nthe release gave no answer in {self.publish_timeout} s; its process group was ended"
 
     def worktrees(self, checkout):
         return parse_worktrees(self.run(["git", "-C", checkout, "worktree", "list", "--porcelain"]).stdout)
@@ -2388,8 +2418,12 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         state["reported"] = reported = {k: v for k, v in reported.items() if not k.startswith("pr:") or k in opened}
     state["publish"] = {k: v for k, v in state["publish"].items()
                         if (t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP}
+    # The newest release record is main's, or of a commit main has left, and a
+    # release is once for a commit however long main stays there: it is kept at
+    # any age, and only the ones before it are forgotten.
+    newest = max(state["hub_release"], key=lambda k: state["hub_release"][k].get("at") or "", default=None)
     state["hub_release"] = {k: v for k, v in state["hub_release"].items()
-                            if (t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP}
+                            if k == newest or ((t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP)}
 
     # The digest: what stands and was not said this pass, in one line. A first
     # run's is said at once and is all it says of what it found; after that,
