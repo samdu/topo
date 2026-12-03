@@ -75,8 +75,11 @@ final class Frames: @unchecked Sendable {
         // The thought is told begun (at its block's start and again when whole), then by its id,
         // the input's and its place, and no frame carries what it was.
         #expect(thoughts.dropLast() == [.thinking(), .thinking()])
-        guard case .thinking(let thought?)? = thoughts.last, thought.hasPrefix("thought-"), thought.hasSuffix("-1"),
-              thought != "thought-1" else { Issue.record("no thought told by an id of its reply's: \(thoughts)"); return }
+        // Its id names the input it answers, a fresh uuid each, so no two replies share one.
+        let input = try #require(h.rig.lines("inputs.jsonl").last { ($0["content"] as? String)?.contains("STREAM please") == true }?["uuid"] as? String)
+        guard case .thinking(let thought?)? = thoughts.last, thought == "thought-\(input)-1" else {
+            Issue.record("no thought told by an id of its reply's input \(input): \(thoughts)"); return
+        }
         #expect(!frames.frames.contains { String(decoding: $0.line, as: UTF8.self).contains("SECRET-THOUGHT") })
         guard case .using("Bash", nil, let id?, nil)? = told.first else { Issue.record("no call told: \(told)"); return }
         #expect(told == [.using(name: "Bash", path: nil, id: id), .used(id: id, ok: true, size: "file-a\nSECRET-OUT".utf8.count)])
