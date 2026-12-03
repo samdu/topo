@@ -87,7 +87,8 @@ struct WorkRow: View {
                 withAnimation(.easeOut(duration: look.work.opening)) { if now { opened.steps.insert(step.id) } else { opened.steps.remove(step.id) } }
             }
         )) {
-            // A hub's call is asked for as it opens, or once it ends if it opened while running.
+            // A hub's step is asked for as it opens: a thought at once, a call once it ends if it opened
+            // while running.
             WorkStepDetail(step: step, live: live)
                 .task(id: step.outcome != nil || !live) {
                     if TurnWork.askable(step) { ask?(step.id) }
@@ -155,23 +156,23 @@ struct WorkStepDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: look.work.spacing) {
             switch step.kind {
-            case .thought(let text):
-                if let text { part("thought", text) }
-                else { note("The model thought here and kept no words of it.") }
             case .call(_, _, let input) where step.remote == .pending:
                 part("input", input.isEmpty ? "(none)" : input)
                 note("No result yet.")
-            case .call where step.remote != nil:
+            case _ where step.remote != nil:
                 switch step.remote {
                 case .gone(let why)?: note(why)
                 case .unreached?: note("The Mac could not be reached for this step. Close and open it to ask again.")
-                case .waiting? where live && step.outcome == nil: note("running…")
+                case .waiting? where step.isCall && live && step.outcome == nil: note("running…")
                 default:
                     HStack(spacing: look.work.lineSpacing) {
                         ProgressView().controlSize(.mini)
                         note("Asking the Mac…")
                     }
                 }
+            case .thought(let text):
+                if let text { part("thought", text) }
+                else { note("The model thought here and kept no words of it.") }
             case .call(_, _, let input):
                 part("input", input.isEmpty ? "(none)" : input)
                 if let outcome = step.outcome {

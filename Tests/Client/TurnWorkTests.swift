@@ -283,6 +283,43 @@ final class TurnWorkHubTests: XCTestCase {
         XCTAssertNil(work.steps["n1"]?.first?.remote)
     }
 
+    /// A hub's thought is a thought's line with no text, asked of the hub as it opens, while the
+    /// turn still runs, and its text kept once it comes.
+    func testAHubsThoughtIsALineWithNoWordsUntilAskedAndOpensWhileTheTurnRuns() async {
+        let work = TurnWork(), gate = Gate()
+        work.fetch = { await gate.fetch($0, $1) }
+        work.follow(hub: .began, for: "n1")
+        work.follow(hub: .thought(id: "thought-1"), for: "n1")
+        work.follow(hub: .thought(id: "thought-1"), for: "n1")
+        work.follow(hub: .thought(id: "thought-2"), for: "n9")
+        XCTAssertEqual(work.steps["n1"]?.map(\.kind), [.thought(text: nil)], "a thought told twice is one line")
+        XCTAssertEqual(work.steps["n1"]?.first?.remote, .waiting)
+        XCTAssertNil(work.steps["n9"], "nothing for a turn not begun")
+        XCTAssertEqual(work.live, "n1")
+
+        gate.answer = .step(StepContent(input: "Checking the 5 pm train.", ok: true))
+        work.ask("thought-1", of: "n1")
+        await SigningOut.settle()
+        XCTAssertEqual(gate.pending.map(\.1), ["thought-1"], "a whole thought is asked for while the turn runs")
+        XCTAssertEqual(work.steps["n1"]?.first?.remote, .asking)
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(work.steps["n1"]?.first?.kind, .thought(text: "Checking the 5 pm train."))
+        XCTAssertNil(work.steps["n1"]?.first?.remote)
+        XCTAssertNil(work.steps["n1"]?.first?.outcome)
+        XCTAssertEqual(work.sizes["n1"], "Checking the 5 pm train.".count)
+
+        // One that carried no words is the guest's own that kept none.
+        work.follow(hub: .thought(id: "thought-3"), for: "n1")
+        gate.answer = .step(StepContent(input: "", ok: true))
+        work.ask("thought-3", of: "n1")
+        await SigningOut.settle()
+        gate.release()
+        await SigningOut.settle()
+        XCTAssertEqual(work.steps["n1"]?.last?.kind, .thought(text: nil))
+        XCTAssertNil(work.steps["n1"]?.last?.remote)
+    }
+
     func testTheMacsNoIsSaidOnTheLine() async {
         let work = TurnWork(), gate = Gate()
         work.fetch = { await gate.fetch($0, $1) }

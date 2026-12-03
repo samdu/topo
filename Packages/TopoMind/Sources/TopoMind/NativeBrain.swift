@@ -157,10 +157,11 @@ public actor NativeBrain: Brain {
     /// Told each piece of a turn's reply as Claude Code writes it, once the turn is its own: a
     /// message begun, its words, a tool call begun, that it is thinking, a tool call's name, the
     /// file it writes, its id and one-line summary, and each result's outcome and size
-    /// (`ReplyCast`). Never a call's input or output (those go to `keeps` alone), or what it thought.
+    /// (`ReplyCast`), and each thought's id once it is whole. Never a call's input or output, or
+    /// what it thought (those go to `keeps` alone).
     private var writes: (@Sendable (ReplyFrame) -> Void)?
     /// Told each tool call of a turn's own in full as it is made and as its result comes back,
-    /// for a phone that asks for one (`ReplyCast.keep`). Nowhere else: not a mark, the log or the
+    /// and each thought's text once it is whole, for a phone that asks for one (`ReplyCast.keep`). Nowhere else: not a mark, the log or the
     /// ledger.
     private var keeps: (@Sendable (ReplyCast.Kept) -> Void)?
     /// Told where a turn asked of this brain stands with Claude Code: its input written to stdin,
@@ -402,12 +403,14 @@ public actor NativeBrain: Brain {
     /// requires), each input echoed as its turn begins (`--replay-user-messages`), the
     /// permission mode, nothing that would prompt left to wait on a host (`--permission-prompts
     /// none` denies it), the reply's pieces as they are made (`--include-partial-messages`, so a
-    /// working turn is never quiet for long: `standardSilence`), the model, and the session to
+    /// working turn is never quiet for long: `standardSilence`), each thinking block with the
+    /// summary of what the model thought (`--thinking-display summarized`: current models leave it
+    /// empty unless asked, and the phone's work row draws it), the model, and the session to
     /// resume when there is one.
     static func arguments(model: String, resume: String?, permissionMode: String) -> [String] {
         var arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                          "--replay-user-messages", "--permission-mode", permissionMode, "--permission-prompts", "none",
-                         "--include-partial-messages", "--model", model]
+                         "--include-partial-messages", "--thinking-display", "summarized", "--model", model]
         if let resume { arguments += ["--resume", resume] }
         return arguments
     }
@@ -581,6 +584,7 @@ public actor NativeBrain: Brain {
         var answeredWith: String?
         var usage: (context: Int, output: Int)?
         var signedOut = false
+        var thoughts = 0
         let deadline = ContinuousClock.now + configuration.turnBound
         while true {
             let left = deadline - ContinuousClock.now
@@ -631,7 +635,14 @@ public actor NativeBrain: Brain {
                     case .toolCallBegan:
                         writes?(.tool)
                     case .thinking:
-                        writes?(.thinking)
+                        writes?(.thinking())
+                    case .thought(let text):
+                        // No block carries an id, so a thought's is the input's and its place among
+                        // the turn's thoughts: unique across replies, as a call's `toolu_…` is.
+                        thoughts += 1
+                        let thought = "thought-\(id)-\(thoughts)"
+                        keeps?(.thought(id: thought, text: text))
+                        writes?(.thinking(id: thought))
                     case .toolUse(let name, let path, let id, let summary, let input):
                         if let id { keeps?(.call(id: id, input: input)) }
                         writes?(.using(name: name, path: path, id: id, summary: id == nil || summary.isEmpty ? nil : summary))

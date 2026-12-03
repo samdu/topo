@@ -213,10 +213,11 @@ final class Harness {
     /// (`ReplyFrame`): begun, thinking, a tool's name and file, a result gone back, and gone. For
     /// Topo on the glass alone; nothing of the guest's listens.
     var onHub: (@MainActor (GuestActivity) -> Void)?
-    /// The tool calls a hub's mind makes on a turn this phone handed it, for the transcript's
-    /// work row (`TurnWork`), by the person's nonce of the turn the stream is for: the reply
-    /// begun, each call's name and summary, each outcome and size, and the stream's end. The
-    /// calls in full stay on the hub until asked for (`askHubStep`).
+    /// The tool calls and thoughts a hub's mind makes on a turn this phone handed it, for the
+    /// transcript's work row (`TurnWork`), by the person's nonce of the turn the stream is for:
+    /// the reply begun, each call's name and summary, each outcome and size, each thought's id,
+    /// and the stream's end. The calls in full and the thoughts' text stay on the hub until asked
+    /// for (`askHubStep`).
     var onHubWork: (@MainActor (_ nonce: String, _ work: HubWork) -> Void)?
     /// What a hub's stream says of its mind's work on a turn (`onHubWork`).
     enum HubWork: Equatable, Sendable {
@@ -224,6 +225,9 @@ final class Harness {
         /// A call begun `at` characters into the reply's words (`WorkStep.at`).
         case call(id: String, name: String, summary: String, at: Int = 0)
         case result(id: String, ok: Bool, size: Int)
+        /// A thought whole, by its id, and where in the reply's words so far it came (as a
+        /// call's `at`); its text stays on the hub until asked for.
+        case thought(id: String, at: Int = 0)
         case ended
     }
     /// What a hub answered when asked for one call in full (`askHubStep`).
@@ -1552,9 +1556,10 @@ final class Harness {
         case .tool:
             guard entry.answering != nil else { return }
             entry.settled = !entry.text.isEmpty
-        case .thinking:
+        case .thinking(let thoughtID):
             guard entry.answering != nil else { return }
             onHub?(.update(.event(.thinking)))
+            if let thoughtID { onHubWork?(entry.nonce, .thought(id: thoughtID, at: entry.text.count)) }
         case .using(let name, let path, let callID, let summary):
             guard entry.answering != nil else { return }
             onHub?(.update(.event(.toolUse(name: name, path: path))))

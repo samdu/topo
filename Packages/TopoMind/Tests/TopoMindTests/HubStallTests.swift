@@ -289,6 +289,19 @@ func defaults(_ arguments: String...) throws -> Int32 {
         await hub.turnOff()
     }
 
+    /// A Claude Code on the Mac too old for an argument the mind launches with refuses to start:
+    /// the mind stops before it takes the lease, so the phone answers, and says why.
+    @Test func aClaudeCodeThatRefusesTheThinkingFlagStopsTheMindAndTakesNoLease() async throws {
+        let h = try HubRig(["FAKE_UNKNOWN_OPTION": "--thinking-display"])
+        let hub = h.hub()
+        await hub.turnOn()
+        #expect(await eventually { if case .stopped(.notStarted) = await hub.snapshot().phase { true } else { false } })
+        #expect(await hub.snapshot().mind.contains("unknown option '--thinking-display'"))
+        #expect(await hub.snapshot().holds == false)
+        #expect(await h.lease()?.holder != h.hubID, "a mind that never started holds no lease")
+        await hub.turnOff()
+    }
+
     @Test func theStatusSaysNoReasonClaudeCodeGave() async throws {
         let h = try HubRig(["FAKE_DIE": "1", "FAKE_DIE_SAYS": "words of claude's own"])
         let hub = h.hub()
