@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -1462,7 +1463,7 @@ class WholePass(unittest.TestCase):
                         TOPO_JANITOR_MESH_ENV=self.mesh_env, JANITOR_STATE=self.state,
                         TOPO_JANITOR_CLAUDE=os.path.join(self.bin, "claude"))
 
-    def run_pass(self, script, extra=(), triage=False):
+    def run_pass(self, script, extra=(), triage=False, kill_after=None):
         """One pass; `calls` is what this pass ran, not every pass so far. The
         triage step is left out unless a test asks for it."""
         if not triage and "--triage" not in extra:
@@ -1472,9 +1473,19 @@ class WholePass(unittest.TestCase):
         if os.path.exists(self.log + ".world"):
             os.remove(self.log + ".world")
         before = self.calls()
-        p = subprocess.run([sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--verbose", *extra],
-                           env=self.env, capture_output=True, text=True, timeout=60)
-        return p, self.calls()[len(before):]
+        argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--verbose", *extra]
+        if kill_after is None:
+            p = subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=60)
+            return p, self.calls()[len(before):]
+        # The pass is sent `signal` once its log shows `marker`.
+        marker, sig = kill_after
+        child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.time() + 30
+        while marker not in self.calls()[len(before):] and time.time() < deadline and child.poll() is None:
+            time.sleep(0.1)
+        child.send_signal(sig)
+        out, err = child.communicate(timeout=60)
+        return subprocess.CompletedProcess(argv, child.returncode, out, err), self.calls()[len(before):]
 
     def state_file(self):
         with open(self.state) as f:
@@ -2616,6 +2627,32 @@ class WholePass(unittest.TestCase):
         time.sleep(max(0, 31 - (time.time() - began)))
         self.assertFalse(os.path.exists(late), "the release's own child was ended with it")
 
+    def test_a_pass_ended_under_a_release_ends_the_release_with_it(self):
+        late = os.path.join(self.work, "late")
+        s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n", hub_hang=late)
+        began = time.time()
+        p, calls = self.run_pass(s, kill_after=("hub release cwd=", signal.SIGTERM))
+        self.assertLess(time.time() - began, 28)
+        time.sleep(max(0, 31 - (time.time() - began)))
+        self.assertFalse(os.path.exists(late), "the release and what it started ended with the pass")
+        self.assertEqual(self.state_file()["hub_release"][LONG_MAIN]["tries"], 1, "and its try stays counted")
+
+    def test_a_release_still_running_from_a_killed_pass_holds_the_next(self):
+        late = os.path.join(self.work, "late")
+        s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n", hub_hang=late)
+        self.run_pass(s, kill_after=("hub release cwd=", signal.SIGKILL))
+        s2 = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n")
+        p, calls = self.run_pass(s2)
+        self.assertNotIn("hub-release.sh --publish", calls, "no second release beside the one still running")
+        self.assertIn("still running", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["hub_release"][LONG_MAIN]["tries"], 1, "and no try is counted for it")
+        deadline = time.time() + 40
+        while not os.path.exists(late) and time.time() < deadline:
+            time.sleep(0.5)
+        time.sleep(1)
+        p, calls = self.run_pass(s2)
+        self.assertIn("hub-release.sh --publish", calls, "once it has ended, the second try runs")
+
     def test_a_release_record_outlives_the_week_while_main_stays(self):
         old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
         s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n")
@@ -2625,6 +2662,11 @@ class WholePass(unittest.TestCase):
             p, calls = self.run_pass(s)
             self.assertNotIn("hub-release.sh --publish", calls)
         self.assertIn(LONG_MAIN, self.state_file()["hub_release"])
+        with open(self.state, "w") as f:
+            json.dump({"hub_release": {LONG_MAIN: {"at": old, "ok": False, "tries": janitor.HUB_TRIES}}}, f)
+        for _ in range(2):
+            p, calls = self.run_pass(s)
+            self.assertNotIn("hub-release.sh --publish", calls, "the tries spent a month ago are still spent")
 
     def test_a_dry_run_releases_nothing(self):
         p, calls = self.run_pass(self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n"), extra=["--dry-run"])
