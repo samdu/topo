@@ -441,6 +441,31 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T14:13:20Z")
     }
 
+    /// Codex on #837: the cut falls after the same reminders wherever the device is, so the order
+    /// is by what each line says. A reminder with no time zone is a different moment in each zone
+    /// (its `due.date` here is one zone's reading of it); its written due date is not.
+    /// Mutant: the listing ordered by `due.date`, which puts the floating one first in one zone and last in another.
+    func testTheWatchedOrderDoesNotMoveWithTheTimeZone() async {
+        let store = Reminders()
+        let tool = RemindersTool(store: store, authorizer: Permission("Reminders"), broker: PermissionBroker())
+        let noonUTC = ISO8601DateFormatter().date(from: "2026-09-21T12:00:00Z")!
+        var orders: [String] = []
+        // 09:00 with no zone, read in Los Angeles (16:00Z) and then in UTC (09:00Z).
+        for reading in ["2026-09-21T16:00:00Z", "2026-09-21T09:00:00Z"] {
+            let moment = ISO8601DateFormatter().date(from: reading)!
+            store.records = [
+                ReminderRecord(id: "floating", title: "A", list: "Home", due: ToolDates.Reading(date: moment, hasTime: true), done: false, notes: nil,
+                               dueHeld: "2026-09-21T09:00"),
+                ReminderRecord(id: "zoned", title: "B", list: "Home", due: ToolDates.Reading(date: noonUTC, hasTime: true), done: false, notes: nil,
+                               dueHeld: "2026-09-21T12:00:00Z"),
+                ReminderRecord(id: "undated", title: "C", list: "Home", due: nil, done: false, notes: nil),
+            ]
+            orders.append((await tool.run(["--watch"])).text)
+        }
+        XCTAssertEqual(orders[0], "floating | A | Home | due 2026-09-21T09:00\nzoned | B | Home | due 2026-09-21T12:00:00Z\nundated | C | Home | no due date\n")
+        XCTAssertEqual(orders[1], orders[0])
+    }
+
     /// Mutant: the watched listing left as long as the reminders are, which the inbox ends and
     /// tells nothing for, at every run.
     func testAWatchedListingFitsWhatASourceMayPrint() async {
@@ -459,6 +484,9 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertTrue(lines.allSatisfy { $0.count <= 600 })
         XCTAssertTrue(lines.last?.hasPrefix("more reminders than a source may print") ?? false, String(lines.last ?? ""))
         XCTAssertFalse(reply.text.contains("nnnn") || reply.text.contains("Finished"))
+        // Reminders are kept, each title cut to its 120 characters. Mutant: only the last line printed.
+        XCTAssertGreaterThan(lines.count, 100)
+        XCTAssertEqual(lines.first.map(String.init), "u1 | " + String(repeating: "é", count: 120) + " | Home | no due date")
         // The same list printed again is the same lines.
         let again = await tool.run(["--watch"])
         XCTAssertEqual(again.text, reply.text)
@@ -467,6 +495,17 @@ final class PhoneToolsTests: XCTestCase {
         let now = noon
         let calendar = CalendarTool(store: events, authorizer: Permission("Calendars"), broker: PermissionBroker(), now: { now })
         let none = await calendar.run(["--watch"])
+        events.records = (1...900).map {
+            EventRecord(id: "e\($0)", title: String(repeating: "é", count: 300), calendar: "Home", start: now.addingTimeInterval(Double($0) * 60),
+                        end: now.addingTimeInterval(Double($0) * 60 + 600), allDay: false, location: String(repeating: "l", count: 400))
+        }
+        let many = await calendar.run(["--watch"])
+        let rows = many.text.split(separator: "\n")
+        XCTAssertLessThanOrEqual(many.text.utf8.count, WatchListing.budget)
+        XCTAssertGreaterThan(rows.count, 100)
+        XCTAssertTrue(rows.first?.hasPrefix("e1 | " + String(repeating: "é", count: 120) + " | 2026-09-26T19:01:00Z to ") ?? false, String(rows.first ?? ""))
+        XCTAssertTrue(rows.last?.hasPrefix("more events than a source may print") ?? false)
+        XCTAssertFalse(many.text.contains("llll"))
         XCTAssertEqual(none.text, "no events\n")
         XCTAssertEqual(events.asked?.1, noon.addingTimeInterval(7 * 86400))
     }

@@ -64,16 +64,22 @@ enum WatchListing {
     /// The lines until the next would pass the budget, then `more`, which is the same words
     /// whatever was left out, so it is told once.
     static func lines(_ lines: [String], none: String, more: String) -> String {
+        var kept = fitting(lines, bytes: budget - more.utf8.count - 1)
+        if kept.count < lines.count { kept.append(more) }
+        return PhoneTool.lines(kept, none: none)
+    }
+
+    /// The lines from the first until the next, with its line break, would pass `bytes`.
+    static func fitting(_ lines: [String], bytes budget: Int) -> [String] {
         var kept: [String] = []
-        var bytes = more.utf8.count + 1
+        var bytes = 0
         for line in lines {
             let size = line.utf8.count + 1
             guard bytes + size <= budget else { break }
             kept.append(line)
             bytes += size
         }
-        if kept.count < lines.count { kept.append(more) }
-        return PhoneTool.lines(kept, none: none)
+        return kept
     }
 
     static let utc = TimeZone(identifier: "UTC")!
@@ -144,8 +150,10 @@ struct RemindersTool: Tool {
                 let dated = records.filter { $0.due != nil }
                 return .ok(Self.bare(dated.map(Self.line), undated: records.count - dated.count))
             case let .watch(list):
+                // By what the line says and not by the moment, which for a reminder with no time
+                // zone moves with the device: the cut then falls in the same place wherever it is.
                 let records = try await store.reminders(list: list, done: false)
-                    .sorted { ($0.due?.date ?? .distantFuture, $0.title, $0.id) < ($1.due?.date ?? .distantFuture, $1.title, $1.id) }
+                    .sorted { Self.watchOrder($0) < Self.watchOrder($1) }
                 return .ok(WatchListing.lines(records.map(Self.watched), none: "no reminders",
                                               more: "more reminders than a source may print: the rest are not watched — topo reminders --watch --list NAME watches one list"))
             case .lists:
@@ -197,8 +205,18 @@ struct RemindersTool: Tool {
     }
 
     static func watched(_ record: ReminderRecord) -> String {
-        let due = record.due.map { "due " + (record.dueHeld ?? ($0.hasTime ? ToolDates.write($0.date, in: WatchListing.utc) : ToolDates.day($0.date))) }
+        let due = watchedDue(record).map { "due " + $0 }
         return PhoneTool.line([record.id, WatchListing.cut(record.title), WatchListing.cut(record.list), due ?? "no due date"])
+    }
+
+    static func watchedDue(_ record: ReminderRecord) -> String? {
+        record.due.map { record.dueHeld ?? ($0.hasTime ? ToolDates.write($0.date, in: WatchListing.utc) : ToolDates.day($0.date)) }
+    }
+
+    /// The watched listing's order: the dated first by their written due date, then the rest, by id.
+    static func watchOrder(_ record: ReminderRecord) -> (Int, String, String) {
+        let due = watchedDue(record)
+        return (due == nil ? 1 : 0, due ?? "", record.id)
     }
 
     /// The most the call with nothing after it answers, in bytes, and the room kept in that for
@@ -211,14 +229,7 @@ struct RemindersTool: Tool {
     /// budget; a line counting the later ones that left out; and a line counting the ones with no
     /// due date. Each counting line is there only when it has something to count.
     static func bare(_ dated: [String], undated: Int) -> String {
-        var kept: [String] = []
-        var bytes = 0
-        for line in dated {
-            let size = line.utf8.count + 1
-            guard bytes + size <= budget - countingRoom else { break }
-            kept.append(line)
-            bytes += size
-        }
+        let kept = WatchListing.fitting(dated, bytes: budget - countingRoom)
         var lines = kept
         if kept.count < dated.count {
             lines.append("… \(dated.count - kept.count) more due later, cut at 24 KB — topo reminders --due-before DATE lists the ones due before a day")
@@ -300,8 +311,9 @@ struct CalendarTool: Tool {
                     .sorted { ($0.start, $0.title) < ($1.start, $1.title) }
                 return .ok(PhoneTool.lines(events.map(Self.line), none: "no events"))
             case let .watch(from, to, calendar):
+                // By what the line says: an all-day event's first moment moves with the device.
                 let events = try await store.events(from: from, to: to, calendar: calendar)
-                    .sorted { ($0.start, $0.title, $0.id) < ($1.start, $1.title, $1.id) }
+                    .sorted { Self.watchOrder($0) < Self.watchOrder($1) }
                 return .ok(WatchListing.lines(events.map(Self.watched), none: "no events",
                                               more: "more events than a source may print: the rest are not watched — a nearer --to or --calendar NAME watches fewer"))
             case .calendars:
@@ -383,6 +395,12 @@ struct CalendarTool: Tool {
             ? "all day " + ToolDates.day(event.start) + (Calendar.current.isDate(event.start, inSameDayAs: event.end.addingTimeInterval(-1)) ? "" : " to " + ToolDates.day(event.end.addingTimeInterval(-1)))
             : ToolDates.write(event.start, in: WatchListing.utc) + " to " + ToolDates.write(event.end, in: WatchListing.utc)
         return PhoneTool.line([event.id, WatchListing.cut(event.title), when, WatchListing.cut(event.calendar)])
+    }
+
+    /// The watched listing's order: by the written start (an all-day event's day, a timed one's
+    /// moment in UTC), then by id.
+    static func watchOrder(_ event: EventRecord) -> (String, String) {
+        (event.allDay ? ToolDates.day(event.start) : ToolDates.write(event.start, in: WatchListing.utc), event.id)
     }
 }
 
