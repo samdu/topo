@@ -670,8 +670,8 @@ targets:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
         com.apple.security.network.server: true
-        # EventKit, for the mind's `topo calendar` and `topo reminders` (HubTools): the one key covers
-        # both, under the sandbox and under the hardened runtime of a release.
+        # EventKit's events, for the mind's `topo calendar` (HubTools): without it a hardened or
+        # sandboxed hub is refused at once, with no prompt. Reminders asks with no entitlement.
         com.apple.security.personal-information.calendars: true
         # The log's container and the board's: the hub reads both, and the
         # board is a container of its own because it is shared across the
