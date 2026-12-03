@@ -8,6 +8,7 @@ import http.server
 import importlib.util
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -371,6 +372,43 @@ class Decisions(unittest.TestCase):
         self.assertIsNone(janitor.decide_publish("abc1234", LONG_MAIN, state, NOW))
         state = {"publish": {LONG_MAIN: {"at": ago(janitor.PUBLISH_RETRY + timedelta(minutes=1)), "ok": None}}}
         self.assertTrue(janitor.decide_publish("abc1234", LONG_MAIN, state, NOW))
+
+    def test_the_hub_is_released_once_for_a_commit_that_touched_it(self):
+        hub, phone = ["Packages/TopoMind/Sources/TopoMind/HubMind.swift"], ["Apps/Topo/ChatView.swift", "docs/hub.md"]
+        self.assertIsNotNone(janitor.decide_hub_release("abc1234", LONG_MAIN, hub + phone, {}))
+        self.assertIsNone(janitor.decide_hub_release("abc1234", LONG_MAIN, phone, {}), "nothing of the hub's changed")
+        self.assertIsNone(janitor.decide_hub_release(LONG_MAIN[:7], LONG_MAIN, hub, {}), "main is what is published")
+        self.assertIsNone(janitor.decide_hub_release(None, LONG_MAIN, hub, {}), "nothing known to be published")
+        self.assertIsNone(janitor.decide_hub_release("abc1234", None, hub, {}))
+        done = {"hub_release": {LONG_MAIN: {"at": ago(timedelta(days=3)), "ok": True, "tries": 1}}}
+        self.assertIsNone(janitor.decide_hub_release("abc1234", LONG_MAIN, hub, done), "a release that succeeded is final, whatever the page says")
+        once = {"hub_release": {LONG_MAIN: {"at": ago(timedelta(minutes=1)), "ok": False, "tries": 1}}}
+        self.assertIsNotNone(janitor.decide_hub_release("abc1234", LONG_MAIN, hub, once))
+        died = {"hub_release": {LONG_MAIN: {"at": ago(timedelta(minutes=1)), "ok": None, "tries": janitor.HUB_TRIES}}}
+        self.assertIsNone(janitor.decide_hub_release("abc1234", LONG_MAIN, hub, died), "the tries are spent")
+
+    def test_what_the_hub_is_built_from_is_what_a_release_follows(self):
+        # project.yml's TopoHub target: every source it names and every local package.
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, "project.yml")) as f:
+            yml = f.read()
+        target = yml[yml.index("\n  TopoHub:\n"):]
+        target = target[:target.index("\n    entitlements:")]
+        sources = target[target.index("    sources:"):target.index("    dependencies:")]
+        named = re.findall(r"^      - (?:path: )?(\S+)$", sources, re.M)
+        self.assertIn("Apps/TopoHub", named)
+        for path in named:
+            probe = path if os.path.isfile(os.path.join(root, path)) else path + "/x"
+            self.assertTrue(janitor.touches_hub([probe]), f"{path} is the hub's and no release follows it")
+        packages = set(re.findall(r"- package: (\S+)", target))
+        self.assertIn("TopoMind", packages)
+        for name in packages:
+            where = re.search(rf"^  {name}:\n(?:    .*\n)*?    (path|url): (\S+)", yml, re.M)
+            self.assertIsNotNone(where, name)
+            if where.group(1) == "path":
+                self.assertTrue(janitor.touches_hub([where.group(2) + "/Package.swift"]), name)
+        self.assertTrue(janitor.touches_hub(["project.yml"]), "a remote package's pin is the project's")
+        self.assertEqual(janitor.touches_hub(["Apps/TopoHubs/x", "docs/hub.md", "Apps/Topo/x.swift"]), [])
 
     def test_the_install_page_is_republished_only_when_behind_and_not_just_tried(self):
         self.assertIsNone(janitor.decide_publish("abc1234", "abc1234" + "0" * 33, {}, NOW))
@@ -1274,6 +1312,10 @@ elif tool == "claude":
     sys.exit(answer.get("exit", 0))
 elif tool == "git":
     if "log" in a: out(S.get("commits", ""))
+    if "worktree" in a and "add" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
+    if "diff" in a:
+        if S.get("hub_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
+        out(S.get("hub_changed", ""))
     if "worktree" in a and "list" in a:
         if S.get("worktrees_fail"): print("fatal: not a git repository", file=sys.stderr); sys.exit(128)
         out(S["worktrees"])
@@ -1295,6 +1337,10 @@ elif tool == "ps":
     second = open(os.environ["FAKE_LOG"]).read().count("ps -axwwo") > 1
     if second and S.get("ps_touch"): open(S["ps_touch"], "w").close()
     out(S["ps_later"] if second and "ps_later" in S else S.get("ps", ""))
+elif tool == "curl" and "hub/version.json" in a[-1]:
+    # Nothing to release unless a test says what is published: the page names main.
+    if S.get("hub_down"): print("curl: (22) The requested URL returned error: 502", file=sys.stderr); sys.exit(22)
+    out(S["hub_page"] if "hub_page" in S else json.dumps({"commit": S.get("hub_published", S.get("main", ""))}))
 elif tool == "curl":
     if "slots.json" in a[-1]:
         if S.get("slots_down"): print("curl: (22) The requested URL returned error: 502", file=sys.stderr); sys.exit(22)
@@ -1307,6 +1353,8 @@ elif tool == "bash" and a[0].endswith("topo-final-gate.sh"):
 elif tool == "bash" and a[0].endswith("topo-suites-gate.sh"):
     code = S.get("gate", {}).get(a[2], 1)
     print({0: "green: fake", 1: "not green: fake"}.get(code, "unread: fake")); sys.exit(code)
+elif tool == "bash" and a[0].endswith("hub-release-publish.sh"):
+    print("fake hub release in " + os.getcwd()); sys.exit(S.get("hub_exit", 0))
 elif tool == "bash":
     if S.get("publish_snapshot"):
         import shutil; shutil.copy(os.environ["JANITOR_STATE"], S["publish_snapshot"])
@@ -2497,6 +2545,50 @@ class WholePass(unittest.TestCase):
         self.assertIn(LONG_MAIN, self.state_file()["publish"])
         p, calls = self.run_pass(self.scripted(published="abc1234", publish_exit=1))
         self.assertNotIn("publish-topo.sh", calls, "a failed publish waits out the retry")
+
+    def test_a_merge_that_touched_the_hub_is_released_once_from_a_worktree_at_main(self):
+        s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="Apps/TopoHub/HubModel.swift\ndocs/hub.md\n")
+        p, calls = self.run_pass(s)
+        self.assertIn(f"released the hub at {LONG_MAIN[:7]}", Bridge.received[-1]["body"]["text"], p.stderr)
+        self.assertIn(f"--detach", calls)
+        self.assertIn(LONG_MAIN, calls)
+        self.assertIn("hub-release-publish.sh", calls)
+        self.assertTrue(self.state_file()["hub_release"][LONG_MAIN]["ok"])
+        p, calls = self.run_pass(s)
+        self.assertNotIn("hub-release-publish.sh", calls, "a commit released is never released again, though the page still names the old one")
+
+    def test_a_merge_that_touched_nothing_of_the_hub_releases_nothing(self):
+        p, calls = self.run_pass(self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="Apps/Topo/ChatView.swift\n"))
+        self.assertNotIn("hub-release-publish.sh", calls)
+
+    def test_a_failed_release_is_tried_again_once_and_then_only_said(self):
+        s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="Packages/TopoMind/x.swift\n", hub_exit=1)
+        p, calls = self.run_pass(s)
+        self.assertIn("hub-release-publish.sh", calls)
+        text = Bridge.received[-1]["body"]["text"]
+        self.assertIn("releasing the hub", text)
+        self.assertIn("fake hub release", text)
+        p, calls = self.run_pass(s)
+        self.assertIn("hub-release-publish.sh", calls)
+        self.assertIn("not tried again", Bridge.received[-1]["body"]["text"])
+        p, calls = self.run_pass(s)
+        self.assertNotIn("hub-release-publish.sh", calls)
+        self.assertEqual(self.state_file()["hub_release"][LONG_MAIN]["tries"], janitor.HUB_TRIES)
+
+    def test_what_is_published_unread_releases_nothing(self):
+        changed = "Packages/TopoMind/x.swift\n"
+        for unread in ({"hub_down": True}, {"hub_page": "<html>"}, {"hub_page": "{}"}, {"hub_page": '{"commit": "main"}'},
+                       {"hub_published": "abc1234", "hub_unknown": True}):
+            p, calls = self.run_pass(self.scripted(published=LONG_MAIN[:7], hub_changed=changed, **unread))
+            self.assertNotIn("hub-release-publish.sh", calls, unread)
+            self.assertIn("could not check or release the hub", Bridge.received[-1]["body"]["text"], unread)
+            self.assertEqual(self.state_file()["hub_release"], {}, unread)
+            os.remove(self.state)
+
+    def test_a_dry_run_releases_nothing(self):
+        p, calls = self.run_pass(self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n"), extra=["--dry-run"])
+        self.assertNotIn("hub-release-publish.sh", calls)
+        self.assertNotIn("worktree add", calls)
 
     def test_the_rerun_key_and_the_lines_are_on_disk_before_the_publish_runs(self):
         snap = os.path.join(self.work, "state-at-publish.json")

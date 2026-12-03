@@ -27,8 +27,8 @@
 # The feed is appcast.xml, written by Sparkle's own generate_appcast (the pinned package's, from
 # the build's packages) over every image in the folder, each entry carrying the image's EdDSA
 # signature and its address under URL (https://topo.hexagon.zone/hub/ without it), and
-# TopoHub.dmg is a copy of the newest image, for a page's one link. The folder is what a publish
-# serves at that address, whole.
+# TopoHub.dmg is a copy of the newest image, for a page's one link, and version.json names the
+# build and the commit it was cut at. The folder is what a publish serves at that address, whole.
 #
 # The update key is the vault's (op://Homelab/topo-hub-sparkle-key/private-key) and reaches
 # Sparkle's tools on their standard input: never an argument, the environment, a file here or a
@@ -218,6 +218,10 @@ signature="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' <<<"$entry" | h
 [ -n "$signature" ] || { echo "the entry for build $build carries no signature" >&2; exit 1; }
 key | "$tools/sign_update" --ed-key-file - --verify "$image" "$signature" \
   || { echo "the signature in appcast.xml is not this key's over $image" >&2; exit 1; }
+
+# What this release is, for whatever decides the next one (scripts/janitor.py): the build and the
+# commit it was cut at, published after the feed.
+printf '{"build": %s, "commit": "%s"}\n' "$build" "$(git -C "$root" rev-parse HEAD)" > "$out/version.json"
 
 echo "$image"
 echo "$out/appcast.xml"

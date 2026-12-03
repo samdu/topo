@@ -27,7 +27,8 @@ judgement:
      and nothing in progress; red again after the rerun, it is reported with
      its red jobs;
   3. republishes the over-the-air install page when the commit it carries is
-     not origin/main's;
+     not origin/main's, and cuts and publishes a release of the hub, once
+     for a commit, when a merge touched what the hub is built from;
   4. removes a linked worktree whose tip is exactly the head of a merged PR
      on its branch, merged more than `SWEEP` ago, with no PR open on the
      branch and nothing uncommitted — killing first any tmux session with a
@@ -135,6 +136,17 @@ REPO = "samdu/topo"
 WORKFLOW = "pr-validate.yaml"
 INSTALL_PAGE = "https://experiments.hexagon.zone/ota/files/623f17f9f38db5b81d0b/version.json"
 PUBLISH = "~/github/experiments/ota/publish-topo.sh"
+# The hub's release (docs/hub.md, *Updates*): what is published, the worktree a
+# release is cut in, the script that cuts and publishes one, and the paths a
+# hub is built from. `Packages/` whole, since a package the hub links reaches
+# others through its own manifest.
+HUB_PAGE = "https://topo.hexagon.zone/hub/version.json"
+HUB_WORKTREE = "~/github/.worktrees/topo-hub-release"
+HUB_RELEASE = "scripts/hub-release-publish.sh"
+HUB_PATHS = ("Apps/Shared/", "Apps/TopoHub/", "Apps/TopoHubAgent/", "Packages/", "Womble/Web/", "Design/topo-mark.svg",
+             "THIRD-PARTY", "project.yml", "Topo.xcodeproj/", "scripts/hub-release.sh", "scripts/hub-release-publish.sh",
+             "scripts/ed-public.swift", "scripts/build-ish.sh", "scripts/fetch-phonon.sh", "scripts/secret-env.sh", "scripts/asc-pem.sh")
+HUB_TRIES = 2                      # a release that failed is cut again once, and then only said
 # The dev slots the install page lists, one per PR (`pr-N`), each with the commit its build carries.
 DEV_SLOTS = "https://topo.hexagon.zone/files/dfb52de461975ddf6837/slots.json"
 DEV_TREES = "~/github/topo-ota-dev.pr"   # pr-N.lock stands there while that PR's build is being cut
@@ -1095,6 +1107,29 @@ def decide_publish(published_commit, main_sha, state, now):
     return f"the page carries {published_commit or 'nothing'} and origin/main is {main_sha[:7]}"
 
 
+def touches_hub(paths):
+    """The paths, of those changed, a hub is built from."""
+    return [p for p in paths if any(p == h or (h.endswith("/") and p.startswith(h)) for h in HUB_PATHS)]
+
+
+def decide_hub_release(published_commit, main_sha, changed, state):
+    """Whether to cut and publish a release of the hub at origin/main. Returns a
+    reason string or None. `changed` is every path that differs between the
+    commit published and main. A release ships to every Mac running the hub,
+    so one commit is released once: a release that succeeded is never cut
+    again, whatever the page says, and one that failed, or that a pass died
+    under, is cut again until HUB_TRIES are spent."""
+    if not main_sha or not published_commit or main_sha.startswith(published_commit):
+        return None
+    hub = touches_hub(changed)
+    if not hub:
+        return None
+    last = state.get("hub_release", {}).get(main_sha)
+    if last and (last.get("ok") or last.get("tries", 1) >= HUB_TRIES):
+        return None
+    return f"{len(hub)} of the hub's paths differ between {published_commit[:7]}, the release published, and origin/main at {main_sha[:7]} ({hub[0]})"
+
+
 def decide_sweep(worktrees, checkout, history, now):
     """Worktrees to remove: linked, on a branch with no open PR, whose tip is the
     very head a PR on that branch was merged at, more than SWEEP ago.
@@ -1505,6 +1540,42 @@ class Shell:
         p = self.run(["bash", script, "origin/main"], timeout=self.publish_timeout, check=False, mutating=True)
         return p.returncode == 0, (p.stdout + p.stderr)
 
+    def hub_published(self):
+        """The commit the published hub was cut at. A page that cannot be read,
+        is not JSON or names no commit is an error: nothing is released on it."""
+        p = self.run(["curl", "-sS", "-f", "-m", "20", HUB_PAGE], check=False)
+        if p.returncode != 0:
+            raise RuntimeError(f"the hub's version.json did not answer: {p.stderr.strip()[-200:]}")
+        try:
+            commit = json.loads(p.stdout).get("commit")
+        except (ValueError, AttributeError):
+            raise RuntimeError("the hub's version.json is not JSON")
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+            raise RuntimeError("the hub's version.json names no commit")
+        return commit
+
+    def hub_changed(self, checkout, published, main_sha):
+        """Every path that differs between the commit published and main. A
+        commit git does not know is an error, not an empty list."""
+        p = self.run(["git", "-C", checkout, "diff", "--name-only", published, main_sha], check=False)
+        if p.returncode != 0:
+            raise RuntimeError(f"git could not compare {published[:7]} with {main_sha[:7]}: {p.stderr.strip()[-200:]}")
+        return [l for l in p.stdout.splitlines() if l]
+
+    def hub_release(self, checkout, main_sha):
+        """Cuts and publishes a release from a detached worktree at `main_sha`,
+        with that commit's own scripts: never the checkout's."""
+        path = os.path.expanduser(HUB_WORKTREE)
+        if os.path.isdir(path):
+            argv = ["git", "-C", path, "checkout", "--detach", main_sha]
+        else:
+            argv = ["git", "-C", checkout, "worktree", "add", "--detach", path, main_sha]
+        p = self.run(argv, check=False, mutating=True)
+        if p.returncode != 0:
+            return False, (p.stdout + p.stderr)
+        p = self.run(["bash", HUB_RELEASE], timeout=self.publish_timeout, check=False, mutating=True, cwd=path)
+        return p.returncode == 0, (p.stdout + p.stderr)
+
     def worktrees(self, checkout):
         return parse_worktrees(self.run(["git", "-C", checkout, "worktree", "list", "--porcelain"]).stdout)
 
@@ -1670,7 +1741,7 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
 
 # --- one pass --------------------------------------------------------------
 
-STATE_SHAPE = {"fired": dict, "rerun": dict, "publish": dict, "reported": dict, "seeded": dict, "triage": dict,
+STATE_SHAPE = {"fired": dict, "rerun": dict, "publish": dict, "hub_release": dict, "reported": dict, "seeded": dict, "triage": dict,
                "pending": list, "undelivered": list}
 
 
@@ -1779,6 +1850,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     state.setdefault("fired", {})
     state.setdefault("rerun", {})
     state.setdefault("publish", {})
+    state.setdefault("hub_release", {})
     state.setdefault("pending", [])
     lines = state["pending"]
     # Where the next leading line goes: after this pass's earlier leading lines
@@ -2043,6 +2115,36 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     except RuntimeError as ex:
         say("publish:read", f"could not check or publish the install page: {ex}")
 
+    # 3b: the hub's release.
+    try:
+        main_sha = sh.main_sha()
+        cut = sh.hub_published()
+        differ = [] if main_sha.startswith(cut) else sh.hub_changed(checkout, cut, main_sha)
+        state["fired"].pop("hub:read", None)
+        why = decide_hub_release(cut, main_sha, differ, state)
+        if why:
+            # Recorded before it runs, with the try counted: a release that
+            # times out, or a pass that dies under it, has still been tried.
+            tries = state["hub_release"].get(main_sha, {}).get("tries", 0) + 1
+            state["hub_release"][main_sha] = {"at": now.isoformat(), "ok": None, "tries": tries}
+            persist()
+            try:
+                ok, log = sh.hub_release(checkout, main_sha)
+            except RuntimeError as ex:   # no answer inside the timeout, or a script that could not be run
+                ok, log = False, str(ex)
+            state["hub_release"][main_sha] = {"at": now.isoformat(), "ok": ok, "tries": tries}
+            if ok:
+                lines.append(f"released the hub at {main_sha[:7]}: {why}.")
+            else:
+                tail = " | ".join(l.strip() for l in log.strip().splitlines()[-6:])
+                left = "it is tried again" if tries < HUB_TRIES else "it is not tried again for this commit"
+                lines.append(f"releasing the hub at {main_sha[:7]} failed, try {tries} of {HUB_TRIES}; {left} ({why}): {tail}")
+            persist()
+        else:
+            quiet.append(f"hub release: at {cut[:7]}, main is {(main_sha or '')[:7]}")
+    except RuntimeError as ex:
+        say("hub:read", f"could not check or release the hub: {ex}")
+
     # 4: worktrees whose tip is a merged PR's head.
     try:
         seen = {}
@@ -2286,6 +2388,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         state["reported"] = reported = {k: v for k, v in reported.items() if not k.startswith("pr:") or k in opened}
     state["publish"] = {k: v for k, v in state["publish"].items()
                         if (t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP}
+    state["hub_release"] = {k: v for k, v in state["hub_release"].items()
+                            if (t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP}
 
     # The digest: what stands and was not said this pass, in one line. A first
     # run's is said at once and is all it says of what it found; after that,

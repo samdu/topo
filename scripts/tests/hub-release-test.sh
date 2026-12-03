@@ -6,6 +6,7 @@
 # closing slash and an argument it does not know are refused; and scripts/ed-public.swift gives
 # the public half of a seed (RFC 8032's first test vector) and refuses what is no seed. What the
 # script builds, signs, notarises and writes is proved by a release (docs/hub.md, *Updates*).
+# scripts/hub-release-publish.sh is run whole over a release and a publish of the test's.
 #
 #   scripts/tests/hub-release-test.sh
 set -uo pipefail
@@ -93,6 +94,34 @@ is "a URL with no closing slash is refused" "$code" 2
 out="$(run "$work/local" scripts/hub-release.sh --publish)"; code=$?
 is "an unknown argument is refused" "$code" 2
 [ ! -e "$work/calls" ] && ok "no refusal reached the vault, the keychain or a build" || fail "a refusal ran: $(cat "$work/calls")"
+
+# scripts/hub-release-publish.sh, over a release script and a publish script of the test's: the
+# vault's token is read out of ~/.bash_profile.local alone, the Connect variables are dropped, the
+# shim's op comes first, and nothing is published when the release was not cut.
+wrap="$work/wrap"
+mkdir -p "$wrap/scripts" "$wrap/home/.local/shims"
+cp "$here/../hub-release-publish.sh" "$wrap/scripts/"
+printf '#!/bin/sh\necho "token=${OP_SERVICE_ACCOUNT_TOKEN-} connect=${OP_CONNECT_TOKEN-}${OP_CONNECT_HOST-} other=${OTHER_SECRET-} op=$(command -v op)" > "%s/saw"\nexit "${RELEASE_EXIT:-0}"\n' "$wrap" > "$wrap/scripts/hub-release.sh"
+printf '#!/bin/sh\necho "published $1" > "%s/published"\n' "$wrap" > "$wrap/publish.sh"
+printf '#!/bin/sh\n' > "$wrap/home/.local/shims/op"
+chmod +x "$wrap/scripts/hub-release.sh" "$wrap/home/.local/shims/op"
+printf 'export OP_SERVICE_ACCOUNT_TOKEN=vault-token\nexport OTHER_SECRET=other\n' > "$wrap/home/.bash_profile.local"
+bare() { env -i HOME="$wrap/home" PATH=/usr/bin:/bin HUB_PUBLISH="$wrap/publish.sh" "$@"; }
+bare OP_CONNECT_TOKEN=c OP_CONNECT_HOST=h "$wrap/scripts/hub-release-publish.sh" >/dev/null 2>&1; code=$?
+is "a release with launchd's environment is cut and published" "$code" 0
+is "with the vault's token alone, no Connect, and the shim's op" "$(cat "$wrap/saw" 2>/dev/null)" "token=vault-token connect= other= op=$wrap/home/.local/shims/op"
+is "and the folder it wrote is what is published" "$(cat "$wrap/published" 2>/dev/null)" "published $wrap/build/hub/release"
+rm -f "$wrap/published"
+bare RELEASE_EXIT=1 "$wrap/scripts/hub-release-publish.sh" >/dev/null 2>&1; code=$?
+is "a release that was not cut fails" "$code" 1
+[ ! -e "$wrap/published" ] && ok "and publishes nothing" || fail "a failed release was published"
+rm -f "$wrap/saw"; : > "$wrap/home/.bash_profile.local"
+out="$(bare "$wrap/scripts/hub-release-publish.sh" 2>&1)"; code=$?
+is "no token to read is refused" "$code" 1
+[ ! -e "$wrap/saw" ] && ok "before the release is begun" || fail "a release began with no token"
+out="$(env -i HOME="$wrap/home" PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=t HUB_PUBLISH="$wrap/none.sh" "$wrap/scripts/hub-release-publish.sh" 2>&1)"; code=$?
+is "no publish script is refused" "$code" 1
+[ ! -e "$wrap/saw" ] && ok "before the release is begun" || fail "a release began with nothing to publish it"
 
 seed="$(printf '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60' | xxd -r -p | base64)"
 want="$(printf 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a' | xxd -r -p | base64)"
