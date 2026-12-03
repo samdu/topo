@@ -44,6 +44,39 @@ struct ReminderRecord: Sendable, Equatable {
     var due: ToolDates.Reading?
     var done: Bool
     var notes: String?
+    /// The due date as the reminder holds it, for a line that has to read the same wherever the
+    /// device is: a day, a wall-clock minute where the reminder names no time zone, a moment in
+    /// UTC where it names one.
+    var dueHeld: String? = nil
+}
+
+/// A listing made to be an inbox source (`docs/hub.md`, *The inbox*), which keeps a hash of each
+/// line and tells the new ones: every line reads the same at every run for an item that has not
+/// changed, whatever the device's time zone, and the whole fits what a source may print.
+enum WatchListing {
+    /// Under `InboxService.outputLimit` (64,000 bytes), past which a source is ended and tells nothing.
+    static let budget = 48_000
+    /// A field's most characters, which keeps a line under `InboxService.lineLimit` (600).
+    static let field = 120
+
+    static func cut(_ text: String) -> String { String(PhoneTool.flat(text).prefix(field)) }
+
+    /// The lines until the next would pass the budget, then `more`, which is the same words
+    /// whatever was left out, so it is told once.
+    static func lines(_ lines: [String], none: String, more: String) -> String {
+        var kept: [String] = []
+        var bytes = more.utf8.count + 1
+        for line in lines {
+            let size = line.utf8.count + 1
+            guard bytes + size <= budget else { break }
+            kept.append(line)
+            bytes += size
+        }
+        if kept.count < lines.count { kept.append(more) }
+        return PhoneTool.lines(kept, none: none)
+    }
+
+    static let utc = TimeZone(identifier: "UTC")!
 }
 
 /// The person's reminders, as `topo reminders` reaches them: EventKit on the phone and on the Mac's hub
@@ -71,6 +104,11 @@ struct RemindersTool: Tool {
                                         id first, 24 KB of them at most; then, when there are any, a line counting
                                         the later ones left out and a line counting the ones with no due date
     topo reminders --all                every reminder not yet done, the ones with no due date last
+    topo reminders --watch [--list NAME]
+                                        the same reminders as a line each that stays the same until its title,
+                                        list or due date changes: id, title, list, due date (a moment in UTC
+                                        where the reminder names a time zone), no notes, 48 KB at most. For an
+                                        inbox source
     topo reminders [--list NAME] [--due-before DATE] [--done]
                                         one list's, the ones due before DATE, or (--done) the ones done: each
                                         whole, with no due date included unless --due-before is given
@@ -87,6 +125,7 @@ struct RemindersTool: Tool {
         /// `undated` false leaves out the ones with no due date and counts them on a last line:
         /// the call with nothing after it, which is the one that has to fit a screen.
         case reminders(list: String?, before: Date?, done: Bool, undated: Bool)
+        case watch(list: String?)
         case lists
         case add(title: String, list: String?, due: ToolDates.Reading?, notes: String?)
         case done(id: String)
@@ -104,6 +143,11 @@ struct RemindersTool: Tool {
                 guard !undated else { return .ok(PhoneTool.lines(records.map(Self.line), none: "no reminders")) }
                 let dated = records.filter { $0.due != nil }
                 return .ok(Self.bare(dated.map(Self.line), undated: records.count - dated.count))
+            case let .watch(list):
+                let records = try await store.reminders(list: list, done: false)
+                    .sorted { ($0.due?.date ?? .distantFuture, $0.title, $0.id) < ($1.due?.date ?? .distantFuture, $1.title, $1.id) }
+                return .ok(WatchListing.lines(records.map(Self.watched), none: "no reminders",
+                                              more: "more reminders than a source may print: the rest are not watched — topo reminders --watch --list NAME watches one list"))
             case .lists:
                 return .ok(PhoneTool.lines(try await store.lists().map(\.line), none: "no lists"))
             case let .add(title, list, due, notes):
@@ -116,10 +160,14 @@ struct RemindersTool: Tool {
 
     /// The call the arguments make, or why they make none: nothing here needs the permission.
     func parse(_ arguments: [String]) throws -> Call {
-        let parsed = try Arguments(arguments, options: ["list", "due-before", "due", "notes"], flags: ["done", "all"])
+        let parsed = try Arguments(arguments, options: ["list", "due-before", "due", "notes"], flags: ["done", "all", "watch"])
         switch parsed.words.first {
         case nil, "list":
             guard parsed.words.count <= 1 else { throw Misuse("reminders takes no \(parsed.words[1])") }
+            if parsed.flags.contains("watch") {
+                try parsed.only(["list", "watch"], for: "reminders --watch")
+                return .watch(list: parsed.options["list"])
+            }
             try parsed.only(["list", "due-before", "done", "all"], for: "reminders")
             // Anything that says which part is wanted is answered whole; only the bare call is cut.
             let whole = !parsed.options.isEmpty || !parsed.flags.isEmpty
@@ -146,6 +194,11 @@ struct RemindersTool: Tool {
     static func line(_ record: ReminderRecord) -> String {
         PhoneTool.line([record.id, record.title, record.list, due(record.due), record.done ? "done" : nil,
                         record.notes.map { "notes: " + $0.replacingOccurrences(of: "\n", with: " ") }])
+    }
+
+    static func watched(_ record: ReminderRecord) -> String {
+        let due = record.due.map { "due " + (record.dueHeld ?? ($0.hasTime ? ToolDates.write($0.date, in: WatchListing.utc) : ToolDates.day($0.date))) }
+        return PhoneTool.line([record.id, WatchListing.cut(record.title), WatchListing.cut(record.list), due ?? "no due date"])
     }
 
     /// The most the call with nothing after it answers, in bytes, and the room kept in that for
@@ -215,6 +268,10 @@ struct CalendarTool: Tool {
     let usage = """
     topo calendar [--from DATE] [--to DATE] [--calendar NAME]
                                         the events from --from (now) to --to (a week later, a year at most), one a line, id first
+    topo calendar --watch [--from DATE] [--to DATE] [--calendar NAME]
+                                        the same events as a line each that stays the same until its title, time
+                                        or calendar changes: id, title, time in UTC (an all-day event's days),
+                                        calendar, no location, 48 KB at most. For an inbox source
     topo calendar calendars             the calendars, id first, each with its account: --calendar takes the id,
                                         or Work (iCloud) or Work when that names only one
     topo calendar add TITLE --start DATE --end DATE [--all-day] [--calendar NAME] [--location TEXT] [--notes TEXT]
@@ -227,6 +284,7 @@ struct CalendarTool: Tool {
 
     enum Call: Equatable {
         case events(from: Date, to: Date, calendar: String?)
+        case watch(from: Date, to: Date, calendar: String?)
         case calendars
         /// An all-day event's `start` is its first day's midnight and its `end` the midnight after
         /// its last day.
@@ -241,6 +299,11 @@ struct CalendarTool: Tool {
                 let events = try await store.events(from: from, to: to, calendar: calendar)
                     .sorted { ($0.start, $0.title) < ($1.start, $1.title) }
                 return .ok(PhoneTool.lines(events.map(Self.line), none: "no events"))
+            case let .watch(from, to, calendar):
+                let events = try await store.events(from: from, to: to, calendar: calendar)
+                    .sorted { ($0.start, $0.title, $0.id) < ($1.start, $1.title, $1.id) }
+                return .ok(WatchListing.lines(events.map(Self.watched), none: "no events",
+                                              more: "more events than a source may print: the rest are not watched — a nearer --to or --calendar NAME watches fewer"))
             case .calendars:
                 return .ok(PhoneTool.lines(try await store.calendars().map(\.line), none: "no calendars"))
             case let .add(title, start, end, allDay, calendar, location, notes):
@@ -254,12 +317,13 @@ struct CalendarTool: Tool {
     /// The call the arguments make, or why they make none: nothing here needs the permission.
     func parse(_ arguments: [String]) throws -> Call {
         let parsed = try Arguments(arguments, options: ["from", "to", "calendar", "start", "end", "location", "notes"],
-                                   flags: ["all-day"])
+                                   flags: ["all-day", "watch"])
         let days = Calendar.current
         switch parsed.words.first {
         case nil, "events":
             guard parsed.words.count <= 1 else { throw Misuse("calendar takes no \(parsed.words[1])") }
-            try parsed.only(["from", "to", "calendar"], for: "calendar")
+            let watch = parsed.flags.contains("watch")
+            try parsed.only(["from", "to", "calendar"] + (watch ? ["watch"] : []), for: "calendar")
             let from = try PhoneTool.date(parsed.options["from"], "--from")?.date ?? now()
             let to = try PhoneTool.date(parsed.options["to"], "--to")?.date ?? from.addingTimeInterval(7 * 86400)
             guard to > from else { throw ToolFailure("--to has to be after --from", status: ToolReply.usage) }
@@ -267,7 +331,8 @@ struct CalendarTool: Tool {
             guard let limit = days.date(byAdding: .year, value: 1, to: from), to <= limit else {
                 throw ToolFailure("a span of at most a year, please", status: ToolReply.usage)
             }
-            return .events(from: from, to: to, calendar: parsed.options["calendar"])
+            return watch ? .watch(from: from, to: to, calendar: parsed.options["calendar"])
+                : .events(from: from, to: to, calendar: parsed.options["calendar"])
         case "calendars":
             guard parsed.words.count == 1 else { throw Misuse("calendar calendars takes no \(parsed.words[1])") }
             try parsed.only([], for: "calendar calendars")
@@ -309,6 +374,15 @@ struct CalendarTool: Tool {
             ? "all day " + ToolDates.day(event.start) + (Calendar.current.isDate(event.start, inSameDayAs: event.end.addingTimeInterval(-1)) ? "" : " to " + ToolDates.day(event.end.addingTimeInterval(-1)))
             : ToolDates.write(event.start) + " to " + ToolDates.write(event.end)
         return PhoneTool.line([event.id, event.title, when, event.calendar, event.location.map { "at " + $0 }])
+    }
+
+    /// An all-day event's days are the device's own, as EventKit hands a day that belongs to no
+    /// time zone; a timed event's moments are written in UTC.
+    static func watched(_ event: EventRecord) -> String {
+        let when = event.allDay
+            ? "all day " + ToolDates.day(event.start) + (Calendar.current.isDate(event.start, inSameDayAs: event.end.addingTimeInterval(-1)) ? "" : " to " + ToolDates.day(event.end.addingTimeInterval(-1)))
+            : ToolDates.write(event.start, in: WatchListing.utc) + " to " + ToolDates.write(event.end, in: WatchListing.utc)
+        return PhoneTool.line([event.id, WatchListing.cut(event.title), when, WatchListing.cut(event.calendar)])
     }
 }
 
@@ -431,11 +505,22 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
 
     static func record(_ reminder: EKReminder) -> ReminderRecord {
         var due: ToolDates.Reading?
+        var held: String?
         if let components = reminder.dueDateComponents, let date = Calendar.current.date(from: components) {
             due = ToolDates.Reading(date: date, hasTime: components.hour != nil)
+            held = Self.held(components, at: date)
         }
         return ReminderRecord(id: reminder.calendarItemIdentifier, title: reminder.title ?? "", list: reminder.calendar?.title ?? "",
-                              due: due, done: reminder.isCompleted, notes: reminder.notes)
+                              due: due, done: reminder.isCompleted, notes: reminder.notes, dueHeld: held)
+    }
+
+    /// `ReminderRecord.dueHeld`: the components as they are held where they name no time zone,
+    /// which is the same day and minute wherever the device is, and the moment in UTC where they do.
+    static func held(_ components: DateComponents, at date: Date) -> String? {
+        guard let year = components.year, let month = components.month, let day = components.day else { return nil }
+        guard let hour = components.hour else { return String(format: "%04d-%02d-%02d", year, month, day) }
+        guard components.timeZone == nil else { return ToolDates.write(date, in: WatchListing.utc) }
+        return String(format: "%04d-%02d-%02dT%02d:%02d", year, month, day, hour, components.minute ?? 0)
     }
 
     // Calendar

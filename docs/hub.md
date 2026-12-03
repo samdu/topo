@@ -110,7 +110,7 @@ Something the mind did not hear from the person reaches it as a turn of the log.
 
 `topo inbox TEXT` is the door, for anything that should reach the mind the moment it happens.
 
-The hub ships no sources of its own, and two of its tools serve as them (*The Mac's calendar and reminders*). A source run while macOS's prompt for one is up is ended at the source's bound and tells nothing. The mind names its sources in `inbox.json` in its root (`InboxDocument`), per the person's instructions:
+The hub ships no sources of its own, and two of its tools serve as them (*The Mac's calendar and reminders*) through a listing made for it, `topo calendar --watch` and `topo reminders --watch` (`WatchListing`): a line is an item's id, its title and calendar or list cut to 120 characters, and its time written so that it reads the same in any time zone (a timed event's moments in UTC, an all-day event's days, a reminder's due date as the reminder holds it), with no notes or location; and the lines stop at 48 KB, under what a source may print, with one unchanging line saying the rest are not watched. A refused call exits non-zero, so a source keeps nothing from it, unless a pipeline without `pipefail` hides the exit, which the skill tells the mind. A source run while macOS's prompt for one is up is ended at the source's bound and tells nothing. The mind names its sources in `inbox.json` in its root (`InboxDocument`), per the person's instructions:
 
     {"sources": [{"name": "mail", "command": "…", "every": "15m", "urgent": false}],
      "flush": "2h", "quiet": {"from": "23:00", "to": "07:00"}}

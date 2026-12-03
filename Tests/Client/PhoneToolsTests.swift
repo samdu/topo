@@ -414,6 +414,57 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertFalse(all.text.contains("…"))
     }
 
+    /// The inbox keeps a hash of each line, so a watched line may change only when its item does.
+    /// Mutant: a moment written in the device's zone, which a change of zone tells again as news.
+    func testAWatchedLineIsWrittenTheSameInAnyTimeZone() async {
+        let moment = Date(timeIntervalSince1970: 1_790_000_000)   // 2026-09-21T13:33:20Z
+        let event = EventRecord(id: "e1", title: "Dentist", calendar: "Home (iCloud)", start: moment, end: moment.addingTimeInterval(3600),
+                                allDay: false, location: "Valencia St")
+        XCTAssertEqual(CalendarTool.watched(event), "e1 | Dentist | 2026-09-21T13:33:20Z to 2026-09-21T14:33:20Z | Home (iCloud)")
+        let zoned = ReminderRecord(id: "r1", title: "Call", list: "Home", due: ToolDates.Reading(date: moment, hasTime: true), done: false, notes: "long notes")
+        XCTAssertEqual(RemindersTool.watched(zoned), "r1 | Call | Home | due 2026-09-21T13:33:20Z")
+        var held = zoned
+        held.dueHeld = "2026-09-21T09:00"
+        XCTAssertEqual(RemindersTool.watched(held), "r1 | Call | Home | due 2026-09-21T09:00")
+        XCTAssertEqual(RemindersTool.watched(ReminderRecord(id: "r2", title: "Someday", list: "Home", due: nil, done: false, notes: nil)),
+                       "r2 | Someday | Home | no due date")
+
+        // What the reminder holds: its own day and minute where it names no zone, the moment where it does.
+        var floating = DateComponents(year: 2026, month: 9, day: 21, hour: 9, minute: 5)
+        XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T09:05")
+        XCTAssertEqual(EventKitStore.held(DateComponents(year: 2026, month: 9, day: 21), at: moment), "2026-09-21")
+        floating.timeZone = TimeZone(identifier: "America/Los_Angeles")
+        XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T13:33:20Z")
+    }
+
+    /// Mutant: the watched listing left as long as the reminders are, which the inbox ends and
+    /// tells nothing for, at every run.
+    func testAWatchedListingFitsWhatASourceMayPrint() async {
+        let store = Reminders()
+        store.records = (1...900).map {
+            ReminderRecord(id: "u\($0)", title: String(repeating: "é", count: 300), list: "Home", due: nil, done: false,
+                           notes: String(repeating: "n", count: 400))
+        } + [ReminderRecord(id: "x1", title: "Finished", list: "Home", due: nil, done: true, notes: nil)]
+        let tool = RemindersTool(store: store, authorizer: Permission("Reminders"), broker: PermissionBroker())
+        XCTAssertEqual(try tool.parse(["--watch", "--list", "Home"]), .watch(list: "Home"))
+        XCTAssertThrowsError(try tool.parse(["--watch", "--done"]))
+        let reply = await tool.run(["--watch"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertLessThanOrEqual(reply.text.utf8.count, WatchListing.budget)
+        let lines = reply.text.split(separator: "\n")
+        XCTAssertTrue(lines.allSatisfy { $0.count <= 600 })
+        XCTAssertTrue(lines.last?.hasPrefix("more reminders than a source may print") ?? false, String(lines.last ?? ""))
+        XCTAssertFalse(reply.text.contains("nnnn") || reply.text.contains("Finished"))
+        // The same list printed again is the same lines.
+        let again = await tool.run(["--watch"])
+        XCTAssertEqual(again.text, reply.text)
+
+        let events = Events()
+        let calendar = CalendarTool(store: events, authorizer: Permission("Calendars"), broker: PermissionBroker(), now: { noon })
+        XCTAssertEqual((await calendar.run(["--watch"])).text, "no events\n")
+        XCTAssertEqual(events.asked?.1, noon.addingTimeInterval(7 * 86400))
+    }
+
     func testRemindersRefuseWhatTheyDoNotTake() async {
         let tool = RemindersTool(store: Reminders(), authorizer: Permission(), broker: PermissionBroker())
         for arguments in [["add"], ["add", "a", "b"], ["done"], ["delete", "r1"], ["--colour", "red"], ["add", "x", "--due", "tomorrow"]] {
