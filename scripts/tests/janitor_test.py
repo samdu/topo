@@ -1359,6 +1359,10 @@ elif tool == "bash" and a[0].endswith("hub-release.sh"):
     with open(os.environ["FAKE_LOG"], "a") as f: f.write("hub release cwd=" + os.getcwd() + "\n")
     if S.get("hub_snapshot"):
         import shutil; shutil.copy(os.environ["JANITOR_STATE"], S["hub_snapshot"])
+    if S.get("hub_daemon"):
+        # What op leaves behind: a process of its own session holding every descriptor it was given.
+        import subprocess
+        subprocess.Popen(["/bin/sh", "-c", "sleep 20"], start_new_session=True, close_fds=False)
     if S.get("hub_hang"):
         import subprocess, time
         subprocess.Popen(["/bin/sh", "-c", "sleep 30; echo late > " + S["hub_hang"]])
@@ -2652,6 +2656,16 @@ class WholePass(unittest.TestCase):
         time.sleep(1)
         p, calls = self.run_pass(s2)
         self.assertIn("hub-release.sh --publish", calls, "once it has ended, the second try runs")
+
+    def test_a_daemon_the_release_leaves_behind_holds_neither_the_pass_nor_the_next_try(self):
+        s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n", hub_exit=1, hub_daemon=True)
+        began = time.time()
+        p, calls = self.run_pass(s)
+        self.assertLess(time.time() - began, 15, "the pass waits for the script, not for who holds its output")
+        self.assertIn("fake hub release in", Bridge.received[-1]["body"]["text"], "what the release said is in the report")
+        p, calls = self.run_pass(s)
+        self.assertIn("hub-release.sh --publish", calls, "the daemon does not hold the lock: the second try runs")
+        self.assertEqual(self.state_file()["hub_release"][LONG_MAIN]["tries"], 2)
 
     def test_a_release_record_outlives_the_week_while_main_stays(self):
         old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()

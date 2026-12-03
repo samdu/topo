@@ -1578,9 +1578,9 @@ class Shell:
         if self.dry:
             self.log(f"dry-run: {shlex.join(['bash', *HUB_RELEASE])}")
             return True, ""
-        # The release holds this lock through every process it starts, which
-        # inherit it: a pass killed outright cannot end its release, and the next
-        # pass finds the lock held (`hub_releasing`) and starts no second one.
+        # The release holds this lock for as long as its script runs: a pass
+        # killed outright cannot end its release, and the next pass finds the lock
+        # held (`hub_releasing`) and starts no second one.
         lock = os.open(path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
             try:
@@ -1608,13 +1608,27 @@ class Shell:
 
     def _hub_release(self, path, lock):
         # A session of its own, so the bound ends the build the script started
-        # and not the script alone: an xcodebuild left writing into the worktree
-        # would run under the next try's.
+        # and not the script alone. The shell at its head holds the lock and
+        # starts the script without it, so the lock's life is the script's and
+        # not that of a daemon the script leaves behind (op's); what it prints
+        # goes to a file, so the pass waits for the script and never for
+        # whoever still holds a pipe.
+        keep = path + ".log"
         try:
-            child = subprocess.Popen(["bash", *HUB_RELEASE], cwd=path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     text=True, errors="replace", start_new_session=True, pass_fds=(lock,))
+            with open(keep, "w") as out:
+                child = subprocess.Popen(["/bin/sh", "-c", f'bash "$@" {lock}<&-', "release", *HUB_RELEASE], cwd=path,
+                                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                         start_new_session=True, pass_fds=(lock,))
         except OSError as ex:
             return False, str(ex)
+
+        def said():
+            try:
+                with open(keep, errors="replace") as f:
+                    return f.read()[-20_000:]
+            except OSError:
+                return ""
+
         def end():
             """Ends the release's whole group and reaps its leader."""
             for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -1631,12 +1645,11 @@ class Shell:
             except OSError:
                 pass
         try:
-            out, _ = child.communicate(timeout=self.publish_timeout)
-            return child.returncode == 0, out
+            code = child.wait(timeout=self.publish_timeout)
+            return code == 0, said()
         except subprocess.TimeoutExpired:
             end()
-            out, _ = child.communicate()
-            return False, (out or "") + f"\nthe release gave no answer in {self.publish_timeout} s; its process group was ended"
+            return False, said() + f"\nthe release gave no answer in {self.publish_timeout} s; its process group was ended"
         except BaseException:
             # The pass is being ended (SIGTERM raises SystemExit, a key press KeyboardInterrupt):
             # the release is in a session of its own, which no signal to the pass reaches, and one
@@ -2191,9 +2204,9 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         state["fired"].pop("hub:read", None)
         why = decide_hub_release(cut, main_sha, differ, state)
         if why and sh.hub_releasing():
-            say("hub:running", f"a release of the hub an earlier pass started is still running; none is started at {main_sha[:7]} until it ends")
+            say("hub-running:read", f"a release of the hub an earlier pass started is still running; none is started at {main_sha[:7]} until it ends")
         elif why:
-            state["fired"].pop("hub:running", None)
+            state["fired"].pop("hub-running:read", None)
             # Recorded before it runs, with the try counted: a release that
             # times out, or a pass that dies under it, has still been tried.
             tries = state["hub_release"].get(main_sha, {}).get("tries", 0) + 1
