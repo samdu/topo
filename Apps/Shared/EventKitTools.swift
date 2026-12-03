@@ -526,7 +526,7 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         var held: String?
         if let components = reminder.dueDateComponents, let date = Calendar.current.date(from: components) {
             due = ToolDates.Reading(date: date, hasTime: components.hour != nil)
-            held = Self.held(components, at: date)
+            held = Self.held(components, at: date) ?? ToolDates.write(date, in: WatchListing.utc)
         }
         return ReminderRecord(id: reminder.calendarItemIdentifier, title: reminder.title ?? "", list: reminder.calendar?.title ?? "",
                               due: due, done: reminder.isCompleted, notes: reminder.notes, dueHeld: held)
