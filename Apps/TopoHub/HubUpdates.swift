@@ -5,9 +5,10 @@ import Sparkle
 import TopoMind
 
 /// The hub's updates (`docs/hub.md`, *Updates*): Sparkle asks the feed in the hub's property list
-/// (`SUFeedURL`) hourly, takes only an archive signed by the key beside it (`SUPublicEDKey`),
+/// (`SUFeedURL`) an hour after it last asked, takes an archive by its own rule (signed by the key
+/// beside the feed, `SUPublicEDKey`, or an app signed by this hub's own Developer ID identity),
 /// downloads it without asking, and hands the install here, which runs it the first time it
-/// finds the mind at rest. A hub built with no feed, and one on the in-memory store, ask nothing
+/// finds the mind at rest, whether Sparkle or a person at its window asked for it. A hub built with no feed, and one on the in-memory store, ask nothing
 /// (`HubLaunch.updates`).
 @MainActor @Observable
 final class HubUpdates: NSObject, SPUUpdaterDelegate {
@@ -52,10 +53,22 @@ final class HubUpdates: NSObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        install = immediateInstallHandler
-        waiting = item.displayVersionString
-        Self.log.notice("updates: \(item.displayVersionString, privacy: .public) (\(item.versionString, privacy: .public)) is downloaded; waiting for the mind to rest")
+        hold(item, until: immediateInstallHandler)
         return true
+    }
+
+    /// Every install passes here once, the one a person asked for at Sparkle's window ("Install
+    /// and Relaunch") and the one `settle` began alike: it waits for the mind's rest as the
+    /// download did, so no install ends a pass.
+    func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+        hold(item, until: installHandler)
+        return true
+    }
+
+    private func hold(_ item: SUAppcastItem, until install: @escaping () -> Void) {
+        self.install = install
+        waiting = item.displayVersionString
+        Self.log.notice("updates: \(item.displayVersionString, privacy: .public) (\(item.versionString, privacy: .public)) is ready; waiting for the mind to rest")
     }
 
     /// A kept hub leaves the mark its relaunch hands back by (`handBack`).

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cuts a release of TopoHub into build/hub/release and publishes nothing: the hub archived and
-# signed with the team's Developer ID at a build number that only rises, in a disk image a person
+# signed with the team's Developer ID at a build number after every one published, in a disk image a person
 # drags to Applications from, notarised by Apple and stapled, and the feed Sparkle reads
 # (docs/hub.md, *Updates*) naming that image, signed by the update key.
 #
@@ -54,14 +54,18 @@ build="${BUILD:-$(( ($(date +%s) - 1767225600) / 60 ))}"
 # A notarised image is one that may be published, and its source is the commit it was cut at:
 # a clean tree whose commit is on GitHub (as scripts/archive-upload.sh asks of a TestFlight build).
 if [ "${NOTARISE:-1}" != 0 ]; then
-  [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] \
-    || { echo "the tree has uncommitted changes; a release cut from it has no commit that is its source" >&2; exit 1; }
+  # Untracked files count: a source file no commit holds is built into the archive all the same.
+  [ -z "$(git -C "$root" status --porcelain)" ] \
+    || { echo "the tree has uncommitted changes or untracked files; a release cut from it has no commit that is its source" >&2; exit 1; }
   [ -n "$(git -C "$root" branch -r --contains "$(git -C "$root" rev-parse HEAD)")" ] \
     || { echo "$(git -C "$root" rev-parse --short HEAD) is on no remote branch; push it first" >&2; exit 1; }
 fi
 [[ "$build" =~ ^[1-9][0-9]*$ ]] || { echo "BUILD is not a number: $build" >&2; exit 2; }
 url="${URL:-https://topo.hexagon.zone/hub/}"
 [[ "$url" == */ ]] || { echo "URL does not end in /: $url" >&2; exit 2; }
+# A release's feed is https: the hub asks nothing else (App Transport Security), and a feed in the
+# clear is one anybody on the path can hold back.
+[ "${NOTARISE:-1}" = 0 ] || [[ "$url" == https://* ]] || { echo "a release's URL is https: $url" >&2; exit 2; }
 work="$root/build/hub"
 out="$work/release"
 image="$out/TopoHub-$build.dmg"
@@ -69,6 +73,19 @@ mkdir -p "$out"
 [ ! -e "$image" ] || { echo "$image is already there: a build number is used once" >&2; exit 1; }
 newest="$(ls "$out" | sed -n 's/^TopoHub-\([0-9][0-9]*\)\.dmg$/\1/p' | sort -n | tail -1)"
 [ -z "$newest" ] || [ "$build" -gt "$newest" ] || { echo "build $build is not after $newest, the newest in $out" >&2; exit 1; }
+# What is published is the authority, since this folder may be a fresh checkout's: a release is
+# after every build the feed at URL names. A feed that is not there yet (404) names none, and one
+# that cannot be read refuses the release.
+if [ "${NOTARISE:-1}" != 0 ]; then
+  feed="$(curl -sS --max-time 30 -w '\n%{http_code}' "${url}appcast.xml")" || { echo "${url}appcast.xml could not be asked for the builds published" >&2; exit 1; }
+  case "${feed##*$'\n'}" in
+    200) published="$(grep -oE 'sparkle:version[=>]"?[0-9]+' <<<"$feed" | grep -oE '[0-9]+$' | sort -n | tail -1)"
+         [ -n "$published" ] || { echo "${url}appcast.xml names no build" >&2; exit 1; }
+         [ "$build" -gt "$published" ] || { echo "build $build is not after $published, the newest ${url}appcast.xml names" >&2; exit 1; } ;;
+    404) ;;
+    *) echo "${url}appcast.xml answered ${feed##*$'\n'}; the builds published are not known" >&2; exit 1 ;;
+  esac
+fi
 
 key() {
   if [ -n "${KEY_FILE-}" ]; then cat "$KEY_FILE"; else op read 'op://Homelab/topo-hub-sparkle-key/private-key'; fi

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # scripts/hub-release.sh up to its first build step, in scratch repositories: a notarised release
-# is refused from a tree with uncommitted changes and from a commit on no remote branch, before
-# anything is read from the vault or built; a build number that is no number, a URL with no
+# is refused from a tree with uncommitted changes or an untracked file, from a commit on no remote
+# branch, for a URL that is not https, and at a build number not after the newest the published
+# feed names or with a feed that cannot be read, before anything is read from the vault or built; a build number that is no number, a URL with no
 # closing slash and an argument it does not know are refused; and scripts/ed-public.swift gives
 # the public half of a seed (RFC 8032's first test vector) and refuses what is no seed. What the
 # script builds, signs, notarises and writes is proved by a release (docs/hub.md, *Updates*).
@@ -27,6 +28,37 @@ echo changed >> "$work/dirty/scripts/hub-release.sh"
 out="$(run "$work/dirty" scripts/hub-release.sh)"; code=$?
 is "a dirty tree is refused" "$code" 1
 case "$out" in *"uncommitted changes"*) ok "and says so" ;; *) fail "a dirty tree: said '$out'" ;; esac
+
+repo "$here/../hub-release.sh" "$work/untracked"
+mkdir -p "$work/untracked/Packages" && echo 'let x = 1' > "$work/untracked/Packages/New.swift"
+out="$(run "$work/untracked" scripts/hub-release.sh)"; code=$?
+is "an untracked file is refused" "$code" 1
+case "$out" in *"untracked files"*) ok "and says so" ;; *) fail "an untracked file: said '$out'" ;; esac
+
+# A pushed commit, and a feed answered by a curl of the test's: $work/feed's words and status.
+repo "$here/../hub-release.sh" "$work/pushed"
+git -C "$work/pushed" update-ref refs/remotes/origin/scratch HEAD
+printf '#!/bin/sh\ncat "%s"\n' "$work/feed" > "$work/bin/curl"
+chmod +x "$work/bin/curl"
+out="$(run "$work/pushed" env URL=http://example.com/hub/ scripts/hub-release.sh)"; code=$?
+is "a release with a feed in the clear is refused" "$code" 2
+printf '<item><sparkle:version>500</sparkle:version></item><item><sparkle:version>90</sparkle:version></item>\n200' > "$work/feed"
+out="$(run "$work/pushed" env BUILD=500 scripts/hub-release.sh)"; code=$?
+is "a build not after the newest published is refused" "$code" 1
+case "$out" in *"not after 500"*) ok "and names it" ;; *) fail "a published build: said '$out'" ;; esac
+printf 'oops\n502' > "$work/feed"
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed that cannot be read is refused" "$code" 1
+[ ! -e "$work/calls" ] && ok "none of these reached the vault" || fail "a refusal ran: $(cat "$work/calls")"
+# A build after the published ones, and one with no feed yet, go on to the vault's key.
+printf '<sparkle:version>500</sparkle:version>\n200' > "$work/feed"
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"
+grep -q '^op read' "$work/calls" 2>/dev/null && ok "a build after the published goes on" || fail "a later build did not go on: '$out'"
+rm -f "$work/calls"
+printf 'none\n404' > "$work/feed"
+out="$(run "$work/pushed" env BUILD=1 scripts/hub-release.sh)"
+grep -q '^op read' "$work/calls" 2>/dev/null && ok "a feed not yet there holds nothing back" || fail "no feed: '$out'"
+rm -f "$work/calls"
 
 repo "$here/../hub-release.sh" "$work/local"
 out="$(run "$work/local" scripts/hub-release.sh)"; code=$?
