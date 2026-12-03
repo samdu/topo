@@ -1,3 +1,5 @@
+// The phone's and the hub's: the watch and the television compile this folder too and link no tool service.
+#if canImport(TopoTools)
 import EventKit
 import Foundation
 import TopoTools
@@ -482,3 +484,4 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
                            start: event.startDate, end: end, allDay: event.isAllDay, location: event.location)
     }
 }
+#endif
