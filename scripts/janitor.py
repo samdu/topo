@@ -142,9 +142,9 @@ PUBLISH = "~/github/experiments/ota/publish-topo.sh"
 # others through its own manifest.
 HUB_PAGE = "https://topo.hexagon.zone/hub/version.json"
 HUB_WORKTREE = "~/github/.worktrees/topo-hub-release"
-HUB_RELEASE = "scripts/hub-release-publish.sh"
+HUB_RELEASE = ("scripts/hub-release.sh", "--publish")
 HUB_PATHS = ("Apps/Shared/", "Apps/TopoHub/", "Apps/TopoHubAgent/", "Packages/", "Womble/Web/", "Design/topo-mark.svg",
-             "THIRD-PARTY", "project.yml", "Topo.xcodeproj/", "scripts/hub-release.sh", "scripts/hub-release-publish.sh",
+             "THIRD-PARTY", "project.yml", "Topo.xcodeproj/", "scripts/hub-release.sh",
              "scripts/ed-public.swift", "scripts/build-ish.sh", "scripts/fetch-phonon.sh", "scripts/secret-env.sh", "scripts/asc-pem.sh")
 HUB_TRIES = 2                      # a release that failed is cut again once, and then only said
 # The dev slots the install page lists, one per PR (`pr-N`), each with the commit its build carries.
@@ -1573,7 +1573,7 @@ class Shell:
         p = self.run(argv, check=False, mutating=True)
         if p.returncode != 0:
             return False, (p.stdout + p.stderr)
-        p = self.run(["bash", HUB_RELEASE], timeout=self.publish_timeout, check=False, mutating=True, cwd=path)
+        p = self.run(["bash", *HUB_RELEASE], timeout=self.publish_timeout, check=False, mutating=True, cwd=path)
         return p.returncode == 0, (p.stdout + p.stderr)
 
     def worktrees(self, checkout):

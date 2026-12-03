@@ -1353,7 +1353,7 @@ elif tool == "bash" and a[0].endswith("topo-final-gate.sh"):
 elif tool == "bash" and a[0].endswith("topo-suites-gate.sh"):
     code = S.get("gate", {}).get(a[2], 1)
     print({0: "green: fake", 1: "not green: fake"}.get(code, "unread: fake")); sys.exit(code)
-elif tool == "bash" and a[0].endswith("hub-release-publish.sh"):
+elif tool == "bash" and a[0].endswith("hub-release.sh"):
     print("fake hub release in " + os.getcwd()); sys.exit(S.get("hub_exit", 0))
 elif tool == "bash":
     if S.get("publish_snapshot"):
@@ -2552,27 +2552,27 @@ class WholePass(unittest.TestCase):
         self.assertIn(f"released the hub at {LONG_MAIN[:7]}", Bridge.received[-1]["body"]["text"], p.stderr)
         self.assertIn(f"--detach", calls)
         self.assertIn(LONG_MAIN, calls)
-        self.assertIn("hub-release-publish.sh", calls)
+        self.assertIn("hub-release.sh --publish", calls)
         self.assertTrue(self.state_file()["hub_release"][LONG_MAIN]["ok"])
         p, calls = self.run_pass(s)
-        self.assertNotIn("hub-release-publish.sh", calls, "a commit released is never released again, though the page still names the old one")
+        self.assertNotIn("hub-release.sh --publish", calls, "a commit released is never released again, though the page still names the old one")
 
     def test_a_merge_that_touched_nothing_of_the_hub_releases_nothing(self):
         p, calls = self.run_pass(self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="Apps/Topo/ChatView.swift\n"))
-        self.assertNotIn("hub-release-publish.sh", calls)
+        self.assertNotIn("hub-release.sh --publish", calls)
 
     def test_a_failed_release_is_tried_again_once_and_then_only_said(self):
         s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="Packages/TopoMind/x.swift\n", hub_exit=1)
         p, calls = self.run_pass(s)
-        self.assertIn("hub-release-publish.sh", calls)
+        self.assertIn("hub-release.sh --publish", calls)
         text = Bridge.received[-1]["body"]["text"]
         self.assertIn("releasing the hub", text)
         self.assertIn("fake hub release", text)
         p, calls = self.run_pass(s)
-        self.assertIn("hub-release-publish.sh", calls)
+        self.assertIn("hub-release.sh --publish", calls)
         self.assertIn("not tried again", Bridge.received[-1]["body"]["text"])
         p, calls = self.run_pass(s)
-        self.assertNotIn("hub-release-publish.sh", calls)
+        self.assertNotIn("hub-release.sh --publish", calls)
         self.assertEqual(self.state_file()["hub_release"][LONG_MAIN]["tries"], janitor.HUB_TRIES)
 
     def test_what_is_published_unread_releases_nothing(self):
@@ -2580,14 +2580,14 @@ class WholePass(unittest.TestCase):
         for unread in ({"hub_down": True}, {"hub_page": "<html>"}, {"hub_page": "{}"}, {"hub_page": '{"commit": "main"}'},
                        {"hub_published": "abc1234", "hub_unknown": True}):
             p, calls = self.run_pass(self.scripted(published=LONG_MAIN[:7], hub_changed=changed, **unread))
-            self.assertNotIn("hub-release-publish.sh", calls, unread)
+            self.assertNotIn("hub-release.sh --publish", calls, unread)
             self.assertIn("could not check or release the hub", Bridge.received[-1]["body"]["text"], unread)
             self.assertEqual(self.state_file()["hub_release"], {}, unread)
             os.remove(self.state)
 
     def test_a_dry_run_releases_nothing(self):
         p, calls = self.run_pass(self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="project.yml\n"), extra=["--dry-run"])
-        self.assertNotIn("hub-release-publish.sh", calls)
+        self.assertNotIn("hub-release.sh --publish", calls)
         self.assertNotIn("worktree add", calls)
 
     def test_the_rerun_key_and_the_lines_are_on_disk_before_the_publish_runs(self):

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cuts a release of TopoHub into build/hub/release and publishes nothing: the hub archived and
+# Cuts a release of TopoHub into build/hub/release, and publishes it only when asked to: the hub archived and
 # signed with the team's Developer ID at a build number after every one published, in a disk image a person
 # drags to Applications from, notarised by Apple and stapled, and the feed Sparkle reads
 # (docs/hub.md, *Updates*) naming that image, signed by the update key.
@@ -7,6 +7,7 @@
 #   scripts/hub-release.sh
 #   BUILD=42 scripts/hub-release.sh           # a build number of your choosing
 #   FIRST=1 scripts/hub-release.sh            # the first release to an address, with no feed yet
+#   scripts/hub-release.sh --publish          # and publish it: what the janitor runs on a merge
 #   NOTARISE=0 URL=http://127.0.0.1:8000/ KEY_FILE=key scripts/hub-release.sh   # a trial
 #
 # The build number is the minutes since 2026, as scripts/archive-upload.sh numbers the phone's.
@@ -36,16 +37,41 @@
 # built with, as it is built to ask URL's feed. The hub built must carry the public half of the
 # key that signed, or no hub would take the update, and the image's signature is verified against
 # the key before the script says it is done.
+#
+# --publish hands the folder to samdu/experiments' ota/publish-hub.sh (HUB_PUBLISH names another)
+# once the release is cut, and never before. It is what the janitor runs when a merge to main
+# touched what the hub is built from (docs/janitor.md), in an environment with no vault token, as
+# launchd's has none: the one variable OP_SERVICE_ACCOUNT_TOKEN is then read out of
+# ~/.bash_profile.local in a subshell, so nothing else the file holds reaches this run, the
+# Connect variables are dropped so op answers as the service account, and ~/.local/shims goes
+# first on PATH where it has an op (the shim keeps a headless op off the 1Password app's
+# container, whose prompt would hold the run for ever). The token is this run's and its
+# children's, never its caller's.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
+publish=""
 case "${1-}" in
   "") ;;
-  -h|--help) sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --publish) publish="${HUB_PUBLISH:-$HOME/github/experiments/ota/publish-hub.sh}" ;;
+  -h|--help) sed -n '2,49p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
+if [ -n "$publish" ]; then
+  [ "${NOTARISE:-1}" != 0 ] || { echo "--publish is a release's: a trial (NOTARISE=0) is not published" >&2; exit 2; }
+  [ -f "$publish" ] || { echo "no publish script at $publish" >&2; exit 1; }
+  if [ -z "${OP_SERVICE_ACCOUNT_TOKEN-}" ]; then
+    [ -f "$HOME/.bash_profile.local" ] || { echo "no OP_SERVICE_ACCOUNT_TOKEN, and no ~/.bash_profile.local to read one from" >&2; exit 1; }
+    token="$(set +eu; source "$HOME/.bash_profile.local" >/dev/null 2>&1; printf '%s' "${OP_SERVICE_ACCOUNT_TOKEN-}")"
+    [ -n "$token" ] || { echo "~/.bash_profile.local sets no OP_SERVICE_ACCOUNT_TOKEN" >&2; exit 1; }
+    export OP_SERVICE_ACCOUNT_TOKEN="$token"
+    unset token
+  fi
+  unset OP_CONNECT_HOST OP_CONNECT_TOKEN
+  if [ -x "$HOME/.local/shims/op" ]; then PATH="$HOME/.local/shims:$PATH"; fi
+fi
 
 team=4A5NSJ6Y3G
 identity="Developer ID Application: Sam du Rose ($team)"
@@ -225,3 +251,4 @@ printf '{"build": %s, "commit": "%s"}\n' "$build" "$(git -C "$root" rev-parse HE
 
 echo "$image"
 echo "$out/appcast.xml"
+if [ -n "$publish" ]; then bash "$publish" "$out"; fi
