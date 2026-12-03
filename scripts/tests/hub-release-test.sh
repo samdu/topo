@@ -61,18 +61,24 @@ is "a feed that is not there is refused" "$code" 1
 printf '<rss><sparkle:version>500</sparkle:version>\n200' > "$work/feed"
 out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
 is "a feed that is not XML is refused" "$code" 1
+feed '<item><sparkle:version>-7</sparkle:version></item>' 200
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed with a build that is no number is refused" "$code" 1
+feed '<item><sparkle:version>500</sparkle:version></item>' 200
+out="$(run "$work/pushed" env FIRST=1 BUILD=1 scripts/hub-release.sh)"; code=$?
+is "FIRST=1 over a feed that is there is held to it" "$code" 1
 feed '<item><title>none</title></item>' 200
 out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
 is "a feed that names no build is refused" "$code" 1
 [ ! -e "$work/calls" ] && ok "none of these reached the vault" || fail "a refusal ran: $(cat "$work/calls")"
-# A build after the published ones, and an address's first release, go on to the vault's key.
+# A build after the published ones, and FIRST=1 where no feed is, go on to the vault's key.
 feed '<item><sparkle:version>500</sparkle:version></item>' 200
 out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"
 grep -q '^op read' "$work/calls" 2>/dev/null && ok "a build after the published goes on" || fail "a later build did not go on: '$out'"
 rm -f "$work/calls"
 printf 'none\n404' > "$work/feed"
 out="$(run "$work/pushed" env FIRST=1 BUILD=1 scripts/hub-release.sh)"
-grep -q '^op read' "$work/calls" 2>/dev/null && ok "FIRST=1 reads no feed" || fail "a first release: '$out'"
+grep -q '^op read' "$work/calls" 2>/dev/null && ok "FIRST=1 lets a feed that is not there pass" || fail "a first release: '$out'"
 rm -f "$work/calls"
 
 repo "$here/../hub-release.sh" "$work/local"
