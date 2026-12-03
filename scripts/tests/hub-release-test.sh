@@ -2,7 +2,7 @@
 # scripts/hub-release.sh up to its first build step, in scratch repositories: a notarised release
 # is refused from a tree with uncommitted changes or an untracked file, from a commit on no remote
 # branch, for a URL that is not https, and at a build number not after the newest the published
-# feed names or with a feed that cannot be read, before anything is read from the vault or built; a build number that is no number, a URL with no
+# feed names or with a feed that cannot be read (missing, an error, no XML, no build), before anything is read from the vault or built; a build number that is no number, a URL with no
 # closing slash and an argument it does not know are refused; and scripts/ed-public.swift gives
 # the public half of a seed (RFC 8032's first test vector) and refuses what is no seed. What the
 # script builds, signs, notarises and writes is proved by a release (docs/hub.md, *Updates*).
@@ -42,22 +42,37 @@ printf '#!/bin/sh\ncat "%s"\n' "$work/feed" > "$work/bin/curl"
 chmod +x "$work/bin/curl"
 out="$(run "$work/pushed" env URL=http://example.com/hub/ scripts/hub-release.sh)"; code=$?
 is "a release with a feed in the clear is refused" "$code" 2
-printf '<item><sparkle:version>500</sparkle:version></item><item><sparkle:version>90</sparkle:version></item>\n200' > "$work/feed"
+feed() { printf '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>%s</channel></rss>\n%s' "$1" "$2" > "$work/feed"; }
+feed '<item><sparkle:version>500</sparkle:version></item><item><sparkle:version>90</sparkle:version></item>' 200
 out="$(run "$work/pushed" env BUILD=500 scripts/hub-release.sh)"; code=$?
 is "a build not after the newest published is refused" "$code" 1
 case "$out" in *"not after 500"*) ok "and names it" ;; *) fail "a published build: said '$out'" ;; esac
+# The newest named by an enclosure's attribute, quoted and spaced as XML allows.
+feed "<item><sparkle:version>500</sparkle:version></item><item><enclosure sparkle:version = '600'/></item>" 200
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a build not after an enclosure's version is refused" "$code" 1
+case "$out" in *"not after 600"*) ok "and names it" ;; *) fail "an enclosure's version: said '$out'" ;; esac
 printf 'oops\n502' > "$work/feed"
 out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
-is "a feed that cannot be read is refused" "$code" 1
+is "a feed that answers an error is refused" "$code" 1
+printf 'none\n404' > "$work/feed"
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed that is not there is refused" "$code" 1
+printf '<rss><sparkle:version>500</sparkle:version>\n200' > "$work/feed"
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed that is not XML is refused" "$code" 1
+feed '<item><title>none</title></item>' 200
+out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"; code=$?
+is "a feed that names no build is refused" "$code" 1
 [ ! -e "$work/calls" ] && ok "none of these reached the vault" || fail "a refusal ran: $(cat "$work/calls")"
-# A build after the published ones, and one with no feed yet, go on to the vault's key.
-printf '<sparkle:version>500</sparkle:version>\n200' > "$work/feed"
+# A build after the published ones, and an address's first release, go on to the vault's key.
+feed '<item><sparkle:version>500</sparkle:version></item>' 200
 out="$(run "$work/pushed" env BUILD=501 scripts/hub-release.sh)"
 grep -q '^op read' "$work/calls" 2>/dev/null && ok "a build after the published goes on" || fail "a later build did not go on: '$out'"
 rm -f "$work/calls"
 printf 'none\n404' > "$work/feed"
-out="$(run "$work/pushed" env BUILD=1 scripts/hub-release.sh)"
-grep -q '^op read' "$work/calls" 2>/dev/null && ok "a feed not yet there holds nothing back" || fail "no feed: '$out'"
+out="$(run "$work/pushed" env FIRST=1 BUILD=1 scripts/hub-release.sh)"
+grep -q '^op read' "$work/calls" 2>/dev/null && ok "FIRST=1 reads no feed" || fail "a first release: '$out'"
 rm -f "$work/calls"
 
 repo "$here/../hub-release.sh" "$work/local"

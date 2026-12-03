@@ -6,6 +6,7 @@
 #
 #   scripts/hub-release.sh
 #   BUILD=42 scripts/hub-release.sh           # a build number of your choosing
+#   FIRST=1 scripts/hub-release.sh            # the first release to an address: no feed is read
 #   NOTARISE=0 URL=http://127.0.0.1:8000/ KEY_FILE=key scripts/hub-release.sh   # a trial
 #
 # The build number is the minutes since 2026, as scripts/archive-upload.sh numbers the phone's.
@@ -74,17 +75,19 @@ mkdir -p "$out"
 newest="$(ls "$out" | sed -n 's/^TopoHub-\([0-9][0-9]*\)\.dmg$/\1/p' | sort -n | tail -1)"
 [ -z "$newest" ] || [ "$build" -gt "$newest" ] || { echo "build $build is not after $newest, the newest in $out" >&2; exit 1; }
 # What is published is the authority, since this folder may be a fresh checkout's: a release is
-# after every build the feed at URL names. A feed that is not there yet (404) names none, and one
-# that cannot be read refuses the release.
-if [ "${NOTARISE:-1}" != 0 ]; then
+# after every build the feed at URL names, read as XML, by every sparkle:version an item or its
+# enclosure carries. A feed that cannot be read, a missing one included, refuses the release;
+# FIRST=1 is for the first release to an address, which has no feed to read.
+if [ "${NOTARISE:-1}" != 0 ] && [ "${FIRST:-0}" != 1 ]; then
   feed="$(curl -sS --max-time 30 -w '\n%{http_code}' "${url}appcast.xml")" || { echo "${url}appcast.xml could not be asked for the builds published" >&2; exit 1; }
-  case "${feed##*$'\n'}" in
-    200) published="$(grep -oE 'sparkle:version[=>]"?[0-9]+' <<<"$feed" | grep -oE '[0-9]+$' | sort -n | tail -1)"
-         [ -n "$published" ] || { echo "${url}appcast.xml names no build" >&2; exit 1; }
-         [ "$build" -gt "$published" ] || { echo "build $build is not after $published, the newest ${url}appcast.xml names" >&2; exit 1; } ;;
-    404) ;;
-    *) echo "${url}appcast.xml answered ${feed##*$'\n'}; the builds published are not known" >&2; exit 1 ;;
-  esac
+  [ "${feed##*$'\n'}" = 200 ] || { echo "${url}appcast.xml answered ${feed##*$'\n'}; the builds published are not known (FIRST=1 for an address's first release)" >&2; exit 1; }
+  published="$(/usr/bin/python3 -c '
+import sys, xml.etree.ElementTree as tree
+name = "{http://www.andymatuschak.org/xml-namespaces/sparkle}version"
+root = tree.parse(sys.stdin).getroot()
+print(max(int(v.strip()) for v in [e.text or "" for e in root.iter(name)] + [e.get(name) for e in root.iter() if e.get(name) is not None]))
+' <<<"${feed%$'\n'*}" 2>/dev/null)" || { echo "${url}appcast.xml is not a feed whose builds can be read" >&2; exit 1; }
+  [ "$build" -gt "$published" ] || { echo "build $build is not after $published, the newest ${url}appcast.xml names" >&2; exit 1; }
 fi
 
 key() {
