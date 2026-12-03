@@ -724,12 +724,14 @@ struct ChatView: View {
                                               nonce: TranscriptView.writingNonce)]
     }
 
-    /// The nonce of the turn the reply being written answers: `TurnWork.latest`, or the landing
-    /// fixture's last turn of the person's until its reply lands.
+    /// The nonce of the turn the reply being written answers: the hub's stream the row draws
+    /// (`Harness.streamedNonce`), which the next turn's steps beginning does not move, else
+    /// `TurnWork.latest`, or the landing fixture's last turn of the person's until its reply lands.
     private var shownWriting: String? {
         #if DEBUG
         if DebugRun.lands(), !debugLanded { return shownTurns.last(where: { $0.role == .person })?.nonce }
         #endif
+        if harness.guestWriting == nil, let nonce = harness.streamedNonce { return nonce }
         return work?.latest
     }
 

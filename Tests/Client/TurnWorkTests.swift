@@ -54,6 +54,20 @@ final class TurnWorkTests: XCTestCase {
         XCTAssertEqual(work.steps.count, TurnWork.keep)
     }
 
+    func testATurnAnsweredAgainOrLetGoIsNoLongerHeldOpen() throws {
+        let work = TurnWork()
+        run(work, heard: "n1", [.thought("x")])
+        let id = try XCTUnwrap(work.steps["n1"]?.first?.id)
+        work.opened.rows.insert(id)
+        work.opened.steps.insert(id)
+        run(work, heard: "n1", [.thought("again")])
+        XCTAssertTrue(work.opened.rows.isEmpty && work.opened.steps.isEmpty, "a turn begun again starts closed")
+        let again = try XCTUnwrap(work.steps["n1"]?.first?.id)
+        work.opened.rows.insert(again)
+        for i in 0..<TurnWork.keep { run(work, heard: "m\(i)", [.thought(nil)]) }
+        XCTAssertFalse(work.opened.rows.contains(again), "a turn let go past the bound is held open no longer")
+    }
+
     func testForgettingTakesEverything() {
         let work = TurnWork()
         run(work, heard: "n1", [.thought("x")])
