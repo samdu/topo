@@ -79,7 +79,8 @@ judgement:
   9. reports, once per head, an open PR whose dev slot (slots.json) carries
      another commit than its head while the PR is final (`FINAL_GATE`) and
      the head has passed its suites (`GATE`), the two gates publish-topo.sh
-     builds behind: a build never recut. A PR in review is not final;
+     builds behind: a build never recut. A head that moved from the build's
+     commit in Tests/ alone is not behind. A PR in review is not final;
  10. reports a vm-linux pool that is not serving;
  11. shuts down the signed-in simulator, or one simulator-run.sh has used,
      once it has stood booted with nothing using it for `SIM_IDLE`, under
@@ -1108,6 +1109,13 @@ def decide_slots(prs, slots):
             if pr["number"] in served and not pr["headRefOid"].startswith(served[pr["number"]])]
 
 
+def tests_only(paths):
+    """Whether a head moved from its dev build in `Tests/` alone: the product
+    the build carries is the head's, so the build stands. No path is the same
+    tree. Pure."""
+    return all(p.startswith("Tests/") for p in paths)
+
+
 def decide_publish(published_commit, main_sha, state, now):
     """Whether to republish the install page. Returns a reason string or None."""
     if not main_sha:
@@ -1391,12 +1399,17 @@ class Shell:
         self.log = log or (lambda s: print(s, file=sys.stderr, flush=True))
         self.publish_timeout = publish_timeout
 
-    def run(self, argv, timeout=120, check=True, mutating=False, **kw):
+    def run(self, argv, timeout=120, check=True, mutating=False, binary=False, **kw):
+        """`binary` leaves stdout as the bytes the process wrote; stderr is text either way."""
         if mutating and self.dry:
             self.log(f"dry-run: {shlex.join(argv)}")
-            return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 0, b"" if binary else "", "")
         try:
-            p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, **kw)
+            if binary:
+                p = subprocess.run(argv, capture_output=True, timeout=timeout, **kw)
+                p.stderr = p.stderr.decode(errors="replace")
+            else:
+                p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, **kw)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{shlex.join(argv[:3])}… gave no answer in {timeout} s")
         except (OSError, ValueError) as ex:   # ValueError: an argument that cannot be one, a NUL in it
@@ -1666,19 +1679,36 @@ class Shell:
             raise RuntimeError("the hub's version.json names no commit")
         return commit
 
+    def paths_between(self, checkout, a, b):
+        """Every path that differs between two commits, a rename as the path
+        that went and the path that came. Read as bytes and split on NUL alone,
+        each decoded with `os.fsdecode` (surrogateescape), so a path keeps every
+        byte git names it by: a newline, a carriage return, bytes that are not
+        UTF-8. A commit git cannot compare is an error, not an empty list."""
+        p = self.run(["git", "-C", checkout, "diff", "-z", "--name-only", "--no-renames", a, b], check=False, binary=True)
+        if p.returncode != 0:
+            raise RuntimeError(f"git could not compare {a[:7]} with {b[:7]}: {p.stderr.strip()[-200:]}")
+        return [os.fsdecode(l) for l in p.stdout.split(b"\0") if l]
+
+    def known(self, checkout, commit):
+        return self.run(["git", "-C", checkout, "cat-file", "-e", commit + "^{commit}"], check=False).returncode == 0
+
+    def changed_since(self, checkout, served, head):
+        """The paths between a dev slot's commit and a PR's head. Either one
+        unknown to the checkout is fetched with the head, which the served
+        commit is an ancestor of."""
+        if not (self.known(checkout, served) and self.known(checkout, head)):
+            self.run(["git", "-C", checkout, "fetch", "--quiet", "origin", head], check=False, mutating=True)
+        return self.paths_between(checkout, served, head)
+
     def hub_changed(self, checkout, published, main_sha):
-        """Every path that differs between the commit published and main, a
-        rename as the path that went and the path that came: a source moved out
-        of the hub's paths is a change to the hub. A commit git does not know is
-        an error, not an empty list."""
+        """The paths between the commit published and main: a source moved out
+        of the hub's paths is a change to the hub."""
         # Main's commit is GitHub's word, and a pass that has just merged has it
         # before the checkout does.
-        if self.run(["git", "-C", checkout, "cat-file", "-e", main_sha + "^{commit}"], check=False).returncode != 0:
+        if not self.known(checkout, main_sha):
             self.run(["git", "-C", checkout, "fetch", "--quiet", "origin", "main"], check=False, mutating=True)
-        p = self.run(["git", "-C", checkout, "diff", "--name-only", "--no-renames", published, main_sha], check=False)
-        if p.returncode != 0:
-            raise RuntimeError(f"git could not compare {published[:7]} with {main_sha[:7]}: {p.stderr.strip()[-200:]}")
-        return [l for l in p.stdout.splitlines() if l]
+        return self.paths_between(checkout, published, main_sha)
 
     def hub_release(self, checkout, main_sha):
         """Cuts and publishes a release from a detached worktree at `main_sha`,
@@ -2261,7 +2291,9 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
 
     # 9: a dev build left behind its PR. A slot serving another commit than
     # the head, while the PR is final and its head has passed its suites, is a
-    # build nobody recut: said once per head. A PR still in review is not
+    # build nobody recut: said once per head. A head that moved from the
+    # build's commit in Tests/ alone carries the product the build does, so
+    # its build stands and nothing is said. A PR still in review is not
     # final, since its build is cut only after its last round (docs/process.md,
     # Device checks), and a build being cut (its lock stands) is not yet one.
     if prs_ok:
@@ -2295,6 +2327,13 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 if not green:
                     quiet.append(f"#{n}: its dev build is behind, and {head[:7]} has not passed its suites")
                     continue
+                try:
+                    if tests_only(sh.changed_since(checkout, served, head)):
+                        quiet.append(f"#{n}: its head moved from its dev build's {served} in Tests/ alone; the build stands")
+                        state["fired"][key] = now.isoformat()
+                        continue
+                except RuntimeError as ex:
+                    quiet.append(f"#{n}: {ex}; its build is said as behind")
                 lines.append(f"#{n} ({pr['headRefName']}): its dev build carries {served}, but its head is {head[:7]}, "
                              f"which is final and has passed its suites; the build was never recut (publish-topo.sh --dev {n}).")
                 state["fired"][key] = now.isoformat()
@@ -2699,7 +2738,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         live = {pr["headRefOid"] for pr in prs}
         opened = {f"pr:{pr['number']}" for pr in prs}
         state["fired"] = {k: v for k, v in state["fired"].items()
-                          if k.startswith(("issues:", "pool:", "compile-cache:", "hold:"))
+                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "hold:"))
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}
