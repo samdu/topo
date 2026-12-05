@@ -91,7 +91,9 @@ judgement:
      and reading the simulators and their caches again under them.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
-time limit) as a reviewer that never ran, and reruns any other cancelled run
+time limit) as a reviewer that never ran, a reviewer still red after its
+one rerun as one whose allowance may be back once a verdict lands on any
+PR, and reruns any other cancelled run
 whole, once per head, when no run on the head is queued or in progress; step
 5 also reports a ready PR that conflicts with main while no tmux session of
 its engineer stands.
@@ -519,6 +521,14 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
     if no_verdict:
         why = ("the run was cancelled inside the reviewer (a time limit), so it has no verdict of its own"
                if conclusion == "cancelled" else "the reviewer never ran (no verdict)")
+        # The one rerun spent, a reviewer that has given a verdict on any PR
+        # since this run ended is one whose allowance is back (Codex's is
+        # weekly, and a run at its limit fails with no verdict), so the chain
+        # is run once more on this head.
+        back = parse_time(state.get("reviewed") or "")
+        allowance_key = f"{n}:allowance:{head}"
+        if rerun_key in state.get("rerun", {}) and back and back > concluded and allowance_key not in state["rerun"]:
+            rerun_key, why = allowance_key, why + ", and a review has landed on another PR since its rerun, so the reviewer's allowance is back"
         if rerun_key not in state.get("rerun", {}):
             if since > SETTLE:
                 # One job, the first red one of the chain, and what waits on
@@ -1921,7 +1931,7 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
 # --- one pass --------------------------------------------------------------
 
 STATE_SHAPE = {"fired": dict, "rerun": dict, "publish": dict, "hub_release": dict, "reported": dict, "seeded": dict, "triage": dict,
-               "pending": list, "undelivered": list}
+               "pending": list, "undelivered": list, "reviewed": str}
 
 
 def load_state(path):
@@ -2101,6 +2111,10 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         try:
             run = sh.newest_run(head, n)
             jobs = sh.jobs(run["id"]) if run and run["status"] == "completed" else []
+            if any(j["name"] == "codex" and j.get("conclusion") == "success" for j in jobs):
+                answered = parse_time(run.get("updated_at"))
+                if answered and answered > (parse_time(state.get("reviewed") or "") or datetime.min.replace(tzinfo=timezone.utc)):
+                    state["reviewed"] = answered.isoformat()   # the newest a reviewer is known to have answered
             files = ()
             if run and run["status"] == "completed" and run.get("conclusion") == "success":
                 try:

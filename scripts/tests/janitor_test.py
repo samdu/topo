@@ -216,6 +216,25 @@ class Decisions(unittest.TestCase):
         self.assertIn("no verdict", w[0]["text"])
         self.assertIn("(codex, reviewer_ran)", w[0]["text"], "the second red names its red jobs")
 
+    def test_a_spent_rerun_is_spent_once_more_after_a_review_lands_elsewhere(self):
+        """A reviewer at its allowance fails with no verdict; a verdict on any PR since says the allowance is back."""
+        j = jobs(test="success", codex=("failure", "Run Codex"), reviewer_ran="failure", review_gate="success")
+        spent = {"rerun": {f"7:{HEAD}": {"run": 99}}}
+        r = run("failure", since=timedelta(minutes=30))
+        for reviewed in (None, ago(timedelta(minutes=40)), ago(timedelta(minutes=30))):
+            state = dict(spent, **({"reviewed": reviewed} if reviewed else {}))
+            self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, state, NOW)), ["report:red"], f"no verdict after the run: {reviewed}")
+        state = dict(spent, reviewed=ago(timedelta(minutes=20)))
+        w = janitor.decide_pr(pr(), r, j, state, NOW)
+        self.assertEqual(kinds(w), ["rerun"])
+        self.assertEqual((w[0]["key"], w[0]["job"]), (f"7:allowance:{HEAD}", "codex"))
+        self.assertIn("a review has landed on another PR since its rerun, so the reviewer's allowance is back", w[0]["text"])
+        state["rerun"][f"7:allowance:{HEAD}"] = {"run": 99}
+        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, state, NOW)), ["report:red"], "once per head")
+        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, {"reviewed": ago(timedelta(minutes=20))}, NOW)), ["rerun"])
+        self.assertEqual(janitor.decide_pr(pr(), r, j, {"reviewed": ago(timedelta(minutes=20))}, NOW)[0]["key"], f"7:{HEAD}",
+                         "the first rerun is the ordinary one")
+
     def test_a_red_outside_the_reviewer_chain_holds_the_rerun(self):
         for outside in ("select", "test", "a_job_nobody_knows"):
             for how in janitor.NOT_GREEN:
@@ -2946,6 +2965,22 @@ class WholePass(unittest.TestCase):
         self.assertIn("merged #7", text)
         self.assertIn("the pass stopped early: KeyError", text)
         self.assertEqual((self.state_file()["pending"], self.undelivered()), ([], []))
+
+    def test_the_newest_verdict_a_pass_reads_is_kept_and_never_moved_back(self):
+        s = self.scripted(runs={HEAD: [run("success", since=timedelta(minutes=30))]},
+                          jobs=jobs(test="success", codex="success", reviewer_ran="success", review_gate="success"))
+        self.run_pass(s)
+        self.assertEqual(janitor.parse_time(self.state_file()["reviewed"]), janitor.parse_time(ago(timedelta(minutes=30))))
+        st = self.state_file()
+        st["reviewed"] = ago(timedelta(minutes=5))
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(janitor.parse_time(self.state_file()["reviewed"]), janitor.parse_time(ago(timedelta(minutes=5))), "never moved back")
+        with open(self.state, "w") as f:
+            json.dump(self.seed, f)
+        self.run_pass(self.scripted(runs={HEAD: [run("failure")]}, jobs=jobs(test="success", codex="failure", reviewer_ran="failure")))
+        self.assertNotIn("reviewed", self.state_file(), "a reviewer that gave no verdict says nothing of its allowance")
 
     def test_no_verdict_reruns_one_job_by_its_id_once_and_the_second_red_is_reported(self):
         j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),
