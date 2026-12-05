@@ -1001,6 +1001,14 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual(silent([result(check="another")]), silent([]), "a result for no check of this issue")
         self.assertEqual(silent([], b=dict(build(), createdAt=ago(janitor.BUILD_SILENT - timedelta(minutes=1)))), [], "younger")
         self.assertEqual(silent([], b=build()), [], "an issue whose age cannot be read")
+        self.assertEqual(silent([], b=dict(build(), createdAt="not-a-date")), [], "an age that is not a date passes over that issue")
+        bad = dict(build(number=4), createdAt="not-a-date")
+        self.assertEqual([x["key"] for x in janitor.decide_silent([(bad, []), (old, [])], [boxed()], NOW)], [f"7:build-silent:3:{HEAD}"],
+                         "and no other issue")
+        # The box rules are decide_ticks': a box two checks of one issue name stands for neither.
+        dup = dict(build(checks=(("log", 7, HEAD[:7], BOX), ("again", 7, HEAD[:7], BOX))), createdAt=old["createdAt"])
+        self.assertEqual(silent([], b=dup), [])
+        self.assertEqual(silent([], p=boxed("(0)")), [], "a box that asks for none")
         self.assertEqual(silent([], p=boxed(headRefOid="f" * 40)), [], "the PR has moved from the build's head")
         self.assertEqual(silent([], p=pr(body="- [x] device: " + BOX)), [], "its box is ticked")
 
@@ -3079,6 +3087,37 @@ class WholePass(unittest.TestCase):
         self.assertEqual(said(), 1)
         self.run_pass(s)
         self.assertEqual(said(), 1, "once per REPEAT")
+        # Past REPEAT it is said again.
+        st = self.state_file()
+        key = f"7:build-silent:3:{HEAD}"
+        self.assertIn(key, st["fired"])
+        st["fired"][key] = (datetime.now(timezone.utc) - janitor.REPEAT - timedelta(minutes=1)).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(said(), 2, "again after REPEAT")
+
+    def test_two_prs_on_one_silent_build_are_said_and_held_apart(self):
+        other = "a second thing only a phone shows"
+        two = dict(build(checks=(("log", 7, HEAD[:7], BOX), ("other", 8, HEAD[:7], other))), createdAt=ago(timedelta(hours=30)))
+        prs = [boxed(), boxed(box=other, number=8, headRefName="buddy/y")]
+        s = self.device_pass(prs=prs, builds=[two], build_comments={"3": []})
+        self.run_pass(s)
+        texts = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("#7 (buddy/x): samdu/topo-link#3", texts)
+        self.assertIn("#8 (buddy/y): samdu/topo-link#3", texts)
+        st = self.state_file()
+        self.assertIn(f"7:build-silent:3:{HEAD}", st["fired"])
+        self.assertIn(f"8:build-silent:3:{HEAD}", st["fired"])
+        # #7's line comes due again and #8's does not: only #7 is said.
+        st["fired"][f"7:build-silent:3:{HEAD}"] = (datetime.now(timezone.utc) - janitor.REPEAT - timedelta(minutes=1)).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        Bridge.received = []
+        self.run_pass(s)
+        texts = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("#7 (buddy/x): samdu/topo-link#3", texts)
+        self.assertNotIn("#8 (buddy/y): samdu/topo-link#3", texts)
 
     def written(self, verb):
         path = self.log + "." + verb

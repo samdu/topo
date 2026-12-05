@@ -860,25 +860,43 @@ def newest_results(results):
     return out
 
 
+def box_checks(checks, by_number):
+    """The checks of one build issue that stand for a device box, as
+    [(name, check, pr, verifications wanted)]: a check counts for the one
+    unticked device box of its PR whose text is the check's `box:` line,
+    character for character, for no box two checks of the issue name, and
+    only while the box asks for at least one verification."""
+    named = [(c["number"], c["box"]) for c in checks.values()]
+    out = []
+    for name, c in checks.items():
+        pr = by_number.get(c["number"])
+        wanted = [need for text, need in device_boxes(pr.get("body")) if text == c["box"]] if pr else []
+        if len(wanted) != 1 or wanted[0] < 1 or named.count((c["number"], c["box"])) != 1:
+            continue
+        out.append((name, c, pr, wanted[0]))
+    return out
+
+
 def decide_silent(builds, prs, now):
     """The open PRs waiting on a build issue that has had no device result
     for `BUILD_SILENT` since it was opened, as reports. `builds` is [(issue,
     its comments)]. An issue counts for a PR while one of its checks names
-    an unticked device box of that PR at the PR's head; it is silent while no
+    a device box of that PR (`box_checks`) at the PR's head; it is silent while no
     comment on it reads as a result for any of its checks, a pass or a fail
-    (`build_results`). Pure."""
+    (`build_results`). An issue whose age cannot be read is passed over. Pure."""
     by_number = {pr["number"]: pr for pr in prs}
     out = []
     for build, comments in builds:
-        opened = parse_time(build.get("createdAt"))
+        try:
+            opened = parse_time(build.get("createdAt"))
+        except (ValueError, TypeError, AttributeError):
+            opened = None
         if not opened or now - opened < BUILD_SILENT:
             continue
         checks = build_checks(build.get("body"))
         if any(r["check"] in checks for r in build_results(comments)):
             continue
-        waiting = sorted({c["number"] for c in checks.values()
-                          if c["number"] in by_number and by_number[c["number"]]["headRefOid"].startswith(c["head"])
-                          and any(text == c["box"] for text, _ in device_boxes(by_number[c["number"]].get("body")))})
+        waiting = sorted({pr["number"] for _, c, pr, _ in box_checks(checks, by_number) if pr["headRefOid"].startswith(c["head"])})
         for n in waiting:
             pr = by_number[n]
             out.append({"kind": "report", "number": n, "key": f"{n}:build-silent:{build['number']}:{pr['headRefOid']}",
@@ -904,20 +922,15 @@ def decide_ticks(builds, prs):
     out, pools, moved = [], {}, {}
     for build, comments in builds:
         checks = build_checks(build.get("body"))
-        named = [(c["number"], c["box"]) for c in checks.values()]
         results = build_results(comments)
-        for name, c in checks.items():
-            pr = by_number.get(c["number"])
-            wanted = [need for text, need in device_boxes(pr.get("body")) if text == c["box"]] if pr else []
-            if len(wanted) != 1 or wanted[0] < 1 or named.count((c["number"], c["box"])) != 1:
-                continue
+        for name, c, pr, need in box_checks(checks, by_number):
             mine = [dict(r, issue=build["number"], name=name) for r in results if r["check"] == name]
             n, head = pr["number"], pr["headRefOid"]
             if head.startswith(c["head"]):
-                pool = pools.setdefault((n, c["box"]), {"pr": pr, "need": wanted[0], "results": []})
+                pool = pools.setdefault((n, c["box"]), {"pr": pr, "need": need, "results": []})
                 pool["results"] += mine
                 continue
-            moved.setdefault((n, c["box"], c["head"]), {"pr": pr, "need": wanted[0], "results": [], "name": name})["results"] += mine
+            moved.setdefault((n, c["box"], c["head"]), {"pr": pr, "need": need, "results": [], "name": name})["results"] += mine
     for (n, box, built), pool in moved.items():
         pr, answers = pool["pr"], newest_results(pool["results"]).values()
         passed = [r for r in answers if r["ok"]]
