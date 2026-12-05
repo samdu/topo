@@ -94,7 +94,7 @@ case "$*" in
   "api repos/samdu/topo/actions/runs/99/jobs?"*) printf '%s\n' "${FAKE_TEST_JOB-}" ;;
   "run rerun --repo samdu/topo --job 4242") ;;
   # A commit's statuses as GitHub's combined status (FAKE_STATUSES), through the script's --jq.
-  "api repos/samdu/topo/commits/"*"/status?per_page=100 "*) [ "${FAKE_STATUS_READ-}" != fail ] || exit 1; jq -r "${@: -1}" <<<"${FAKE_STATUSES:-{\"statuses\": []}}" ;;
+  "api repos/samdu/topo/commits/"*"/status?per_page=100 "*) [ "${FAKE_STATUS_READ-}" != fail ] || exit 1; none='{"statuses": []}'; jq -r "${@: -1}" <<<"${FAKE_STATUSES:-$none}" ;;
   # The branch's open PRs and a PR's comments as GitHub's JSON (FAKE_PRS, FAKE_COMMENTS), put
   # through the script's own --jq query, its last argument, as gh does.
   "pr list --repo samdu/topo --head topic --state open "*) [ "${FAKE_PR_LIST-}" != fail ] || exit 1; jq -r "${@: -1}" <<<"${FAKE_PRS:-[]}" ;;
@@ -634,7 +634,7 @@ is "no slots at all: exits 2" "$status" 2
 scratch edited Apps/Client/SettingsView.swift
 begin "$repo" "$work/edited/record" "$work/edited/hold" FAKE_HOLD_SUITE=topo_unit
 edited="$repo/scripts/validate-and-push.sh"
-past="$(awk '/^if \[ "\$\{#chosen\[@\]\}" -gt 0 \]; then$/ { inside = 1 } inside && /^fi$/ { print NR; exit }' "$edited")"
+past="$(awk '/^if \[ "\$\{#chosen\[@\]\}" -gt 0 \]/ { inside = 1 } inside && /^fi$/ { print NR; exit }' "$edited")"
 [ -n "$past" ] || fail "an edit mid-run: no end to the suites' block in the script"
 { head -n "$past" "$edited"; echo 'echo EDITED-MID-RUN >&2; exit 99'; tail -n +"$((past + 1))" "$edited"; } > "$work/edited/script"
 cat "$work/edited/script" > "$edited"

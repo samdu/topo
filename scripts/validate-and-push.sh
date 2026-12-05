@@ -284,7 +284,8 @@ if [ "$hold" = no ]; then
     [ "$green" != "$sha" ] || green="$(git rev-parse --verify --quiet "$sha^1" || true)"
     if [ -n "$green" ] && git merge-base --is-ancestor "$green" "$sha" 2>/dev/null \
       && { git diff --quiet "$green" "$sha" 2>/dev/null \
-           || ! SUITE_RULES="$rules" bash "$selectors/ci-select-suites.sh" --git "$green" "$sha" 2>/dev/null | grep -q '=true$'; } \
+           || { between="$(SUITE_RULES="$rules" bash "$selectors/ci-select-suites.sh" --git "$green" "$sha" 2>/dev/null)" \
+                && ! grep -q '=true$' <<<"$between"; }; } \
       && statuses="$(gh api "repos/$repo_slug/commits/$green/status?per_page=100" \
            --jq '.statuses[] | "\(.context)\t\(.state)\t\(.description)"' 2>/dev/null)"; then
       carried="$green"
