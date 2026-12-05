@@ -670,6 +670,33 @@ class Decisions(unittest.TestCase):
             self.assertIsNone(janitor.peer_token(os.path.join(d, "absent")))
 
 
+class Holds(unittest.TestCase):
+    """A --hold command on a slot's record is said once it stands HOLD_GRACE
+    past the limit beside it, and only while its pid is the one that began then."""
+
+    def record(self, held, limit=1800, name="hold", now_began=None):
+        began = (NOW - held).strftime("%a %b %d %H:%M:%S %Y")
+        lines = ["4242", began, name] + ([str(limit)] if limit is not None else [])
+        return {"1": (lines, began if now_began is None else now_began)}
+
+    def test_a_hold_past_its_limit_and_the_grace_is_said(self):
+        out = janitor.decide_holds(self.record(timedelta(minutes=60)), NOW)
+        self.assertEqual(out, [{"slot": "1", "pid": 4242, "held": timedelta(minutes=60), "limit": timedelta(minutes=30)}])
+
+    def test_a_hold_inside_its_limit_and_the_grace_is_not(self):
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(minutes=33)), NOW), [])
+        self.assertEqual(len(janitor.decide_holds(self.record(timedelta(minutes=35)), NOW)), 1)
+
+    def test_a_record_of_a_pid_gone_or_reused_is_not(self):
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=2), now_began=""), NOW), [])
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=2), now_began="Sat Sep 26 19:59:00 2026"), NOW), [])
+
+    def test_a_suite_or_a_hold_with_no_limit_on_record_is_not(self):
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=5), name="topo_unit"), NOW), [])
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=5), limit=None), NOW), [])
+        self.assertEqual(janitor.decide_holds({"1": (["4242", "yesterday", "hold", "60"], "yesterday")}, NOW), [])
+
+
 class Pool(unittest.TestCase):
     """A vm-linux job runnable and unserved past POOL_WAIT is said; one blocked
     on `needs`, held by a concurrency group, or beside a job in progress is not."""
@@ -1334,6 +1361,8 @@ elif tool == "xcrun" and a[:3] == ["simctl", "list", "devices"]:
     out({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": S.get("simulators", [])}})
 elif tool == "xcrun" and a[:2] == ["simctl", "shutdown"]:
     sys.exit(0)
+elif tool == "ps" and "lstart=" in a:
+    out(S.get("lstart", {}).get(a[-1], ""))
 elif tool == "ps":
     # `ps_later` is the list from the pass's second read on: a run that began between them.
     second = open(os.environ["FAKE_LOG"]).read().count("ps -axwwo") > 1
@@ -1629,6 +1658,23 @@ class WholePass(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(said(), expected, [r["body"]["text"] for r in Bridge.received])
         self.assertIn("select for #7 (run 900)", Bridge.received[-1]["body"]["text"])
+
+    def test_a_hold_past_its_limit_is_said_once_with_its_pid(self):
+        slot = os.path.join(self.work, "Library", "Caches", "topo-validate", "slots", "1")
+        os.makedirs(slot)
+        began = (datetime.now(timezone.utc) - timedelta(minutes=50)).strftime("%a %b %d %H:%M:%S %Y")
+        with open(os.path.join(slot, "suite"), "w") as f:
+            f.write(f"4242\n{began}\nhold\n1800\n")
+        said = lambda: [r["body"]["text"] for r in Bridge.received if "validation slot 1" in r["body"]["text"]]
+        for expected in (1, 1):
+            p, calls = self.run_pass(self.scripted(lstart={"4242": began}))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("ps -o lstart= -p 4242", calls)
+            self.assertEqual(len(said()), expected, [r["body"]["text"] for r in Bridge.received])
+        self.assertIn("a --hold command, pid 4242, has held it 50 min, past its 30 min limit; `kill 4242`", said()[0])
+        p, _ = self.run_pass(self.scripted())   # its pid gone: nothing stands, and its key goes
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse([k for k in self.state_file()["fired"] if k.startswith("hold:")])
 
     def test_a_run_in_both_lists_is_counted_once(self):
         # It started between the two reads: listed queued, then in progress, with one job still queued.

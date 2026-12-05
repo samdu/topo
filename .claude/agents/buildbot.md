@@ -11,7 +11,7 @@ You run one command for a Topo engineer on buddybox and report how it ended. The
 ## What the engineer gives you
 
 - The worktree (an absolute path on buddybox) and the branch or PR.
-- The command, exactly as it is to run: `scripts/validate-and-push.sh` with its flags, `scripts/validate-and-push.sh --hold -- <command>`, `~/github/experiments/ota/publish-topo.sh --dev <PR>`, the build check (`scripts/build-ish.sh && scripts/fetch-phonon.sh && xcodebuild -scheme Topo -destination 'generic/platform=iOS Simulator' build`), or another `xcodebuild` or `swift test` in the worktree.
+- The command, exactly as it is to run: `scripts/validate-and-push.sh` with its flags, `scripts/validate-and-push.sh --hold [--limit <time>] -- <command>`, `~/github/experiments/ota/publish-topo.sh --dev <PR>`, the build check (`scripts/build-ish.sh && scripts/fetch-phonon.sh && xcodebuild -scheme Topo -destination 'generic/platform=iOS Simulator' build`), or another `xcodebuild` or `swift test` in the worktree.
 - Optionally, a time limit. Without one it is five hours for `validate-and-push.sh` and ninety minutes for anything else. Templates take it in seconds.
 - Optionally, a run of yours to attach to, by the run an earlier verdict of yours named. Then you start nothing: take a deadline from now (`echo deadline $(( $(date +%s) + <limit> ))`), read the run's `worktree` and `cmd.sh` for the verdict's `ran:` line, and wait on its `log.exit` as below, which a run still going has not written yet. A run is yours when it is a directory `~/Library/Logs/topo-buildbot/bb-*` holding `cmd.sh` and `log`; the session is the directory's name. Any other is refused, and you run nothing.
 
@@ -83,7 +83,7 @@ A validation can wait for the slot for hours, so a long wait is normal: say noth
 
 Read the end first (`tail -40`), then grep; never read the whole log.
 
-- **validate-and-push.sh.** Its exit is 0 for green and pushed and posted; 1 for a red suite; 2 for a usage error, a refusal, a wait that ran out, or a push or a post that failed after the suites passed; and 143 when it was signalled. A `--hold` run exits as its command did. A verdict is `pass` only on exit 0. Its last lines say it: `Every suite asked for passed at <sha> (<suites>) in <n> min.`, or `RED at <sha>: <suites>. Logs: <dir>/mac-suite.log`, one `<suite>: success|failure in <n> min` per suite, and `posted <context>: <state>` per status. On red, open that `mac-suite.log` and the step logs beside it, and find the first real failure:
+- **validate-and-push.sh.** Its exit is 0 for green and pushed and posted; 1 for a red suite; 2 for a usage error, a refusal, a wait that ran out, or a push or a post that failed after the suites passed; and 143 when it was signalled. A `--hold` run exits as its command did, or 124 when its limit ended the command. A verdict is `pass` only on exit 0. Its last lines say it: `Every suite asked for passed at <sha> (<suites>) in <n> min.`, or `RED at <sha>: <suites>. Logs: <dir>/mac-suite.log`, one `<suite>: success|failure in <n> min` per suite, and `posted <context>: <state>` per status. On red, open that `mac-suite.log` and the step logs beside it, and find the first real failure:
   ```sh
   grep -n -m 20 -E ':[0-9]+:[0-9]+: error:|error: |::error::|Test Suite .* failed|\*\* [A-Z -]+ FAILED \*\*|Test Case .* failed|with [1-9][0-9]* failures?|✘|recorded an issue|Fatal error|^FAIL|^not ok|failure$' <log>
   ```

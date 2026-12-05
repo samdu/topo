@@ -83,7 +83,11 @@ judgement:
  10. reports a vm-linux pool that is not serving;
  11. shuts down the signed-in simulator, or one simulator-run.sh has used,
      once it has stood booted with nothing using it for `SIM_IDLE`, under
-     simulator-run.sh's own lock.
+     simulator-run.sh's own lock;
+ 12. reports a validation slot a `validate-and-push.sh --hold` command still
+     holds `HOLD_GRACE` past the limit on the slot's record: the hold ends
+     its command at that limit, so one still standing is a command that
+     would not end, or one whose script was killed outright.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, and reruns any other cancelled run
@@ -185,6 +189,8 @@ PUBLISH_RETRY = timedelta(hours=2)  # a publish is not tried again for one commi
 PUBLISH_KEEP = timedelta(days=7)   # publish records older than this are forgotten
 SIM_IDLE = timedelta(minutes=30)   # a simulator-run.sh device booted with nothing using it is shut after this
 SIM_STATE = "~/Library/Caches/topo-sim"   # simulator-run.sh's lock and last use (TOPO_SIM_STATE)
+VALIDATE_CACHE = "~/Library/Caches/topo-validate"   # validate-and-push.sh's slots (TOPO_VALIDATE_CACHE)
+HOLD_GRACE = timedelta(minutes=5)   # a --hold command past its limit by this much is reported
 SIGNED_IN_SIMULATOR = "B2A3C283-54BE-4AB2-825F-2E507EFF8739"   # the iCloud-signed-in iPhone 17 (docs/simulator.md)
 PENDING_MAX = 200                  # report lines kept for a later delivery
 
@@ -1241,6 +1247,28 @@ def decide_simulators(devices, targets, last_use, seen, users, now, stops=None):
     return shut, kept
 
 
+def decide_holds(records, now):
+    """The --hold commands standing past their limit and HOLD_GRACE, as
+    [{slot, pid, held, limit}]. `records` maps a slot to the lines of its
+    record (slots/<n>/suite: the pid, its start as `ps -o lstart=` gives it in
+    UTC, the name, and a hold's limit in seconds) and the start `ps` gives that
+    pid now, so a record of a pid gone or reused stands for nothing. Pure."""
+    out = []
+    for slot, (lines, began_now) in sorted(records.items()):
+        if len(lines) < 4 or lines[2] != "hold" or not lines[0].isdigit() or not lines[3].isdigit():
+            continue
+        if not began_now or began_now.split() != lines[1].split():
+            continue
+        try:
+            start = datetime.strptime(" ".join(lines[1].split()), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        held, limit = now - start, timedelta(seconds=int(lines[3]))
+        if held >= limit + HOLD_GRACE:
+            out.append({"slot": slot, "pid": int(lines[0]), "held": held, "limit": limit})
+    return out
+
+
 def due(state, key, now):
     """A report key is due when it has not fired inside REPEAT."""
     last = parse_time(state.get("fired", {}).get(key))
@@ -1685,6 +1713,23 @@ class Shell:
             f = l.split()
             if len(f) > 1 and f[0].isdigit():
                 out.append((int(f[0]), f[1:]))
+        return out
+
+    def validation_holds(self):
+        """Each validation slot's record, as decide_holds reads it: its lines
+        and the start `ps` gives the pid on its first line now."""
+        slots = os.path.join(os.path.expanduser(os.environ.get("TOPO_VALIDATE_CACHE", VALIDATE_CACHE)), "slots")
+        out = {}
+        for n in sorted(os.listdir(slots)) if os.path.isdir(slots) else []:
+            try:
+                with open(os.path.join(slots, n, "suite")) as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                continue   # no record, or one removed since the listing
+            if lines and lines[0].isdigit():
+                p = self.run(["ps", "-o", "lstart=", "-p", lines[0]], check=False,
+                             env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+                out[n] = (lines, p.stdout.strip() if p.returncode == 0 else "")
         return out
 
     def shutdown_simulator(self, udid):
@@ -2358,6 +2403,21 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                     lock.close()
     except (RuntimeError, OSError) as ex:
         say("simulators:read", f"could not read the simulators: {ex}")
+
+    # 12: a --hold command standing past its limit, said once a REPEAT while
+    # it stands: the hold signalled it at its limit and it did not end, or
+    # the hold's script was killed outright and nothing signalled it.
+    try:
+        held = set()
+        for h in decide_holds(sh.validation_holds(), now):
+            key = f"hold:{h['slot']}:{h['pid']}"
+            held.add(key)
+            say(key, f"validation slot {h['slot']}: a --hold command, pid {h['pid']}, has held it {minutes(h['held'])}, "
+                     f"past its {minutes(h['limit'])} limit; `kill {h['pid']}` on buddybox lets the slot go.")
+        state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("hold:") or k in held}
+        state["fired"].pop("holds:read", None)
+    except (RuntimeError, OSError) as ex:
+        say("holds:read", f"could not read the validation slots: {ex}")
 
     # 6: the open issues nobody has triaged.
     # Issue lines are the first cut: the pass's PR lines come first, a pass

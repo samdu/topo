@@ -49,8 +49,9 @@
 # keeps its place, and is out of the line while its suite runs there. And of --hold: the
 # command runs with the slot held and its own status, in any tree, a validation waiting
 # meanwhile; nothing is pushed or posted; what it leaves behind holds nothing; a signal ends
-# it; its slot's holder goes as it ends, by a signal too; and one a SIGKILL left running is
-# an orphan the next run starts nothing beside.
+# it; its slot's holder goes as it ends, by a signal too; its command is ended at its limit,
+# which is on the slot's record, and a limit that is no time is refused; and one a SIGKILL
+# left running is an orphan the next run starts nothing beside.
 #
 #   scripts/tests/validate-and-push-test.sh
 set -uo pipefail
@@ -1636,6 +1637,40 @@ kill "$held_pid" 2>/dev/null
 until_true eval "! kill -0 $held_pid 2>/dev/null"
 LOCK_WAIT=5 validate
 is "the command left behind ended: the next validation runs" "$status" 0
+# A hold's limit: the command is ended at it and the hold exits 124, its slot let go; the
+# limit is on the slot's record, in seconds, while the command runs (30 minutes unless
+# --limit names another); and a limit that is no time is refused before anything waits.
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo \$\$ > '$work/hold/marker'; exec sleep 60") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold: its command never started: $(cat "$work/hold/out")"
+until_true test -s "$TOPO_VALIDATE_CACHE/slots/1/suite"
+is "a hold with no limit named: 30 minutes on the slot's record" "$(sed -n 3,4p "$TOPO_VALIDATE_CACHE/slots/1/suite" | tr '\n' ' ')" "hold 1800 "
+kill -TERM "$holding"; wait "$holding" 2>/dev/null
+: > "$work/hold/marker"
+started=$SECONDS
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold --limit 3s -- sh -c "echo \$\$ > '$work/hold/marker'; exec sleep 60") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a limited hold: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+until_true test -s "$TOPO_VALIDATE_CACHE/slots/1/suite"
+is "a limited hold: its limit on the slot's record" "$(sed -n 3,4p "$TOPO_VALIDATE_CACHE/slots/1/suite" | tr '\n' ' ')" "hold 3 "
+wait "$holding"; is "a hold past its limit: exits 124" "$?" 124
+[ $((SECONDS - started)) -lt 30 ] && ok "a hold past its limit: ended at it, not at its command's end" || fail "a hold past its limit: took $((SECONDS - started)) s"
+kill -0 "$held_pid" 2>/dev/null && fail "a hold past its limit: its command is still running" || ok "a hold past its limit: its command is ended"
+case "$(cat "$work/hold/out")" in *"ran past its limit of 3s"*) ok "a hold past its limit: says so" ;; *) fail "a hold past its limit: $(cat "$work/hold/out")" ;; esac
+is "a hold past its limit: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+LOCK_WAIT=0 validate
+is "a hold past its limit: the next validation waits for nothing" "$status" 0
+held_out="$(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold --limit 1h -- sh -c 'for _ in $(seq 100); do [ -z "$(sed -n 4p "$0" 2>/dev/null)" ] || break; sleep 0.1; done; sed -n 4p "$0"' "$TOPO_VALIDATE_CACHE/slots/1/suite" 2>/dev/null)" && status=0 || status=$?
+is "a hold limited in hours: in seconds on the record" "$status:$held_out" "0:3600"
+for limit in 0 0s 5d m -3 ""; do
+  (cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold --limit "$limit" -- sh -c "echo ran > '$work/hold/refused.ran'") > /dev/null 2>&1 && status=0 || status=$?
+  is "a hold limited by '$limit': refused" "$status" 2
+done
+(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold --limit) > /dev/null 2>&1 && status=0 || status=$?
+is "a hold with --limit and nothing after: refused" "$status" 2
+[ ! -e "$work/hold/refused.ran" ] && ok "a refused limit: the command never ran" || fail "a refused limit: the command ran"
 # From a worktree no validation would run in, detached and dirty: the command runs, and the
 # tree, origin and the commit's statuses are as they were.
 git -C "$repo" checkout -q --detach
