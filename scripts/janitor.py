@@ -1777,8 +1777,12 @@ class Shell:
 
     def empty_dir(self, path):
         """Remove everything in `path` and leave `path` itself; a link inside is removed as a
-        link, and nothing behind one is touched (find does not follow links)."""
-        self.run(["find", path, "-mindepth", "1", "-delete"], timeout=900, mutating=True)
+        link, and nothing behind one is touched (find does not follow links). macOS's find
+        exits 0 when -delete is refused, so what is left is read after it: anything left
+        is a failure, said with find's own words."""
+        p = self.run(["find", path, "-mindepth", "1", "-delete"], timeout=900, mutating=True)
+        if not self.dry and os.listdir(path):
+            raise RuntimeError(f"{len(os.listdir(path))} entries left in it: {p.stderr.strip()[-300:] or 'find said nothing'}")
 
     def tmux_panes(self):
         """Every pane of every session as (session, current path)."""
