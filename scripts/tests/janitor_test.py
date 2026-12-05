@@ -1315,6 +1315,9 @@ elif tool == "claude":
 elif tool == "git":
     if "log" in a: out(S.get("commits", ""))
     if "worktree" in a and "add" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
+    if "diff" in a and "-z" in a:
+        if S.get("slot_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
+        out("\0".join(S.get("slot_diff", ["Apps/Client/ChatView.swift"])) + "\0")
     if "diff" in a:
         if S.get("hub_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
         out(S.get("hub_changed", ""))
@@ -3129,6 +3132,33 @@ class WholePass(unittest.TestCase):
         s["gate"] = {"fedcba9876": 0}
         self.run_pass(s)
         self.assertIn("its head is fedcba9", self.texts(n))
+
+    def test_a_head_that_moved_from_its_build_in_tests_alone_keeps_its_build(self):
+        s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}],
+                          gate={HEAD: 0}, worktrees="", slot_diff=["Tests/Client/HarnessTests.swift", "Tests/ClientUI/ChatUITests.swift"])
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"git -C /r/topo diff -z --name-only --no-renames 2ebe731 {HEAD}", calls)
+        self.assertNotIn("dev build", self.texts())
+        self.assertIn("in Tests/ alone; the build stands", p.stdout + p.stderr)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("diff -z", calls, "settled at this head: not judged again")
+        # A path outside Tests/ beside them is a build behind.
+        s["prs"], s["gate"] = [pr(isDraft=True, headRefOid="fedcba9876")], {"fedcba9876": 0}
+        s["slot_diff"] = ["Tests/Client/HarnessTests.swift", "Apps/Client/ChatView.swift"]
+        self.run_pass(s)
+        self.assertIn("its dev build carries 2ebe731, but its head is fedcba9", self.texts())
+        # So is a diff git could not make.
+        s["prs"], s["gate"], s["slot_unknown"] = [pr(isDraft=True, headRefOid="0123456789")], {"0123456789": 0}, True
+        self.run_pass(s)
+        self.assertIn("its head is 0123456", self.texts())
+
+    def test_tests_only_is_every_path_under_tests(self):
+        self.assertTrue(janitor.tests_only(["Tests/Client/A.swift", "Tests/Fixtures/x.wav"]))
+        self.assertTrue(janitor.tests_only([]), "the same tree")
+        self.assertFalse(janitor.tests_only(["Tests/Client/A.swift", "Apps/Client/A.swift"]))
+        self.assertFalse(janitor.tests_only(["scripts/tests/janitor_test.py"]))
+        self.assertFalse(janitor.tests_only(["Packages/TopoCore/Tests/X.swift"]))
 
     def test_a_behind_build_whose_head_has_not_passed_or_is_being_cut_says_nothing(self):
         s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}],

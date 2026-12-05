@@ -79,7 +79,8 @@ judgement:
   9. reports, once per head, an open PR whose dev slot (slots.json) carries
      another commit than its head while the PR is final (`FINAL_GATE`) and
      the head has passed its suites (`GATE`), the two gates publish-topo.sh
-     builds behind: a build never recut. A PR in review is not final;
+     builds behind: a build never recut. A head that moved from the build's
+     commit in Tests/ alone is not behind. A PR in review is not final;
  10. reports a vm-linux pool that is not serving;
  11. shuts down the signed-in simulator, or one simulator-run.sh has used,
      once it has stood booted with nothing using it for `SIM_IDLE`, under
@@ -1093,6 +1094,13 @@ def decide_slots(prs, slots):
             if pr["number"] in served and not pr["headRefOid"].startswith(served[pr["number"]])]
 
 
+def tests_only(paths):
+    """Whether a head moved from its dev build in `Tests/` alone: the product
+    the build carries is the head's, so the build stands. No path is the same
+    tree. Pure."""
+    return all(p.startswith("Tests/") for p in paths)
+
+
 def decide_publish(published_commit, main_sha, state, now):
     """Whether to republish the install page. Returns a reason string or None."""
     if not main_sha:
@@ -1553,6 +1561,19 @@ class Shell:
         if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
             raise RuntimeError("the hub's version.json names no commit")
         return commit
+
+    def changed_since(self, checkout, served, head):
+        """Every path that differs between a dev slot's commit and a PR's head,
+        a rename as both of its paths. Either commit unknown to the checkout is
+        fetched with the head, which the served commit is an ancestor of; one
+        git still cannot compare is an error, not an empty list."""
+        if any(self.run(["git", "-C", checkout, "cat-file", "-e", c + "^{commit}"], check=False).returncode != 0
+               for c in (served, head)):
+            self.run(["git", "-C", checkout, "fetch", "--quiet", "origin", head], check=False, mutating=True)
+        p = self.run(["git", "-C", checkout, "diff", "-z", "--name-only", "--no-renames", served, head], check=False)
+        if p.returncode != 0:
+            raise RuntimeError(f"git could not compare {served[:7]} with {head[:7]}: {p.stderr.strip()[-200:]}")
+        return [l for l in p.stdout.strip("\n").split("\0") if l]
 
     def hub_changed(self, checkout, published, main_sha):
         """Every path that differs between the commit published and main, a
@@ -2123,7 +2144,9 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
 
     # 9: a dev build left behind its PR. A slot serving another commit than
     # the head, while the PR is final and its head has passed its suites, is a
-    # build nobody recut: said once per head. A PR still in review is not
+    # build nobody recut: said once per head. A head that moved from the
+    # build's commit in Tests/ alone carries the product the build does, so
+    # its build stands and nothing is said. A PR still in review is not
     # final, since its build is cut only after its last round (docs/process.md,
     # Device checks), and a build being cut (its lock stands) is not yet one.
     if prs_ok:
@@ -2157,6 +2180,13 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 if not green:
                     quiet.append(f"#{n}: its dev build is behind, and {head[:7]} has not passed its suites")
                     continue
+                try:
+                    if tests_only(sh.changed_since(checkout, served, head)):
+                        quiet.append(f"#{n}: its head moved from its dev build's {served} in Tests/ alone; the build stands")
+                        state["fired"][key] = now.isoformat()
+                        continue
+                except RuntimeError as ex:
+                    quiet.append(f"#{n}: {ex}; its build is said as behind")
                 lines.append(f"#{n} ({pr['headRefName']}): its dev build carries {served}, but its head is {head[:7]}, "
                              f"which is final and has passed its suites; the build was never recut (publish-topo.sh --dev {n}).")
                 state["fired"][key] = now.isoformat()
