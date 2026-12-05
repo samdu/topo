@@ -1678,7 +1678,8 @@ case "$(cat "$work/hold/out")" in *"did not end at SIGTERM in 2s; it is killed"*
 is "a hold whose command ignores SIGTERM: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
 # The timer signals only the process that began when the hold did: one whose start reads
 # otherwise by then (its pid another's), or not at all (gone), is signalled nothing, and the
-# command runs to its own end.
+# command runs to its own end. The start reads so from the moment the command has begun, well
+# inside the limit.
 mkdir -p "$work/hold/ps"
 cat > "$work/hold/ps/ps" <<'PS'
 #!/bin/sh
@@ -1691,7 +1692,7 @@ PS
 chmod +x "$work/hold/ps/ps"
 for mode in changed missing; do
   : > "$work/hold/marker"; : > "$work/hold/flag"
-  (cd "$work" && PATH="$work/hold/ps:$work/bin:$PATH" HOLD_PS_FLAG="$work/hold/flag" exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "echo \$\$ > '$work/hold/marker'; sleep 5") > "$work/hold/out" 2>&1 &
+  (cd "$work" && PATH="$work/hold/ps:$work/bin:$PATH" HOLD_PS_FLAG="$work/hold/flag" exec "$repo/scripts/validate-and-push.sh" --hold --limit 5s -- sh -c "echo \$\$ > '$work/hold/marker'; sleep 8") > "$work/hold/out" 2>&1 &
   holding=$!
   until_true reached "$work/hold/marker" || fail "a hold's start $mode: its command never started: $(cat "$work/hold/out")"
   echo "$holding $mode" > "$work/hold/flag"
