@@ -89,7 +89,7 @@ Read the end first (`tail -40`), then grep; never read the whole log.
   ```
   Simulator chatter (`fopen failed`, `IOSurfaceClient`, `nw_listener_socket`) is noise, and `with 0 failures` is a pass.
 - **publish-topo.sh.** It builds the PR's head, not the worktree's: the `ran:` sha is the one in its `building <sha> (build <n>)` line. It prints that line, then one `installed` or `skipped: <reason>` line per device; a refusal names why (a draft, a conflict, no verdict, suites not passed).
-- **archive-upload.sh.** Its exit is 0 when every step it was asked for is done, 2 for an unknown argument, and otherwise non-zero: 1 for a refusal, or the failing step's own status. Its steps are `==> ` lines: `==> <path>.ipa` once the archive is exported, then `==> validating`, `==> uploading` and `==> uploaded. …` as asked. A refusal (a commit on no remote, an incomplete API key, an asset pack App Store Connect does not serve) is one line on stderr ending the log; an xcodebuild failure takes the same grep as below.
+- **archive-upload.sh.** Its exit is 0 when every step it was asked for is done, 2 for an unknown argument, and otherwise non-zero: 1 for a refusal, or the failing step's own status. Its steps are `==> ` lines: `==> <path>.ipa` once the archive is exported, then `==> validating`, `==> uploading` and `==> uploaded. …` as asked. A refusal (a commit on no remote, an incomplete API key, an asset pack App Store Connect does not serve) ends the log with the lines that say it, the reason first and, where there is one, the command to run instead last: give them whole. An xcodebuild failure takes the same grep as below.
 - **swift test / xcodebuild.** The same grep; a compile error's `path:line:col: error: <message>` is the file:line to give.
 
 ## The verdict
