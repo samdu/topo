@@ -499,6 +499,37 @@ class Decisions(unittest.TestCase):
                                             {"B", "C"}, {}, long_ago, idle, NOW)
         self.assertEqual(shut, [])
 
+    def test_a_shut_down_simulator_whose_compile_caches_hold_the_minimum_is_swept(self):
+        big, small = janitor.COMPILE_CACHE_MIN, janitor.COMPILE_CACHE_MIN - 1
+        held = {"/A": {"/A/c": big}, "/B": {"/B/c": small}, "/C": {"/C/c": small, "/C/old": 1}, "/D": {"/D/c": big}, "/E": {}}
+        devices = [{"udid": "A", "name": "a", "state": "Shutdown", "dataPath": "/A"},
+                   {"udid": "B", "name": "b", "state": "Shutdown", "dataPath": "/B"},
+                   {"udid": "C", "name": "c", "state": "Shutdown", "dataPath": "/C"},
+                   {"udid": "D", "name": "d", "state": "Booted", "dataPath": "/D"},
+                   {"udid": "E", "name": "e", "state": "Shutdown", "dataPath": "/E"},
+                   {"udid": "F", "name": "f", "state": "Shutdown"}]
+        sweep = janitor.decide_compile_caches(devices, held.__getitem__)
+        self.assertEqual([(d["udid"], d["caches"]) for d in sweep], [("A", ["/A/c"]), ("C", ["/C/c", "/C/old"])])
+        for state in ("Booted", "Booting", "Shutting Down"):
+            self.assertEqual(janitor.decide_compile_caches([dict(devices[0], state=state)], held.__getitem__), [], state)
+
+    def test_only_the_exact_compile_cache_names_in_the_apps_caches_are_found(self):
+        data = tempfile.mkdtemp(prefix="janitor-sim")
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", data]))
+        caches = os.path.join(data, "Containers", "Data", "Application", "APP", "Library", "Caches")
+        for d in ("zone.hexagon.topo/com.apple.e5rt.e5bundlecache", "zone.hexagon.topo/com.apple.e5rt.e5bundlecache.old",
+                  "zone.hexagon.topo/com.apple.e5rt.e5bundlecache.bak", "zone.hexagon.topo/com.apple.metal",
+                  "com.apple.e5rt.e5bundlecache", "other.app/com.apple.e5rt.e5bundlecache"):
+            os.makedirs(os.path.join(caches, d))
+        elsewhere = os.path.join(data, "elsewhere")
+        os.makedirs(os.path.join(elsewhere, "com.apple.e5rt.e5bundlecache"))
+        os.makedirs(os.path.join(data, "Containers", "Data", "Application", "LINKED", "Library", "Caches"))
+        os.symlink(elsewhere, os.path.join(data, "Containers", "Data", "Application", "LINKED", "Library", "Caches", "zone.hexagon.topo"))
+        top = os.path.join(caches, "zone.hexagon.topo")
+        self.assertEqual(janitor.compile_caches(data), [os.path.join(top, "com.apple.e5rt.e5bundlecache"),
+                                                        os.path.join(top, "com.apple.e5rt.e5bundlecache.old")])
+        self.assertEqual(janitor.compile_caches(os.path.join(data, "nothing")), [])
+
     def test_an_untriaged_issue_past_the_grace_is_reported_and_a_triaged_one_is_not(self):
         issues = [issue(1, "Old", age=timedelta(hours=3)), issue(2, "Mine", labels=["from-topo", "bug"]),
                   issue(3, labels=["triaged"]), issue(4, comments=1), issue(5, age=timedelta(minutes=5))]
@@ -1616,6 +1647,55 @@ class WholePass(unittest.TestCase):
             self.assertEqual(calls.count("ps -axwwo"), 2, stamp)
             self.assertNotIn("simctl shutdown", calls, stamp)
             os.remove(path)
+
+    def simulator_with_caches(self, udid, gib=2):
+        """A simulator's data folder whose Topo compile cache and its `.old` hold `gib` GiB each
+        (sparse), beside what the sweep must leave."""
+        data = os.path.join(self.work, "sims", udid, "data")
+        top = os.path.join(data, "Containers", "Data", "Application", "APP", "Library", "Caches", "zone.hexagon.topo")
+        for d in ("com.apple.e5rt.e5bundlecache/b1", "com.apple.e5rt.e5bundlecache.old", "com.apple.metal"):
+            os.makedirs(os.path.join(top, d))
+        for f in ("com.apple.e5rt.e5bundlecache/b1/model.e5", "com.apple.e5rt.e5bundlecache.old/model.e5"):
+            with open(os.path.join(top, f), "wb") as h:
+                h.truncate(gib * 1024 ** 3)
+        for f in ("com.apple.metal/shaders", "Cache.db"):
+            open(os.path.join(top, f), "w").close()
+        return data, top
+
+    def test_a_shut_down_simulators_compile_cache_is_emptied_and_said_and_a_booted_ones_is_left(self):
+        off, off_top = self.simulator_with_caches("OFF")
+        on, on_top = self.simulator_with_caches("ON")
+        sims = [{"udid": "OFF", "name": "iPhone 18 Pro", "state": "Shutdown", "dataPath": off},
+                {"udid": "ON", "name": "Topo Agent", "state": "Booted", "dataPath": on}]
+        p, calls = self.run_pass(self.scripted(simulators=sims))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for d in ("com.apple.e5rt.e5bundlecache", "com.apple.e5rt.e5bundlecache.old"):
+            self.assertEqual(os.listdir(os.path.join(off_top, d)), [], d)
+            self.assertTrue(os.listdir(os.path.join(on_top, d)), "a booted simulator's cache is left")
+        self.assertEqual(sorted(os.listdir(off_top)), ["Cache.db", "com.apple.e5rt.e5bundlecache", "com.apple.e5rt.e5bundlecache.old", "com.apple.metal"])
+        self.assertEqual(os.listdir(os.path.join(off_top, "com.apple.metal")), ["shaders"])
+        text = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("emptied the Topo app's CoreML compile cache (com.apple.e5rt.e5bundlecache) in 1 shut-down simulator: 4.0 GB freed (iPhone 18 Pro (OFF) 4.0 GB).", text)
+        self.assertNotIn("(ON)", text)
+
+    def test_a_compile_cache_under_the_minimum_or_with_a_validation_slot_held_is_left(self):
+        small, small_top = self.simulator_with_caches("SMALL", gib=1)
+        p, _ = self.run_pass(self.scripted(simulators=[{"udid": "SMALL", "name": "s", "state": "Shutdown", "dataPath": small}]))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.listdir(os.path.join(small_top, "com.apple.e5rt.e5bundlecache")))
+        big, big_top = self.simulator_with_caches("BIG")
+        slot = os.path.join(self.work, "Library", "Caches", "topo-validate", "slots", "1")
+        os.makedirs(slot)
+        import fcntl
+        with open(os.path.join(slot, "lock"), "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            p, _ = self.run_pass(self.scripted(simulators=[{"udid": "BIG", "name": "b", "state": "Shutdown", "dataPath": big}]))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.listdir(os.path.join(big_top, "com.apple.e5rt.e5bundlecache")), "a held slot leaves it")
+        self.assertIn("topo-validate/slots/1/lock is held", p.stdout + p.stderr)
+        # The slot let go, the next pass sweeps it.
+        p, _ = self.run_pass(self.scripted(simulators=[{"udid": "BIG", "name": "b", "state": "Shutdown", "dataPath": big}]))
+        self.assertEqual(os.listdir(os.path.join(big_top, "com.apple.e5rt.e5bundlecache")), [])
 
     def test_a_stalled_pool_is_said_once_and_again_after_it_clears(self):
         stalled = self.scripted(

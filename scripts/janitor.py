@@ -83,7 +83,11 @@ judgement:
  10. reports a vm-linux pool that is not serving;
  11. shuts down the signed-in simulator, or one simulator-run.sh has used,
      once it has stood booted with nothing using it for `SIM_IDLE`, under
-     simulator-run.sh's own lock.
+     simulator-run.sh's own lock;
+ 12. empties the Topo app's CoreML compile cache (`zone.hexagon.topo/
+     com.apple.e5rt.e5bundlecache`, and its `.old`) in each shut-down
+     simulator whose caches hold `COMPILE_CACHE_MIN`, while no validation
+     slot and no simulator-run.sh holds its lock.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, and reruns any other cancelled run
@@ -124,6 +128,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -186,6 +191,10 @@ PUBLISH_KEEP = timedelta(days=7)   # publish records older than this are forgott
 SIM_IDLE = timedelta(minutes=30)   # a simulator-run.sh device booted with nothing using it is shut after this
 SIM_STATE = "~/Library/Caches/topo-sim"   # simulator-run.sh's lock and last use (TOPO_SIM_STATE)
 SIGNED_IN_SIMULATOR = "B2A3C283-54BE-4AB2-825F-2E507EFF8739"   # the iCloud-signed-in iPhone 17 (docs/simulator.md)
+# CoreML's compiled bundles under the Topo app's Caches in a simulator: a new one per build, never evicted.
+COMPILE_CACHE = re.compile(r"com\.apple\.e5rt\.e5bundlecache(\.old)?")   # exactly these names, in `zone.hexagon.topo`
+COMPILE_CACHE_MIN = 3 * 1024 ** 3   # a shut-down simulator's caches are emptied once they hold this much
+VALIDATE_CACHE = "~/Library/Caches/topo-validate"   # validate-and-push.sh's slots (TOPO_VALIDATE_CACHE)
 PENDING_MAX = 200                  # report lines kept for a later delivery
 
 UNCHECKED = re.compile(r"^\s*[-*] \[ \]", re.M)
@@ -1241,6 +1250,68 @@ def decide_simulators(devices, targets, last_use, seen, users, now, stops=None):
     return shut, kept
 
 
+def compile_caches(data_path):
+    """The Topo app's CoreML compile caches in one simulator's data folder:
+    `Containers/Data/Application/<app>/Library/Caches/zone.hexagon.topo/` and,
+    in it, a directory named `com.apple.e5rt.e5bundlecache` or that name with
+    `.old` after it, nothing else. A step reached through a link is somewhere
+    else's, so nothing under it is named."""
+    out = []
+    apps = os.path.join(data_path, "Containers", "Data", "Application")
+    if not data_path or not real_dir(apps):
+        return out
+    for app in sorted(os.listdir(apps)):
+        caches = os.path.join(apps, app, "Library", "Caches", "zone.hexagon.topo")
+        if not all(real_dir(d) for d in (os.path.join(apps, app), os.path.dirname(os.path.dirname(caches)),
+                                          os.path.dirname(caches), caches)):
+            continue
+        for name in sorted(os.listdir(caches)):
+            path = os.path.join(caches, name)
+            if COMPILE_CACHE.fullmatch(name) and real_dir(path):
+                out.append(path)
+    return out
+
+
+def real_dir(path):
+    """A directory that is not a link."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def tree_size(path):
+    """The bytes of a directory's files, by their sizes, no link followed."""
+    total = 0
+    for root, dirs, files in os.walk(path):
+        for f in dirs + files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass   # removed since the listing
+    return total
+
+
+def decide_compile_caches(devices, sizes):
+    """The simulators whose compile caches are to be emptied, as
+    [{udid, name, caches, size}]: one shut down (never booted, booting or
+    shutting down) whose caches hold COMPILE_CACHE_MIN or more together.
+    `sizes(data_path)` is {cache path: bytes}. Pure but for what it is given."""
+    out = []
+    for d in devices:
+        if d.get("state") != "Shutdown" or not d.get("dataPath"):
+            continue
+        held = sizes(d["dataPath"])
+        size = sum(held.values())
+        if size >= COMPILE_CACHE_MIN:
+            out.append({"udid": d.get("udid"), "name": d.get("name") or "", "caches": sorted(held), "size": size})
+    return out
+
+
+def gb(n):
+    return f"{n / 1024 ** 3:.1f} GB"
+
+
 def due(state, key, now):
     """A report key is due when it has not fired inside REPEAT."""
     last = parse_time(state.get("fired", {}).get(key))
@@ -1689,6 +1760,11 @@ class Shell:
 
     def shutdown_simulator(self, udid):
         self.run(["xcrun", "simctl", "shutdown", udid], timeout=120, mutating=True)
+
+    def empty_dir(self, path):
+        """Remove everything in `path` and leave `path` itself; a link inside is removed as a
+        link, and nothing behind one is touched (find does not follow links)."""
+        self.run(["find", path, "-mindepth", "1", "-delete"], timeout=900, mutating=True)
 
     def tmux_panes(self):
         """Every pane of every session as (session, current path)."""
@@ -2358,6 +2434,67 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                     lock.close()
     except (RuntimeError, OSError) as ex:
         say("simulators:read", f"could not read the simulators: {ex}")
+
+    # 12: the Topo app's CoreML compile caches in shut-down simulators. Each
+    # build compiles a new bundle there and nothing evicts the old ones, so
+    # they are emptied once a simulator's hold COMPILE_CACHE_MIN, while no
+    # validation holds a slot and no simulator-run.sh holds its lock: both
+    # locks are taken, not waited for, and held across the sweep, and the
+    # device is read again under them, so nothing boots it meanwhile.
+    try:
+        def sizes(data_path):
+            return {c: tree_size(c) for c in compile_caches(data_path)}
+
+        sweep = decide_compile_caches(sh.simulators(), sizes)
+        state["fired"].pop("compile-cache:read", None)
+        if sweep:
+            held = []
+            try:
+                validate = os.path.expanduser(os.environ.get("TOPO_VALIDATE_CACHE", VALIDATE_CACHE))
+                simstate = os.path.expanduser(os.environ.get("TOPO_SIM_STATE", SIM_STATE))
+                slots = os.path.join(validate, "slots")
+                locks = sorted(os.path.join(slots, n, "lock") for n in (os.listdir(slots) if os.path.isdir(slots) else ())
+                               if os.path.exists(os.path.join(slots, n, "lock")))
+                if os.path.isdir(simstate):
+                    locks.append(os.path.join(simstate, "mutex"))
+                busy = None
+                for path in locks:
+                    f = open(path, "a")
+                    held.append(f)
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError:
+                        busy = path
+                        break
+                if busy:
+                    quiet.append(f"compile caches: {busy} is held; left for a later pass")
+                else:
+                    now_devices = {d.get("udid"): d for d in sh.simulators()}
+                    freed, swept = 0, []
+                    for d in sweep:
+                        name = f"{d['name']} ({d['udid']})"
+                        if (now_devices.get(d["udid"]) or {}).get("state") != "Shutdown":
+                            quiet.append(f"compile caches of {name}: no longer shut down; left")
+                            continue
+                        try:
+                            for c in d["caches"]:
+                                sh.empty_dir(c)
+                            left = sum(tree_size(c) for c in d["caches"]) if not sh.dry else 0
+                            freed += d["size"] - left
+                            swept.append(f"{name} {gb(d['size'] - left)}")
+                        except RuntimeError as ex:
+                            say(f"compile-cache:{d['udid']}", f"the compile cache of simulator {name} would not empty: {ex}")
+                    if swept:
+                        lines.append(f"emptied the Topo app's CoreML compile cache (com.apple.e5rt.e5bundlecache) in "
+                                     f"{len(swept)} shut-down simulator{'s' if len(swept) > 1 else ''}: {gb(freed)} freed ({', '.join(swept)}).")
+                        persist()
+            finally:
+                for f in held:
+                    f.close()
+        else:
+            quiet.append(f"compile caches: no shut-down simulator holds {gb(COMPILE_CACHE_MIN)}")
+    except (RuntimeError, OSError) as ex:
+        say("compile-cache:read", f"could not read the simulators' compile caches: {ex}")
 
     # 6: the open issues nobody has triaged.
     # Issue lines are the first cut: the pass's PR lines come first, a pass
