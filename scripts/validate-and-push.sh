@@ -17,6 +17,10 @@
 #      With `topo_ui` chosen it asks whether this shell holds the microphone grant the audio
 #      lane needs, and exits 2 at once when it does not, as a shell started over ssh never
 #      does: such a run is started in a session of its own on buddy's tmux server (docs/testing.md).
+#      A head whose tree differs from a green head of the branch (origin's, or the commit's
+#      first parent when origin is at the commit) only in paths that select no suite, a merge
+#      of main that brought documentation, runs nothing: each suite chosen has a success on
+#      that head on this lane, and those successes are posted to it, carried (step 5).
 #   2. Takes a slot for each suite it runs here, which is a checkout: one of
 #      TOPO_VALIDATE_SLOTS directories under ~/Library/Caches/topo-validate/slots, each with a
 #      lock held for that suite alone and a validation worktree of this repository, detached
@@ -265,13 +269,49 @@ if [ "$hold" = no ]; then
   [ -z "$lane_arg" ] || lane="$lane_arg"
   [ -z "$suites_arg$lane_arg" ] || echo "asked for: ${chosen[*]:-no suite}; lane $lane"
 
+  # A head whose tree differs from a green one of the branch's only where no suite looks (a
+  # merge of main that brought documentation, its conflict resolved) carries that head's
+  # results rather than running them again: the code the suites ran is the same code. The
+  # green head is origin's branch, or the commit's first parent when origin is at the commit
+  # already, and an ancestor of it; the difference is judged by the commit's own selector
+  # over the two trees, as the suites are chosen; and every suite chosen here has a success
+  # on it on this lane (a full lane's success serves a fast one, and topo_ui's full lane
+  # wants local/real_ear beside it). Anything unread or unmet runs the suites as ever, and
+  # --suites or --lane always does.
+  carried=""
+  if [ -z "$suites_arg$lane_arg" ] && [ "${#chosen[@]}" -gt 0 ]; then
+    green="$(remote_head 2>/dev/null)" || green=""
+    [ "$green" != "$sha" ] || green="$(git rev-parse --verify --quiet "$sha^1" || true)"
+    if [ -n "$green" ] && git merge-base --is-ancestor "$green" "$sha" 2>/dev/null \
+      && { git diff --quiet "$green" "$sha" 2>/dev/null \
+           || { between="$(SUITE_RULES="$rules" bash "$selectors/ci-select-suites.sh" --git "$green" "$sha" 2>/dev/null)" \
+                && ! grep -q '=true$' <<<"$between"; }; } \
+      && statuses="$(gh api "repos/$repo_slug/commits/$green/status?per_page=100" \
+           --jq '.statuses[] | "\(.context)\t\(.state)\t\(.description)"' 2>/dev/null)"; then
+      carried="$green"
+      for suite in "${chosen[@]}"; do
+        case "$(awk -F '\t' -v c="local/$suite" '$1 == c { print $2 "\t" $3 }' <<<"$statuses")" in
+          "success"$'\t'"$suite passed, full lane,"*) ;;
+          "success"$'\t'"$suite passed, fast lane,"*) [ "$lane" = fast ] || carried="" ;;
+          *) carried="" ;;
+        esac
+      done
+      case "$lane: ${chosen[*]} " in
+        "full: "*" topo_ui "*) grep -q "^local/real_ear"$'\t'"success"$'\t' <<<"$statuses" || carried="" ;;
+      esac
+    fi
+    if [ -n "$carried" ]; then
+      echo "carry: $short differs from ${carried:0:7}, green on the $lane lane for ${chosen[*]}, only where no suite looks; its results are carried, and no suite runs."
+    fi
+  fi
+
   # topo_ui's microphone lane runs here whatever else is named, and hears only with the
   # microphone granted to the process macOS holds responsible for this shell, which over ssh is
   # sshd-keygen-wrapper and never has it (docs/simulator.md). Asked before any wait, so such a
   # run takes no place in the line and no slot for a suite that would fail late. Asking never
   # prompts and changes no grant: 3 is authorized, and 0 to 2 are not.
-  case " ${chosen[*]-} " in
-    *" topo_ui "*)
+  case "$carried: ${chosen[*]-} " in
+    ": "*" topo_ui "*)
       mic="$(osascript -l JavaScript -e 'ObjC.import("Foundation"); $.NSBundle.bundleWithPath("/System/Library/Frameworks/AVFoundation.framework").load; ObjC.unwrap($.NSClassFromString("AVCaptureDevice").authorizationStatusForMediaType("soun"))' 2>/dev/null || true)"
       case "$mic" in
         3) ;;
@@ -787,7 +827,7 @@ if [ "$hold" = yes ]; then
   exit "$kept"
 fi
 
-if [ "${#chosen[@]}" -gt 0 ]; then
+if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   mkdir -p "$cache/slots" "$logs_root"
   trap 'exit 143' TERM INT HUP
   # This run's logs, beside the four newest of the commit's earlier runs: by name, which is
@@ -944,6 +984,10 @@ if [ -n "$red" ]; then
   # The script's own errors, a compiler's (`<file>:<line>: error: …`) and xcodebuild's
   # annotations; a lent Mac that was busy says `busy:`, which is none of them.
   { grep -E '^error: |: error: |^::error::' "$logs/mac-suite.log" || true; } | tail -n 20
+elif [ -n "${carried-}" ]; then
+  # What was carried passed at the green head, and is posted here as that head's.
+  for suite in "${chosen[@]}"; do results="$results$suite=success"$'\n'; done
+  echo "Every suite asked for passed at ${carried:0:7}, carried to $short (${chosen[*]})."
 else
   echo "Every suite asked for passed at $short (${chosen[*]:-none needed}) in $minutes min."
 fi
@@ -975,7 +1019,7 @@ fi
 # post <context> <state> <description> — three tries, since a status that never lands is a
 # green run the gate cannot see.
 post() {
-  local try said="$3 logs $where"
+  local try said="$3${where:+ logs $where}"
   # GitHub keeps 140 characters. A path too long for them keeps its end, which is the commit.
   if [ "${#said}" -gt 140 ]; then
     said="logs $where"
@@ -993,9 +1037,19 @@ post() {
 }
 # The logs as a description names them: the commit's directory and not the run's inside it,
 # which under the default root would take the description past the 140 characters.
+# Carried results name no logs: no run here made any, and the green head's statuses, which
+# they name, keep their own.
 where="~${commit_logs#"$HOME"}"
 [ "$where" != "~$commit_logs" ] || where="$commit_logs"
+[ -z "${carried-}" ] || where=""
 for suite in ${chosen[@]+"${chosen[@]}"}; do
+  if [ -n "${carried-}" ]; then
+    post "local/$suite" success "$suite passed, $lane lane, carried from $carried"
+    if [ "$suite" = topo_ui ] && [ "$lane" = full ]; then
+      post local/real_ear success "Parakeet heard the fixture, carried from $carried"
+    fi
+    continue
+  fi
   # Red by any line that says so, as `red` above is read: never the last word of several.
   # topo_ui that ran as its two parts is one status: a success when each part is.
   parts="$suite"

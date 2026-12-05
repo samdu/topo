@@ -63,7 +63,10 @@ judgement:
      count the box asks for as `device(2):`, each from another respondent —
      another author, or the same author on another device. A pass is read
      from the lines directly under a comment's first, and anything else of
-     a respondent's that reads as a result for the check is a fail. Each
+     a respondent's that reads as a result for the check is a fail. A
+     `## Results: build N` summary is a result for each check its table
+     has a row for; one that names no device counts only for an author
+     with no pass that names one. Each
      respondent's newest result counts, across every open build issue that
      names the box at the PR's head. A fail at that head, and passes on a
      head that has moved since the build, tick nothing and are reported.
@@ -81,7 +84,8 @@ judgement:
   9. reports, once per head, an open PR whose dev slot (slots.json) carries
      another commit than its head while the PR is final (`FINAL_GATE`) and
      the head has passed its suites (`GATE`), the two gates publish-topo.sh
-     builds behind: a build never recut. A PR in review is not final;
+     builds behind: a build never recut. A head that moved from the build's
+     commit in Tests/ alone is not behind. A PR in review is not final;
  10. reports a vm-linux pool that is not serving;
  11. shuts down the signed-in simulator, or one simulator-run.sh has used,
      once it has stood booted with nothing using it for `SIM_IDLE`, under
@@ -221,6 +225,9 @@ RESULT = re.compile(r"## result:[ \t]*([a-z0-9][a-z0-9-]*)[ \t]*")   # a comment
 # Anything else of a respondent's that starts a line like a result's heading: it is no pass, and holds the box it names.
 ALMOST = re.compile(r"^[^\w\n]*result\s*:\s*([a-z0-9][a-z0-9-]*)", re.M | re.I)
 DEVICE_SAID = re.compile(r"[^\w\n]*device\s*:(.*)", re.I)   # a device line in any marks, under a heading that is no whole one
+SUMMARY = re.compile(r"## results:[ \t]*build[ \t]+(\d+)(?:[ \t]+\([0-9a-f]{7,40}\))?[ \t]*", re.I)   # a summary's first line, whole
+SUMMARY_ROW = re.compile(r"\|[ \t]*([a-z0-9][a-z0-9-]*)[ \t]*\|(.*)\|")
+NOT_RUN = re.compile(r"(could )?not run\b")
 LINE_ENDS = re.compile(r"\r\n|[\r\x0b\x0c\x85\u2028\u2029]")
 RESPONDENTS = ("OWNER", "MEMBER", "COLLABORATOR")   # whose comment on a build issue can be a result
 CLAUDE = os.environ.get("TOPO_JANITOR_CLAUDE", "claude")
@@ -808,7 +815,37 @@ def under(lines, i):
     return rest[:rest.index("")] if "" in rest else rest
 
 
-def build_results(comments):
+def summary_results(lines, build):
+    """The rows of a summary comment, one result for several checks, as
+    [(check, ok)], or None for a comment that is no summary: its first line is `## Results: build N`, N the build its
+    issue is for, and its first table has the header `| check | result |`.
+    A row whose result is exactly `pass` or `**pass**` passes; one
+    that says the check could not run, or was not run, is no result; any
+    other is a fail, and a summary with no such table is a result for
+    nothing. The comment says nothing else: its device, when it names one,
+    is a `device:` line directly under that first line."""
+    head = SUMMARY.fullmatch(lines[0])
+    title = re.match(r"build (\d+)", str((build or {}).get("title") or ""), re.I)
+    if not head or not title or head.group(1) != title.group(1):
+        return None
+    rows = None
+    for line in lines:
+        if rows is None:
+            cells = [c.strip().casefold() for c in line.strip().strip("|").split("|")]
+            if line.lstrip().startswith("|") and cells == ["check", "result"]:
+                rows = []
+            continue
+        if not line.lstrip().startswith("|"):
+            break
+        row = SUMMARY_ROW.fullmatch(line.strip())
+        if row:
+            cell = row.group(2).strip()
+            if not NOT_RUN.match(re.sub(r"[*_`]", "", cell).strip().casefold()):
+                rows.append((row.group(1), cell in ("pass", "**pass**")))
+    return rows or []
+
+
+def build_results(comments, build=None):
     """The results on a build issue, oldest first, as [{check, who, ok, whole,
     at, url}]. A pass is a comment by someone with write access whose first
     line is `## result: name`, with, in the lines directly under that one and
@@ -821,7 +858,11 @@ def build_results(comments):
     another way — is a fail for each check it names so, by the one device the
     lines directly under that heading name if they name one: a result that
     cannot be read as a pass holds the box and is said, and is never passed
-    over."""
+    over. A summary of the build's results (`summary_results`) is a result
+    for each check it has a row for, by its author on the device its
+    `device:` line names, or on no device it names; such a pass counts for
+    a box only while its author has no pass that names a device (see
+    `decide_ticks`)."""
     out = []
     for c in sorted(comments or [], key=lambda c: str(c.get("createdAt") or "")):
         author = (c.get("author") or {}).get("login")
@@ -834,6 +875,13 @@ def build_results(comments):
         said = [l.split(":", 1)[1].strip() for l in own if l.lower().startswith("status:")]
         named = [l.split(":", 1)[1].strip() for l in own if l.lower().startswith("device:")]
         who = respondent(author, named[0] if len(named) == 1 else "")
+        rows = summary_results(lines, build)
+        if rows is not None:
+            summary = under(lines, 0)
+            named = [l.split(":", 1)[1].strip() for l in summary if l.lower().startswith("device:")]
+            who = respondent(author, named[0] if len(named) == 1 else "")
+            out += [{"check": check, "who": who, "ok": ok, "whole": True, "at": at, "url": url} for check, ok in rows]
+            continue
         if said and who[1]:
             out.append({"check": head.group(1), "who": who, "ok": all(v.lower() == "pass" for v in said),
                         "whole": True, "at": at, "url": url})
@@ -894,7 +942,7 @@ def decide_silent(builds, prs, now):
         if not opened or now - opened < BUILD_SILENT:
             continue
         checks = build_checks(build.get("body"))
-        if any(r["check"] in checks for r in build_results(comments)):
+        if any(r["check"] in checks for r in build_results(comments, build)):
             continue
         waiting = sorted({pr["number"] for _, c, pr, _ in box_checks(checks, by_number) if pr["headRefOid"].startswith(c["head"])})
         for n in waiting:
@@ -922,7 +970,7 @@ def decide_ticks(builds, prs):
     out, pools, moved = [], {}, {}
     for build, comments in builds:
         checks = build_checks(build.get("body"))
-        results = build_results(comments)
+        results = build_results(comments, build)
         for name, c, pr, need in box_checks(checks, by_number):
             mine = [dict(r, issue=build["number"], name=name) for r in results if r["check"] == name]
             n, head = pr["number"], pr["headRefOid"]
@@ -944,7 +992,11 @@ def decide_ticks(builds, prs):
         pr, need = pool["pr"], pool["need"]
         head, title = pr["headRefOid"], f"#{n} ({pr['headRefName']})"
         answers = newest_results(pool["results"]).values()
-        passed = sorted((r for r in answers if r["ok"]), key=lambda r: r["url"])
+        passed = [r for r in answers if r["ok"]]
+        # A pass that names no device (a summary's) may be any of its author's
+        # devices, so it counts only for an author with no pass that names one.
+        named = {r["who"][0] for r in passed if r["who"][1]}
+        passed = sorted((r for r in passed if r["who"][1] or r["who"][0] not in named), key=lambda r: r["url"])
         failed = [r for r in answers if not r["ok"]]
         want = {"number": n, "head": head, "box": box}
         for issue, name in sorted({(r["issue"], r["name"]) for r in failed}):
@@ -986,7 +1038,7 @@ def read_device(sh, number, box):
         try:
             comments = sh.build_comments(build["number"])
             if comments is not None:
-                build_results(comments)
+                build_results(comments, build)
                 read.append((build, comments))
         except BAD:
             if (number, box) in {(c["number"], c["box"]) for c in checks}:
@@ -1144,6 +1196,13 @@ def decide_slots(prs, slots):
             served[int(m.group(1))] = v["commit"]
     return [(pr, served[pr["number"]]) for pr in prs
             if pr["number"] in served and not pr["headRefOid"].startswith(served[pr["number"]])]
+
+
+def tests_only(paths):
+    """Whether a head moved from its dev build in `Tests/` alone: the product
+    the build carries is the head's, so the build stands. No path is the same
+    tree. Pure."""
+    return all(p.startswith("Tests/") for p in paths)
 
 
 def decide_publish(published_commit, main_sha, state, now):
@@ -1407,12 +1466,17 @@ class Shell:
         self.log = log or (lambda s: print(s, file=sys.stderr, flush=True))
         self.publish_timeout = publish_timeout
 
-    def run(self, argv, timeout=120, check=True, mutating=False, **kw):
+    def run(self, argv, timeout=120, check=True, mutating=False, binary=False, **kw):
+        """`binary` leaves stdout as the bytes the process wrote; stderr is text either way."""
         if mutating and self.dry:
             self.log(f"dry-run: {shlex.join(argv)}")
-            return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 0, b"" if binary else "", "")
         try:
-            p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, **kw)
+            if binary:
+                p = subprocess.run(argv, capture_output=True, timeout=timeout, **kw)
+                p.stderr = p.stderr.decode(errors="replace")
+            else:
+                p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, **kw)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{shlex.join(argv[:3])}… gave no answer in {timeout} s")
         except (OSError, ValueError) as ex:   # ValueError: an argument that cannot be one, a NUL in it
@@ -1682,19 +1746,36 @@ class Shell:
             raise RuntimeError("the hub's version.json names no commit")
         return commit
 
+    def paths_between(self, checkout, a, b):
+        """Every path that differs between two commits, a rename as the path
+        that went and the path that came. Read as bytes and split on NUL alone,
+        each decoded with `os.fsdecode` (surrogateescape), so a path keeps every
+        byte git names it by: a newline, a carriage return, bytes that are not
+        UTF-8. A commit git cannot compare is an error, not an empty list."""
+        p = self.run(["git", "-C", checkout, "diff", "-z", "--name-only", "--no-renames", a, b], check=False, binary=True)
+        if p.returncode != 0:
+            raise RuntimeError(f"git could not compare {a[:7]} with {b[:7]}: {p.stderr.strip()[-200:]}")
+        return [os.fsdecode(l) for l in p.stdout.split(b"\0") if l]
+
+    def known(self, checkout, commit):
+        return self.run(["git", "-C", checkout, "cat-file", "-e", commit + "^{commit}"], check=False).returncode == 0
+
+    def changed_since(self, checkout, served, head):
+        """The paths between a dev slot's commit and a PR's head. Either one
+        unknown to the checkout is fetched with the head, which the served
+        commit is an ancestor of."""
+        if not (self.known(checkout, served) and self.known(checkout, head)):
+            self.run(["git", "-C", checkout, "fetch", "--quiet", "origin", head], check=False, mutating=True)
+        return self.paths_between(checkout, served, head)
+
     def hub_changed(self, checkout, published, main_sha):
-        """Every path that differs between the commit published and main, a
-        rename as the path that went and the path that came: a source moved out
-        of the hub's paths is a change to the hub. A commit git does not know is
-        an error, not an empty list."""
+        """The paths between the commit published and main: a source moved out
+        of the hub's paths is a change to the hub."""
         # Main's commit is GitHub's word, and a pass that has just merged has it
         # before the checkout does.
-        if self.run(["git", "-C", checkout, "cat-file", "-e", main_sha + "^{commit}"], check=False).returncode != 0:
+        if not self.known(checkout, main_sha):
             self.run(["git", "-C", checkout, "fetch", "--quiet", "origin", "main"], check=False, mutating=True)
-        p = self.run(["git", "-C", checkout, "diff", "--name-only", "--no-renames", published, main_sha], check=False)
-        if p.returncode != 0:
-            raise RuntimeError(f"git could not compare {published[:7]} with {main_sha[:7]}: {p.stderr.strip()[-200:]}")
-        return [l for l in p.stdout.splitlines() if l]
+        return self.paths_between(checkout, published, main_sha)
 
     def hub_release(self, checkout, main_sha):
         """Cuts and publishes a release from a detached worktree at `main_sha`,
@@ -2214,7 +2295,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 try:
                     comments = sh.build_comments(number)
                     if comments is not None:   # closed since the list: no longer read
-                        build_results(comments)
+                        build_results(comments, build)
                         read.append((build, comments))
                     state["fired"].pop(f"build:{number}:read", None)
                 except BAD as ex:
@@ -2262,7 +2343,9 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
 
     # 9: a dev build left behind its PR. A slot serving another commit than
     # the head, while the PR is final and its head has passed its suites, is a
-    # build nobody recut: said once per head. A PR still in review is not
+    # build nobody recut: said once per head. A head that moved from the
+    # build's commit in Tests/ alone carries the product the build does, so
+    # its build stands and nothing is said. A PR still in review is not
     # final, since its build is cut only after its last round (docs/process.md,
     # Device checks), and a build being cut (its lock stands) is not yet one.
     if prs_ok:
@@ -2296,6 +2379,13 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 if not green:
                     quiet.append(f"#{n}: its dev build is behind, and {head[:7]} has not passed its suites")
                     continue
+                try:
+                    if tests_only(sh.changed_since(checkout, served, head)):
+                        quiet.append(f"#{n}: its head moved from its dev build's {served} in Tests/ alone; the build stands")
+                        state["fired"][key] = now.isoformat()
+                        continue
+                except RuntimeError as ex:
+                    quiet.append(f"#{n}: {ex}; its build is said as behind")
                 lines.append(f"#{n} ({pr['headRefName']}): its dev build carries {served}, but its head is {head[:7]}, "
                              f"which is final and has passed its suites; the build was never recut (publish-topo.sh --dev {n}).")
                 state["fired"][key] = now.isoformat()
@@ -2685,7 +2775,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         live = {pr["headRefOid"] for pr in prs}
         opened = {f"pr:{pr['number']}" for pr in prs}
         state["fired"] = {k: v for k, v in state["fired"].items()
-                          if k.startswith(("issues:", "pool:", "compile-cache:"))
+                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:"))
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}

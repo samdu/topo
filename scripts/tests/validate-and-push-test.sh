@@ -15,8 +15,12 @@
 # moved past the commit), one that never lands and a status GitHub refuses post nothing more and
 # exit 2; --no-push refuses a commit origin's
 # branch is not at before any suite runs; a suite with two results is red; a description keeps
-# the logs' path; a head run again keeps the earlier run's logs, five runs a commit; and the
-# `test` job is re-run, by job, only when the commit's newest run has concluded with it red.
+# the logs' path; a head run again keeps the earlier run's logs, five runs a commit; the
+# `test` job is re-run, by job, only when the commit's newest run has concluded with it red;
+# and a head whose tree differs from the branch's green head only where no suite looks runs
+# nothing and carries that head's successes, while one with a suite's success missing, failed
+# or on the fast lane where the full one is wanted, one that changed code, one whose green
+# head's statuses could not be read, and one given --suites run the suites.
 #
 # And of two runs at once: each is in a checkout of its own and a third waits for one; a run
 # whose first suite a sibling is running goes on with its next; one suite of a name runs at a
@@ -90,6 +94,8 @@ case "$*" in
   "api repos/samdu/topo/actions/workflows/pr-validate.yaml/runs?head_sha="*) printf '%s\n' "${FAKE_RUN-}" ;;
   "api repos/samdu/topo/actions/runs/99/jobs?"*) printf '%s\n' "${FAKE_TEST_JOB-}" ;;
   "run rerun --repo samdu/topo --job 4242") ;;
+  # A commit's statuses as GitHub's combined status (FAKE_STATUSES), through the script's --jq.
+  "api repos/samdu/topo/commits/"*"/status?per_page=100 "*) [ "${FAKE_STATUS_READ-}" != fail ] || exit 1; none='{"statuses": []}'; jq -r "${@: -1}" <<<"${FAKE_STATUSES:-$none}" ;;
   # The branch's open PRs and a PR's comments as GitHub's JSON (FAKE_PRS, FAKE_COMMENTS), put
   # through the script's own --jq query, its last argument, as gh does.
   "pr list --repo samdu/topo --head topic --state open "*) [ "${FAKE_PR_LIST-}" != fail ] || exit 1; jq -r "${@: -1}" <<<"${FAKE_PRS:-[]}" ;;
@@ -233,6 +239,137 @@ is "docs: exits 0" "$status" 0
 is "docs: pushed" "$(origin_head)" "$sha"
 is "docs: no suite ran" "$(recorded head)" ""
 is "docs: no gh call but the PR's state and the look for a red test job" "$(grep -vcE 'actions/workflows|^pr list ' "$GH_CALLS")" 0
+
+# A head whose tree differs from the branch's green head only where no suite looks: main
+# moved on in documentation and the branch merged it. Nothing runs, and each success the green
+# head has is posted to the new one, carried; anything short of that runs the suites.
+st() { printf '{"context":"local/%s","state":"%s","description":"%s passed, %s lane, 3 min on h; logs x"}' "$1" "$2" "$1" "$3"; }
+statuses() { local IFS=,; printf '{"statuses":[%s]}' "$*"; }
+merge_docs() {  # main gains a documentation commit, which the branch merges; $sha is the merge
+  local main_wt="$work/$1/main"
+  [ -d "$main_wt" ] || git -C "$repo" worktree add -q "$main_wt" main
+  git -C "$main_wt" pull -q --ff-only origin main 2>/dev/null || true
+  mkdir -p "$main_wt/docs"; echo "$RANDOM" >> "$main_wt/docs/testing.md"
+  g -C "$main_wt" add -A && g -C "$main_wt" commit -qm docs && git -C "$main_wt" push -q origin main
+  g -C "$repo" merge -q --no-edit main
+  sha="$(git -C "$repo" rev-parse HEAD)"
+}
+scratch carry Apps/Client/SettingsView.swift
+validate
+is "carry: the branch's first head runs its suites and is pushed" "$status:$(origin_head)" "0:$sha"
+green="$sha"
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
+merge_docs carry
+# With the microphone not granted, which a carry never asks after, and no slot made beforehand.
+rm -rf "$TOPO_VALIDATE_CACHE/slots"
+FAKE_MIC=0 validate
+is "carry: exits 0" "$status" 0
+is "carry: no suite ran" "$(recorded head)" ""
+is "carry: pushed" "$(origin_head)" "$sha"
+is "carry: each success posted to the new head" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "carry: the green head's statuses were read" "$(grep -c "commits/$green/status" "$GH_CALLS")" 1
+is "carry: each status says what it carries, by its whole sha" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 3
+case "$out" in *"carry: ${sha:0:7} differs from ${green:0:7}"*) ok "carry: says so" ;; *) fail "carry: $out" ;; esac
+is "carry: no status names logs, which no run here made" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c " logs ")" 0
+[ ! -e "$TOPO_VALIDATE_CACHE/slots" ] && ok "carry: no slot is made" || fail "carry: a slot was made: $out"
+# A carry of a carry: the statuses the carry posted are the green head's.
+carried_statuses() {  # the statuses posted to $sha, as GitHub's combined status
+  sed -n "s|^api --silent -X POST repos/samdu/topo/statuses/$sha -f context=\([^ ]*\) -f state=\([^ ]*\) -f description=\(.*\)$|\1\t\2\t\3|p" "$GH_CALLS" \
+    | jq -R -s -c '{statuses: [split("\n")[] | select(length > 0) | split("\t") | {context: .[0], state: .[1], description: .[2]}]}'
+}
+export FAKE_STATUSES="$(carried_statuses)"
+green="$sha"
+merge_docs carry
+: > "$GH_CALLS"
+validate
+is "carry of a carry: no suite ran" "$status:$(recorded head)" "0:"
+is "carry of a carry: carried from the carry" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 3
+# Already pushed: the green head is the commit's first parent.
+: > "$GH_CALLS"
+validate
+is "carry, already pushed: no suite ran" "$status:$(recorded head)" "0:"
+is "carry, already pushed: the first parent's statuses were read" "$(grep -c "commits/$(git -C "$repo" rev-parse "$sha^1")/status" "$GH_CALLS")" 1
+# The same tree as the green head: carried.
+green="$sha"
+g -C "$repo" commit -q --allow-empty -m nothing; sha="$(git -C "$repo" rev-parse HEAD)"
+validate
+is "carry, the same tree: no suite ran" "$status:$(recorded head)" "0:"
+is "carry, the same tree: carried" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+# Full-lane successes serve the fast lane.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success full)" "$(st topo_ui success full)" "$(st others success full)")"
+merge_docs carry
+validate
+is "carry, full-lane successes on the fast lane: no suite ran" "$status:$(recorded head)" "0:"
+# --lane: the suites run.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
+merge_docs carry
+validate --lane fast
+is "carry, --lane named: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+green="$sha"
+# Origin's branch head unread at the carry, the second read of it: the suites run.
+mkdir -p "$work/lsfail"
+printf '#!/bin/sh\nif [ "$1" = ls-remote ]; then n=$(($(cat "%s/lsfail/n" 2>/dev/null || echo 0) + 1)); echo $n > "%s/lsfail/n"; [ "$n" != 2 ] || exit 128; fi\nexec %s "$@"\n' "$work" "$work" "$(command -v git)" > "$work/lsfail/git"
+chmod +x "$work/lsfail/git"
+merge_docs carry
+rm -f "$work/lsfail/n"
+PATH="$work/lsfail:$PATH" validate
+is "origin's branch head unread at the carry: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+green="$sha"
+# A suite red, or missing, on the green head: the suites run.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui failure fast)" "$(st others success fast)")"
+merge_docs carry
+validate
+is "a suite red on the green head: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+green="$sha"
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st others success fast)")"
+merge_docs carry
+validate
+is "a suite missing on the green head: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+# Its statuses unread: the suites run.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
+merge_docs carry
+FAKE_STATUS_READ=fail validate
+is "the green head's statuses unread: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+# --suites: they run.
+merge_docs carry
+validate --suites topo_unit
+is "carry, --suites named: they run" "$status:$(recorded suites)" "0:topo_unit"
+# A code change since the green head, beside the documentation: the suites run, and nothing
+# about the green head is asked.
+merge_docs carry
+echo y >> "$repo/Apps/Client/SettingsView.swift"; g -C "$repo" commit -qam code; sha="$(git -C "$repo" rev-parse HEAD)"
+: > "$GH_CALLS"
+validate
+is "code since the green head: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+is "code since the green head: its statuses are not asked for" "$(grep -c '/status?' "$GH_CALLS")" 0
+# A green head that is not an ancestor: the suites run, though the trees are the same.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
+green="$(origin_head)"
+sha="$(git -C "$repo" commit-tree "$green^{tree}" -p "$green^" -m beside)"
+g -C "$repo" reset -q --hard "$sha"
+validate
+is "a green head that is no ancestor: the suites run" "$(recorded suites)" "topo_unit topo_ui others"
+g -C "$repo" reset -q --hard "$green"; sha="$green"
+# The full lane: a green head on the fast lane serves it not, nor one with no real ear beside
+# topo_ui; one on the full lane with it does, and the real ear is carried with topo_ui.
+scratch carryvoice Apps/Client/Ear.swift
+validate
+is "carry, voice: the first head runs on the full lane" "$status:$(recorded lane)" "0:full"
+for case in fast "full no-ear" "full ear"; do
+  set -- $case
+  ear=""; [ "${2-}" != ear ] || ear=',{"context":"local/real_ear","state":"success","description":"Parakeet heard the fixture on h; logs x"}'
+  export FAKE_STATUSES="$(statuses "$(st topo_unit success "$1")" "$(st topo_ui success "$1")" "$(st others success "$1")")"
+  FAKE_STATUSES="${FAKE_STATUSES%]\}}$ear]}"
+  merge_docs carryvoice
+  validate
+  case "$case" in
+    "full ear")
+      is "carry, full lane with the real ear: no suite ran" "$status:$(recorded head)" "0:"
+      is "carry, full lane with the real ear: it is carried too" "$(posted)" "local/topo_unit=success local/topo_ui=success local/real_ear=success local/others=success " ;;
+    *) is "carry, full lane wanted, green head $case: the suites run" "$status:$(recorded lane)" "0:full" ;;
+  esac
+done
+unset FAKE_STATUSES
 
 # An app change off the voice path: every suite, the fast lane, at the commit and nothing else.
 scratch app Apps/Client/SettingsView.swift
@@ -552,7 +689,7 @@ is "no slots at all: exits 2" "$status" 2
 scratch edited Apps/Client/SettingsView.swift
 begin "$repo" "$work/edited/record" "$work/edited/hold" FAKE_HOLD_SUITE=topo_unit
 edited="$repo/scripts/validate-and-push.sh"
-past="$(awk '/^if \[ "\$\{#chosen\[@\]\}" -gt 0 \]; then$/ { inside = 1 } inside && /^fi$/ { print NR; exit }' "$edited")"
+past="$(awk '/^if \[ "\$\{#chosen\[@\]\}" -gt 0 \]/ { inside = 1 } inside && /^fi$/ { print NR; exit }' "$edited")"
 [ -n "$past" ] || fail "an edit mid-run: no end to the suites' block in the script"
 { head -n "$past" "$edited"; echo 'echo EDITED-MID-RUN >&2; exit 99'; tail -n +"$((past + 1))" "$edited"; } > "$work/edited/script"
 cat "$work/edited/script" > "$edited"

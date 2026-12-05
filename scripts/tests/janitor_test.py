@@ -998,6 +998,8 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual(silent([plain]), w, "a comment that is no result is no result")
         self.assertEqual(silent([result()]), [], "a pass")
         self.assertEqual(silent([result(status="fail")]), [], "a fail is a result too")
+        self.assertEqual(silent([result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | fail |\n")]), [],
+                         "a summary of the build is a result too")
         self.assertEqual(silent([result(check="another")]), silent([]), "a result for no check of this issue")
         self.assertEqual(silent([], b=dict(build(), createdAt=ago(janitor.BUILD_SILENT - timedelta(minutes=1)))), [], "younger")
         self.assertEqual(silent([], b=build()), [], "an issue whose age cannot be read")
@@ -1011,6 +1013,72 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual(silent([], p=boxed("(0)")), [], "a box that asks for none")
         self.assertEqual(silent([], p=boxed(headRefOid="f" * 40)), [], "the PR has moved from the build's head")
         self.assertEqual(silent([], p=pr(body="- [x] device: " + BOX)), [], "its box is ticked")
+
+    def test_a_summary_of_the_builds_results_is_a_result_for_each_check_it_has_a_row_for(self):
+        """samdu/topo-link#52 and #53: Topo answered a build with one summary, not a comment per check."""
+        def summary(rows, heading="## Results: build 404650 (21b2755)", device=None, at=10, author="samdu", assoc="OWNER"):
+            body = heading + "\n" + (f"device: {device}\n" if device else "iPhone, AirPods (route BluetoothHFP), Phonon voice.\n") \
+                   + "\n| check | result |\n|---|---|\n" + "".join(f"| {n} | {r} |\n" for n, r in rows) \
+                   + "\n### log: details\n```\n## result: log\nstatus: fail\n```\n"
+            return result(body=body, at=at, author=author, assoc=assoc)
+        kinds_of = lambda cs, p=None, b=None: [x["kind"] for x in self.ticks(cs, p, b)]
+        self.assertEqual(kinds_of([summary([("log", "**pass**")])]), ["tick"])
+        self.assertEqual(kinds_of([summary([("log", "pass")], heading="## Results: build 404650")]), ["tick"])
+        two = build(checks=(("log", 7, HEAD[:7], BOX), ("other", 7, HEAD[:7], "another thing only a phone shows")))
+        w = self.ticks([summary([("other", "pass"), ("log", "**pass**")])], b=two)
+        self.assertEqual(sorted(x["box"].strip() for x in w if x["kind"] == "tick"), sorted([BOX, "another thing only a phone shows"]))
+        for said in ("**fail**", "pass, with a note", "fail (Topo suspended behind the lock)"):
+            self.assertEqual(kinds_of([summary([("log", said)])]), ["report"], said)
+        for said in ("**could not run**: speech waits for the whole reply", "not run"):
+            self.assertEqual(kinds_of([summary([("log", said)])]), [], said)
+        self.assertEqual(kinds_of([summary([("other", "pass")])]), [], "a row for another check is nothing for this one")
+        # A comment that is no summary of this build is read as any other: its rows pass nothing, and the
+        # result's heading it quotes lower down is a fail.
+        for heading in ("## Results: build 404651 (21b2755)", "Results: build 404650", "## Results: build 404650 and more"):
+            self.assertEqual(kinds_of([summary([("log", "pass")], heading=heading)]), ["report"], heading)
+        self.assertEqual(kinds_of([summary([("log", "pass")], assoc="NONE")]), [])
+        # A row outside the first `| check | result |` table is not read.
+        loose = result(body="## Results: build 404650\n\n| log | pass |\n")
+        self.assertEqual(kinds_of([loose]), [])
+        # Only a bare or bold `pass` passes: marks inside or around it are something else.
+        for said in ("p_ass", "`pass`", "_pass_", "*pass*", "PASS", "pass."):
+            self.assertEqual(kinds_of([summary([("log", said)])]), ["report"], said)
+        # A summary of this build with no `| check | result |` table is no result, and nothing
+        # under it is read as one.
+        bare = result(body="## Results: build 404650\n\nAll fine.\n\n## result: log\nstatus: fail\n")
+        self.assertEqual(kinds_of([bare]), [])
+        self.assertEqual(janitor.build_results([bare], build()), [])
+        # The heading on a later line is no summary: its rows are nothing.
+        later = result(body="Here are the results.\n## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n")
+        self.assertEqual(kinds_of([later]), [])
+        # Only the first table is read: a second that says otherwise is nothing.
+        twice = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n\n"
+                            "| check | result |\n|---|---|\n| log | fail |\n")
+        self.assertEqual(kinds_of([twice]), ["tick"])
+        # Summary against summary: the newer stands, either way round.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), summary([("log", "fail")], at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), summary([("log", "pass")], at=20)]), ["tick"])
+        # A summary earlier than a per-check result: the per-check one, naming its device, replaces it.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(status="fail", at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), result(at=20)]), ["tick"])
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(at=20)]), ["tick"])
+        # Newest per respondent: a later fail holds, a later pass replaces a fail.
+        self.assertEqual(kinds_of([summary([("log", "pass")]), result(status="fail", device=None, at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")]), result(at=20)]), ["tick"], "its author's whole result replaces it")
+
+    def test_a_summary_that_names_no_device_is_never_a_second_respondent_of_its_author(self):
+        summary = result(body="## Results: build 404650\nan iPhone\n\n| check | result |\n|---|---|\n| log | pass |\n", at=20)
+        named = lambda d, at: result(body=f"## Results: build 404650\ndevice: {d}\n\n| check | result |\n|---|---|\n| log | pass |\n", at=at)
+        self.assertEqual([r["who"] for r in janitor.build_results([summary], build())], [("samdu", "")])
+        self.assertEqual(self.ticks([summary, result(at=10)], boxed("(2)")), [], "one phone's summary and its result are one")
+        self.assertEqual(self.ticks([result(at=10), summary], boxed("(2)")), [], "in either order")
+        older = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n", at=10)
+        self.assertEqual(self.ticks([older, result(at=20)], boxed("(2)")), [], "a summary before its author's named pass")
+        self.assertEqual([x["kind"] for x in self.ticks([summary, result(at=30, author="natasha", assoc="COLLABORATOR")], boxed("(2)"))], ["tick"])
+        self.assertEqual([x["kind"] for x in self.ticks([named("iPhone", 10), named("iPad", 20)], boxed("(2)"))], ["tick"],
+                         "summaries that name two devices are two")
+        self.assertEqual([r["who"] for r in janitor.build_results([named("iPad", 20)])], [],
+                         "with no build to judge its number against, a summary is no result")
 
     def test_a_box_that_asks_for_none_is_never_ticked(self):
         self.assertEqual(self.ticks([result()], boxed("(0)")), [])
@@ -1401,9 +1469,20 @@ elif tool == "claude":
 elif tool == "git":
     if "log" in a: out(S.get("commits", ""))
     if "worktree" in a and "add" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
+    # `missing` commits are unknown to the checkout until a fetch of one of `fetch_brings` is in the log.
+    if "cat-file" in a or "diff" in a:
+        log = open(os.environ["FAKE_LOG"]).read()
+        fetched = any(f"fetch --quiet origin {h}" in log for h in S.get("fetch_brings", []))
+        unknown = set() if fetched else set(S.get("missing", []))
+    if "cat-file" in a: sys.exit(1 if a[-1].split("^")[0] in unknown else 0)
     if "diff" in a:
+        # Exactly what `git diff -z --name-only` writes: each path ended by a NUL, no newline.
+        if unknown & set(a[-2:]): print("fatal: bad object", file=sys.stderr); sys.exit(128)
+        if a[-2] in {v.get("commit") for v in S.get("slots", []) if isinstance(v, dict)}:
+            if S.get("slot_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
+            sys.stdout.buffer.write(b"".join(os.fsencode(p) + b"\0" for p in S.get("slot_diff", ["Apps/Client/ChatView.swift"]))); sys.exit(0)
         if S.get("hub_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
-        out(S.get("hub_changed", ""))
+        sys.stdout.write("".join(p + "\0" for p in S.get("hub_changed", "").splitlines())); sys.exit(0)
     if "worktree" in a and "list" in a:
         if S.get("worktrees_fail"): print("fatal: not a git repository", file=sys.stderr); sys.exit(128)
         out(S["worktrees"])
@@ -1424,6 +1503,7 @@ elif tool == "xcrun" and a[:3] == ["simctl", "list", "devices"]:
         for path, size in S["shrink"].items(): os.truncate(path, size)   # a run changed the cache meanwhile
     out({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": S["simulators_later"] if later else S.get("simulators", [])}})
 elif tool == "xcrun" and a[:2] == ["simctl", "shutdown"]:
+    if S.get("shutdown_refused"): print("Unable to shutdown device in current state: Booting", file=sys.stderr); sys.exit(149)
     sys.exit(0)
 elif tool == "ps":
     # `ps_later` is the list from the pass's second read on: a run that began between them.
@@ -1670,6 +1750,23 @@ class WholePass(unittest.TestCase):
 
     def booted(self, **kw):
         return self.scripted(simulators=[{"udid": janitor.SIGNED_IN_SIMULATOR, "name": "iPhone 17", "state": "Booted"}], **kw)
+
+    def test_a_refused_shutdown_is_said_once_per_repeat(self):
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count(
+            f"simulator iPhone 17 ({janitor.SIGNED_IN_SIMULATOR}) would not shut down")
+        for _ in range(2):
+            self.idle_since(40)
+            p, calls = self.run_pass(self.booted(shutdown_refused=True))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("simctl shutdown", calls)
+        self.assertEqual(said(), 1, "not again inside REPEAT")
+        st = self.state_file()
+        st["fired"][f"simulator:{janitor.SIGNED_IN_SIMULATOR}"] = ago(janitor.REPEAT + timedelta(hours=1))
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.idle_since(40)
+        self.run_pass(self.booted(shutdown_refused=True))
+        self.assertEqual(said(), 2, "again once REPEAT is up")
 
     def test_a_simulator_held_by_its_lock_is_left(self):
         self.idle_since(40)
@@ -3387,6 +3484,79 @@ class WholePass(unittest.TestCase):
         s["gate"] = {"fedcba9876": 0}
         self.run_pass(s)
         self.assertIn("its head is fedcba9", self.texts(n))
+
+    def test_a_head_that_moved_from_its_build_in_tests_alone_keeps_its_build(self):
+        s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}],
+                          gate={HEAD: 0}, worktrees="", slot_diff=["Tests/Client/HarnessTests.swift", "Tests/ClientUI/ChatUITests.swift"])
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"git -C /r/topo diff -z --name-only --no-renames 2ebe731 {HEAD}", calls)
+        self.assertNotIn("dev build", self.texts())
+        self.assertIn("in Tests/ alone; the build stands", p.stdout + p.stderr)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("diff -z", calls, "settled at this head: not judged again")
+        # A path outside Tests/ beside them is a build behind.
+        s["prs"], s["gate"] = [pr(isDraft=True, headRefOid="fedcba9876")], {"fedcba9876": 0}
+        s["slot_diff"] = ["Tests/Client/HarnessTests.swift", "Apps/Client/ChatView.swift"]
+        self.run_pass(s)
+        self.assertIn("its dev build carries 2ebe731, but its head is fedcba9", self.texts())
+        # So is a diff git could not make.
+        s["prs"], s["gate"], s["slot_unknown"] = [pr(isDraft=True, headRefOid="0123456789")], {"0123456789": 0}, True
+        self.run_pass(s)
+        self.assertIn("its head is 0123456", self.texts())
+
+    def test_a_path_that_only_looks_like_tests_is_said(self):
+        s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}],
+                          gate={HEAD: 0}, worktrees="", slot_diff=["\nTests/example.swift"])
+        self.run_pass(s)
+        self.assertIn(f"its dev build carries 2ebe731, but its head is {HEAD[:7]}", self.texts())
+
+    def test_a_commit_the_checkout_lacks_is_fetched_with_the_head_before_the_compare(self):
+        for gone in ("2ebe731", HEAD):
+            Bridge.received = []
+            open(self.log, "w").close()
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}], gate={HEAD: 0},
+                              worktrees="", slot_diff=["Tests/Client/HarnessTests.swift"], missing=[gone], fetch_brings=[HEAD])
+            p, calls = self.run_pass(s)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"git -C /r/topo fetch --quiet origin {HEAD}", calls, gone)
+            self.assertLess(calls.index(f"fetch --quiet origin {HEAD}"), calls.index("diff -z"), gone)
+            self.assertNotIn("dev build", self.texts(), f"{gone}: compared after the fetch, Tests/ alone")
+        # A fetch that brings the wrong thing leaves the compare failing, and the line is said.
+        Bridge.received = []
+        with open(self.state, "w") as f:
+            json.dump(self.seed, f)
+        s.update(missing=["2ebe731"], fetch_brings=["something-else"])
+        self.run_pass(s)
+        self.assertIn("its dev build carries 2ebe731", self.texts())
+
+    def test_a_compare_keeps_every_byte_of_a_path(self):
+        repo = os.path.join(self.work, "bytes-repo")
+        git = lambda *a, **kw: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, **kw).stdout.strip()
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        blob = git("hash-object", "-w", "--stdin", input=b"x").decode()
+        names = [b"Tests/a\r", b"Tests/b\r\nc", b"Apps/\xff.swift", b"\nTests/d.swift"]
+        commits = []
+        for paths in ([b"keep"], [b"keep", *names]):
+            subprocess.run(["git", "-C", repo, "read-tree", "--empty"], check=True)
+            for n in paths:
+                subprocess.run([b"git", b"-C", os.fsencode(repo), b"update-index", b"--add", b"--cacheinfo", b"100644," + blob.encode() + b"," + n], check=True)
+            tree = git("write-tree").decode()
+            commits.append(git("commit-tree", tree, *(["-p", commits[-1]] if commits else []), "-m", "x", env=env).decode())
+        got = janitor.Shell().paths_between(repo, *commits)
+        self.assertEqual(sorted(os.fsencode(p) for p in got), sorted(names))
+        self.assertFalse(janitor.tests_only(got))
+        self.assertTrue(janitor.tests_only([p for p in got if p.startswith("Tests/")]))
+
+    def test_tests_only_is_every_path_under_tests(self):
+        self.assertTrue(janitor.tests_only(["Tests/Client/A.swift", "Tests/Fixtures/x.wav"]))
+        self.assertTrue(janitor.tests_only([]), "the same tree")
+        self.assertFalse(janitor.tests_only(["Tests/Client/A.swift", "Apps/Client/A.swift"]))
+        self.assertFalse(janitor.tests_only(["scripts/tests/janitor_test.py"]))
+        self.assertFalse(janitor.tests_only(["Packages/TopoCore/Tests/X.swift"]))
 
     def test_a_behind_build_whose_head_has_not_passed_or_is_being_cut_says_nothing(self):
         s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}],
