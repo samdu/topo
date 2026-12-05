@@ -1382,7 +1382,12 @@ elif tool == "git":
         if S.get("worktrees_fail"): print("fatal: not a git repository", file=sys.stderr); sys.exit(128)
         out(S["worktrees"])
     if "status" in a: out(S.get("status", {}).get(a[a.index("-C") + 1], ""))
+    if "symbolic-ref" in a: out(S.get("checkout_branch", "main"))
+    if "rev-parse" in a and "origin/main" in a: out(S.get("checkout_main", S.get("tip", "2222")))
+    if "rev-parse" in a and a[a.index("-C") + 1] == "/r/topo": out(S.get("checkout_head", S.get("tip", "2222")))
     if "rev-parse" in a: out(S.get("tip", "2222"))
+    if "--is-ancestor" in a: sys.exit(0 if S.get("checkout_ancestor", True) else 1)
+    if "--ff-only" in a and S.get("ff_refused"): print("fatal: Not possible to fast-forward, aborting.", file=sys.stderr); sys.exit(128)
     if "update-ref" in a and S.get("ref_moved"): print("cannot lock ref: is at 3333 but expected 2222", file=sys.stderr); sys.exit(1)
     sys.exit(0)
 elif tool == "tmux":
@@ -1807,6 +1812,42 @@ class WholePass(unittest.TestCase):
             json.dump(st, f)
         self.run_pass(s)
         self.assertEqual(said(), 2, "again once REPEAT is up")
+
+    def test_a_clean_main_checkout_behind_origin_is_fast_forwarded(self):
+        p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("git -C /r/topo status --porcelain --untracked-files=no", calls)
+        self.assertIn("git -C /r/topo merge-base --is-ancestor 1111 3333", calls)
+        self.assertIn("git -C /r/topo merge --ff-only --quiet 3333", calls)
+        self.assertNotIn("main checkout", "".join(m["body"]["text"] for m in Bridge.received), "a fast-forward is not said")
+        p, calls = self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333"))
+        self.assertNotIn("--ff-only", calls, "at origin/main: nothing to do")
+        p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333"), extra=["--dry-run"])
+        self.assertIn("dry-run: git -C /r/topo merge --ff-only --quiet 3333", p.stdout + p.stderr)
+
+    def test_a_main_checkout_that_cannot_follow_is_said_once_per_repeat_and_left(self):
+        texts = lambda: "".join(m["body"]["text"] for m in Bridge.received)
+        cases = [(dict(checkout_branch="buddy/x"), "is on buddy/x, not main"),
+                 (dict(checkout_branch=""), "is on a detached HEAD"),
+                 (dict(status={"/r/topo": " M CLAUDE.md"}), "has changes to tracked files"),
+                 (dict(checkout_ancestor=False), "is at 1111, which origin/main (3333) does not contain"),
+                 (dict(ff_refused=True), "would not fast-forward from 1111 to 3333")]
+        for kw, why in cases:
+            Bridge.received = []
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            s = self.scripted(checkout_head="1111", checkout_main="3333", **kw)
+            p, calls = self.run_pass(s)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"the main checkout /r/topo {why}", texts(), why)
+            if "ff_refused" not in kw:
+                self.assertNotIn("--ff-only", calls, why)
+            self.run_pass(s)
+            self.assertEqual(texts().count("the main checkout /r/topo"), 1, f"{why}: once per REPEAT")
+        # Once it follows again, the next time it cannot is said at once.
+        self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333"))
+        self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333", checkout_branch="buddy/y"))
+        self.assertIn("is on buddy/y", texts())
 
     def test_a_stalled_pool_is_said_once_and_again_after_it_clears(self):
         stalled = self.scripted(
