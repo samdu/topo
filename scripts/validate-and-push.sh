@@ -278,9 +278,9 @@ if [ "$hold" = no ]; then
   # on it on this lane (a full lane's success serves a fast one, and topo_ui's full lane
   # wants local/real_ear beside it). Anything unread or unmet runs the suites as ever, and
   # --suites or --lane always does.
-  carried=""
+  carried="" carried_logs=""
   if [ -z "$suites_arg$lane_arg" ] && [ "${#chosen[@]}" -gt 0 ]; then
-    green="$(remote_head)"
+    green="$(remote_head 2>/dev/null)" || green=""
     [ "$green" != "$sha" ] || green="$(git rev-parse --verify --quiet "$sha^1" || true)"
     if [ -n "$green" ] && git merge-base --is-ancestor "$green" "$sha" 2>/dev/null \
       && { git diff --quiet "$green" "$sha" 2>/dev/null \
@@ -290,7 +290,10 @@ if [ "$hold" = no ]; then
            --jq '.statuses[] | "\(.context)\t\(.state)\t\(.description)"' 2>/dev/null)"; then
       carried="$green"
       for suite in "${chosen[@]}"; do
-        case "$(awk -F '\t' -v c="local/$suite" '$1 == c { print $2 "\t" $3 }' <<<"$statuses")" in
+        green_said="$(awk -F '\t' -v c="local/$suite" '$1 == c { print $2 "\t" $3 }' <<<"$statuses")"
+        # The logs the green head's results name, which a carry of its own named in turn.
+        [ -n "$carried_logs" ] || carried_logs="$(sed -n 's/.*[; ]logs \(.*\)$/\1/p' <<<"$green_said")"
+        case "$green_said" in
           "success"$'\t'"$suite passed, full lane,"*) ;;
           "success"$'\t'"$suite passed, fast lane,"*) [ "$lane" = fast ] || carried="" ;;
           *) carried="" ;;
@@ -1034,10 +1037,10 @@ post() {
 }
 # The logs as a description names them: the commit's directory and not the run's inside it,
 # which under the default root would take the description past the 140 characters.
-# Carried results' logs are the green head's.
-[ -z "${carried-}" ] || commit_logs="$logs_root/$carried"
+# Carried results' logs are the ones the green head's statuses name.
 where="~${commit_logs#"$HOME"}"
 [ "$where" != "~$commit_logs" ] || where="$commit_logs"
+[ -z "${carried-}" ] || where="${carried_logs:-$logs_root/$carried}"
 for suite in ${chosen[@]+"${chosen[@]}"}; do
   if [ -n "${carried-}" ]; then
     post "local/$suite" success "$suite passed, $lane lane, carried from ${carried:0:7};"
