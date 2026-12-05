@@ -11,7 +11,7 @@ struct ScriptedEngine: SpeechEngine {
     var boosted: String? = ""
 
     func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {}
-    func rebuild(terms: [String], version: Int) async throws {}
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
 
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String {
         guard let heard = boosted ? self.boosted : bare else {
@@ -26,7 +26,7 @@ struct StallingEngine: SpeechEngine {
     func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {
         while true { try await Task.sleep(for: .seconds(3600)) }
     }
-    func rebuild(terms: [String], version: Int) async throws {}
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String { "" }
 }
 
@@ -45,7 +45,7 @@ final class LoadOnCue: SpeechEngine, @unchecked Sendable {
             }
         }
     }
-    func rebuild(terms: [String], version: Int) async throws {}
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String { "" }
 }
 
@@ -55,7 +55,7 @@ struct BrokenEngine: SpeechEngine {
     func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {
         throw EarError.unavailable(Self.why)
     }
-    func rebuild(terms: [String], version: Int) async throws {}
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String { "" }
 }
 
