@@ -67,6 +67,8 @@ judgement:
      respondent's newest result counts, across every open build issue that
      names the box at the PR's head. A fail at that head, and passes on a
      head that has moved since the build, tick nothing and are reported.
+     A build issue with no result a day after it was opened
+     (`BUILD_SILENT`) is said for the PR whose box it holds.
      GitHub writes a description whole and unconditionally, so the issues
      and the PR are read again right before the write, one line of the
      body changes, and all of it is read back after: the tick stands only
@@ -208,6 +210,7 @@ ISSUE_LINES = 60                   # issue lines one pass says, so a report is m
 TRIAGED = "triaged"                # the PM has read it: planned, parked or put to Sam
 FROM_TOPO = "from-topo"            # the mind on the phone filed it
 LINK = "samdu/topo-link"           # the mailbox repository: an issue per build that carries device checks
+BUILD_SILENT = timedelta(hours=24) # a build issue with no device result, before it is said
 BUILDS_LIMIT = 50                  # open issues read there; a list that fills it is not read as whole
 BUILD_TITLE = re.compile(r"build \d+ \([0-9a-f]{7,40}\)", re.I)
 # An unticked device box: `- [ ] device: …` wants one verification, `- [ ] device(2): …` two.
@@ -854,6 +857,33 @@ def newest_results(results):
         if r["whole"]:
             out.pop((r["who"][0], ""), None)
         out[r["who"]] = r
+    return out
+
+
+def decide_silent(builds, prs, now):
+    """The open PRs waiting on a build issue that has had no device result
+    for `BUILD_SILENT` since it was opened, as reports. `builds` is [(issue,
+    its comments)]. An issue counts for a PR while one of its checks names
+    an unticked device box of that PR at the PR's head; it is silent while no
+    comment on it reads as a result for any of its checks, a pass or a fail
+    (`build_results`). Pure."""
+    by_number = {pr["number"]: pr for pr in prs}
+    out = []
+    for build, comments in builds:
+        opened = parse_time(build.get("createdAt"))
+        if not opened or now - opened < BUILD_SILENT:
+            continue
+        checks = build_checks(build.get("body"))
+        if any(r["check"] in checks for r in build_results(comments)):
+            continue
+        waiting = sorted({c["number"] for c in checks.values()
+                          if c["number"] in by_number and by_number[c["number"]]["headRefOid"].startswith(c["head"])
+                          and any(text == c["box"] for text, _ in device_boxes(by_number[c["number"]].get("body")))})
+        for n in waiting:
+            pr = by_number[n]
+            out.append({"kind": "report", "number": n, "key": f"{n}:build-silent:{build['number']}:{pr['headRefOid']}",
+                        "text": f"#{n} ({pr['headRefName']}): {LINK}#{build['number']} ({build.get('title')}) has had no device "
+                                f"result in the {minutes(now - opened)} since it was opened, and its device box waits on one."})
     return out
 
 
@@ -1534,7 +1564,7 @@ class Shell:
     def builds(self):
         """The mailbox repository's open build issues: number, title and body."""
         issues = self.gh_json("issue", "list", "--repo", LINK, "--state", "open", "--limit", str(BUILDS_LIMIT),
-                              "--json", "number,title,body") or []
+                              "--json", "number,title,body,createdAt") or []
         if len(issues) >= BUILDS_LIMIT:
             raise RuntimeError(f"gh issue list answered {len(issues)} issues, its limit; the list may not be whole")
         return [i for i in issues if BUILD_TITLE.match(i.get("title") or "")]
@@ -2179,6 +2209,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                     # this issue names waits for a pass that reads them.
                     held |= {(c["number"], c["box"]) for c in checks}
                     say(f"build:{number}:read", f"could not read the results on {LINK}#{number}: {type(ex).__name__}: {str(ex)[:200]}")
+            for w in decide_silent(read, prs, now):
+                say(w["key"], w["text"])
             by_number = {pr["number"]: pr for pr in prs}
             for w in decide_ticks(read, prs):
                 n, head = w["number"], w["head"]

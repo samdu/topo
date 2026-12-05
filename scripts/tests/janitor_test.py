@@ -986,6 +986,24 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual(self.ticks([result(device=None), result(at=20)], boxed("(2)")), [], "and one author is not two by leaving the device out")
         self.assertEqual(held([result(device=None, author="natasha", assoc="COLLABORATOR"), result(at=20)]), ["report"], "another author's does not")
 
+    def test_a_build_with_no_result_a_day_after_it_was_opened_is_said_for_the_pr_it_holds(self):
+        """samdu/topo-link#66: a tested build with no device result sat four days unsaid."""
+        old = dict(build(), createdAt=ago(janitor.BUILD_SILENT + timedelta(minutes=1)))
+        silent = lambda cs, p=None, b=old: janitor.decide_silent([(b, cs)], [p or boxed()], NOW)
+        w = silent([])
+        self.assertEqual([(x["number"], x["key"]) for x in w], [(7, f"7:build-silent:3:{HEAD}")])
+        self.assertIn("samdu/topo-link#3 (Build 404650 (21b2755)) has had no device result in the 24 h", w[0]["text"])
+        plain = {"author": {"login": "samdu"}, "authorAssociation": "OWNER", "body": "Sam is out today.",
+                 "createdAt": ago(timedelta(hours=1)), "url": "u"}
+        self.assertEqual(silent([plain]), w, "a comment that is no result is no result")
+        self.assertEqual(silent([result()]), [], "a pass")
+        self.assertEqual(silent([result(status="fail")]), [], "a fail is a result too")
+        self.assertEqual(silent([result(check="another")]), silent([]), "a result for no check of this issue")
+        self.assertEqual(silent([], b=dict(build(), createdAt=ago(janitor.BUILD_SILENT - timedelta(minutes=1)))), [], "younger")
+        self.assertEqual(silent([], b=build()), [], "an issue whose age cannot be read")
+        self.assertEqual(silent([], p=boxed(headRefOid="f" * 40)), [], "the PR has moved from the build's head")
+        self.assertEqual(silent([], p=pr(body="- [x] device: " + BOX)), [], "its box is ticked")
+
     def test_a_box_that_asks_for_none_is_never_ticked(self):
         self.assertEqual(self.ticks([result()], boxed("(0)")), [])
 
@@ -3051,6 +3069,16 @@ class WholePass(unittest.TestCase):
                           build_comments={"3": [result()]}, worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n")
         s.update(kw)
         return s
+
+    def test_a_silent_build_is_said_once_per_repeat(self):
+        s = self.device_pass(builds=[dict(build(), createdAt=ago(timedelta(hours=30)))], build_comments={"3": []})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("--json number,title,body,createdAt", calls)
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count("has had no device result")
+        self.assertEqual(said(), 1)
+        self.run_pass(s)
+        self.assertEqual(said(), 1, "once per REPEAT")
 
     def written(self, verb):
         path = self.log + "." + verb
