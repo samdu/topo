@@ -832,9 +832,11 @@ if [ "$hold" = yes ]; then
     exit 124
   }
   trap over_limit USR1
+  # Its start is read here, before the timer is, so what it compares with is this script's.
+  hold_began="$(began_of $$)"
   perl -e 'my ($s, $pid, $began) = @ARGV; sleep $s;
     my $now = `env LC_ALL=C TZ=UTC ps -o lstart= -p $pid 2>/dev/null`; chomp $now;
-    kill "USR1", $pid if $now ne "" && $now eq $began' "$hold_limit_s" "$$" "$(began_of $$)" < /dev/null > /dev/null 2>&1 5>&- 6>&- 7>&- &
+    kill "USR1", $pid if $now ne "" && $now eq $began' "$hold_limit_s" "$$" "$hold_began" < /dev/null > /dev/null 2>&1 5>&- 6>&- 7>&- &
   timer=$!
   exec 3>&1 4>&2
   keep start_held hold "$hold_limit_s"
