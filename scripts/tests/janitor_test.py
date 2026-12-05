@@ -1326,7 +1326,7 @@ elif tool == "git":
         if unknown & set(a[-2:]): print("fatal: bad object", file=sys.stderr); sys.exit(128)
         if a[-2] in {v.get("commit") for v in S.get("slots", []) if isinstance(v, dict)}:
             if S.get("slot_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
-            sys.stdout.write("".join(p + "\0" for p in S.get("slot_diff", ["Apps/Client/ChatView.swift"]))); sys.exit(0)
+            sys.stdout.buffer.write(b"".join(os.fsencode(p) + b"\0" for p in S.get("slot_diff", ["Apps/Client/ChatView.swift"]))); sys.exit(0)
         if S.get("hub_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
         sys.stdout.write("".join(p + "\0" for p in S.get("hub_changed", "").splitlines())); sys.exit(0)
     if "worktree" in a and "list" in a:
@@ -3187,6 +3187,25 @@ class WholePass(unittest.TestCase):
         s.update(missing=["2ebe731"], fetch_brings=["something-else"])
         self.run_pass(s)
         self.assertIn("its dev build carries 2ebe731", self.texts())
+
+    def test_a_compare_keeps_every_byte_of_a_path(self):
+        repo = os.path.join(self.work, "bytes-repo")
+        git = lambda *a, **kw: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, **kw).stdout.strip()
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        blob = git("hash-object", "-w", "--stdin", input=b"x").decode()
+        names = [b"Tests/a\r", b"Tests/b\r\nc", b"Apps/\xff.swift", b"\nTests/d.swift"]
+        commits = []
+        for paths in ([b"keep"], [b"keep", *names]):
+            subprocess.run(["git", "-C", repo, "read-tree", "--empty"], check=True)
+            for n in paths:
+                subprocess.run([b"git", b"-C", os.fsencode(repo), b"update-index", b"--add", b"--cacheinfo", b"100644," + blob.encode() + b"," + n], check=True)
+            tree = git("write-tree").decode()
+            commits.append(git("commit-tree", tree, *(["-p", commits[-1]] if commits else []), "-m", "x", env=env).decode())
+        got = janitor.Shell().paths_between(repo, *commits)
+        self.assertEqual(sorted(os.fsencode(p) for p in got), sorted(names))
+        self.assertFalse(janitor.tests_only(got))
+        self.assertTrue(janitor.tests_only([p for p in got if p.startswith("Tests/")]))
 
     def test_tests_only_is_every_path_under_tests(self):
         self.assertTrue(janitor.tests_only(["Tests/Client/A.swift", "Tests/Fixtures/x.wav"]))

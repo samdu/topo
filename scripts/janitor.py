@@ -1287,12 +1287,17 @@ class Shell:
         self.log = log or (lambda s: print(s, file=sys.stderr, flush=True))
         self.publish_timeout = publish_timeout
 
-    def run(self, argv, timeout=120, check=True, mutating=False, **kw):
+    def run(self, argv, timeout=120, check=True, mutating=False, binary=False, **kw):
+        """`binary` leaves stdout as the bytes the process wrote; stderr is text either way."""
         if mutating and self.dry:
             self.log(f"dry-run: {shlex.join(argv)}")
-            return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 0, b"" if binary else "", "")
         try:
-            p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, **kw)
+            if binary:
+                p = subprocess.run(argv, capture_output=True, timeout=timeout, **kw)
+                p.stderr = p.stderr.decode(errors="replace")
+            else:
+                p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, **kw)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{shlex.join(argv[:3])}… gave no answer in {timeout} s")
         except (OSError, ValueError) as ex:   # ValueError: an argument that cannot be one, a NUL in it
@@ -1564,13 +1569,14 @@ class Shell:
 
     def paths_between(self, checkout, a, b):
         """Every path that differs between two commits, a rename as the path
-        that went and the path that came, read NUL-separated so a path is the
-        bytes git names it by, newlines included. A commit git cannot compare
-        is an error, not an empty list."""
-        p = self.run(["git", "-C", checkout, "diff", "-z", "--name-only", "--no-renames", a, b], check=False)
+        that went and the path that came. Read as bytes and split on NUL alone,
+        each decoded with `os.fsdecode` (surrogateescape), so a path keeps every
+        byte git names it by: a newline, a carriage return, bytes that are not
+        UTF-8. A commit git cannot compare is an error, not an empty list."""
+        p = self.run(["git", "-C", checkout, "diff", "-z", "--name-only", "--no-renames", a, b], check=False, binary=True)
         if p.returncode != 0:
             raise RuntimeError(f"git could not compare {a[:7]} with {b[:7]}: {p.stderr.strip()[-200:]}")
-        return [l for l in p.stdout.split("\0") if l]
+        return [os.fsdecode(l) for l in p.stdout.split(b"\0") if l]
 
     def known(self, checkout, commit):
         return self.run(["git", "-C", checkout, "cat-file", "-e", commit + "^{commit}"], check=False).returncode == 0
