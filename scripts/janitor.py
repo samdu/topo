@@ -92,8 +92,8 @@ judgement:
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, a reviewer still red after its
-one rerun as one whose allowance may be back once a verdict lands on any
-PR, and reruns any other cancelled run
+one rerun as one at its allowance, run once more when the failed codex
+job's log says the allowance is back, and reruns any other cancelled run
 whole, once per head, when no run on the head is queued or in progress; step
 5 also reports a ready PR that conflicts with main while no tmux session of
 its engineer stands.
@@ -142,7 +142,12 @@ from datetime import datetime, timedelta, timezone
 
 REPO = "samdu/topo"
 WORKFLOW = "pr-validate.yaml"
-REVIEW_RUNS = 10                   # completed validate runs read for the newest verdict, when one is asked for
+# A reviewer still red after its one rerun is one at its allowance: Codex
+# says when it is back ("try again at 10:41 PM", the runner's clock, UTC),
+# and with no such line the head is rerun once ALLOWANCE_WAIT after the pass
+# that read the log.
+ALLOWANCE_WAIT = timedelta(hours=5)
+TRY_AGAIN = re.compile(r"try again at (.+?)\.?\s*$", re.I)
 INSTALL_PAGE = "https://experiments.hexagon.zone/ota/files/623f17f9f38db5b81d0b/version.json"
 PUBLISH = "~/github/experiments/ota/publish-topo.sh"
 # The hub's release (docs/hub.md, *Updates*): what is published, the worktree a
@@ -381,6 +386,32 @@ def review_capped(jobs):
                for j in jobs)
 
 
+def allowance_back(log, failed):
+    """When a codex job's log says the reviewer's allowance is back, or None:
+    its last `try again at <when>` line, `<when>` a time (the next one after
+    the line's own timestamp, or after `failed`, the pass's time, with none) or a date and
+    time, read as UTC, the runner's clock. Pure."""
+    for line in reversed(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", log or "").splitlines()):
+        said = TRY_AGAIN.search(line)
+        if not said:
+            continue
+        stamp = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", line)
+        at = datetime.fromisoformat(stamp.group(1)).replace(tzinfo=timezone.utc) if stamp else failed
+        when = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", said.group(1)).replace(",", " ")
+        when = " ".join(when.split())
+        for fmt in ("%I:%M %p", "%b %d %Y %I:%M %p", "%B %d %Y %I:%M %p"):
+            try:
+                t = datetime.strptime(when, fmt)
+            except ValueError:
+                continue
+            if fmt != "%I:%M %p":
+                return t.replace(tzinfo=timezone.utc)
+            back = at.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
+            return back if back > at else back + timedelta(days=1)
+        return None
+    return None
+
+
 def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, files=(), occupied=frozenset()):
     """What one open PR wants from this pass.
 
@@ -522,14 +553,16 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
     if no_verdict:
         why = ("the run was cancelled inside the reviewer (a time limit), so it has no verdict of its own"
                if conclusion == "cancelled" else "the reviewer never ran (no verdict)")
-        # The one rerun spent, a reviewer that has given a verdict on any PR
-        # since this run ended is one whose allowance is back (Codex's is
-        # weekly, and a run at its limit fails with no verdict), so the chain
-        # is run once more on this head.
-        back = parse_time(state.get("reviewed") or "")
+        # The one rerun spent, the reviewer is one at its allowance, and the
+        # chain is run once more on this head once the time its failed codex
+        # job gave for the allowance's return (`allowance`) has come.
+        back = parse_time((state.get("allowance") or {}).get(rerun_key) or "")
         allowance_key = f"{n}:allowance:{head}"
-        if rerun_key in state.get("rerun", {}) and back and back > concluded and allowance_key not in state["rerun"]:
-            rerun_key, why = allowance_key, why + ", and a review has landed on another PR since its rerun, so the reviewer's allowance is back"
+        if rerun_key in state.get("rerun", {}) and back and allowance_key not in state["rerun"]:
+            if now >= back:
+                rerun_key, why = allowance_key, why + f", and the reviewer's allowance was back at {back:%Y-%m-%d %H:%MZ}"
+            else:
+                why += f"; it is rerun once more after {back:%Y-%m-%d %H:%MZ}, when the reviewer's allowance is back"
         if rerun_key not in state.get("rerun", {}):
             if since > SETTLE:
                 # One job, the first red one of the chain, and what waits on
@@ -1430,26 +1463,9 @@ class Shell:
                            "[.workflow_runs[] | {id, status, conclusion, created_at, updated_at, prs: [.pull_requests[].number]}]") or []
         return pick_run(runs, number)
 
-    def newest_review(self):
-        """When the newest verdict was given: the latest `completed_at` of a
-        `codex` job that succeeded, among the last `REVIEW_RUNS` completed PR
-        validate runs, on any PR, open or not. The runs are walked newest
-        update first, and the walk stops at a run last updated before the best
-        found, since none of its jobs can have completed later. None when none
-        succeeded. At most one list and `REVIEW_RUNS` job reads."""
-        runs = self.gh_api(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=pull_request&status=completed&per_page={REVIEW_RUNS}",
-                           "[.workflow_runs[] | {id, updated_at}]") or []
-        best = None
-        for r in sorted(runs, key=lambda r: str(r.get("updated_at") or ""), reverse=True)[:REVIEW_RUNS]:
-            if best and (parse_time(r.get("updated_at")) or best) <= best:
-                break
-            jobs = self.gh_api(f"repos/{REPO}/actions/runs/{r['id']}/jobs?per_page=100",
-                               "[.jobs[] | {name, conclusion, completed_at}]") or []
-            for j in jobs:
-                done = parse_time(j.get("completed_at")) if j.get("name") == "codex" and j.get("conclusion") == "success" else None
-                if done and (best is None or done > best):
-                    best = done
-        return best
+    def job_log(self, job_id):
+        """A job's whole log, as GitHub keeps it, escape sequences and all."""
+        return self.run(["gh", "api", "--allow-escape-sequences", f"repos/{REPO}/actions/jobs/{job_id}/logs"]).stdout
 
     def jobs(self, run_id):
         return self.gh_api(f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100",
@@ -1953,7 +1969,7 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
 # --- one pass --------------------------------------------------------------
 
 STATE_SHAPE = {"fired": dict, "rerun": dict, "publish": dict, "hub_release": dict, "reported": dict, "seeded": dict, "triage": dict,
-               "pending": list, "undelivered": list, "reviewed": str}
+               "pending": list, "undelivered": list, "allowance": dict}
 
 
 def load_state(path):
@@ -2060,6 +2076,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     quiet = []
     state.setdefault("fired", {})
     state.setdefault("rerun", {})
+    state.setdefault("allowance", {})
     state.setdefault("publish", {})
     state.setdefault("hub_release", {})
     state.setdefault("pending", [])
@@ -2128,24 +2145,24 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     except RuntimeError as ex:
         sessions = None
         say("sessions:read", f"could not read the tmux sessions, so no conflicted PR is judged abandoned: {ex}")
-    reviewed_read = [False]
     for pr in prs:
         n, head = pr["number"], pr["headRefOid"]
         try:
             run = sh.newest_run(head, n)
             jobs = sh.jobs(run["id"]) if run and run["status"] == "completed" else []
-            # A PR whose one rerun is spent and whose allowance rerun is not asks
-            # whether a reviewer has answered since; the history is read for it
-            # once a pass, and only then.
-            if (f"{n}:{head}" in state["rerun"] and f"{n}:allowance:{head}" not in state["rerun"]
-                    and not reviewed_read[0]):
-                reviewed_read[0] = True
+            # A head whose one rerun is spent and whose codex job is red again
+            # waits for the reviewer's allowance: when it is back is read from
+            # that job's log once per head and kept, and a log that cannot be
+            # read keeps nothing, so nothing is rerun on it this pass.
+            spent = f"{n}:{head}"
+            codex = next((j for j in jobs if j.get("name") == "codex" and j.get("conclusion") in NOT_GREEN), None)
+            if (codex and spent in state["rerun"] and f"{n}:allowance:{head}" not in state["rerun"]
+                    and spent not in state["allowance"]):
                 try:
-                    answered = sh.newest_review()
-                    if answered and answered > (parse_time(state.get("reviewed") or "") or datetime.min.replace(tzinfo=timezone.utc)):
-                        state["reviewed"] = answered.isoformat()   # the newest a reviewer is known to have answered
+                    back = allowance_back(sh.job_log(codex["id"]), now)
+                    state["allowance"][spent] = (back or now + ALLOWANCE_WAIT).isoformat()
                 except BAD as ex:
-                    quiet.append(f"the reviewer's history could not be read: {str(ex)[:160]}")
+                    quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
             files = ()
             if run and run["status"] == "completed" and run.get("conclusion") == "success":
                 try:
@@ -2689,6 +2706,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}
+        state["allowance"] = {k: v for k, v in state["allowance"].items() if k.rsplit(":", 1)[-1] in live}
         state["reported"] = reported = {k: v for k, v in reported.items() if not k.startswith("pr:") or k in opened}
     state["publish"] = {k: v for k, v in state["publish"].items()
                         if (t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP}
