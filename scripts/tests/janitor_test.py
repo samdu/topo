@@ -686,7 +686,7 @@ class Decisions(unittest.TestCase):
 
     def test_more_pending_lines_than_the_cap_drops_the_oldest_and_says_so(self):
         sent = []
-        class Sh:
+        class Sh(PmRunning):
             def post(self, url, body, token):
                 sent.append(body["text"]); return 200, "ok"
         with tempfile.TemporaryDirectory() as d:
