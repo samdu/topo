@@ -1312,6 +1312,11 @@ if tool == "gh":
         more = start + 100 < len(S.get("issues", []))
         out({"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": more, "endCursor": str(start + 100) if more else None},
                                                 "nodes": page}}}})
+    if a[0] == "api" and "/runs?event=pull_request&status=completed" in a[1]:
+        if S.get("review_history_error"): print(S["history_error"], file=sys.stderr); sys.exit(1)
+        out(S.get("review_history", []))
+    if a[0] == "api" and "/jobs?" in a[1] and a[1].split("/runs/")[1].split("/")[0] in S.get("history_jobs", {}):
+        out(S["history_jobs"][a[1].split("/runs/")[1].split("/")[0]])
     if a[0] == "api" and "/runs?head_sha=" in a[1]:
         head = a[1].split("head_sha=")[1].split("&")[0]
         out([dict({k: v for k, v in r.items() if k != "pull_requests"}, prs=[p["number"] for p in r.get("pull_requests", [])]) for r in S["runs"].get(head, [])])
@@ -2966,21 +2971,57 @@ class WholePass(unittest.TestCase):
         self.assertIn("the pass stopped early: KeyError", text)
         self.assertEqual((self.state_file()["pending"], self.undelivered()), ([], []))
 
-    def test_the_newest_verdict_a_pass_reads_is_kept_and_never_moved_back(self):
-        s = self.scripted(runs={HEAD: [run("success", since=timedelta(minutes=30))]},
-                          jobs=jobs(test="success", codex="success", reviewer_ran="success", review_gate="success"))
-        self.run_pass(s)
-        self.assertEqual(janitor.parse_time(self.state_file()["reviewed"]), janitor.parse_time(ago(timedelta(minutes=30))))
-        st = self.state_file()
-        st["reviewed"] = ago(timedelta(minutes=5))
+    def spent(self, **kw):
+        """A PR whose reviewer never ran and whose one rerun is spent, with the
+        workflow's history of other runs as `kw` gives it."""
+        j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),
+                 post_feedback="skipped", reviewer_ran="failure", review_gate="failure")
+        st = dict(self.seed, rerun={f"7:{HEAD}": {"run": 99, "job": "codex", "at": ago(timedelta(minutes=50))}})
         with open(self.state, "w") as f:
             json.dump(st, f)
-        self.run_pass(s)
-        self.assertEqual(janitor.parse_time(self.state_file()["reviewed"]), janitor.parse_time(ago(timedelta(minutes=5))), "never moved back")
-        with open(self.state, "w") as f:
-            json.dump(self.seed, f)
-        self.run_pass(self.scripted(runs={HEAD: [run("failure")]}, jobs=jobs(test="success", codex="failure", reviewer_ran="failure")))
-        self.assertNotIn("reviewed", self.state_file(), "a reviewer that gave no verdict says nothing of its allowance")
+        return self.scripted(runs={HEAD: [run("failure", since=timedelta(minutes=30))]}, jobs=j, **kw), j
+
+    def test_a_verdict_on_any_run_since_reruns_a_spent_reviewer_once_per_head(self):
+        """A verdict in the workflow's history, on a PR no longer open or at another head, is read by the codex job's own completion."""
+        later = {"review_history": [{"id": 501, "updated_at": ago(timedelta(minutes=5))}, {"id": 502, "updated_at": ago(timedelta(minutes=90))}],
+                 "history_jobs": {"501": [{"name": "codex", "conclusion": "success", "completed_at": ago(timedelta(minutes=10))},
+                                          {"name": "review_gate", "conclusion": "success", "completed_at": ago(timedelta(minutes=5))}],
+                                  "502": [{"name": "codex", "conclusion": "success", "completed_at": ago(timedelta(minutes=95))}]}}
+        s, j = self.spent(**later)
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh run rerun --repo samdu/topo --job {job_id(j, 'codex')}", calls)
+        self.assertNotIn("/runs/502/jobs", calls, "a run last updated before the best verdict found is not read")
+        st = self.state_file()
+        self.assertIn(f"7:allowance:{HEAD}", st["rerun"])
+        self.assertEqual(janitor.parse_time(st["reviewed"]), janitor.parse_time(ago(timedelta(minutes=10))),
+                         "the codex job's completion, not its run's last update")
+        self.assertIn("the reviewer's allowance is back", Bridge.received[-1]["body"]["text"])
+        p, calls = self.run_pass(s)
+        self.assertNotIn("run rerun", calls, "the allowance key persists: once per head")
+        self.assertNotIn("status=completed", calls, "nothing asks for the history once the allowance rerun is spent")
+        # A new head: the head's keys are pruned with it.
+        self.run_pass(self.scripted(prs=[pr(headRefOid="f" * 40)], runs={}, jobs=j))
+        self.assertFalse([k for k in self.state_file()["rerun"] if k.endswith(HEAD)], "pruned with the head")
+
+    def test_a_later_rerun_of_review_gate_alone_is_no_verdict(self):
+        s, _ = self.spent(review_history=[{"id": 501, "updated_at": ago(timedelta(minutes=5))}],
+                          history_jobs={"501": [{"name": "codex", "conclusion": "success", "completed_at": ago(timedelta(minutes=40))},
+                                                {"name": "review_gate", "conclusion": "success", "completed_at": ago(timedelta(minutes=5))}]})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("status=completed", calls)
+        self.assertNotIn("run rerun", calls)
+        self.assertNotIn(f"7:allowance:{HEAD}", self.state_file()["rerun"])
+
+    def test_the_history_is_read_only_for_a_spent_reviewer_and_its_failure_is_quiet(self):
+        p, calls = self.run_pass(self.scripted(runs={HEAD: [run("failure")]}, jobs=jobs(test="success", codex="failure", reviewer_ran="failure")))
+        self.assertNotIn("status=completed", calls, "a first rerun asks nothing of the history")
+        s, _ = self.spent(review_history_error="HTTP 502")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("run rerun", calls)
+        self.assertNotIn("reviewed", self.state_file())
 
     def test_no_verdict_reruns_one_job_by_its_id_once_and_the_second_red_is_reported(self):
         j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),

@@ -142,6 +142,7 @@ from datetime import datetime, timedelta, timezone
 
 REPO = "samdu/topo"
 WORKFLOW = "pr-validate.yaml"
+REVIEW_RUNS = 10                   # completed validate runs read for the newest verdict, when one is asked for
 INSTALL_PAGE = "https://experiments.hexagon.zone/ota/files/623f17f9f38db5b81d0b/version.json"
 PUBLISH = "~/github/experiments/ota/publish-topo.sh"
 # The hub's release (docs/hub.md, *Updates*): what is published, the worktree a
@@ -1429,6 +1430,27 @@ class Shell:
                            "[.workflow_runs[] | {id, status, conclusion, created_at, updated_at, prs: [.pull_requests[].number]}]") or []
         return pick_run(runs, number)
 
+    def newest_review(self):
+        """When the newest verdict was given: the latest `completed_at` of a
+        `codex` job that succeeded, among the last `REVIEW_RUNS` completed PR
+        validate runs, on any PR, open or not. The runs are walked newest
+        update first, and the walk stops at a run last updated before the best
+        found, since none of its jobs can have completed later. None when none
+        succeeded. At most one list and `REVIEW_RUNS` job reads."""
+        runs = self.gh_api(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=pull_request&status=completed&per_page={REVIEW_RUNS}",
+                           "[.workflow_runs[] | {id, updated_at}]") or []
+        best = None
+        for r in sorted(runs, key=lambda r: str(r.get("updated_at") or ""), reverse=True)[:REVIEW_RUNS]:
+            if best and (parse_time(r.get("updated_at")) or best) <= best:
+                break
+            jobs = self.gh_api(f"repos/{REPO}/actions/runs/{r['id']}/jobs?per_page=100",
+                               "[.jobs[] | {name, conclusion, completed_at}]") or []
+            for j in jobs:
+                done = parse_time(j.get("completed_at")) if j.get("name") == "codex" and j.get("conclusion") == "success" else None
+                if done and (best is None or done > best):
+                    best = done
+        return best
+
     def jobs(self, run_id):
         return self.gh_api(f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100",
                            "[.jobs[] | {id, name, conclusion, steps: [.steps[] | {name, conclusion}]}]") or []
@@ -2106,15 +2128,24 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     except RuntimeError as ex:
         sessions = None
         say("sessions:read", f"could not read the tmux sessions, so no conflicted PR is judged abandoned: {ex}")
+    reviewed_read = [False]
     for pr in prs:
         n, head = pr["number"], pr["headRefOid"]
         try:
             run = sh.newest_run(head, n)
             jobs = sh.jobs(run["id"]) if run and run["status"] == "completed" else []
-            if any(j["name"] == "codex" and j.get("conclusion") == "success" for j in jobs):
-                answered = parse_time(run.get("updated_at"))
-                if answered and answered > (parse_time(state.get("reviewed") or "") or datetime.min.replace(tzinfo=timezone.utc)):
-                    state["reviewed"] = answered.isoformat()   # the newest a reviewer is known to have answered
+            # A PR whose one rerun is spent and whose allowance rerun is not asks
+            # whether a reviewer has answered since; the history is read for it
+            # once a pass, and only then.
+            if (f"{n}:{head}" in state["rerun"] and f"{n}:allowance:{head}" not in state["rerun"]
+                    and not reviewed_read[0]):
+                reviewed_read[0] = True
+                try:
+                    answered = sh.newest_review()
+                    if answered and answered > (parse_time(state.get("reviewed") or "") or datetime.min.replace(tzinfo=timezone.utc)):
+                        state["reviewed"] = answered.isoformat()   # the newest a reviewer is known to have answered
+                except BAD as ex:
+                    quiet.append(f"the reviewer's history could not be read: {str(ex)[:160]}")
             files = ()
             if run and run["status"] == "completed" and run.get("conclusion") == "success":
                 try:
