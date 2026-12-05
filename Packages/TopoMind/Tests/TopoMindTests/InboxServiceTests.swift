@@ -160,6 +160,29 @@ private final class Latch: @unchecked Sendable {
         #expect(rig.told.isEmpty)
     }
 
+    /// A source refused at its first runs (macOS's permission not yet given) has no baseline: its
+    /// first run that succeeds is its first run, and tells nothing of what was there already.
+    /// Mutant: a failed first run counted as the source's seeding, so every item is told as news
+    /// once the person allows it.
+    @Test func aSourceRefusedAtFirstIsSeededByItsFirstRunThatSucceeds() async throws {
+        let rig = try InboxRig(Self.two)
+        let inbox = rig.service()
+        rig.set("door", "topo: Topo Hub is not allowed to use Reminders on this Mac.")
+        rig.lock.withLock { rig.statuses["door"] = 5 }
+        await inbox.tick()
+        rig.advance(61)
+        await inbox.tick()
+        rig.lock.withLock { rig.statuses["door"] = 0 }
+        rig.set("door", "r1 | Milk\nr2 | Post")
+        rig.advance(61)
+        await inbox.tick()
+        #expect(rig.told.isEmpty)
+        rig.set("door", "r1 | Milk\nr2 | Post\nr3 | Call Helen")
+        rig.advance(61)
+        await inbox.tick()
+        #expect(rig.told == ["door:\n- r3 | Call Helen"])
+    }
+
     /// The hub dies after the mind took a batch and before the state says so: the relaunch hands
     /// the same batch over under the same nonce, which the log has already (`HubMind.hear`).
     /// Mutant: the batch built again from the held lines and handed over under a new nonce.
