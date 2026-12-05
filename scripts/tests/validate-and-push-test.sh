@@ -259,21 +259,19 @@ is "carry: the branch's first head runs its suites and is pushed" "$status:$(ori
 green="$sha"
 export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
 merge_docs carry
-# Under a home of the case's own, so the logs' path is short enough to leave the description whole.
 # With the microphone not granted, which a carry never asks after, and no slot made beforehand.
 rm -rf "$TOPO_VALIDATE_CACHE/slots"
-FAKE_MIC=0 HOME="$work/carry" validate
+FAKE_MIC=0 validate
 is "carry: exits 0" "$status" 0
 is "carry: no suite ran" "$(recorded head)" ""
 is "carry: pushed" "$(origin_head)" "$sha"
 is "carry: each success posted to the new head" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
 is "carry: the green head's statuses were read" "$(grep -c "commits/$green/status" "$GH_CALLS")" 1
-is "carry: each status says what it carries" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from ${green:0:7}")" 3
+is "carry: each status says what it carries, by its whole sha" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 3
 case "$out" in *"carry: ${sha:0:7} differs from ${green:0:7}"*) ok "carry: says so" ;; *) fail "carry: $out" ;; esac
-is "carry: each status names the logs the green head's do" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "; logs x$")" 3
+is "carry: no status names logs, which no run here made" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c " logs ")" 0
 [ ! -e "$TOPO_VALIDATE_CACHE/slots" ] && ok "carry: no slot is made" || fail "carry: a slot was made: $out"
-# A carry of a carry: the statuses the carry posted are the green head's, and their logs are
-# still the run's that passed.
+# A carry of a carry: the statuses the carry posted are the green head's.
 carried_statuses() {  # the statuses posted to $sha, as GitHub's combined status
   sed -n "s|^api --silent -X POST repos/samdu/topo/statuses/$sha -f context=\([^ ]*\) -f state=\([^ ]*\) -f description=\(.*\)$|\1\t\2\t\3|p" "$GH_CALLS" \
     | jq -R -s -c '{statuses: [split("\n")[] | select(length > 0) | split("\t") | {context: .[0], state: .[1], description: .[2]}]}'
@@ -282,30 +280,39 @@ export FAKE_STATUSES="$(carried_statuses)"
 green="$sha"
 merge_docs carry
 : > "$GH_CALLS"
-HOME="$work/carry" validate
+validate
 is "carry of a carry: no suite ran" "$status:$(recorded head)" "0:"
-is "carry of a carry: carried from the carry" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from ${green:0:7}; logs x$")" 3
+is "carry of a carry: carried from the carry" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 3
 # Already pushed: the green head is the commit's first parent.
 : > "$GH_CALLS"
-HOME="$work/carry" validate
+validate
 is "carry, already pushed: no suite ran" "$status:$(recorded head)" "0:"
 is "carry, already pushed: the first parent's statuses were read" "$(grep -c "commits/$(git -C "$repo" rev-parse "$sha^1")/status" "$GH_CALLS")" 1
 # The same tree as the green head: carried.
 green="$sha"
 g -C "$repo" commit -q --allow-empty -m nothing; sha="$(git -C "$repo" rev-parse HEAD)"
-HOME="$work/carry" validate
+validate
 is "carry, the same tree: no suite ran" "$status:$(recorded head)" "0:"
 is "carry, the same tree: carried" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
 # Full-lane successes serve the fast lane.
 export FAKE_STATUSES="$(statuses "$(st topo_unit success full)" "$(st topo_ui success full)" "$(st others success full)")"
 merge_docs carry
-HOME="$work/carry" validate
+validate
 is "carry, full-lane successes on the fast lane: no suite ran" "$status:$(recorded head)" "0:"
 # --lane: the suites run.
 export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
 merge_docs carry
 validate --lane fast
 is "carry, --lane named: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+green="$sha"
+# Origin's branch head unread at the carry, the second read of it: the suites run.
+mkdir -p "$work/lsfail"
+printf '#!/bin/sh\nif [ "$1" = ls-remote ]; then n=$(($(cat "%s/lsfail/n" 2>/dev/null || echo 0) + 1)); echo $n > "%s/lsfail/n"; [ "$n" != 2 ] || exit 128; fi\nexec %s "$@"\n' "$work" "$work" "$(command -v git)" > "$work/lsfail/git"
+chmod +x "$work/lsfail/git"
+merge_docs carry
+rm -f "$work/lsfail/n"
+PATH="$work/lsfail:$PATH" validate
+is "origin's branch head unread at the carry: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
 green="$sha"
 # A suite red, or missing, on the green head: the suites run.
 export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui failure fast)" "$(st others success fast)")"
