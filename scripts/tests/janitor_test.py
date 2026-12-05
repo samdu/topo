@@ -916,11 +916,11 @@ class TickedFirst(unittest.TestCase):
     def test_leading_lines_survive_the_delivery_cap(self):
         lead = [janitor.LEAD + "#7 is a draft"]
         state = {"pending": lead + [f"line {i}" for i in range(janitor.PENDING_MAX + 50)]}
-        janitor.deliver(None, state, NOW, dry=True, log=lambda t: None)
+        janitor.deliver(PmRunning(), state, NOW, dry=True, log=lambda t: None)
         self.assertEqual(state["undelivered"], [])
         state = {"pending": lead + [f"line {i}" for i in range(janitor.PENDING_MAX + 50)]}
         sent = []
-        janitor.deliver(None, state, NOW, dry=True, log=sent.append)
+        janitor.deliver(PmRunning(), state, NOW, dry=True, log=sent.append)
         text = "\n".join(sent)
         self.assertIn("#7 is a draft", text)
         self.assertIn(f"line {janitor.PENDING_MAX + 49}", text)
@@ -931,7 +931,7 @@ class TickedFirst(unittest.TestCase):
         old = {"id": "a", "at": "x", "lines": [janitor.LEAD + "#7 is a draft"] + [f"old {i}" for i in range(10)]}
         state = {"undelivered": [old], "pending": [f"new {i}" for i in range(janitor.PENDING_MAX)]}
         sent = []
-        janitor.deliver(None, state, NOW, dry=True, log=sent.append)
+        janitor.deliver(PmRunning(), state, NOW, dry=True, log=sent.append)
         text = "\n".join(sent)
         self.assertIn("#7 is a draft", text)
         self.assertNotIn("old 3", text)
@@ -1399,6 +1399,10 @@ elif tool == "xcrun" and a[:3] == ["simctl", "list", "devices"]:
     out({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": S["simulators_later"] if later else S.get("simulators", [])}})
 elif tool == "xcrun" and a[:2] == ["simctl", "shutdown"]:
     sys.exit(0)
+elif tool == "kubectl":
+    # topo-pm is running unless a test says otherwise.
+    if S.get("kubectl_fails"): print("error: You must be logged in to the server (Unauthorized)", file=sys.stderr); sys.exit(1)
+    out("" if S.get("pm_down") else "pod/agent-topo-pm-3-abcde")
 elif tool == "ps":
     # `ps_later` is the list from the pass's second read on: a run that began between them.
     second = open(os.environ["FAKE_LOG"]).read().count("ps -axwwo") > 1
@@ -1464,6 +1468,12 @@ class ReportTarget(unittest.TestCase):
                          ("buddy-prime", "http://192.168.1.201/mesh/buddy-prime/deliver"))
 
 
+class PmRunning:
+    """A shell that says topo-pm is running, for `deliver` called directly."""
+    def agent_running(self, name):
+        return True
+
+
 class Bridge(http.server.BaseHTTPRequestHandler):
     """The PM's bridge, as far as /deliver goes: records every body and
     bearer, answers what the test scripted."""
@@ -1510,7 +1520,7 @@ class WholePass(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", self.work]))
         self.bin = os.path.join(self.work, "bin")
         os.makedirs(self.bin)
-        for tool in ("gh", "git", "tmux", "curl", "bash", "claude", "xcrun", "ps"):
+        for tool in ("gh", "git", "tmux", "curl", "bash", "claude", "xcrun", "ps", "kubectl"):
             p = os.path.join(self.bin, tool)
             with open(p, "w") as f:
                 f.write(FAKE)
@@ -1529,6 +1539,7 @@ class WholePass(unittest.TestCase):
             json.dump(self.seed, f)
         self.env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_LOG=self.log,
                         FAKE_SCRIPT=self.script, HOME=self.work, TOPO_JANITOR_DELIVER_URL=self.url,
+                        TOPO_JANITOR_BACKUP_URL=self.url.replace("/mesh/daphne/", "/mesh/buddy-prime/"),
                         TOPO_JANITOR_MESH_ENV=self.mesh_env, JANITOR_STATE=self.state,
                         TOPO_JANITOR_CLAUDE=os.path.join(self.bin, "claude"))
 
@@ -1610,6 +1621,26 @@ class WholePass(unittest.TestCase):
         self.assertIn("swept worktree topo-old", got["body"]["text"])
         self.assertIn("killed tmux topo-old", got["body"]["text"])
         self.assertEqual((self.state_file()["pending"], self.undelivered()), ([], []))
+
+    def test_with_topo_pm_not_running_the_report_goes_to_buddy_prime_saying_so(self):
+        p, calls = self.run_pass(self.scripted())
+        self.assertIn("kubectl get pods -n apps -l agent-pod/name=topo-pm --field-selector=status.phase=Running -o name", calls)
+        self.assertEqual(Bridge.received[-1]["body"]["to"], "topo-pm")
+        self.assertNotIn("sent to buddy-prime", Bridge.received[-1]["body"]["text"])
+        for kw, why in ((dict(pm_down=True), "because topo-pm is not running."),
+                        (dict(kubectl_fails=True), "because whether topo-pm is running could not be read (")):
+            Bridge.received = []
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            p, calls = self.run_pass(self.scripted(**kw))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(len(Bridge.received), 1)
+            got = Bridge.received[0]
+            self.assertEqual((got["path"], got["body"]["to"]), ("/mesh/buddy-prime/deliver", "buddy-prime"))
+            self.assertIn(f"- For topo-pm, sent to buddy-prime {why}", got["body"]["text"])
+            self.assertTrue(got["body"]["notice"]["text"].startswith(f"- For topo-pm, sent to buddy-prime {why}"))
+            self.assertIn("merged #7", got["body"]["text"])
+            self.assertEqual(self.undelivered(), [])
 
     def test_an_idle_signed_in_simulator_is_shut_and_one_in_use_is_left(self):
         u = janitor.SIGNED_IN_SIMULATOR
