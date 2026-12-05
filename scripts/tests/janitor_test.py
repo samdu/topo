@@ -1398,6 +1398,7 @@ elif tool == "xcrun" and a[:3] == ["simctl", "list", "devices"]:
         for path, size in S["shrink"].items(): os.truncate(path, size)   # a run changed the cache meanwhile
     out({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": S["simulators_later"] if later else S.get("simulators", [])}})
 elif tool == "xcrun" and a[:2] == ["simctl", "shutdown"]:
+    if S.get("shutdown_refused"): print("Unable to shutdown device in current state: Booting", file=sys.stderr); sys.exit(149)
     sys.exit(0)
 elif tool == "ps":
     # `ps_later` is the list from the pass's second read on: a run that began between them.
@@ -1644,6 +1645,23 @@ class WholePass(unittest.TestCase):
 
     def booted(self, **kw):
         return self.scripted(simulators=[{"udid": janitor.SIGNED_IN_SIMULATOR, "name": "iPhone 17", "state": "Booted"}], **kw)
+
+    def test_a_refused_shutdown_is_said_once_per_repeat(self):
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count(
+            f"simulator iPhone 17 ({janitor.SIGNED_IN_SIMULATOR}) would not shut down")
+        for _ in range(2):
+            self.idle_since(40)
+            p, calls = self.run_pass(self.booted(shutdown_refused=True))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("simctl shutdown", calls)
+        self.assertEqual(said(), 1, "not again inside REPEAT")
+        st = self.state_file()
+        st["fired"][f"simulator:{janitor.SIGNED_IN_SIMULATOR}"] = ago(janitor.REPEAT + timedelta(hours=1))
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.idle_since(40)
+        self.run_pass(self.booted(shutdown_refused=True))
+        self.assertEqual(said(), 2, "again once REPEAT is up")
 
     def test_a_simulator_held_by_its_lock_is_left(self):
         self.idle_since(40)
