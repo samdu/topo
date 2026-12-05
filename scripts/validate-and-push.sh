@@ -829,7 +829,8 @@ if [ "$hold" = yes ]; then
   over_limit() {
     local pid="" began="" now
     group=""
-    { read -r pid; read -r began; } 2>/dev/null < "$slot_dir/suite" || true
+    # Read as written: ps pads the start with trailing spaces, which a plain `read` drops.
+    { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$slot_dir/suite" || true
     if [ -n "$pid" ] && [ -n "$began" ] && [ "$(began_of "$pid")" = "$began" ]; then group="$pid"; fi
     echo "error: the hold ran past its limit of $hold_limit; its command is ended." >&2
     if [ -n "$suite_pid" ]; then
