@@ -1012,6 +1012,28 @@ class DeviceBoxes(unittest.TestCase):
         # A row outside the first `| check | result |` table is not read.
         loose = result(body="## Results: build 404650\n\n| log | pass |\n")
         self.assertEqual(kinds_of([loose]), [])
+        # Only a bare or bold `pass` passes: marks inside or around it are something else.
+        for said in ("p_ass", "`pass`", "_pass_", "*pass*", "PASS", "pass."):
+            self.assertEqual(kinds_of([summary([("log", said)])]), ["report"], said)
+        # A summary of this build with no `| check | result |` table is no result, and nothing
+        # under it is read as one.
+        bare = result(body="## Results: build 404650\n\nAll fine.\n\n## result: log\nstatus: fail\n")
+        self.assertEqual(kinds_of([bare]), [])
+        self.assertEqual(janitor.build_results([bare], build()), [])
+        # The heading on a later line is no summary: its rows are nothing.
+        later = result(body="Here are the results.\n## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n")
+        self.assertEqual(kinds_of([later]), [])
+        # Only the first table is read: a second that says otherwise is nothing.
+        twice = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n\n"
+                            "| check | result |\n|---|---|\n| log | fail |\n")
+        self.assertEqual(kinds_of([twice]), ["tick"])
+        # Summary against summary: the newer stands, either way round.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), summary([("log", "fail")], at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), summary([("log", "pass")], at=20)]), ["tick"])
+        # A summary earlier than a per-check result: the per-check one, naming its device, replaces it.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(status="fail", at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), result(at=20)]), ["tick"])
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(at=20)]), ["tick"])
         # Newest per respondent: a later fail holds, a later pass replaces a fail.
         self.assertEqual(kinds_of([summary([("log", "pass")]), result(status="fail", device=None, at=20)]), ["report"])
         self.assertEqual(kinds_of([summary([("log", "fail")]), result(at=20)]), ["tick"], "its author's whole result replaces it")

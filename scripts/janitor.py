@@ -815,10 +815,11 @@ def summary_results(lines, build):
     """The rows of a summary comment, one result for several checks, as
     [(check, ok)], or None for a comment that is no summary: its first line is `## Results: build N`, N the build its
     issue is for, and its first table has the header `| check | result |`.
-    A row whose result is `pass` and nothing more (bold or not) passes; one
+    A row whose result is exactly `pass` or `**pass**` passes; one
     that says the check could not run, or was not run, is no result; any
-    other is a fail. The comment says nothing else: its device, when it
-    names one, is a `device:` line directly under that first line."""
+    other is a fail, and a summary with no such table is a result for
+    nothing. The comment says nothing else: its device, when it names one,
+    is a `device:` line directly under that first line."""
     head = SUMMARY.fullmatch(lines[0])
     title = re.match(r"build (\d+)", str((build or {}).get("title") or ""), re.I)
     if not head or not title or head.group(1) != title.group(1):
@@ -834,10 +835,10 @@ def summary_results(lines, build):
             break
         row = SUMMARY_ROW.fullmatch(line.strip())
         if row:
-            said = re.sub(r"[*_`]", "", row.group(2)).strip().casefold()
-            if not NOT_RUN.match(said):
-                rows.append((row.group(1), said == "pass"))
-    return rows
+            cell = row.group(2).strip()
+            if not NOT_RUN.match(re.sub(r"[*_`]", "", cell).strip().casefold()):
+                rows.append((row.group(1), cell in ("pass", "**pass**")))
+    return rows or []
 
 
 def build_results(comments, build=None):
