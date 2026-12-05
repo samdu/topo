@@ -63,7 +63,10 @@ judgement:
      count the box asks for as `device(2):`, each from another respondent —
      another author, or the same author on another device. A pass is read
      from the lines directly under a comment's first, and anything else of
-     a respondent's that reads as a result for the check is a fail. Each
+     a respondent's that reads as a result for the check is a fail. A
+     `## Results: build N` summary is a result for each check its table
+     has a row for; one that names no device counts only for an author
+     with no pass that names one. Each
      respondent's newest result counts, across every open build issue that
      names the box at the PR's head. A fail at that head, and passes on a
      head that has moved since the build, tick nothing and are reported.
@@ -219,6 +222,9 @@ RESULT = re.compile(r"## result:[ \t]*([a-z0-9][a-z0-9-]*)[ \t]*")   # a comment
 # Anything else of a respondent's that starts a line like a result's heading: it is no pass, and holds the box it names.
 ALMOST = re.compile(r"^[^\w\n]*result\s*:\s*([a-z0-9][a-z0-9-]*)", re.M | re.I)
 DEVICE_SAID = re.compile(r"[^\w\n]*device\s*:(.*)", re.I)   # a device line in any marks, under a heading that is no whole one
+SUMMARY = re.compile(r"## results:[ \t]*build[ \t]+(\d+)(?:[ \t]+\([0-9a-f]{7,40}\))?[ \t]*", re.I)   # a summary's first line, whole
+SUMMARY_ROW = re.compile(r"\|[ \t]*([a-z0-9][a-z0-9-]*)[ \t]*\|(.*)\|")
+NOT_RUN = re.compile(r"(could )?not run\b")
 LINE_ENDS = re.compile(r"\r\n|[\r\x0b\x0c\x85\u2028\u2029]")
 RESPONDENTS = ("OWNER", "MEMBER", "COLLABORATOR")   # whose comment on a build issue can be a result
 CLAUDE = os.environ.get("TOPO_JANITOR_CLAUDE", "claude")
@@ -806,7 +812,37 @@ def under(lines, i):
     return rest[:rest.index("")] if "" in rest else rest
 
 
-def build_results(comments):
+def summary_results(lines, build):
+    """The rows of a summary comment, one result for several checks, as
+    [(check, ok)], or None for a comment that is no summary: its first line is `## Results: build N`, N the build its
+    issue is for, and its first table has the header `| check | result |`.
+    A row whose result is exactly `pass` or `**pass**` passes; one
+    that says the check could not run, or was not run, is no result; any
+    other is a fail, and a summary with no such table is a result for
+    nothing. The comment says nothing else: its device, when it names one,
+    is a `device:` line directly under that first line."""
+    head = SUMMARY.fullmatch(lines[0])
+    title = re.match(r"build (\d+)", str((build or {}).get("title") or ""), re.I)
+    if not head or not title or head.group(1) != title.group(1):
+        return None
+    rows = None
+    for line in lines:
+        if rows is None:
+            cells = [c.strip().casefold() for c in line.strip().strip("|").split("|")]
+            if line.lstrip().startswith("|") and cells == ["check", "result"]:
+                rows = []
+            continue
+        if not line.lstrip().startswith("|"):
+            break
+        row = SUMMARY_ROW.fullmatch(line.strip())
+        if row:
+            cell = row.group(2).strip()
+            if not NOT_RUN.match(re.sub(r"[*_`]", "", cell).strip().casefold()):
+                rows.append((row.group(1), cell in ("pass", "**pass**")))
+    return rows or []
+
+
+def build_results(comments, build=None):
     """The results on a build issue, oldest first, as [{check, who, ok, whole,
     at, url}]. A pass is a comment by someone with write access whose first
     line is `## result: name`, with, in the lines directly under that one and
@@ -819,7 +855,11 @@ def build_results(comments):
     another way — is a fail for each check it names so, by the one device the
     lines directly under that heading name if they name one: a result that
     cannot be read as a pass holds the box and is said, and is never passed
-    over."""
+    over. A summary of the build's results (`summary_results`) is a result
+    for each check it has a row for, by its author on the device its
+    `device:` line names, or on no device it names; such a pass counts for
+    a box only while its author has no pass that names a device (see
+    `decide_ticks`)."""
     out = []
     for c in sorted(comments or [], key=lambda c: str(c.get("createdAt") or "")):
         author = (c.get("author") or {}).get("login")
@@ -832,6 +872,13 @@ def build_results(comments):
         said = [l.split(":", 1)[1].strip() for l in own if l.lower().startswith("status:")]
         named = [l.split(":", 1)[1].strip() for l in own if l.lower().startswith("device:")]
         who = respondent(author, named[0] if len(named) == 1 else "")
+        rows = summary_results(lines, build)
+        if rows is not None:
+            summary = under(lines, 0)
+            named = [l.split(":", 1)[1].strip() for l in summary if l.lower().startswith("device:")]
+            who = respondent(author, named[0] if len(named) == 1 else "")
+            out += [{"check": check, "who": who, "ok": ok, "whole": True, "at": at, "url": url} for check, ok in rows]
+            continue
         if said and who[1]:
             out.append({"check": head.group(1), "who": who, "ok": all(v.lower() == "pass" for v in said),
                         "whole": True, "at": at, "url": url})
@@ -876,7 +923,7 @@ def decide_ticks(builds, prs):
     for build, comments in builds:
         checks = build_checks(build.get("body"))
         named = [(c["number"], c["box"]) for c in checks.values()]
-        results = build_results(comments)
+        results = build_results(comments, build)
         for name, c in checks.items():
             pr = by_number.get(c["number"])
             wanted = [need for text, need in device_boxes(pr.get("body")) if text == c["box"]] if pr else []
@@ -902,7 +949,11 @@ def decide_ticks(builds, prs):
         pr, need = pool["pr"], pool["need"]
         head, title = pr["headRefOid"], f"#{n} ({pr['headRefName']})"
         answers = newest_results(pool["results"]).values()
-        passed = sorted((r for r in answers if r["ok"]), key=lambda r: r["url"])
+        passed = [r for r in answers if r["ok"]]
+        # A pass that names no device (a summary's) may be any of its author's
+        # devices, so it counts only for an author with no pass that names one.
+        named = {r["who"][0] for r in passed if r["who"][1]}
+        passed = sorted((r for r in passed if r["who"][1] or r["who"][0] not in named), key=lambda r: r["url"])
         failed = [r for r in answers if not r["ok"]]
         want = {"number": n, "head": head, "box": box}
         for issue, name in sorted({(r["issue"], r["name"]) for r in failed}):
@@ -944,7 +995,7 @@ def read_device(sh, number, box):
         try:
             comments = sh.build_comments(build["number"])
             if comments is not None:
-                build_results(comments)
+                build_results(comments, build)
                 read.append((build, comments))
         except BAD:
             if (number, box) in {(c["number"], c["box"]) for c in checks}:
@@ -2201,7 +2252,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 try:
                     comments = sh.build_comments(number)
                     if comments is not None:   # closed since the list: no longer read
-                        build_results(comments)
+                        build_results(comments, build)
                         read.append((build, comments))
                     state["fired"].pop(f"build:{number}:read", None)
                 except BAD as ex:

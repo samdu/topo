@@ -986,6 +986,72 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual(self.ticks([result(device=None), result(at=20)], boxed("(2)")), [], "and one author is not two by leaving the device out")
         self.assertEqual(held([result(device=None, author="natasha", assoc="COLLABORATOR"), result(at=20)]), ["report"], "another author's does not")
 
+    def test_a_summary_of_the_builds_results_is_a_result_for_each_check_it_has_a_row_for(self):
+        """samdu/topo-link#52 and #53: Topo answered a build with one summary, not a comment per check."""
+        def summary(rows, heading="## Results: build 404650 (21b2755)", device=None, at=10, author="samdu", assoc="OWNER"):
+            body = heading + "\n" + (f"device: {device}\n" if device else "iPhone, AirPods (route BluetoothHFP), Phonon voice.\n") \
+                   + "\n| check | result |\n|---|---|\n" + "".join(f"| {n} | {r} |\n" for n, r in rows) \
+                   + "\n### log: details\n```\n## result: log\nstatus: fail\n```\n"
+            return result(body=body, at=at, author=author, assoc=assoc)
+        kinds_of = lambda cs, p=None, b=None: [x["kind"] for x in self.ticks(cs, p, b)]
+        self.assertEqual(kinds_of([summary([("log", "**pass**")])]), ["tick"])
+        self.assertEqual(kinds_of([summary([("log", "pass")], heading="## Results: build 404650")]), ["tick"])
+        two = build(checks=(("log", 7, HEAD[:7], BOX), ("other", 7, HEAD[:7], "another thing only a phone shows")))
+        w = self.ticks([summary([("other", "pass"), ("log", "**pass**")])], b=two)
+        self.assertEqual(sorted(x["box"].strip() for x in w if x["kind"] == "tick"), sorted([BOX, "another thing only a phone shows"]))
+        for said in ("**fail**", "pass, with a note", "fail (Topo suspended behind the lock)"):
+            self.assertEqual(kinds_of([summary([("log", said)])]), ["report"], said)
+        for said in ("**could not run**: speech waits for the whole reply", "not run"):
+            self.assertEqual(kinds_of([summary([("log", said)])]), [], said)
+        self.assertEqual(kinds_of([summary([("other", "pass")])]), [], "a row for another check is nothing for this one")
+        # A comment that is no summary of this build is read as any other: its rows pass nothing, and the
+        # result's heading it quotes lower down is a fail.
+        for heading in ("## Results: build 404651 (21b2755)", "Results: build 404650", "## Results: build 404650 and more"):
+            self.assertEqual(kinds_of([summary([("log", "pass")], heading=heading)]), ["report"], heading)
+        self.assertEqual(kinds_of([summary([("log", "pass")], assoc="NONE")]), [])
+        # A row outside the first `| check | result |` table is not read.
+        loose = result(body="## Results: build 404650\n\n| log | pass |\n")
+        self.assertEqual(kinds_of([loose]), [])
+        # Only a bare or bold `pass` passes: marks inside or around it are something else.
+        for said in ("p_ass", "`pass`", "_pass_", "*pass*", "PASS", "pass."):
+            self.assertEqual(kinds_of([summary([("log", said)])]), ["report"], said)
+        # A summary of this build with no `| check | result |` table is no result, and nothing
+        # under it is read as one.
+        bare = result(body="## Results: build 404650\n\nAll fine.\n\n## result: log\nstatus: fail\n")
+        self.assertEqual(kinds_of([bare]), [])
+        self.assertEqual(janitor.build_results([bare], build()), [])
+        # The heading on a later line is no summary: its rows are nothing.
+        later = result(body="Here are the results.\n## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n")
+        self.assertEqual(kinds_of([later]), [])
+        # Only the first table is read: a second that says otherwise is nothing.
+        twice = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n\n"
+                            "| check | result |\n|---|---|\n| log | fail |\n")
+        self.assertEqual(kinds_of([twice]), ["tick"])
+        # Summary against summary: the newer stands, either way round.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), summary([("log", "fail")], at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), summary([("log", "pass")], at=20)]), ["tick"])
+        # A summary earlier than a per-check result: the per-check one, naming its device, replaces it.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(status="fail", at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), result(at=20)]), ["tick"])
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(at=20)]), ["tick"])
+        # Newest per respondent: a later fail holds, a later pass replaces a fail.
+        self.assertEqual(kinds_of([summary([("log", "pass")]), result(status="fail", device=None, at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")]), result(at=20)]), ["tick"], "its author's whole result replaces it")
+
+    def test_a_summary_that_names_no_device_is_never_a_second_respondent_of_its_author(self):
+        summary = result(body="## Results: build 404650\nan iPhone\n\n| check | result |\n|---|---|\n| log | pass |\n", at=20)
+        named = lambda d, at: result(body=f"## Results: build 404650\ndevice: {d}\n\n| check | result |\n|---|---|\n| log | pass |\n", at=at)
+        self.assertEqual([r["who"] for r in janitor.build_results([summary], build())], [("samdu", "")])
+        self.assertEqual(self.ticks([summary, result(at=10)], boxed("(2)")), [], "one phone's summary and its result are one")
+        self.assertEqual(self.ticks([result(at=10), summary], boxed("(2)")), [], "in either order")
+        older = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n", at=10)
+        self.assertEqual(self.ticks([older, result(at=20)], boxed("(2)")), [], "a summary before its author's named pass")
+        self.assertEqual([x["kind"] for x in self.ticks([summary, result(at=30, author="natasha", assoc="COLLABORATOR")], boxed("(2)"))], ["tick"])
+        self.assertEqual([x["kind"] for x in self.ticks([named("iPhone", 10), named("iPad", 20)], boxed("(2)"))], ["tick"],
+                         "summaries that name two devices are two")
+        self.assertEqual([r["who"] for r in janitor.build_results([named("iPad", 20)])], [],
+                         "with no build to judge its number against, a summary is no result")
+
     def test_a_box_that_asks_for_none_is_never_ticked(self):
         self.assertEqual(self.ticks([result()], boxed("(0)")), [])
 
