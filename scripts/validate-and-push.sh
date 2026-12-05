@@ -102,9 +102,9 @@
 # command's status. It asks nothing of the tree, runs no suite, pushes and posts nothing. A
 # simulator run by hand goes through it, so it is never beside a validation's suite here.
 # The command has a time limit, HOLD_LIMIT unless --limit names one (`<n>` minutes, or `<n>s`,
-# `<n>m`, `<n>h`), counted from its start: at it the command is ended as a signal to the hold
-# ends it, then by SIGKILL when it has not ended HOLD_KILL_AFTER seconds on, and the hold exits
-# 124. The limit is on the slot's record beside the command's pid,
+# `<n>m`, `<n>h`), counted from its start. The command runs in a process group of its own, and
+# at the limit that group is sent SIGTERM, then SIGKILL when it has not ended HOLD_KILL_AFTER
+# seconds on, and the hold exits 124. The limit is on the slot's record beside the command's pid,
 # where the janitor reads a hold that stands past it (docs/janitor.md).
 # The whole script is one { … } block ending in `exit`, so bash parses it all before running
 # any of it. Bash otherwise reads a script as it goes, from the engineer's worktree, and an edit
@@ -721,7 +721,12 @@ checkout_slot() {
 # What a keeper starts, as the process it then waits for. A suite has none of this script's
 # output; a command held for by hand has all of it, on the descriptors the hold kept for it.
 start_suite() { cd "$checkout" && exec scripts/mac-suite.sh --lane "$lane" --results "$logs" --cache "$cache" "$1" >> "$logs/mac-suite.log" 2>&1; }
-start_held() { exec "${hold_command[@]}" >&3 2>&4 3>&- 4>&-; }
+# The held command leads a process group of its own, whose id is the pid on the record, so
+# its limit can end what it started as well as itself. Perl's list `exec` runs no shell.
+start_held() {
+  exec perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV; print STDERR "$ARGV[0]: $!\n"; exit 127' \
+    "${hold_command[@]}" >&3 2>&4 3>&- 4>&-
+}
 
 # keep <starter> <name> [<line>] — what the starter starts, in this run's slot under a keeper,
 # its exit status in $kept. A line given is the record's fourth.
@@ -805,26 +810,43 @@ if [ "$hold" = yes ]; then
   echo "Slot $slot is held for: ${hold_command[*]}, $hold_limit at most" >&2
   # The limit, by a timer that signals this script, and only while it is still the process
   # that began then: a timer a SIGKILL left behind finds another and signals nothing. At the
-  # signal the command is ended as a signal to the hold ends it, through its keeper; one that
-  # has not ended HOLD_KILL_AFTER seconds on (a command that ignores SIGTERM) is sent SIGKILL,
-  # the record's pid only while it is still the process the record says, and then its keeper.
-  gone_within() {  # gone_within <pid> <seconds>: whether the pid has ended by then
-    local n=0
-    while kill -0 "$1" 2>/dev/null; do
-      [ "$n" -lt "$(($2 * 5))" ] || return 1
+  # signal the command's process group is sent SIGTERM, and its keeper too, which ends the
+  # command as a signal to the hold would. A group not ended HOLD_KILL_AFTER seconds on (a
+  # command that ignores SIGTERM, or what it started) is sent SIGKILL, then the keeper. The
+  # group is the record's pid's only while that pid is the process the record says or is gone:
+  # a pid is not given to another process while a group of its id has a member.
+  within() {  # within <seconds> <command…>: whether the command is true by then
+    local n=0 t="$1"
+    shift
+    until "$@"; do
+      [ "$n" -lt "$((t * 5))" ] || return 1
       sleep 0.2; n=$((n + 1))
     done
   }
+  held_ended() {
+    ! kill -0 "$suite_pid" 2>/dev/null && { [ -z "$group" ] || ! kill -0 -- "-$group" 2>/dev/null; }
+  }
   over_limit() {
-    local pid began
+    local pid="" began="" now
+    group=""
+    { read -r pid; read -r began; } 2>/dev/null < "$slot_dir/suite" || true
+    if [ -n "$pid" ] && [ -n "$began" ] && [ "$(began_of "$pid")" = "$began" ]; then group="$pid"; fi
     echo "error: the hold ran past its limit of $hold_limit; its command is ended." >&2
     if [ -n "$suite_pid" ]; then
-      pid="$(sed -n 1p "$slot_dir/suite" 2>/dev/null)" began="$(sed -n 2p "$slot_dir/suite" 2>/dev/null)"
+      [ -z "$group" ] || kill -TERM -- "-$group" 2>/dev/null || true
       kill "$suite_pid" 2>/dev/null || true
-      if ! gone_within "$suite_pid" "$HOLD_KILL_AFTER"; then
-        echo "error: its command did not end at SIGTERM in ${HOLD_KILL_AFTER}s; it is killed." >&2
-        [ -z "$pid" ] || [ -z "$began" ] || [ "$(began_of "$pid")" != "$began" ] || kill -KILL "$pid" 2>/dev/null || true
-        gone_within "$suite_pid" "$HOLD_KILL_AFTER" || kill -KILL "$suite_pid" 2>/dev/null || true
+      if ! within "$HOLD_KILL_AFTER" held_ended; then
+        echo "error: its process group did not end at SIGTERM in ${HOLD_KILL_AFTER}s; it is killed." >&2
+        if [ -n "$group" ]; then
+          now="$(began_of "$group")"
+          if [ -z "$now" ] || [ "$now" = "$began" ]; then
+            kill -KILL -- "-$group" 2>/dev/null || true
+          else
+            echo "error: pid $group is another process's by now; nothing of it is killed." >&2
+            group=""
+          fi
+        fi
+        within "$HOLD_KILL_AFTER" held_ended || kill -KILL "$suite_pid" 2>/dev/null || true
       fi
       wait "$suite_pid" 2>/dev/null || true
     fi

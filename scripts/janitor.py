@@ -2612,8 +2612,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             key = f"hold:{h['slot']}:{h['pid']}"
             held.add(key)
             say(key, f"validation slot {h['slot']}: a --hold command, pid {h['pid']}, has held it {minutes(h['held'])}, "
-                     f"past its {minutes(h['limit'])} limit; `kill {h['pid']}` on buddybox lets the slot go, "
-                     f"and `kill -9 {h['pid']}` if it still stands ten seconds on.")
+                     f"past its {minutes(h['limit'])} limit; `kill -- -{h['pid']}` on buddybox ends its process group "
+                     f"and lets the slot go, and `kill -9 -- -{h['pid']}` if it still stands ten seconds on.")
         state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("hold:") or k in held}
         state["fired"].pop("holds:read", None)
     except (RuntimeError, OSError) as ex:

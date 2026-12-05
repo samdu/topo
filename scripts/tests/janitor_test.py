@@ -1891,8 +1891,8 @@ class WholePass(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn("ps -o lstart= -p 4242", calls)
             self.assertEqual(len(said()), expected, [r["body"]["text"] for r in Bridge.received])
-        self.assertIn("a --hold command, pid 4242, has held it 50 min, past its 30 min limit; `kill 4242`", said()[0])
-        self.assertIn("`kill -9 4242` if it still stands ten seconds on", said()[0])
+        self.assertIn("a --hold command, pid 4242, has held it 50 min, past its 30 min limit; `kill -- -4242`", said()[0])
+        self.assertIn("`kill -9 -- -4242` if it still stands ten seconds on", said()[0])
         p, _ = self.run_pass(self.scripted())   # its pid gone: nothing stands, and its key goes
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertFalse([k for k in self.state_file()["fired"] if k.startswith("hold:")])
