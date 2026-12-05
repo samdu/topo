@@ -49,7 +49,8 @@
 # keeps its place, and is out of the line while its suite runs there. And of --hold: the
 # command runs with the slot held and its own status, in any tree, a validation waiting
 # meanwhile; nothing is pushed or posted; what it leaves behind holds nothing; a signal ends
-# it; and one a SIGKILL left running is an orphan the next run starts nothing beside.
+# it; its slot's holder goes as it ends, by a signal too; and one a SIGKILL left running is
+# an orphan the next run starts nothing beside.
 #
 #   scripts/tests/validate-and-push-test.sh
 set -uo pipefail
@@ -1587,13 +1588,15 @@ rm -f "$TOPO_VALIDATE_CACHE/slots/1/suite"
 # By hand: a command with the checkout held, in the line as a validation is. It asks nothing
 # of where it is run from, has the command's output and exit, starts no suite and posts and
 # pushes nothing; a validation meanwhile waits; what the command leaves running holds
-# nothing; a signal ends the command; and a command a SIGKILL of the script left running is
-# found by the next run, which starts nothing beside it.
+# nothing; a signal ends the command; the slot's holder goes as the hold ends; and a command
+# a SIGKILL of the script left running is found by the next run, which starts nothing beside
+# it.
 scratch hold Packages/TopoLink/Package.swift
 held_out="$(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo said; exit 7' 2>/dev/null)" && status=0 || status=$?
 is "a hold, from no worktree at all: the command's exit" "$status" 7
 is "a hold: the command's output" "$held_out" "said"
 is "a hold: nothing posted" "$(grep -c . "$GH_CALLS")" 0
+is "a hold ended: its slot's holder is gone with it" "$(cat "$TOPO_VALIDATE_CACHE"/slots/*/holder 2>/dev/null)" ""
 [ ! -e "$TOPO_VALIDATE_CACHE/slots/1/checkout" ] && ok "a hold: no checkout is made" || fail "a hold: a checkout was made"
 (cd "$repo" && PATH="$work/bin:$PATH" scripts/validate-and-push.sh --hold) > /dev/null 2>&1 && status=0 || status=$?
 is "a hold with no command: exits 2" "$status" 2
@@ -1608,6 +1611,7 @@ is "a hold standing: no suite ran" "$(recorded suites)" ""
 held_pid="$(cat "$work/hold/marker")"
 kill -TERM "$holding"; wait "$holding"; is "a signal to a hold: exits 143" "$?" 143
 until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a signal to a hold: its command is ended" || fail "a signal to a hold: its command is still running"
+is "a signal to a hold: its slot's holder is gone with it" "$(cat "$TOPO_VALIDATE_CACHE"/slots/*/holder 2>/dev/null)" ""
 LOCK_WAIT=0 validate
 is "a hold ended: the next validation waits for nothing" "$status" 0
 (cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold -- sh -c "sleep 30 & echo \$! > '$work/hold/left'") > /dev/null 2>&1

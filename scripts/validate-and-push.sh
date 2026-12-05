@@ -768,7 +768,10 @@ run_here() {
 # one a SIGKILL of this script left running is on the slot's record for the next run to find.
 if [ "$hold" = yes ]; then
   mkdir -p "$cache/slots"
-  trap '[ -z "${ticket-}" ] || rm -f "$ticket"' EXIT
+  # The slot's holder goes as the hold ends, however it ends, while its lock is still this
+  # run's: the lock itself is the kernel's to drop at exit, and a holder left behind would name a
+  # finished hold to every run that waits.
+  trap '[ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "$slot" ] || release_slot' EXIT
   trap 'exit 143' TERM INT HUP
   while [ -z "$slot" ]; do
     if queue_in; then
