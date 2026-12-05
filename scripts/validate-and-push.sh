@@ -103,7 +103,8 @@
 # simulator run by hand goes through it, so it is never beside a validation's suite here.
 # The command has a time limit, HOLD_LIMIT unless --limit names one (`<n>` minutes, or `<n>s`,
 # `<n>m`, `<n>h`), counted from its start: at it the command is ended as a signal to the hold
-# ends it, and the hold exits 124. The limit is on the slot's record beside the command's pid,
+# ends it, then by SIGKILL when it has not ended HOLD_KILL_AFTER seconds on, and the hold exits
+# 124. The limit is on the slot's record beside the command's pid,
 # where the janitor reads a hold that stands past it (docs/janitor.md).
 # The whole script is one { … } block ending in `exit`, so bash parses it all before running
 # any of it. Bash otherwise reads a script as it goes, from the engineer's worktree, and an edit
@@ -119,6 +120,7 @@ LOCK_POLL="${LOCK_POLL:-5}"   # seconds between looks at a lock that is held
 QUEUE_WAIT="${QUEUE_WAIT:-60}"   # seconds to wait for the line's lock before looking again
 HOST_RETRY="${HOST_RETRY:-60}"   # seconds before a Mac found busy is asked again
 HOLD_LIMIT=30m   # what a --hold command has unless --limit names another
+HOLD_KILL_AFTER="${HOLD_KILL_AFTER:-10}"   # seconds a held command has to end at its limit before SIGKILL
 # When this run began, in microseconds: its place in the line for a slot, whenever it gets
 # there. By the clock that counts from this Mac's start and is never set, so no correction of
 # the time of day puts a later run first; a ticket from before a restart is of a pid long gone.
@@ -803,10 +805,33 @@ if [ "$hold" = yes ]; then
   echo "Slot $slot is held for: ${hold_command[*]}, $hold_limit at most" >&2
   # The limit, by a timer that signals this script, and only while it is still the process
   # that began then: a timer a SIGKILL left behind finds another and signals nothing. At the
-  # signal the command is ended as a signal to the hold ends it.
-  trap 'echo "error: the hold ran past its limit of $hold_limit; its command is ended." >&2
-        [ -z "$suite_pid" ] || kill "$suite_pid" 2>/dev/null || true; [ -z "$suite_pid" ] || wait "$suite_pid" 2>/dev/null || true
-        rm -f "$slot_dir/suite"; exit 124' USR1
+  # signal the command is ended as a signal to the hold ends it, through its keeper; one that
+  # has not ended HOLD_KILL_AFTER seconds on (a command that ignores SIGTERM) is sent SIGKILL,
+  # the record's pid only while it is still the process the record says, and then its keeper.
+  gone_within() {  # gone_within <pid> <seconds>: whether the pid has ended by then
+    local n=0
+    while kill -0 "$1" 2>/dev/null; do
+      [ "$n" -lt "$(($2 * 5))" ] || return 1
+      sleep 0.2; n=$((n + 1))
+    done
+  }
+  over_limit() {
+    local pid began
+    echo "error: the hold ran past its limit of $hold_limit; its command is ended." >&2
+    if [ -n "$suite_pid" ]; then
+      pid="$(sed -n 1p "$slot_dir/suite" 2>/dev/null)" began="$(sed -n 2p "$slot_dir/suite" 2>/dev/null)"
+      kill "$suite_pid" 2>/dev/null || true
+      if ! gone_within "$suite_pid" "$HOLD_KILL_AFTER"; then
+        echo "error: its command did not end at SIGTERM in ${HOLD_KILL_AFTER}s; it is killed." >&2
+        [ -z "$pid" ] || [ -z "$began" ] || [ "$(began_of "$pid")" != "$began" ] || kill -KILL "$pid" 2>/dev/null || true
+        gone_within "$suite_pid" "$HOLD_KILL_AFTER" || kill -KILL "$suite_pid" 2>/dev/null || true
+      fi
+      wait "$suite_pid" 2>/dev/null || true
+    fi
+    rm -f "$slot_dir/suite"
+    exit 124
+  }
+  trap over_limit USR1
   perl -e 'my ($s, $pid, $began) = @ARGV; sleep $s;
     my $now = `env LC_ALL=C TZ=UTC ps -o lstart= -p $pid 2>/dev/null`; chomp $now;
     kill "USR1", $pid if $now ne "" && $now eq $began' "$hold_limit_s" "$$" "$(began_of $$)" < /dev/null > /dev/null 2>&1 5>&- 6>&- 7>&- &

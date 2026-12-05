@@ -91,8 +91,8 @@ judgement:
      and reading the simulators and their caches again under them.
  13. reports a validation slot a `validate-and-push.sh --hold` command still
      holds `HOLD_GRACE` past the limit on the slot's record: the hold ends
-     its command at that limit, so one still standing is a command that
-     would not end, or one whose script was killed outright.
+     its command at that limit, by SIGKILL if it must, so one still standing
+     is a command whose hold was killed outright.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, and reruns any other cancelled run
@@ -2565,15 +2565,16 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     except (RuntimeError, OSError) as ex:
         say("compile-cache:read", f"could not read the simulators' compile caches: {ex}")
     # 13: a --hold command standing past its limit, said once a REPEAT while
-    # it stands: the hold signalled it at its limit and it did not end, or
-    # the hold's script was killed outright and nothing signalled it.
+    # it stands: the hold ends its command at its limit, by SIGKILL if it
+    # must, so this is a hold killed outright, with nothing to signal it.
     try:
         held = set()
         for h in decide_holds(sh.validation_holds(), now):
             key = f"hold:{h['slot']}:{h['pid']}"
             held.add(key)
             say(key, f"validation slot {h['slot']}: a --hold command, pid {h['pid']}, has held it {minutes(h['held'])}, "
-                     f"past its {minutes(h['limit'])} limit; `kill {h['pid']}` on buddybox lets the slot go.")
+                     f"past its {minutes(h['limit'])} limit; `kill {h['pid']}` on buddybox lets the slot go, "
+                     f"and `kill -9 {h['pid']}` if it still stands ten seconds on.")
         state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("hold:") or k in held}
         state["fired"].pop("holds:read", None)
     except (RuntimeError, OSError) as ex:
