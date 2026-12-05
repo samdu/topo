@@ -513,6 +513,35 @@ class Decisions(unittest.TestCase):
         for state in ("Booted", "Booting", "Shutting Down"):
             self.assertEqual(janitor.decide_compile_caches([dict(devices[0], state=state)], held.__getitem__), [], state)
 
+    def test_a_cache_is_measured_by_its_regular_files_alone(self):
+        data = tempfile.mkdtemp(prefix="janitor-size")
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", data]))
+        os.makedirs(os.path.join(data, "b1", "nested"))
+        with open(os.path.join(data, "b1", "model.e5"), "wb") as h:
+            h.write(b"x" * 1000)
+        with open(os.path.join(data, "outside"), "wb") as h:
+            h.write(b"y" * 5000)
+        os.symlink(os.path.join(data, "outside"), os.path.join(data, "b1", "link"))
+        self.assertEqual(janitor.tree_size(os.path.join(data, "b1")), 1000, "no directory, no link, nothing behind one")
+
+    def test_a_link_anywhere_from_the_data_folder_down_hides_what_is_behind_it(self):
+        base = tempfile.mkdtemp(prefix="janitor-chain")
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", base]))
+        cache = os.path.join("Application", "APP", "Library", "Caches", "zone.hexagon.topo", "com.apple.e5rt.e5bundlecache")
+        os.makedirs(os.path.join(base, "far", "Data", cache))
+        a, b = os.path.join(base, "a"), os.path.join(base, "b")
+        os.makedirs(a)
+        os.symlink(os.path.join(base, "far"), os.path.join(a, "Containers"))   # Containers a link
+        os.makedirs(os.path.join(b, "Containers"))
+        os.symlink(os.path.join(base, "far", "Data"), os.path.join(b, "Containers", "Data"))   # Containers/Data a link
+        self.assertEqual(janitor.compile_caches(a), [])
+        self.assertEqual(janitor.compile_caches(b), [])
+        os.makedirs(os.path.join(base, "real", "Containers"))
+        os.rename(os.path.join(base, "far", "Data"), os.path.join(base, "real", "Containers", "Data"))
+        os.symlink(os.path.join(base, "real"), os.path.join(base, "linked"))
+        self.assertEqual(janitor.compile_caches(os.path.join(base, "linked")), [], "the data folder itself a link")
+        self.assertEqual(janitor.compile_caches(os.path.join(base, "real")), [os.path.join(base, "real", "Containers", "Data", cache)])
+
     def test_only_the_exact_compile_cache_names_in_the_apps_caches_are_found(self):
         data = tempfile.mkdtemp(prefix="janitor-sim")
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", data]))
@@ -1362,7 +1391,12 @@ elif tool == "tmux":
         out(S["panes"])
     sys.exit(0)
 elif tool == "xcrun" and a[:3] == ["simctl", "list", "devices"]:
-    out({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": S.get("simulators", [])}})
+    # `simulators_later` is the list from the pass's `simulators_from`th read on (the log holds this one).
+    n = open(os.environ["FAKE_LOG"]).read().count("simctl list devices")
+    later = "simulators_later" in S and n >= S.get("simulators_from", 3)
+    if S.get("shrink") and n >= S.get("simulators_from", 3):
+        for path, size in S["shrink"].items(): os.truncate(path, size)   # a run changed the cache meanwhile
+    out({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": S["simulators_later"] if later else S.get("simulators", [])}})
 elif tool == "xcrun" and a[:2] == ["simctl", "shutdown"]:
     sys.exit(0)
 elif tool == "ps":
@@ -1696,6 +1730,83 @@ class WholePass(unittest.TestCase):
         # The slot let go, the next pass sweeps it.
         p, _ = self.run_pass(self.scripted(simulators=[{"udid": "BIG", "name": "b", "state": "Shutdown", "dataPath": big}]))
         self.assertEqual(os.listdir(os.path.join(big_top, "com.apple.e5rt.e5bundlecache")), [])
+
+    def test_a_link_inside_a_cache_is_removed_and_what_it_names_is_kept(self):
+        data, top = self.simulator_with_caches("OFF")
+        outside = os.path.join(self.work, "outside")
+        os.makedirs(outside)
+        open(os.path.join(outside, "keep"), "w").close()
+        os.symlink(outside, os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1", "dir-link"))
+        os.symlink(os.path.join(outside, "keep"), os.path.join(top, "com.apple.e5rt.e5bundlecache", "file-link"))
+        p, _ = self.run_pass(self.scripted(simulators=[{"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}]))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache")), [])
+        self.assertEqual(os.listdir(outside), ["keep"])
+
+    def test_a_simulator_booted_before_the_locks_were_taken_is_left(self):
+        data, top = self.simulator_with_caches("OFF")
+        off = {"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}
+        open(self.log, "w").close()   # the fake counts this pass's reads of the simulators alone
+        # Step 11 reads once and step 12 once before its locks; the read under them sees it booted.
+        p, _ = self.run_pass(self.scripted(simulators=[off], simulators_later=[dict(off, state="Booted")], simulators_from=3))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.calls().count("simctl list devices"), 3)
+        self.assertTrue(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache")))
+        self.assertNotIn("emptied", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_the_caches_are_measured_again_under_the_locks(self):
+        data, top = self.simulator_with_caches("OFF")
+        sims = [{"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}]
+        new = os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1", "model.e5")
+        # 4 GB at the first read; a run recompiled to 3 GB before the locks were taken: 3 GB is what goes.
+        open(self.log, "w").close()
+        self.run_pass(self.scripted(simulators=sims, shrink={new: 1024 ** 3}, simulators_from=3))
+        self.assertIn("3.0 GB freed", "".join(m["body"]["text"] for m in Bridge.received))
+        # Under the minimum by then: nothing goes.
+        data, top = self.simulator_with_caches("OFF2")
+        sims = [{"udid": "OFF2", "name": "o2", "state": "Shutdown", "dataPath": data}]
+        new = os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1", "model.e5")
+        open(self.log, "w").close()
+        n = len(Bridge.received)
+        self.run_pass(self.scripted(simulators=sims, shrink={new: 1}, simulators_from=3))
+        self.assertTrue(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1")))
+        self.assertNotIn("emptied", "".join(m["body"]["text"] for m in Bridge.received[n:]))
+
+    def test_the_simulator_mutex_or_the_line_held_leaves_the_caches_and_first_use_makes_the_mutex(self):
+        data, top = self.simulator_with_caches("OFF")
+        sims = [{"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}]
+        import fcntl
+        for path in (os.path.join(self.work, "Library", "Caches", "topo-sim", "mutex"),
+                     os.path.join(self.work, "Library", "Caches", "topo-validate", "queue.lock")):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                p, _ = self.run_pass(self.scripted(simulators=sims))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"{path} is held", p.stdout + p.stderr)
+            self.assertTrue(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache")), path)
+        subprocess.run(["rm", "-rf", os.path.join(self.work, "Library", "Caches")])
+        p, _ = self.run_pass(self.scripted(simulators=sims))
+        self.assertTrue(os.path.exists(os.path.join(self.work, "Library", "Caches", "topo-sim", "mutex")), "taken on first use")
+        self.assertEqual(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache")), [])
+
+    def test_a_cache_that_will_not_empty_is_said_once_per_repeat(self):
+        data, top = self.simulator_with_caches("OFF")
+        stuck = os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1")
+        os.chmod(stuck, 0o500)
+        self.addCleanup(lambda: os.chmod(stuck, 0o700))
+        s = self.scripted(simulators=[{"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}])
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count("the compile cache of simulator o (OFF) would not empty")
+        self.run_pass(s)
+        self.assertEqual(said(), 1)
+        self.run_pass(s)
+        self.assertEqual(said(), 1, "not again inside REPEAT")
+        st = self.state_file()
+        st["fired"]["compile-cache:OFF"] = ago(janitor.REPEAT + timedelta(hours=1))
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(said(), 2, "again once REPEAT is up")
 
     def test_a_stalled_pool_is_said_once_and_again_after_it_clears(self):
         stalled = self.scripted(
