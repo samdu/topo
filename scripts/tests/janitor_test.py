@@ -1044,6 +1044,8 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual([r["who"] for r in janitor.build_results([summary], build())], [("samdu", "")])
         self.assertEqual(self.ticks([summary, result(at=10)], boxed("(2)")), [], "one phone's summary and its result are one")
         self.assertEqual(self.ticks([result(at=10), summary], boxed("(2)")), [], "in either order")
+        older = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n", at=10)
+        self.assertEqual(self.ticks([older, result(at=20)], boxed("(2)")), [], "a summary before its author's named pass")
         self.assertEqual([x["kind"] for x in self.ticks([summary, result(at=30, author="natasha", assoc="COLLABORATOR")], boxed("(2)"))], ["tick"])
         self.assertEqual([x["kind"] for x in self.ticks([named("iPhone", 10), named("iPad", 20)], boxed("(2)"))], ["tick"],
                          "summaries that name two devices are two")
