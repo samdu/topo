@@ -1315,12 +1315,20 @@ elif tool == "claude":
 elif tool == "git":
     if "log" in a: out(S.get("commits", ""))
     if "worktree" in a and "add" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
-    if "diff" in a and "-z" in a:
-        if S.get("slot_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
-        out("\0".join(S.get("slot_diff", ["Apps/Client/ChatView.swift"])) + "\0")
+    # `missing` commits are unknown to the checkout until a fetch of one of `fetch_brings` is in the log.
+    if "cat-file" in a or "diff" in a:
+        log = open(os.environ["FAKE_LOG"]).read()
+        fetched = any(f"fetch --quiet origin {h}" in log for h in S.get("fetch_brings", []))
+        unknown = set() if fetched else set(S.get("missing", []))
+    if "cat-file" in a: sys.exit(1 if a[-1].split("^")[0] in unknown else 0)
     if "diff" in a:
+        # Exactly what `git diff -z --name-only` writes: each path ended by a NUL, no newline.
+        if unknown & set(a[-2:]): print("fatal: bad object", file=sys.stderr); sys.exit(128)
+        if a[-2] in {v.get("commit") for v in S.get("slots", []) if isinstance(v, dict)}:
+            if S.get("slot_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
+            sys.stdout.write("".join(p + "\0" for p in S.get("slot_diff", ["Apps/Client/ChatView.swift"]))); sys.exit(0)
         if S.get("hub_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
-        out(S.get("hub_changed", ""))
+        sys.stdout.write("".join(p + "\0" for p in S.get("hub_changed", "").splitlines())); sys.exit(0)
     if "worktree" in a and "list" in a:
         if S.get("worktrees_fail"): print("fatal: not a git repository", file=sys.stderr); sys.exit(128)
         out(S["worktrees"])
@@ -3152,6 +3160,33 @@ class WholePass(unittest.TestCase):
         s["prs"], s["gate"], s["slot_unknown"] = [pr(isDraft=True, headRefOid="0123456789")], {"0123456789": 0}, True
         self.run_pass(s)
         self.assertIn("its head is 0123456", self.texts())
+
+    def test_a_path_that_only_looks_like_tests_is_said(self):
+        s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}],
+                          gate={HEAD: 0}, worktrees="", slot_diff=["\nTests/example.swift"])
+        self.run_pass(s)
+        self.assertIn(f"its dev build carries 2ebe731, but its head is {HEAD[:7]}", self.texts())
+
+    def test_a_commit_the_checkout_lacks_is_fetched_with_the_head_before_the_compare(self):
+        for gone in ("2ebe731", HEAD):
+            Bridge.received = []
+            open(self.log, "w").close()
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}], gate={HEAD: 0},
+                              worktrees="", slot_diff=["Tests/Client/HarnessTests.swift"], missing=[gone], fetch_brings=[HEAD])
+            p, calls = self.run_pass(s)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"git -C /r/topo fetch --quiet origin {HEAD}", calls, gone)
+            self.assertLess(calls.index(f"fetch --quiet origin {HEAD}"), calls.index("diff -z"), gone)
+            self.assertNotIn("dev build", self.texts(), f"{gone}: compared after the fetch, Tests/ alone")
+        # A fetch that brings the wrong thing leaves the compare failing, and the line is said.
+        Bridge.received = []
+        with open(self.state, "w") as f:
+            json.dump(self.seed, f)
+        s.update(missing=["2ebe731"], fetch_brings=["something-else"])
+        self.run_pass(s)
+        self.assertIn("its dev build carries 2ebe731", self.texts())
 
     def test_tests_only_is_every_path_under_tests(self):
         self.assertTrue(janitor.tests_only(["Tests/Client/A.swift", "Tests/Fixtures/x.wav"]))

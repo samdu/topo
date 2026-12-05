@@ -1562,32 +1562,35 @@ class Shell:
             raise RuntimeError("the hub's version.json names no commit")
         return commit
 
-    def changed_since(self, checkout, served, head):
-        """Every path that differs between a dev slot's commit and a PR's head,
-        a rename as both of its paths. Either commit unknown to the checkout is
-        fetched with the head, which the served commit is an ancestor of; one
-        git still cannot compare is an error, not an empty list."""
-        if any(self.run(["git", "-C", checkout, "cat-file", "-e", c + "^{commit}"], check=False).returncode != 0
-               for c in (served, head)):
-            self.run(["git", "-C", checkout, "fetch", "--quiet", "origin", head], check=False, mutating=True)
-        p = self.run(["git", "-C", checkout, "diff", "-z", "--name-only", "--no-renames", served, head], check=False)
+    def paths_between(self, checkout, a, b):
+        """Every path that differs between two commits, a rename as the path
+        that went and the path that came, read NUL-separated so a path is the
+        bytes git names it by, newlines included. A commit git cannot compare
+        is an error, not an empty list."""
+        p = self.run(["git", "-C", checkout, "diff", "-z", "--name-only", "--no-renames", a, b], check=False)
         if p.returncode != 0:
-            raise RuntimeError(f"git could not compare {served[:7]} with {head[:7]}: {p.stderr.strip()[-200:]}")
-        return [l for l in p.stdout.strip("\n").split("\0") if l]
+            raise RuntimeError(f"git could not compare {a[:7]} with {b[:7]}: {p.stderr.strip()[-200:]}")
+        return [l for l in p.stdout.split("\0") if l]
+
+    def known(self, checkout, commit):
+        return self.run(["git", "-C", checkout, "cat-file", "-e", commit + "^{commit}"], check=False).returncode == 0
+
+    def changed_since(self, checkout, served, head):
+        """The paths between a dev slot's commit and a PR's head. Either one
+        unknown to the checkout is fetched with the head, which the served
+        commit is an ancestor of."""
+        if not (self.known(checkout, served) and self.known(checkout, head)):
+            self.run(["git", "-C", checkout, "fetch", "--quiet", "origin", head], check=False, mutating=True)
+        return self.paths_between(checkout, served, head)
 
     def hub_changed(self, checkout, published, main_sha):
-        """Every path that differs between the commit published and main, a
-        rename as the path that went and the path that came: a source moved out
-        of the hub's paths is a change to the hub. A commit git does not know is
-        an error, not an empty list."""
+        """The paths between the commit published and main: a source moved out
+        of the hub's paths is a change to the hub."""
         # Main's commit is GitHub's word, and a pass that has just merged has it
         # before the checkout does.
-        if self.run(["git", "-C", checkout, "cat-file", "-e", main_sha + "^{commit}"], check=False).returncode != 0:
+        if not self.known(checkout, main_sha):
             self.run(["git", "-C", checkout, "fetch", "--quiet", "origin", "main"], check=False, mutating=True)
-        p = self.run(["git", "-C", checkout, "diff", "--name-only", "--no-renames", published, main_sha], check=False)
-        if p.returncode != 0:
-            raise RuntimeError(f"git could not compare {published[:7]} with {main_sha[:7]}: {p.stderr.strip()[-200:]}")
-        return [l for l in p.stdout.splitlines() if l]
+        return self.paths_between(checkout, published, main_sha)
 
     def hub_release(self, checkout, main_sha):
         """Cuts and publishes a release from a detached worktree at `main_sha`,
