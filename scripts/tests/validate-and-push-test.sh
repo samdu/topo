@@ -259,7 +259,8 @@ is "carry: the branch's first head runs its suites and is pushed" "$status:$(ori
 green="$sha"
 export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
 merge_docs carry
-validate
+# Under a home of the case's own, so the logs' path is short enough to leave the description whole.
+HOME="$work/carry" validate
 is "carry: exits 0" "$status" 0
 is "carry: no suite ran" "$(recorded head)" ""
 is "carry: pushed" "$(origin_head)" "$sha"
