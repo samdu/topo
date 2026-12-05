@@ -169,9 +169,12 @@ CHECKOUT = "~/github/topo"
 REPORT_HOST = os.environ.get("TOPO_JANITOR_REPORT_HOST", "daphne")
 REPORT_TO = os.environ.get("TOPO_JANITOR_REPORT_TO", "topo-pm")
 MESH_DELIVER_URL = os.environ.get("TOPO_JANITOR_DELIVER_URL", f"http://192.168.1.201/mesh/{REPORT_HOST}/deliver")
-# While topo-pm is not running (no Running pod of that agent in `apps`, or
-# none that can be read), the report goes to BACKUP_TO, buddy-prime, through
-# its own bridge, so a PR waiting on a person is said somewhere read.
+# While REPORT_TO is topo-pm, the agent of that name in its own pod, and that
+# agent is not running (no Running pod of it in `apps`, or none that can be
+# read), the report goes to BACKUP_TO, buddy-prime, through its own bridge, so
+# a PR waiting on a person is said somewhere read. Any other REPORT_TO is not
+# a pod, and its reports go to it whatever kubectl says.
+POD_AGENT = "topo-pm"
 BACKUP_TO = os.environ.get("TOPO_JANITOR_BACKUP_TO", "buddy-prime")
 BACKUP_URL = os.environ.get("TOPO_JANITOR_BACKUP_URL", f"http://192.168.1.201/mesh/{BACKUP_TO}/deliver")
 MESH_ENV = os.environ.get("TOPO_JANITOR_MESH_ENV", "~/.mesh-bridge-env")
@@ -1873,7 +1876,10 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
     settles a message, a 400 is the bridge refusing it for good (dropped, and
     said to have been), and anything else keeps it and every message after it.
     Of more than PENDING_MAX lines standing the oldest messages go, with a
-    message of its own saying how many lines."""
+    message of its own saying how many lines. A message goes to REPORT_TO, or
+    to BACKUP_TO while REPORT_TO is the POD_AGENT and its pod is not running,
+    and the envelope it is first sent in (where to, and the body) is kept with
+    it, so every retry posts that envelope as it was."""
     warn = warn or (lambda s: print(s, file=sys.stderr, flush=True))
     queue = list(state.get("undelivered", []))
     lines = list(state.get("pending", []))
@@ -1906,24 +1912,36 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
     if not dry and not token:
         warn(f"report not delivered (no BRIDGE_PEER_TOKEN in {MESH_ENV}); kept for the next pass")
         return
-    to, url, why = REPORT_TO, MESH_DELIVER_URL, None
-    try:
-        running = sh.agent_running(REPORT_TO)
-    except RuntimeError as ex:
-        running, why = False, f"whether {REPORT_TO} is running could not be read ({str(ex)[:120]})"
-    if not running:
-        to, url = BACKUP_TO, BACKUP_URL
-        why = why or f"{REPORT_TO} is not running"
+    route = []
+
+    def where():
+        """(to, url, why) for a message not yet sent, read once a pass."""
+        if not route:
+            why = None
+            if REPORT_TO == POD_AGENT:
+                try:
+                    if not sh.agent_running(REPORT_TO):
+                        why = f"{REPORT_TO} is not running"
+                except RuntimeError as ex:
+                    why = f"whether {REPORT_TO} is running could not be read ({str(ex)[:120]})"
+            route.append((REPORT_TO, MESH_DELIVER_URL, None) if why is None else (BACKUP_TO, BACKUP_URL, why))
+        return route[0]
+
     while queue:
         m = queue[0]
-        lines = m["lines"] if why is None else [f"For {REPORT_TO}, sent to {BACKUP_TO} because {why}."] + m["lines"]
-        text = f"[{FROM}] pass at {m['at']}. {NO_REPLY}\n" + "\n".join(f"- {l}" for l in lines)
+        sent = m.get("sent")
+        if not (isinstance(sent, dict) and isinstance(sent.get("url"), str) and isinstance(sent.get("body"), dict)):
+            to, url, why = where()
+            lines = m["lines"] if why is None else [f"For {REPORT_TO}, sent to {BACKUP_TO} because {why}."] + m["lines"]
+            text = f"[{FROM}] pass at {m['at']}. {NO_REPLY}\n" + "\n".join(f"- {l}" for l in lines)
+            sent = {"url": url, "body": {"id": m["id"], "from": MESH_SELF, "sender": FROM, "to": to, "text": text,
+                                         "notice": {"source": FROM, "text": notice_text(lines)}}}
         if dry:
-            log(text)
+            log(sent["body"]["text"])
             queue.pop(0)
             continue
-        body = {"id": m["id"], "from": MESH_SELF, "sender": FROM, "to": to, "text": text,
-                "notice": {"source": FROM, "text": notice_text(lines)}}
+        m["sent"] = sent
+        url, body, to = sent["url"], sent["body"], sent["body"].get("to")
         try:
             status, answer = sh.post(url, body, token)
         except RuntimeError as ex:

@@ -1642,6 +1642,60 @@ class WholePass(unittest.TestCase):
             self.assertIn("merged #7", got["body"]["text"])
             self.assertEqual(self.undelivered(), [])
 
+    def test_a_report_to_that_is_no_pod_is_sent_to_whatever_kubectl_says(self):
+        self.env["TOPO_JANITOR_REPORT_TO"] = "buddy-krista"
+        p, calls = self.run_pass(self.scripted(pm_down=True))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("kubectl", calls)
+        self.assertEqual(len(Bridge.received), 1)
+        got = Bridge.received[0]
+        self.assertEqual((got["path"], got["body"]["to"]), ("/mesh/daphne/deliver", "buddy-krista"))
+        self.assertNotIn("sent to buddy-prime", got["body"]["text"])
+
+    def test_with_topo_pm_down_queued_reports_and_a_new_one_go_to_buddy_prime_in_order(self):
+        seed = dict(self.seed, undelivered=[{"id": "old-1", "at": "2026-12-05T01:00Z", "lines": ["first queued"]},
+                                            {"id": "old-2", "at": "2026-12-05T01:15Z", "lines": ["second queued"]}])
+        with open(self.state, "w") as f:
+            json.dump(seed, f)
+        p, calls = self.run_pass(self.scripted(pm_down=True))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(calls.count("kubectl get pods"), 1, "read once a pass")
+        got = Bridge.received
+        self.assertEqual([m["path"] for m in got], ["/mesh/buddy-prime/deliver"] * 3)
+        self.assertEqual([m["body"]["to"] for m in got], ["buddy-prime"] * 3)
+        self.assertEqual([m["body"]["id"] for m in got][:2], ["old-1", "old-2"])
+        self.assertNotIn(got[2]["body"]["id"], ("old-1", "old-2"))
+        for m, line in zip(got, ("first queued", "second queued", "merged #7")):
+            text = m["body"]["text"].splitlines()
+            self.assertEqual(text[1], "- For topo-pm, sent to buddy-prime because topo-pm is not running.")
+            self.assertIn(line, m["body"]["text"])
+        self.assertIn("pass at 2026-12-05T01:00Z", got[0]["body"]["text"])
+        self.assertEqual(self.state_file()["undelivered"], [])
+
+    def test_a_retry_posts_the_envelope_it_was_first_sent_in(self):
+        Bridge.status = 503
+        try:
+            p, _ = self.run_pass(self.scripted(pm_down=True))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            first = Bridge.received[-1]
+            self.assertEqual(first["body"]["to"], "buddy-prime")
+            queued = self.state_file()["undelivered"]
+            self.assertEqual([m["id"] for m in queued], [first["body"]["id"]])
+            self.assertEqual(queued[0]["sent"]["body"], first["body"])
+        finally:
+            Bridge.status = 200
+        # topo-pm is back: the kept message goes as it was, where it was going;
+        # this pass's new lines go to topo-pm.
+        Bridge.received = []
+        p, _ = self.run_pass(self.scripted())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(Bridge.received[0]["path"], first["path"])
+        self.assertEqual(Bridge.received[0]["body"], first["body"])
+        for m in Bridge.received[1:]:
+            self.assertEqual(m["body"]["to"], "topo-pm")
+            self.assertNotIn("sent to buddy-prime", m["body"]["text"])
+        self.assertEqual(self.state_file()["undelivered"], [])
+
     def test_an_idle_signed_in_simulator_is_shut_and_one_in_use_is_left(self):
         u = janitor.SIGNED_IN_SIMULATOR
         sims = [{"udid": u, "name": "iPhone 17", "state": "Booted"}, {"udid": "AGENT", "name": "Topo Agent", "state": "Booted"}]
