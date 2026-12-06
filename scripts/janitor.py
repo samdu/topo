@@ -70,6 +70,8 @@ judgement:
      respondent's newest result counts, across every open build issue that
      names the box at the PR's head. A fail at that head, and passes on a
      head that has moved since the build, tick nothing and are reported.
+     A build issue with no result a day after it was opened
+     (`BUILD_SILENT`) is said for the PR whose box it holds.
      GitHub writes a description whole and unconditionally, so the issues
      and the PR are read again right before the write, one line of the
      body changes, and all of it is read back after: the tick stands only
@@ -212,6 +214,7 @@ ISSUE_LINES = 60                   # issue lines one pass says, so a report is m
 TRIAGED = "triaged"                # the PM has read it: planned, parked or put to Sam
 FROM_TOPO = "from-topo"            # the mind on the phone filed it
 LINK = "samdu/topo-link"           # the mailbox repository: an issue per build that carries device checks
+BUILD_SILENT = timedelta(hours=24) # a build issue with no device result, before it is said
 BUILDS_LIMIT = 50                  # open issues read there; a list that fills it is not read as whole
 BUILD_TITLE = re.compile(r"build \d+ \([0-9a-f]{7,40}\)", re.I)
 # An unticked device box: `- [ ] device: …` wants one verification, `- [ ] device(2): …` two.
@@ -905,6 +908,51 @@ def newest_results(results):
     return out
 
 
+def box_checks(checks, by_number):
+    """The checks of one build issue that stand for a device box, as
+    [(name, check, pr, verifications wanted)]: a check counts for the one
+    unticked device box of its PR whose text is the check's `box:` line,
+    character for character, for no box two checks of the issue name, and
+    only while the box asks for at least one verification."""
+    named = [(c["number"], c["box"]) for c in checks.values()]
+    out = []
+    for name, c in checks.items():
+        pr = by_number.get(c["number"])
+        wanted = [need for text, need in device_boxes(pr.get("body")) if text == c["box"]] if pr else []
+        if len(wanted) != 1 or wanted[0] < 1 or named.count((c["number"], c["box"])) != 1:
+            continue
+        out.append((name, c, pr, wanted[0]))
+    return out
+
+
+def decide_silent(builds, prs, now):
+    """The open PRs waiting on a build issue that has had no device result
+    for `BUILD_SILENT` since it was opened, as reports. `builds` is [(issue,
+    its comments)]. An issue counts for a PR while one of its checks names
+    a device box of that PR (`box_checks`) at the PR's head; it is silent while no
+    comment on it reads as a result for any of its checks, a pass or a fail
+    (`build_results`). An issue whose age cannot be read is passed over. Pure."""
+    by_number = {pr["number"]: pr for pr in prs}
+    out = []
+    for build, comments in builds:
+        try:
+            opened = parse_time(build.get("createdAt"))
+        except (ValueError, TypeError, AttributeError):
+            opened = None
+        if not opened or now - opened < BUILD_SILENT:
+            continue
+        checks = build_checks(build.get("body"))
+        if any(r["check"] in checks for r in build_results(comments, build)):
+            continue
+        waiting = sorted({pr["number"] for _, c, pr, _ in box_checks(checks, by_number) if pr["headRefOid"].startswith(c["head"])})
+        for n in waiting:
+            pr = by_number[n]
+            out.append({"kind": "report", "number": n, "key": f"{n}:build-silent:{build['number']}:{pr['headRefOid']}",
+                        "text": f"#{n} ({pr['headRefName']}): {LINK}#{build['number']} ({build.get('title')}) has had no device "
+                                f"result in the {minutes(now - opened)} since it was opened, and its device box waits on one."})
+    return out
+
+
 def decide_ticks(builds, prs):
     """What the open build issues' results want of the open PRs: a list of
     {"kind": tick|report, "number", "head", "box", …}. `builds` is [(issue,
@@ -922,20 +970,15 @@ def decide_ticks(builds, prs):
     out, pools, moved = [], {}, {}
     for build, comments in builds:
         checks = build_checks(build.get("body"))
-        named = [(c["number"], c["box"]) for c in checks.values()]
         results = build_results(comments, build)
-        for name, c in checks.items():
-            pr = by_number.get(c["number"])
-            wanted = [need for text, need in device_boxes(pr.get("body")) if text == c["box"]] if pr else []
-            if len(wanted) != 1 or wanted[0] < 1 or named.count((c["number"], c["box"])) != 1:
-                continue
+        for name, c, pr, need in box_checks(checks, by_number):
             mine = [dict(r, issue=build["number"], name=name) for r in results if r["check"] == name]
             n, head = pr["number"], pr["headRefOid"]
             if head.startswith(c["head"]):
-                pool = pools.setdefault((n, c["box"]), {"pr": pr, "need": wanted[0], "results": []})
+                pool = pools.setdefault((n, c["box"]), {"pr": pr, "need": need, "results": []})
                 pool["results"] += mine
                 continue
-            moved.setdefault((n, c["box"], c["head"]), {"pr": pr, "need": wanted[0], "results": [], "name": name})["results"] += mine
+            moved.setdefault((n, c["box"], c["head"]), {"pr": pr, "need": need, "results": [], "name": name})["results"] += mine
     for (n, box, built), pool in moved.items():
         pr, answers = pool["pr"], newest_results(pool["results"]).values()
         passed = [r for r in answers if r["ok"]]
@@ -1598,7 +1641,7 @@ class Shell:
     def builds(self):
         """The mailbox repository's open build issues: number, title and body."""
         issues = self.gh_json("issue", "list", "--repo", LINK, "--state", "open", "--limit", str(BUILDS_LIMIT),
-                              "--json", "number,title,body") or []
+                              "--json", "number,title,body,createdAt") or []
         if len(issues) >= BUILDS_LIMIT:
             raise RuntimeError(f"gh issue list answered {len(issues)} issues, its limit; the list may not be whole")
         return [i for i in issues if BUILD_TITLE.match(i.get("title") or "")]
@@ -2260,6 +2303,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                     # this issue names waits for a pass that reads them.
                     held |= {(c["number"], c["box"]) for c in checks}
                     say(f"build:{number}:read", f"could not read the results on {LINK}#{number}: {type(ex).__name__}: {str(ex)[:200]}")
+            for w in decide_silent(read, prs, now):
+                say(w["key"], w["text"])
             by_number = {pr["number"]: pr for pr in prs}
             for w in decide_ticks(read, prs):
                 n, head = w["number"], w["head"]
