@@ -2,10 +2,10 @@
 # working on the PR (samdu/buddy-channels githubpr/README.md, "Repo-defined notes").
 # Read from main, capped at 500 characters each.
 review_posted: >-
-  Topo has its own review process (docs/process.md), which replaces the
-  channel's P2 and merge steps for this PR. Engineers never merge: the janitor
-  merges a ready PR whose newest verdict passed and whose boxes are all ticked.
-  After a passing verdict push nothing more: a push after a verdict starts a
-  new round, and after a passing last round it turns review_gate red.
-  Non-blocking findings go to the PM as follow-up work. Out of rounds with a
-  blocker still open: stop and tell the PM.
+  Topo's process (docs/process.md) replaces the channel's P2 and merge steps.
+  Engineers never merge: the janitor merges a ready PR whose newest verdict
+  passed and boxes are ticked; if it changes .github/, scripts/review-* or
+  scripts/ci-select-*, tell the PM once review is clean, for an admin merge.
+  Push nothing after a passing verdict: it starts a new round, and after a
+  passing last round turns review_gate red. Hand non-blocking findings to the
+  PM. Out of rounds, blocker open: stop, tell the PM.
