@@ -316,6 +316,37 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertNil(SurfaceProvider.timeline(slot: "plain", family: .systemSmall, now: Date(), store: store).entries.first?.relevance)
     }
 
+    /// A running mark is an entry every step, each drawing the caret at its own moment, up to the
+    /// window's end; a document with none is one entry, read again only when the app reloads it.
+    func testARunningMarkMovesTheCaretWithNoReload() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let to = now + 40 * 60
+        let dates = WidgetReader.dates
+        let text = #"{"families": {"systemSmall": {"kind": "progress", "value": 0.4, "mark": {"from": "\#(dates.string(from: now - 60 * 60))", "to": "\#(dates.string(from: to))"}}}}"#
+        try store.write(WidgetDocument.read(text).document, slot: "demo")
+        let timeline = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: now, store: store)
+        let steps = timeline.entries.map { $0.date.timeIntervalSince(now) / 60 }
+        XCTAssertEqual(steps, [0, 5, 10, 15, 20, 25, 30, 35, 40])
+        for entry in timeline.entries {
+            guard case .drawn(_, let context, _, _) = entry.surface else { return XCTFail("not drawn") }
+            XCTAssertEqual(context.now, entry.date)
+        }
+
+        try store.write(WidgetDocument.read(#"{"families": {"systemSmall": {"kind": "progress", "value": 0.4}}}"#).document, slot: "plain")
+        let plain = SurfaceProvider.timeline(slot: "plain", family: .systemSmall, now: now, store: store)
+        XCTAssertEqual(plain.entries.count, 1)
+    }
+
+    /// A long window is made six hours ahead, then the provider is asked again.
+    func testALongMarkIsMadeAsFarAsTheHorizon() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let dates = WidgetReader.dates
+        let text = #"{"families": {"systemSmall": {"kind": "progress", "value": 0.6, "mark": {"from": "\#(dates.string(from: now - 86_400))", "to": "\#(dates.string(from: now + 3 * 86_400))"}}}}"#
+        try store.write(WidgetDocument.read(text).document, slot: "demo")
+        let timeline = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: now, store: store)
+        XCTAssertEqual(timeline.entries.count, Int(SurfaceProvider.markHorizon / SurfaceProvider.markStep))
+    }
+
     /// A control's runs land in the order its taps were handled, whichever call is quicker, and a
     /// run that fails holds up none after it.
     func testAControlsRunsLandInTheOrderItsTapsWere() async throws {
