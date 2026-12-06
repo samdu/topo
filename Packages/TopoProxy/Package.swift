@@ -3,8 +3,8 @@ import PackageDescription
 
 // The guest's two doors on the app's loopback: `TopoProxy`, the DNS forwarder the guest's resolver
 // asks and the HTTP/1.1 reader (`Wire`), and `TopoTools`, the phone's tool service the guest's `topo`
-// command calls over that reader, behind a token only the guest is handed. Nothing here is between
-// Claude Code and Anthropic.
+// command calls over that reader, behind a token only the guest is handed, and `topo secret`, which the
+// phone and the hub both serve. Nothing here is between Claude Code and Anthropic.
 let package = Package(
     name: "TopoProxy",
     platforms: [.macOS(.v14), .iOS(.v17)],
@@ -14,10 +14,13 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../TopoCore"),
+        // The connections' store `topo secret` reads its token from.
+        .package(path: "../TopoAuth"),
     ],
     targets: [
         .target(name: "TopoProxy", dependencies: [.product(name: "TopoCore", package: "TopoCore")]),
-        .target(name: "TopoTools", dependencies: ["TopoProxy", .product(name: "TopoCore", package: "TopoCore")],
+        .target(name: "TopoTools", dependencies: ["TopoProxy", .product(name: "TopoCore", package: "TopoCore"),
+                                                .product(name: "TopoAuth", package: "TopoAuth")],
                 resources: [.copy("docc2md.jq")]),
         // What both test targets probe a loopback port with: whether it answers, and a squatter on it.
         .target(name: "TopoProxyTestSupport", path: "Tests/TopoProxyTestSupport"),

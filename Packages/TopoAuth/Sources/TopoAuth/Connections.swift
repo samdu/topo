@@ -20,6 +20,17 @@ public struct Connection: Codable, Equatable, Sendable {
         self.token = token
         self.account = account
     }
+
+    /// `ops_` and then only `[A-Za-z0-9_]`, the alphabet 1Password's service-account tokens are
+    /// written in, under 8 KiB: what a paste must be, on the phone and on the hub, before `op` is
+    /// run with it.
+    public static func isServiceAccountToken(_ text: String) -> Bool {
+        text.hasPrefix("ops_") && text.utf8.count > 4 && text.utf8.count < 8192
+            && text.utf8.dropFirst(4).allSatisfy { byte in
+                (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte) || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+                    || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || byte == UInt8(ascii: "_")
+            }
+    }
 }
 
 /// Where the connections live: one keychain item a service, synced to the person's other devices
