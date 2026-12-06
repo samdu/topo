@@ -3441,8 +3441,7 @@ class WholePass(unittest.TestCase):
         self.assertIn("the reviewer's allowance was back at", Bridge.received[-1]["body"]["text"])
         p, calls = self.run_pass(s)
         self.assertNotIn("run rerun", calls, "the allowance key persists: once per head")
-        self.assertIn("The janitor reruns it no more", "".join(m["body"]["text"] for m in Bridge.received),
-                      "both reruns spent: handed on")
+        self.assertIn("The janitor reruns it no more", Bridge.received[-1]["body"]["text"], "both reruns spent: handed on")
         self.assertNotIn("/logs", calls)
         # A new head: the head's keys are pruned with it.
         self.run_pass(self.scripted(prs=[pr(headRefOid="f" * 40)], runs={}, jobs=j))
