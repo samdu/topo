@@ -216,6 +216,45 @@ class Decisions(unittest.TestCase):
         self.assertIn("no verdict", w[0]["text"])
         self.assertIn("(codex, reviewer_ran)", w[0]["text"], "the second red names its red jobs")
 
+    def test_a_spent_rerun_is_spent_once_more_when_the_allowance_is_back(self):
+        """A reviewer at its allowance fails with no verdict; its log said when the allowance is back."""
+        j = jobs(test="success", codex=("failure", "Run Codex"), reviewer_ran="failure", review_gate="success")
+        spent = {"rerun": {f"7:{HEAD}": {"run": 99}}}
+        r = run("failure", since=timedelta(minutes=30))
+        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, spent, NOW)), ["report:red"], "no time read yet")
+        later = dict(spent, allowance={f"7:{HEAD}": (NOW + timedelta(minutes=5)).isoformat()})
+        w = janitor.decide_pr(pr(), r, j, later, NOW)
+        self.assertEqual(kinds(w), ["report:red"])
+        self.assertIn("it is rerun once more after 2026-09-26 20:05Z, when the reviewer's allowance is back", w[0]["text"])
+        state = dict(spent, allowance={f"7:{HEAD}": (NOW - timedelta(minutes=1)).isoformat()})
+        w = janitor.decide_pr(pr(), r, j, state, NOW)
+        self.assertEqual(kinds(w), ["rerun"])
+        self.assertEqual((w[0]["key"], w[0]["job"]), (f"7:allowance:{HEAD}", "codex"))
+        self.assertIn("the reviewer's allowance was back at 2026-09-26 19:59Z", w[0]["text"])
+        state["rerun"][f"7:allowance:{HEAD}"] = {"run": 99}
+        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, state, NOW)), ["report:red"], "once per head")
+        w = janitor.decide_pr(pr(), r, j, {"allowance": state["allowance"]}, NOW)
+        self.assertEqual((kinds(w), w[0]["key"]), (["rerun"], f"7:{HEAD}"), "the first rerun is the ordinary one")
+
+    def test_the_allowance_is_read_from_codexs_own_words(self):
+        failed = datetime(2026, 12, 5, 21, 33, 30, tzinfo=timezone.utc)
+        line = lambda stamp, when: (f"{stamp} \x1b[31mERROR: You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), "
+                                    f"visit https://chatgpt.com/settings/usage to purchase more credits or try again at {when}.\x1b[0m")
+        back = janitor.allowance_back
+        self.assertEqual(back("noise\n" + line("2026-12-05T21:33:11.3130859Z", "10:41 PM") + "\nmore", failed),
+                         datetime(2026, 12, 5, 22, 41, tzinfo=timezone.utc))
+        self.assertEqual(back(line("2026-12-05T23:50:00.0Z", "10:41 PM"), failed), datetime(2026, 12, 6, 22, 41, tzinfo=timezone.utc),
+                         "a time already past on the line's own clock is tomorrow's")
+        self.assertEqual(back(line("", "1:05 AM").strip(), failed), datetime(2026, 12, 6, 1, 5, tzinfo=timezone.utc),
+                         "with no timestamp, the time after the run failed")
+        self.assertEqual(back(line("2026-12-05T21:33:11Z", "Dec 8th, 2026 10:41 PM"), failed), datetime(2026, 12, 8, 22, 41, tzinfo=timezone.utc))
+        self.assertEqual(back(line("2026-12-05T21:33:11Z", "December 8, 2026 9:00 AM"), failed), datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc))
+        self.assertEqual(back(line("2026-12-05T21:33:11Z", "11:00 PM") + "\n" + line("2026-12-05T21:40:00Z", "11:30 PM"), failed),
+                         datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc), "the last such line")
+        for log in ("", None, "ERROR: You've hit your usage limit.", line("2026-12-05T21:33:11Z", "soon"),
+                    "::error::CODEX_AUTH_JSON secret is unset; the reviewer has no login."):
+            self.assertIsNone(back(log, failed), log)
+
     def test_a_red_outside_the_reviewer_chain_holds_the_rerun(self):
         for outside in ("select", "test", "a_job_nobody_knows"):
             for how in janitor.NOT_GREEN:
@@ -1387,6 +1426,9 @@ if tool == "gh":
         more = start + 100 < len(S.get("issues", []))
         out({"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": more, "endCursor": str(start + 100) if more else None},
                                                 "nodes": page}}}})
+    if a[:2] == ["api", "--allow-escape-sequences"] and a[2].endswith("/logs"):
+        if S.get("codex_log_error"): print(S["codex_log_error"], file=sys.stderr); sys.exit(1)
+        out(S.get("codex_log", ""))
     if a[0] == "api" and "/runs?head_sha=" in a[1]:
         head = a[1].split("head_sha=")[1].split("&")[0]
         out([dict({k: v for k, v in r.items() if k != "pull_requests"}, prs=[p["number"] for p in r.get("pull_requests", [])]) for r in S["runs"].get(head, [])])
@@ -3069,6 +3111,75 @@ class WholePass(unittest.TestCase):
         self.assertIn("merged #7", text)
         self.assertIn("the pass stopped early: KeyError", text)
         self.assertEqual((self.state_file()["pending"], self.undelivered()), ([], []))
+
+    def spent(self, **kw):
+        """A PR whose reviewer never ran and whose one rerun is spent, with
+        the failed codex job's log as `kw` gives it."""
+        j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),
+                 post_feedback="skipped", reviewer_ran="failure", review_gate="failure")
+        st = dict(self.seed, rerun={f"7:{HEAD}": {"run": 99, "job": "codex", "at": ago(timedelta(minutes=50))}})
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        return self.scripted(runs={HEAD: [run("failure", since=timedelta(minutes=30))]}, jobs=j, **kw), j
+
+    def limit_log(self, back):
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
+        return (f"{stamp} ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit "
+                f"https://chatgpt.com/settings/usage to purchase more credits or try again at {back:%I:%M %p}.\n")
+
+    def age_allowance(self, by):
+        st = self.state_file()
+        st["allowance"][f"7:{HEAD}"] = (janitor.parse_time(st["allowance"][f"7:{HEAD}"]) - by).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+
+    def test_a_spent_reviewer_is_rerun_once_when_its_log_says_the_allowance_is_back(self):
+        back = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(second=0, microsecond=0)
+        s, j = self.spent(codex_log=self.limit_log(back))
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh api --allow-escape-sequences repos/samdu/topo/actions/jobs/{job_id(j, 'codex')}/logs", calls)
+        self.assertNotIn("run rerun", calls, "not before the time it gave")
+        self.assertEqual(janitor.parse_time(self.state_file()["allowance"][f"7:{HEAD}"]), back)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("/logs", calls, "read once per head")
+        self.assertNotIn("run rerun", calls)
+        self.age_allowance(timedelta(hours=2, minutes=1))
+        p, calls = self.run_pass(s)
+        self.assertIn(f"gh run rerun --repo samdu/topo --job {job_id(j, 'codex')}", calls)
+        self.assertIn(f"7:allowance:{HEAD}", self.state_file()["rerun"])
+        self.assertIn("the reviewer's allowance was back at", Bridge.received[-1]["body"]["text"])
+        p, calls = self.run_pass(s)
+        self.assertNotIn("run rerun", calls, "the allowance key persists: once per head")
+        self.assertNotIn("/logs", calls)
+        # A new head: the head's keys are pruned with it.
+        self.run_pass(self.scripted(prs=[pr(headRefOid="f" * 40)], runs={}, jobs=j))
+        st = self.state_file()
+        self.assertFalse([k for k in list(st["rerun"]) + list(st["allowance"]) if k.endswith(HEAD)], "pruned with the head")
+
+    def test_a_log_with_no_time_waits_the_fixed_delay(self):
+        s, j = self.spent(codex_log="::error::CODEX_AUTH_JSON secret is unset; the reviewer has no login.\n")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        kept = janitor.parse_time(self.state_file()["allowance"][f"7:{HEAD}"]) - janitor.ALLOWANCE_WAIT
+        self.assertLess(abs(kept - datetime.now(timezone.utc)), timedelta(minutes=2), "ALLOWANCE_WAIT after the pass")
+        self.assertNotIn("run rerun", calls)
+        self.age_allowance(janitor.ALLOWANCE_WAIT)
+        p, calls = self.run_pass(s)
+        self.assertIn(f"gh run rerun --repo samdu/topo --job {job_id(j, 'codex')}", calls)
+
+    def test_the_log_is_read_only_for_a_spent_reviewer_and_a_failed_read_reruns_nothing(self):
+        p, calls = self.run_pass(self.scripted(runs={HEAD: [run("failure")]}, jobs=jobs(test="success", codex="failure", reviewer_ran="failure")))
+        self.assertNotIn("/logs", calls, "a first rerun reads no log")
+        s, _ = self.spent(codex_log_error="HTTP 502")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("/logs", calls)
+        self.assertNotIn("run rerun", calls)
+        self.assertEqual(self.state_file().get("allowance"), {}, "nothing kept, so the next pass reads again")
+        p, calls = self.run_pass(dict(s, codex_log_error=None, codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1))))
+        self.assertIn("/logs", calls)
+        self.assertIn(f"7:{HEAD}", self.state_file()["allowance"])
 
     def test_no_verdict_reruns_one_job_by_its_id_once_and_the_second_red_is_reported(self):
         j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),
