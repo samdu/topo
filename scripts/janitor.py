@@ -2479,12 +2479,15 @@ def follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persi
         return False
     if rec.get("revalidate") == head:
         session = REVALIDATE_SESSION.format(n)
-        if not rec.get("launched") and sessions is not None and session not in sessions:
-            # Recorded, and the pass stopped before tmux started it.
-            rec["revalidate"], rec["unstarted"] = "", head
-            persist()
+        log = os.path.join(os.path.expanduser(REVALIDATE_LOGS), f"{n}-{head[:7]}.log")
+        if not rec.get("launched") and sessions is not None and session not in sessions and not os.path.exists(log):
+            # Recorded, and the pass stopped before tmux started it: no session,
+            # and no log, which the session's shell makes as it starts. Said
+            # before the record is cleared, so a pass killed between the two says it again.
             say(f"{n}:revalidate:{head}", f"{title}: brought up to date at {head[:7]}, but its revalidation never started (the pass "
                                           f"stopped before it); it waits on scripts/validate-and-push.sh --no-push at {head[:7]} on buddybox.")
+            rec["revalidate"] = ""
+            persist()
             return False
         under_way = sessions is None or session in sessions or (run is not None and run["status"] != "completed")
         since = parse_time(rec.get("revalidated_at"))
@@ -2520,10 +2523,10 @@ def follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persi
                      f"validate-and-push.sh --no-push in {path}, tmux session {REVALIDATE_SESSION.format(n)}, log {log}.")
         return True
     except RuntimeError as ex:
-        rec["revalidate"], rec["unstarted"] = "", head   # no revalidation stands to wait on
-        persist()
         say(f"{n}:revalidate:{head}", f"{title}: brought up to date at {head[:7]}, but its revalidation could not start: {ex}; "
                                       f"it waits on scripts/validate-and-push.sh --no-push at {head[:7]} on buddybox.")
+        rec["revalidate"] = ""   # no revalidation stands to wait on
+        persist()
         return False
 
 

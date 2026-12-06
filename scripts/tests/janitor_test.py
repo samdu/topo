@@ -2125,17 +2125,63 @@ class WholePass(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
 
-    def test_a_revalidation_recorded_but_never_launched_is_said_and_holds_nothing(self):
-        merged = "7777bbbb" + "0" * 32
-        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=30)), "revalidate": merged,
-                                                "merge": merged, "revalidated_at": ago(timedelta(minutes=29))}})
+    def unlaunched(self, **kw):
+        """#7's revalidation recorded, and the pass that recorded it stopped
+        before `launched`; #8 green and behind, waiting its turn."""
+        merged, head8 = "7777bbbb" + "0" * 32, "8888aaaa" + "0" * 32
+        # Recorded now by the janitor's clock, inside every limit.
+        at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": at.isoformat(), "revalidate": merged,
+                                                "merge": merged, "revalidated_at": at.isoformat()}})
         with open(self.state, "w") as f:
             json.dump(state, f)
-        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]}, panes="")
+        base = dict(prs=[pr(headRefOid=merged), pr(number=8, headRefName="buddy/y", headRefOid=head8)],
+                    runs={merged: [run(status="in_progress", conclusion=None)], head8: [run(number=8)]},
+                    behind={head8: 1}, panes="")
+        base.update(kw)
+        return merged, self.scripted(**base)
+
+    def test_a_revalidation_recorded_but_never_launched_is_said_and_holds_nothing(self):
+        merged, s = self.unlaunched()
         p, calls = self.run_pass(s)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("its revalidation never started", Bridge.received[-1]["body"]["text"])
         self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+        self.assertIn("pulls/8/update-branch", calls, "it holds nobody")
+        Bridge.received.clear()
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received), "said once")
+
+    def test_an_unlaunched_revalidation_is_not_judged_while_tmux_cannot_be_listed(self):
+        merged, s = self.unlaunched(tmux_stderr="error connecting to /private/tmp/tmux-501/default (Permission denied)")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], merged)
+        self.assertNotIn("update-branch", calls)
+
+    def test_an_unlaunched_revalidation_whose_session_stands_holds_the_line(self):
+        merged, s = self.unlaunched(panes=f"topo-revalidate-7\t{self.wt}")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+        self.assertNotIn("update-branch", calls)
+
+    def test_an_unlaunched_revalidation_whose_log_was_made_is_no_lost_start(self):
+        merged, s = self.unlaunched()
+        logs = os.path.join(self.work, "Library", "Logs", "topo-revalidate")
+        os.makedirs(logs, exist_ok=True)
+        open(os.path.join(logs, f"7-{merged[:7]}.log"), "w").close()
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], merged)
+
+    def test_a_launched_revalidation_is_marked_and_its_end_is_no_lost_start(self):
+        merged, s = self.updated()
+        self.run_pass(s)
+        self.assertTrue(self.state_file()["updating"]["7"]["launched"])
+        Bridge.received.clear()
+        s.update(runs={merged: [run(status="in_progress", conclusion=None)]}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
 
     def test_a_pr_whose_runs_could_not_be_read_holds_every_update(self):
         head8 = "8888aaaa" + "0" * 32
