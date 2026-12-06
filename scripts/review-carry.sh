@@ -60,7 +60,11 @@ until gate="$(gh api "repos/$GITHUB_REPOSITORY/commits/$prev_sha/check-runs?chec
 done
 [ "$gate" = success ] || fresh "review_gate at ${prev_sha:0:7}, the head the newest verdict read, concluded ${gate:-nothing}, not success"
 
-if ! out="$(git fetch --no-tags --quiet "$REMOTE" "$prev_sha" "$HEAD_SHA" "$BASE_SHA" 2>&1)"; then
+# The job's checkout is one commit deep, and an ancestry or a merge base is read across history: a
+# shallow repository is deepened whole (the checkout's blob filter keeps that to commits and trees).
+deepen=()
+[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != true ] || deepen=(--unshallow)
+if ! out="$(git fetch --no-tags --quiet "${deepen[@]}" "$REMOTE" "$prev_sha" "$HEAD_SHA" "$BASE_SHA" 2>&1)"; then
   fresh "could not fetch ${prev_sha:0:7}, ${HEAD_SHA:0:7} and ${BASE_SHA:0:7}: $(head -n 1 <<<"$out")"
 fi
 git merge-base --is-ancestor "$prev_sha" "$HEAD_SHA" 2>/dev/null \
