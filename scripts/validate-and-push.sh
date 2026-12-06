@@ -736,10 +736,12 @@ line_clear() {
 # record of the run (slots/<n>/run) and a process with that run's results in its arguments, as
 # on_host's own left_in reads it. Prints the run's name.
 sent_left_in() {  # sent_left_in <slot directory>
-  local run
+  local run processes
   run="$(sed -n 1p "$1/run" 2>/dev/null)"
   [ -n "$run" ] || return 1
-  ps -axww -o args= | grep -v grep | grep -q -e "$cache/logs/$run[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $run\$" || return 1
+  # Read whole first: grep -q leaving early would end ps with SIGPIPE, which pipefail reads as no.
+  processes="$(ps -axww -o args=)" || return 1
+  grep -v grep <<< "$processes" | grep -q -e "$cache/logs/$run[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $run\$" || return 1
   echo "$run"
 }
 take_slot() {  # take_slot [--line-read: line_clear has said this run is first]
