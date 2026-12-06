@@ -337,9 +337,10 @@ def fingerprint(*parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def pr_fingerprint(pr, run, jobs, conds):
+def pr_fingerprint(pr, run, jobs, conds, allowance=None):
     """What a PR's lines were said of: whether a device box is ticked, its head, the unticked boxes, its labels, base and review decision, the run's status and
-    conclusion, every job's conclusion, and which conditions hold. No age and
+    conclusion, every job's conclusion, which conditions hold, and the time
+    its reviewer's allowance is back, once one is known. No age and
     no updated-at, so time passing and a comment move nothing; `idle` is age
     alone and is left out, so a PR already reported is not said again for
     having sat."""
@@ -351,7 +352,7 @@ def pr_fingerprint(pr, run, jobs, conds):
                        sorted(l["name"] for l in pr.get("labels") or []), pr.get("baseRefName"),
                        pr.get("reviewDecision") or "", run.get("status"), run.get("conclusion"),
                        sorted((j["name"], j.get("conclusion") or "") for j in jobs),
-                       sorted(set(conds) - {"idle"}))
+                       sorted(set(conds) - {"idle"}), *((("allowance", allowance),) if allowance else ()))
 
 
 def owners(branch):
@@ -2360,19 +2361,6 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         try:
             run = sh.newest_run(head, n)
             jobs = sh.jobs(run["id"]) if run and run["status"] == "completed" else []
-            # A head whose one rerun is spent and whose codex job is red again
-            # waits for the reviewer's allowance: when it is back is read from
-            # that job's log once per head and kept, and a log that cannot be
-            # read keeps nothing, so nothing is rerun on it this pass.
-            spent = f"{n}:{head}"
-            codex = next((j for j in jobs if j.get("name") == "codex" and j.get("conclusion") in NOT_GREEN), None)
-            if (codex and spent in state["rerun"] and f"{n}:allowance:{head}" not in state["rerun"]
-                    and spent not in state["allowance"]):
-                try:
-                    back = allowance_back(sh.job_log(codex["id"]), now)
-                    state["allowance"][spent] = (back or now + ALLOWANCE_WAIT).isoformat()
-                except BAD as ex:
-                    quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
             files = ()
             if run and run["status"] == "completed" and run.get("conclusion") == "success":
                 try:
@@ -2380,6 +2368,21 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 except RuntimeError:
                     files = None
             wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied)
+            # A head decide_pr reports red with its one rerun spent, whose codex
+            # job is red, waits for the reviewer's allowance: when it is back is
+            # read from that job's log once per head and kept, and the head
+            # decided again on it. A log that cannot be read keeps nothing, so
+            # nothing is rerun on it this pass.
+            spent = f"{n}:{head}"
+            codex = next((j for j in jobs or [] if j.get("name") == "codex" and j.get("conclusion") in NOT_GREEN), None)
+            if (codex and any(w["key"] == f"{n}:red:{head}" for w in wants) and spent not in state["allowance"]
+                    and f"{n}:allowance:{head}" not in state["rerun"]):
+                try:
+                    back = allowance_back(sh.job_log(codex["id"]), now)
+                    state["allowance"][spent] = (back or now + ALLOWANCE_WAIT).isoformat()
+                    wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied)
+                except BAD as ex:
+                    quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
         except RuntimeError as ex:
             say(f"{n}:read:{head}", f"#{n}: could not read its runs: {ex}")
             if "rate limit" in str(ex).lower():
@@ -2422,7 +2425,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             item = f"pr:{n}"
             conds = [w["key"].split(":")[1] for w in reports]
             standing[item] = ", ".join(conds)
-            fp = pr_fingerprint(pr, run, jobs or [], conds)
+            fp = pr_fingerprint(pr, run, jobs or [], conds, state["allowance"].get(f"{n}:{head}"))
             texts = [w["text"] for w in reports]
             tell(item, fp, texts, "prs", leading=leads(pr, conds))
     if prs_whole:
@@ -2957,7 +2960,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}
-        state["allowance"] = {k: v for k, v in state["allowance"].items() if k.rsplit(":", 1)[-1] in live}
+        pairs = {f"{pr['number']}:{pr['headRefOid']}" for pr in prs}
+        state["allowance"] = {k: v for k, v in state["allowance"].items() if k in pairs}
         state["reported"] = reported = {k: v for k, v in reported.items() if not k.startswith("pr:") or k in opened}
     state["publish"] = {k: v for k, v in state["publish"].items()
                         if (t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP}

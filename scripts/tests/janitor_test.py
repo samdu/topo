@@ -3420,9 +3420,23 @@ class WholePass(unittest.TestCase):
         self.assertIn("/logs", calls)
         self.assertNotIn("run rerun", calls)
         self.assertEqual(self.state_file().get("allowance"), {}, "nothing kept, so the next pass reads again")
+        said = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("with its one rerun spent", said)
+        self.assertNotIn("it is rerun once more after", said)
         p, calls = self.run_pass(dict(s, codex_log_error=None, codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1))))
         self.assertIn("/logs", calls)
         self.assertIn(f"7:{HEAD}", self.state_file()["allowance"])
+        self.assertIn("it is rerun once more after", Bridge.received[-1]["body"]["text"], "the time read is said, though the PR was said red before")
+
+    def test_the_allowance_time_is_pruned_with_its_pr_and_head(self):
+        s, j = self.spent(codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1)))
+        self.run_pass(s)
+        st = self.state_file()
+        st["allowance"][f"9:{HEAD}"] = st["allowance"][f"7:{HEAD}"]   # another PR at the same head, since closed
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(list(self.state_file()["allowance"]), [f"7:{HEAD}"])
 
     def test_no_verdict_reruns_one_job_by_its_id_once_and_the_second_red_is_reported(self):
         j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),
