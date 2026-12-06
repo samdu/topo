@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -1392,13 +1393,34 @@ elif tool == "git":
     if "worktree" in a and "list" in a:
         if S.get("worktrees_fail"): print("fatal: not a git repository", file=sys.stderr); sys.exit(128)
         out(S["worktrees"])
-    if "status" in a: out(S.get("status", {}).get(a[a.index("-C") + 1], ""))
-    if "symbolic-ref" in a: out(S.get("checkout_branch", "main"))
+    # The main checkout as this pass sees it: `phase` is "read" up to its is-ancestor
+    # call, "recheck" between that and the merge, "merged" after it; `race` is what
+    # stands from the recheck on, somebody's change while the pass ran.
+    def phase():
+        log = open(os.environ["FAKE_LOG"]).read().splitlines()[:-1]
+        first = max((i for i, l in enumerate(log) if l.startswith("git -C /r/topo symbolic-ref --short")), default=-1)
+        later = log[first + 1:]
+        if any("--ff-only" in l for l in later): return "merged"
+        return "recheck" if any("--is-ancestor" in l for l in later) else "read"
+    topo = "-C" in a and a[a.index("-C") + 1] == "/r/topo"
+    def co(key, default):
+        ph = phase() if topo else "read"
+        if ph != "read" and key in S.get("race", {}): return S["race"][key]
+        if ph == "merged" and key == "checkout_head" and not S.get("ff_stuck"): return S.get("checkout_main", S.get("tip", "2222"))
+        return S.get(key, default)
+    if "status" in a:
+        st = co("status", {}).get(a[a.index("-C") + 1], "") if topo else S.get("status", {}).get(a[a.index("-C") + 1], "")
+        if "--untracked-files=no" in a: st = "\n".join(l for l in st.splitlines() if not l.startswith(("??", "!!")))
+        out(st)
+    if "symbolic-ref" in a:
+        b = S.get("checkout_branch", "main") if "--short" in a else co("checkout_branch", "main")
+        out(b if "--short" in a else (f"refs/heads/{b}" if b else ""))
     if "rev-parse" in a and "origin/main" in a: out(S.get("checkout_main", S.get("tip", "2222")))
-    if "rev-parse" in a and a[a.index("-C") + 1] == "/r/topo": out(S.get("checkout_head", S.get("tip", "2222")))
+    if "rev-parse" in a and topo: out(co("checkout_head", S.get("tip", "2222")))
     if "rev-parse" in a: out(S.get("tip", "2222"))
     if "--is-ancestor" in a: sys.exit(0 if S.get("checkout_ancestor", True) else 1)
     if "--ff-only" in a and S.get("ff_refused"): print("fatal: Not possible to fast-forward, aborting.", file=sys.stderr); sys.exit(128)
+    if "--ff-only" in a: sys.exit(0)
     if "update-ref" in a and S.get("ref_moved"): print("cannot lock ref: is at 3333 but expected 2222", file=sys.stderr); sys.exit(1)
     sys.exit(0)
 elif tool == "tmux":
@@ -1847,18 +1869,63 @@ class WholePass(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("git -C /r/topo status --porcelain --untracked-files=no", calls)
         self.assertIn("git -C /r/topo merge-base --is-ancestor 1111 3333", calls)
-        self.assertIn("git -C /r/topo merge --ff-only --quiet 3333", calls)
+        merge = calls.index("git -C /r/topo merge --ff-only --no-overwrite-ignore --quiet 3333")
+        before, after = calls[:merge], calls[merge:]
+        tail = before[before.index("--is-ancestor"):]
+        for read in ("git -C /r/topo symbolic-ref -q HEAD", "git -C /r/topo rev-parse HEAD",
+                     "git -C /r/topo status --porcelain --untracked-files=no"):
+            self.assertIn(read, tail, f"read again just before the merge: {read}")
+        self.assertIn("git -C /r/topo symbolic-ref -q HEAD", after)
+        self.assertIn("git -C /r/topo rev-parse HEAD", after, "and the result after it")
         self.assertNotIn("main checkout", "".join(m["body"]["text"] for m in Bridge.received), "a fast-forward is not said")
         p, calls = self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333"))
         self.assertNotIn("--ff-only", calls, "at origin/main: nothing to do")
+        self.assertNotIn("--is-ancestor", calls)
+        # An untracked file is not judged; a staged one is.
+        p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333", status={"/r/topo": "?? notes.txt"}))
+        self.assertIn("--ff-only", calls, "an untracked file holds nothing")
+
+    def test_a_dry_run_fast_forwards_nothing(self):
         p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333"), extra=["--dry-run"])
-        self.assertIn("dry-run: git -C /r/topo merge --ff-only --quiet 3333", p.stdout + p.stderr)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("--ff-only", calls)
+        self.assertIn("dry-run: git -C /r/topo merge --ff-only --no-overwrite-ignore --quiet 3333", p.stdout + p.stderr)
+
+    def test_a_fast_forward_refuses_to_overwrite_an_ignored_file(self):
+        """Real git: main comes to track a path the checkout holds as an ignored file."""
+        root = tempfile.mkdtemp(prefix="janitor-ff-")
+        self.addCleanup(shutil.rmtree, root, True)
+        git = lambda *a: subprocess.run(["git", "-C", root, *a], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "t@t"); git("config", "user.name", "t")
+        with open(os.path.join(root, ".gitignore"), "w") as f:
+            f.write("local.env\n")
+        git("add", ".gitignore"); git("commit", "-q", "-m", "one")
+        head = git("rev-parse", "HEAD")
+        git("checkout", "-q", "-b", "ahead")
+        with open(os.path.join(root, "local.env"), "w") as f:
+            f.write("tracked\n")
+        git("add", "-f", "local.env"); git("commit", "-q", "-m", "two")
+        to = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        with open(os.path.join(root, "local.env"), "w") as f:
+            f.write("mine\n")
+        with self.assertRaises(RuntimeError):
+            janitor.Shell(log=lambda s: None).fast_forward(root, head, to)
+        with open(os.path.join(root, "local.env")) as f:
+            self.assertEqual(f.read(), "mine\n", "the ignored file is left as it was")
+        self.assertEqual(git("rev-parse", "HEAD"), head)
 
     def test_a_main_checkout_that_cannot_follow_is_said_once_per_repeat_and_left(self):
         texts = lambda: "".join(m["body"]["text"] for m in Bridge.received)
         cases = [(dict(checkout_branch="buddy/x"), "is on buddy/x, not main"),
                  (dict(checkout_branch=""), "is on a detached HEAD"),
                  (dict(status={"/r/topo": " M CLAUDE.md"}), "has changes to tracked files"),
+                 (dict(status={"/r/topo": "M  CLAUDE.md"}), "has changes to tracked files"),
+                 (dict(race={"checkout_branch": "buddy/z"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/buddy/z"),
+                 (dict(race={"checkout_head": "4444"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/main at 4444)"),
+                 (dict(race={"status": {"/r/topo": " M CLAUDE.md"}}), "would not fast-forward from 1111 to 3333: a tracked file changed under the pass"),
+                 (dict(ff_stuck=True), "would not fast-forward from 1111 to 3333: after the merge it is refs/heads/main at 1111, not main at 3333"),
                  (dict(checkout_ancestor=False), "is at 1111, which origin/main (3333) does not contain"),
                  (dict(ff_refused=True), "would not fast-forward from 1111 to 3333")]
         for kw, why in cases:
@@ -1869,10 +1936,24 @@ class WholePass(unittest.TestCase):
             p, calls = self.run_pass(s)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn(f"the main checkout /r/topo {why}", texts(), why)
-            if "ff_refused" not in kw:
+            if not {"ff_refused", "ff_stuck"} & set(kw):
                 self.assertNotIn("--ff-only", calls, why)
             self.run_pass(s)
             self.assertEqual(texts().count("the main checkout /r/topo"), 1, f"{why}: once per REPEAT")
+        # Past REPEAT it is said again.
+        st = self.state_file()
+        st["fired"]["checkout:behind"] = (datetime.now(timezone.utc) - janitor.REPEAT - timedelta(minutes=1)).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(texts().count("the main checkout /r/topo"), 2, "again after REPEAT")
+        # At origin/main's commit but off main, or with a tracked change, is not following.
+        for kw, why in ((dict(checkout_branch="buddy/x"), "is on buddy/x"), (dict(status={"/r/topo": "M  CLAUDE.md"}), "has changes")):
+            Bridge.received = []
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333", **kw))
+            self.assertIn(f"the main checkout /r/topo {why}", texts(), why)
         # Once it follows again, the next time it cannot is said at once.
         self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333"))
         self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333", checkout_branch="buddy/y"))

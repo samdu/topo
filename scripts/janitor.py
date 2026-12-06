@@ -1796,8 +1796,31 @@ class Shell:
             raise RuntimeError(f"git could not relate {a[:7]} to {b[:7]}: {p.stderr.strip()[-200:]}")
         return p.returncode == 0
 
-    def fast_forward(self, checkout, to):
-        self.run(["git", "-C", checkout, "merge", "--ff-only", "--quiet", to], mutating=True)
+    def fast_forward(self, checkout, head, to):
+        """Fast-forwards the main checkout from `head` to `to`, or raises. Git
+        has no lock a checkout's branch or index can be held by, so a person
+        switching branch or editing under the pass can only be narrowed
+        against, never shut out: the branch, the head and the tracked files
+        are read again just before the merge, and the result after it. An
+        ignored file in the way of one the merge tracks is refused rather than
+        overwritten (`--no-overwrite-ignore`)."""
+        git = lambda *a, **kw: self.run(["git", "-C", checkout, *a], **kw)
+
+        def where():
+            ref = git("symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+            return ref, git("rev-parse", "HEAD").stdout.strip()
+
+        ref, at = where()
+        if ref != "refs/heads/main" or at != head:
+            raise RuntimeError(f"it moved under the pass (now {ref or 'a detached HEAD'} at {at[:7]})")
+        if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+            raise RuntimeError("a tracked file changed under the pass")
+        git("merge", "--ff-only", "--no-overwrite-ignore", "--quiet", to, mutating=True)
+        if self.dry:
+            return
+        ref, at = where()
+        if ref != "refs/heads/main" or at != to:
+            raise RuntimeError(f"after the merge it is {ref or 'a detached HEAD'} at {at[:7]}, not main at {to[:7]}")
 
     def worktree_clean(self, path):
         return self.run(["git", "-C", path, "status", "--porcelain"]).stdout.strip() == ""
@@ -2403,17 +2426,17 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         branch, head, main, dirty = sh.checkout_state(checkout)
         state["fired"].pop("checkout:read", None)
         why = None
-        if head == main:
-            pass
-        elif branch != "main":
+        if branch != "main":
             why = f"is on {branch or 'a detached HEAD'}, not main"
         elif dirty:
             why = "has changes to tracked files"
+        elif head == main:
+            pass
         elif not sh.is_ancestor(checkout, head, main):
             why = f"is at {head[:7]}, which origin/main ({main[:7]}) does not contain"
         else:
             try:
-                sh.fast_forward(checkout, main)
+                sh.fast_forward(checkout, head, main)
                 quiet.append(f"checkout: fast-forwarded {checkout} from {head[:7]} to {main[:7]}")
             except RuntimeError as ex:
                 why = f"would not fast-forward from {head[:7]} to {main[:7]}: {ex}"
