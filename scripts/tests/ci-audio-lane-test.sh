@@ -14,7 +14,10 @@
 # owner still runs or is not on record, and finds gone an owner that ended while its start was
 # under way; an owner that is not running is refused with exit 2 before anything is touched,
 # even while another start is under way; a silent input
-# names the missing microphone grant when the meter reports auth=0, and only then. The --talk
+# names the missing microphone grant when the meter reports auth=0, and only then; a muted
+# output (osascript is a fake too) is unmuted by start and named by check; and the defaults
+# stop restores are the Mac's own, never BlackHole, even when start finds BlackHole already the
+# default. The --talk
 # recipe in docs/simulator.md, run as written against a fake ssh and tmux, exits 1 naming the
 # desktop session when no tmux server is running and never starts one, waits for the run whether
 # its signal comes before or after the wait, exits with --talk's status and the end of its log when
@@ -56,15 +59,27 @@ cat > "$work/bin/brew" <<FAKE
 touch "$work/arrived"
 for _ in \$(seq 300); do [ -e "$work/hold" ] || exit 0; sleep 0.1; done
 FAKE
-# The Mac's two defaults, in $work/input and $work/output.
+# The Mac's two defaults, in $work/input and $work/output, and the devices it lists besides
+# BlackHole, in input.all and output.all.
 printf 'Fake Microphone\n' > "$work/input"; printf 'Fake Speakers\n' > "$work/output"
+printf 'Fake Microphone\n' > "$work/input.all"; printf 'Fake Speakers\n' > "$work/output.all"
 cat > "$work/bin/SwitchAudioSource" <<FAKE
 #!/bin/sh
 # SwitchAudioSource -c -t <type> | -a -t <type> | -t <type> -s <device>
 case "\$1" in
   -c) cat "$work/\$3" ;;
-  -a) printf 'BlackHole 2ch\n'; cat "$work/\$3" ;;
+  -a) printf 'BlackHole 2ch\n'; cat "$work/\$3.all" ;;
   -t) printf '%s\n' "\$4" > "$work/\$2"; echo "\$2 audio device set to \"\$4\"" ;;
+esac
+FAKE
+# osascript, for the output's mute alone: $work/muted holds true or false.
+echo false > "$work/muted"
+cat > "$work/bin/osascript" <<FAKE
+#!/bin/sh
+case "\$2" in
+  "output muted of (get volume settings)") cat "$work/muted" ;;
+  "set volume without output muted") echo false > "$work/muted"; echo unmuted >> "$work/unmutes" ;;
+  *) echo "fake osascript: \$2 is not asked by the lane" >&2; exit 1 ;;
 esac
 FAKE
 cat > "$work/bin/swiftc" <<'FAKE'
@@ -288,6 +303,52 @@ hold "granted, silent meter: check exits 1 (got $status)" [ "$status" = 1 ]
 hold "granted, silent meter: says nothing of a grant" eval '! grep -q "microphone grant" "$work/granted-silent.out"'
 cp "$work/meter.hears" "$state/ci-audio-meter"
 run stop > /dev/null 2>&1
+
+# A muted output: start unmutes it, once BlackHole is the default; check names a muted output
+# as the cause; an output that is not muted is left as it is.
+printf 'Fake Microphone\n' > "$work/input"; printf 'Fake Speakers\n' > "$work/output"
+rm -f "$work/unmutes"
+run start "$work/fixture.wav" > "$work/unmuted.out" 2>&1; status=$?
+hold "an unmuted output: start exits 0 (got $status)" [ "$status" = 0 ]
+hold "an unmuted output: start unmutes nothing" [ ! -e "$work/unmutes" ]
+record
+run stop > /dev/null 2>&1
+echo true > "$work/muted"
+run start "$work/fixture.wav" > "$work/muted-start.out" 2>&1; status=$?
+hold "a muted output: start exits 0 (got $status)" [ "$status" = 0 ]
+hold "a muted output: start unmutes it" [ "$(cat "$work/muted")" = false ]
+hold "a muted output: start says so" grep -q "output was muted; unmuting it" "$work/muted-start.out"
+record
+echo true > "$work/muted"
+run check "before" > "$work/muted-check.out" 2>&1; status=$?
+hold "muted under a lane: check exits 1 (got $status)" [ "$status" = 1 ]
+hold "muted under a lane: check names the mute" grep -q 'audio lane dead before the microphone test: the default output "BlackHole 2ch" is muted' "$work/muted-check.out"
+echo false > "$work/muted"
+run check "before" > /dev/null 2>&1
+hold "unmuted again: check passes" [ "$?" = 0 ]
+run stop > /dev/null 2>&1
+
+# The defaults stop restores are the Mac's own, never BlackHole: a start that finds BlackHole
+# already the default (a lane left behind) saves the last other default a start found, and with
+# none on record or no longer listed, the first other device the Mac lists.
+printf 'BlackHole 2ch\n' > "$work/input"; printf 'BlackHole 2ch\n' > "$work/output"
+run start "$work/fixture.wav" > /dev/null 2>&1
+record
+hold "BlackHole already the default: start saves the last default it found" [ "$(cat "$state/previous-defaults")" = "Fake Microphone
+Fake Speakers" ]
+run stop > /dev/null 2>&1
+hold "BlackHole already the default: stop puts the Mac's own back" [ "$(cat "$work/input" "$work/output")" = "Fake Microphone
+Fake Speakers" ]
+rm -f "$state"/real-*
+printf 'BlackHole 2ch\n' > "$work/input"; printf 'BlackHole 2ch\n' > "$work/output"
+printf 'HDMI Display\nBuilt-in Speakers\n' > "$work/output.all"; : > "$work/input.all"
+run start "$work/fixture.wav" > /dev/null 2>&1
+record
+run stop > "$work/unrecorded.out" 2>&1
+hold "none on record: stop restores the first other output the Mac lists" [ "$(cat "$work/output")" = "HDMI Display" ]
+hold "none on record, no other input: BlackHole stays the input, said" grep -q "there was no default input before start" "$work/unrecorded.out"
+printf 'Fake Microphone\n' > "$work/input.all"; printf 'Fake Speakers\n' > "$work/output.all"
+printf 'Fake Microphone\n' > "$work/input"; printf 'Fake Speakers\n' > "$work/output"
 
 # The --talk recipe, as docs/simulator.md writes it with a UDID put in. ssh runs the string in a
 # shell under a fake home. The fake tmux logs every call and, unless $talk/no-server exists, keeps
