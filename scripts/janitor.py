@@ -100,7 +100,10 @@ judgement:
  14. reports a validation slot a `validate-and-push.sh --hold` command still
      holds `HOLD_GRACE` past the limit on the slot's record: the hold ends
      its command at that limit, by SIGKILL if it must, so one still standing
-     is a command whose hold was killed outright.
+     is a command whose hold was killed outright;
+ 15. reports one audio lane fault that more than one commit's validation met
+     inside `LANE_WINDOW`, read off the validations' logs here: a lane dead
+     on buddybox reds every PR's topo_ui at once.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, a reviewer still red after its
@@ -226,6 +229,10 @@ SIGNED_IN_SIMULATOR = "B2A3C283-54BE-4AB2-825F-2E507EFF8739"   # the iCloud-sign
 COMPILE_CACHE = re.compile(r"com\.apple\.e5rt\.e5bundlecache(\.old)?")   # exactly these names, in `zone.hexagon.topo`
 COMPILE_CACHE_MIN = 3 * 1024 ** 3   # a shut-down simulator's caches are emptied once they hold this much
 VALIDATE_CACHE = "~/Library/Caches/topo-validate"   # validate-and-push.sh's slots (TOPO_VALIDATE_CACHE)
+VALIDATE_LOGS = "~/Library/Logs/topo-validate"     # validate-and-push.sh's logs, <sha>/<run>/ (TOPO_VALIDATE_LOGS)
+LANE_WINDOW = timedelta(hours=3)   # the validations read for one audio lane fault
+LANE_DEAD = re.compile(r"::error::audio lane dead (?:before|after) the microphone test: (.+)$")
+RUN_NAME = re.compile(r"^(\d{8}T\d{6}Z)-\d+$")
 PENDING_MAX = 200                  # report lines kept for a later delivery
 
 UNCHECKED = re.compile(r"^\s*[-*] \[ \]", re.M)
@@ -1511,6 +1518,33 @@ def decide_holds(records, now):
     return out
 
 
+def lane_cause(text):
+    """An audio lane failure with what varies between runs taken out: the
+    meter's figures in brackets, and every number."""
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", re.sub(r"\([^)]*\)", "", text))).strip()
+
+
+def decide_lane(faults, now):
+    """The audio lane faults that more than one commit's validation met inside
+    LANE_WINDOW, as [{cause, text, commits, since}], the newest text of each:
+    a lane dead on buddybox reds topo_ui for every PR at once, and is the
+    lane's, not theirs. `faults` is [(sha, when, text)], one a lane error a
+    validation's log carries. Pure."""
+    by = {}
+    for sha, when, text in faults:
+        if now - when > LANE_WINDOW:
+            continue
+        by.setdefault(lane_cause(text), []).append((when, sha, text))
+    out = []
+    for cause, seen in sorted(by.items()):
+        commits = sorted({sha for _, sha, _ in seen})
+        if len(commits) < 2:
+            continue
+        seen.sort()
+        out.append({"cause": cause, "text": seen[-1][2], "commits": commits, "since": seen[0][0]})
+    return out
+
+
 def due(state, key, now):
     """A report key is due when it has not fired inside REPEAT."""
     last = parse_time(state.get("fired", {}).get(key))
@@ -2039,6 +2073,28 @@ class Shell:
                 p = self.run(["ps", "-o", "lstart=", "-p", lines[0]], check=False,
                              env=dict(os.environ, LC_ALL="C", TZ="UTC"))
                 out[n] = (lines, p.stdout.strip() if p.returncode == 0 else "")
+        return out
+
+    def lane_faults(self, now):
+        """Every audio lane error in a validation's log here begun inside
+        LANE_WINDOW, as decide_lane reads them: (sha, when the run began, the
+        error). A run is <sha>/<YYYYmmddTHHMMSSZ>-<pid>/mac-suite.log."""
+        root = os.path.expanduser(os.environ.get("TOPO_VALIDATE_LOGS", VALIDATE_LOGS))
+        out = []
+        for sha in os.listdir(root) if os.path.isdir(root) else []:
+            runs = os.path.join(root, sha)
+            for run in os.listdir(runs) if os.path.isdir(runs) else []:
+                m = RUN_NAME.match(run)
+                if not m:
+                    continue
+                when = datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+                if now - when > LANE_WINDOW:
+                    continue
+                try:
+                    with open(os.path.join(runs, run, "mac-suite.log"), errors="replace") as f:
+                        out.extend((sha, when, d.group(1).strip()) for d in map(LANE_DEAD.search, f) if d)
+                except OSError:
+                    continue   # no log yet, or one pruned since the listing
         return out
 
     def shutdown_simulator(self, udid):
@@ -2895,6 +2951,22 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         state["fired"].pop("holds:read", None)
     except (RuntimeError, OSError) as ex:
         say("holds:read", f"could not read the validation slots: {ex}")
+    # 15: one audio lane fault that more than one commit's validation met, said
+    # once a REPEAT while it stands: the lane is buddybox's, and each PR's red
+    # topo_ui is that one fault.
+    try:
+        lanes = set()
+        for f in decide_lane(sh.lane_faults(now), now):
+            key = f"lane:{f['cause']}"
+            lanes.add(key)
+            shas = ", ".join(c[:7] for c in f["commits"][:8]) + (f" and {len(f['commits']) - 8} more" if len(f["commits"]) > 8 else "")
+            say(key, f"audio lane: {len(f['commits'])} commits' topo_ui met the same lane fault on buddybox since "
+                     f"{f['since']:%H:%MZ} ({shas}): {f['text']}. It is the lane's, not those PRs'; "
+                     f"`scripts/ci-audio-lane.sh check now` on buddybox says whether it still stands.")
+        state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lane:") or k in lanes}
+        state["fired"].pop("lane:read", None)
+    except (RuntimeError, OSError) as ex:
+        say("lane:read", f"could not read the validations' logs for the audio lane: {ex}")
 
     # 6: the open issues nobody has triaged.
     # Issue lines are the first cut: the pass's PR lines come first, a pass
@@ -3015,7 +3087,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         live = {pr["headRefOid"] for pr in prs}
         opened = {f"pr:{pr['number']}" for pr in prs}
         state["fired"] = {k: v for k, v in state["fired"].items()
-                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:", "hold:"))
+                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:", "hold:", "lane:"))
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}
