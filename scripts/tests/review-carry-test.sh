@@ -202,8 +202,10 @@ is "a check read that fails exits 1" "$code" 1
 is "a check read that fails prints nothing" "$out" ""
 case "$err" in *"::error::"*) ok "a check read that fails says so as an error" ;; *) fail "no ::error:: in '$err'" ;; esac
 
-# A remote git cannot fetch from is no carry, said, and no failure of the step.
-out="$(cd "$work/run" && PATH="$work/bin:$PATH" PR_NUMBER=7 GITHUB_REPOSITORY=samdu/topo HEAD_SHA="$M1" BASE_SHA="$B2" \
+# A remote git cannot fetch from is no carry, said, and no failure of the step: in a clone that
+# has none of the commits yet, since git asks no remote for commits it already has.
+git init -q "$work/run-empty"
+out="$(cd "$work/run-empty" && PATH="$work/bin:$PATH" PR_NUMBER=7 GITHUB_REPOSITORY=samdu/topo HEAD_SHA="$M1" BASE_SHA="$B2" \
   REVIEW_REMOTE="$work/nowhere" REVIEW_GH_ATTEMPTS=2 REVIEW_GH_BACKOFF=0 "$script" 2>"$work/err")"
 code=$?; err="$(cat "$work/err")"
 is "an unreachable remote exits 0" "$code" 0
