@@ -1366,6 +1366,15 @@ echo 2 > "$there/slots.count"
 second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
 is "lent for two: a second hold there has the other slot at once" "$status" 0
 case "$second_out" in *"Slot 2 is held for"*) ok "lent for two: the second hold is in slot 2" ;; *) fail "lent for two: $second_out" ;; esac
+# Lent for two, slot 2 holding a suite another Mac sent, left going without its script: a
+# second hold does not take that slot.
+mkdir -p "$there/slots/2"; printf 'ghost-%s\nothers\n' "$$" > "$there/slots/2/run"
+perl -e 'sleep 120' "$there/logs/ghost-$$" left & ghost=$!
+until_true eval "ps -axww -o args= | grep -v grep | grep -qF 'logs/ghost-$$'"
+second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
+is "a sent suite left going in slot 2: a second hold does not take it" "$status" 2
+case "$second_out" in *"slot 2: a suite another Mac sent here (run ghost-$$) is still running without its script"*) ok "a sent suite left going in slot 2: it is named" ;; *) fail "a sent suite left going in slot 2: $second_out" ;; esac
+kill "$ghost" 2>/dev/null; wait "$ghost" 2>/dev/null; rm -f "$there/slots/2/run"
 : > "$work/host-hold/first"; wait "$first_hold"; is "lent for two: the first hold exits as its command did" "$?" 0
 rm -f "$there/slots.count"
 

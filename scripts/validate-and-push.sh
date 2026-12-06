@@ -731,6 +731,17 @@ line_clear() {
   slot_held="$(grep -c . <<<"$before") ahead in the line, the first $(sed -n 1p <<<"$before")"
   return 1
 }
+# A validation's suite another Mac sent here, on a lent Mac, still running though the script
+# that took the slot for it (on_host, in validate-and-push.sh there) was killed: its slot's
+# record of the run (slots/<n>/run) and a process with that run's results in its arguments, as
+# on_host's own left_in reads it. Prints the run's name.
+sent_left_in() {  # sent_left_in <slot directory>
+  local run
+  run="$(sed -n 1p "$1/run" 2>/dev/null)"
+  [ -n "$run" ] || return 1
+  ps -axww -o args= | grep -v grep | grep -q -e "$cache/logs/$run[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $run\$" || return 1
+  echo "$run"
+}
 take_slot() {  # take_slot [--line-read: line_clear has said this run is first]
   local n orphan held="" orphans=""
   [ "${1-}" = --line-read ] || line_clear || return 0
@@ -741,6 +752,8 @@ take_slot() {  # take_slot [--line-read: line_clear has said this run is first]
       held="$held; slot $n: $(cat "$cache/slots/$n/holder" 2>/dev/null || echo unknown)"
     elif orphan="$(orphan_in "$cache/slots/$n")"; then
       orphans="$orphans; slot $n: ${orphan#* } of an earlier validation is still running without its script, pid ${orphan%% *}, end it with \`kill ${orphan%% *}\`"
+    elif orphan="$(sent_left_in "$cache/slots/$n")"; then
+      orphans="$orphans; slot $n: a suite another Mac sent here (run $orphan) is still running without its script; its processes name $cache/logs/$orphan"
     else
       slot="$n"
       break
