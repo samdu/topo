@@ -56,7 +56,7 @@
 #      (~/Library/Caches/topo-validate/queue.lock), so no name is taken while a run reads the line.
 #      With another Mac named (TOPO_VALIDATE_HOSTS="thicc-boi", or a line of
 #      ~/Library/Caches/topo-validate/hosts while the variable is not set, which is what
-#      scripts/validate-host.sh writes; neither by default)
+#      scripts/validate-host.sh writes, read again at each look; neither by default)
 #      `topo_unit`, `others` and `scripts` go there first, over ssh, and here only when it is busy or
 #      cannot be used: the commit is pushed to a repository of the Mac's own
 #      (~/Library/Caches/topo-validate/repo.git there), checked out in a validation
@@ -104,7 +104,10 @@
 # the command with it held, as a suite is run (its pid on
 # record in the slot, nothing it leaves behind holding the slot), then exits with the
 # command's status. It asks nothing of the tree, runs no suite, pushes and posts nothing. A
-# simulator run by hand goes through it, so it is never beside a validation's suite here.
+# simulator run by hand goes through it, so it is never beside a validation's suite here. Run on
+# a lent Mac, from a worktree there, it takes one of that Mac's slots (slots.count there), and
+# its record as a run in the slot (slots/<n>/run) keeps a validation's suite sent there off it,
+# a command a SIGKILL of this script left going included (on_host's left_in).
 # The command has a time limit, HOLD_LIMIT unless --limit names one (`<n>` minutes, or `<n>s`,
 # `<n>m`, `<n>h`), counted from its start. The command runs in a process group of its own, and
 # at the limit that group is sent SIGTERM, then SIGKILL when it has not ended HOLD_KILL_AFTER
