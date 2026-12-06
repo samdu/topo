@@ -1936,7 +1936,7 @@ class Shell:
         """The main checkout as (branch or None when detached, its head, origin/main as
         last fetched, whether a tracked file is changed or staged)."""
         branch = self.run(["git", "-C", checkout, "symbolic-ref", "--short", "-q", "HEAD"], check=False).stdout.strip() or None
-        head = self.run(["git", "-C", checkout, "rev-parse", "HEAD"]).stdout.strip()
+        head = self.tip(checkout)
         main = self.run(["git", "-C", checkout, "rev-parse", "origin/main"]).stdout.strip()
         dirty = self.run(["git", "-C", checkout, "status", "--porcelain", "--untracked-files=no"]).stdout.strip() != ""
         return branch, head, main, dirty
@@ -1959,7 +1959,7 @@ class Shell:
 
         def where():
             ref = git("symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
-            return ref, git("rev-parse", "HEAD").stdout.strip()
+            return ref, self.tip(checkout)
 
         ref, at = where()
         if ref != "refs/heads/main" or at != head:

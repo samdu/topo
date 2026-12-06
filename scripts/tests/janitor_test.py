@@ -1541,6 +1541,7 @@ elif tool == "git":
     topo = "-C" in a and a[a.index("-C") + 1] == "/r/topo"
     def co(key, default):
         ph = phase() if topo else "read"
+        if ph == "merged" and key in S.get("after_merge", {}): return S["after_merge"][key]
         if ph != "read" and key in S.get("race", {}): return S["race"][key]
         if ph == "merged" and key == "checkout_head" and not S.get("ff_stuck"): return S.get("checkout_main", S.get("tip", "2222"))
         return S.get(key, default)
@@ -2179,6 +2180,8 @@ class WholePass(unittest.TestCase):
                  (dict(race={"checkout_branch": "buddy/z"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/buddy/z"),
                  (dict(race={"checkout_head": "4444"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/main at 4444)"),
                  (dict(race={"status": {"/r/topo": " M CLAUDE.md"}}), "would not fast-forward from 1111 to 3333: a tracked file changed under the pass"),
+                 (dict(after_merge={"checkout_branch": "buddy/w"}),
+                  "would not fast-forward from 1111 to 3333: after the merge it is refs/heads/buddy/w at 3333, not main at 3333"),
                  (dict(ff_stuck=True), "would not fast-forward from 1111 to 3333: after the merge it is refs/heads/main at 1111, not main at 3333"),
                  (dict(checkout_ancestor=False), "is at 1111, which origin/main (3333) does not contain"),
                  (dict(ff_refused=True), "would not fast-forward from 1111 to 3333")]
@@ -2190,7 +2193,7 @@ class WholePass(unittest.TestCase):
             p, calls = self.run_pass(s)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn(f"the main checkout /r/topo {why}", texts(), why)
-            if not {"ff_refused", "ff_stuck"} & set(kw):
+            if not {"ff_refused", "ff_stuck", "after_merge"} & set(kw):
                 self.assertNotIn("--ff-only", calls, why)
             self.run_pass(s)
             self.assertEqual(texts().count("the main checkout /r/topo"), 1, f"{why}: once per REPEAT")
