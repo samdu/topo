@@ -675,6 +675,10 @@ targets:
         # household's Apple IDs and the log never is.
         com.apple.developer.icloud-container-identifiers: [iCloud.zone.hexagon.topo, iCloud.zone.hexagon.topo.board]
         com.apple.developer.icloud-services: [CloudKit]
+        # The hub's own group first, since the first is where an item naming none is kept; then
+        # the connections' group, which the phone's app names too, so a token connected on either
+        # syncs to the other through iCloud Keychain (KeychainConnectionStore.syncGroup).
+        keychain-access-groups: [$(AppIdentifierPrefix)zone.hexagon.topo.hub, $(AppIdentifierPrefix)zone.hexagon.topo.connections]
     info:
       path: Apps/TopoHub/Info.plist
       properties:

@@ -537,6 +537,49 @@ final class ConnectionsTests: XCTestCase {
         XCTAssertEqual(connections.github, .disconnected)
         XCTAssertNil(try store.load(.github))
     }
+
+    // MARK: Synced through iCloud Keychain
+
+    /// A sign-out, a takeover or a demotion here is not the person disconnecting their other
+    /// devices: a token synced to them stands, and the row says so.
+    func testForgetLeavesASyncedTokenToTheOtherDevices() throws {
+        store = InMemoryConnectionStore([.github: Connection(token: "t", account: "samdu"),
+                                         .onePassword: Connection(token: "ops_t", account: "Homelab")],
+                                        synced: [.github])
+        let connections = connections()
+        connections.forget()
+        XCTAssertEqual(try store.load(.github), Connection(token: "t", account: "samdu"))
+        XCTAssertEqual(connections.github, .connected(login: "samdu"))
+        XCTAssertNil(try store.load(.onePassword), "a token on this device alone is forgotten")
+        XCTAssertEqual(connections.onePassword, .disconnected)
+    }
+
+    /// A first launch forgets an earlier install's token on this device, and not one synced from
+    /// the person's other devices.
+    func testAFirstLaunchKeepsASyncedToken() throws {
+        store = InMemoryConnectionStore([.github: Connection(token: "t", account: "samdu")], synced: [.github])
+        let connections = Connections(store: store, flow: github, copy: { _ in }, browser: browser,
+                                      leftBehind: .isolated(installed: false))
+        XCTAssertEqual(connections.github, .connected(login: "samdu"))
+    }
+
+    /// The person's Disconnect is everywhere: the synced copy goes too.
+    func testDisconnectRemovesASyncedToken() throws {
+        store = InMemoryConnectionStore([.github: Connection(token: "t", account: "samdu")], synced: [.github])
+        let connections = connections()
+        connections.disconnectGitHub()
+        XCTAssertNil(try store.load(.github))
+        XCTAssertEqual(connections.github, .disconnected)
+    }
+
+    /// A token another device connected after the rows were read is shown as Connections opens.
+    func testRefreshShowsATokenThatArrivedFromAnotherDevice() throws {
+        let connections = connections()
+        XCTAssertEqual(connections.github, .disconnected)
+        try store.save(Connection(token: "t", account: "samdu"), for: .github)
+        connections.refresh()
+        XCTAssertEqual(connections.github, .connected(login: "samdu"))
+    }
 }
 
 extension ConnectionsLeftBehind {
