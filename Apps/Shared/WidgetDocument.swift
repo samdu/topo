@@ -219,6 +219,10 @@ enum WidgetColour: Equatable, Sendable {
     enum Token: String, CaseIterable, Sendable {
         case primary, secondary, highlight, signal, onPrimary, onSecondary
         case background, surface, border, text, textMuted
+        /// Nothing: as a document's `tint`, the widget's background drawn clear, so the wallpaper
+        /// shows through it (`containerBackground` over `Color.clear`, iOS 17 on). Widgets are
+        /// not given the wallpaper to blur, so there is no frosted one.
+        case clear
     }
 
     var color: Color {
@@ -236,6 +240,7 @@ enum WidgetColour: Equatable, Sendable {
             case .border: Theme.border
             case .text: Theme.text
             case .textMuted: Theme.textMuted
+            case .clear: Color.clear
             }
         case .hex(let light, let dark):
             Theme.colour(light: light, dark: dark) ?? Theme.text
@@ -1077,7 +1082,7 @@ final class WidgetReader {
 
     // MARK: Values
 
-    static let notAColour = "is not a colour: a Theme token (\(WidgetColour.Token.allCases.map(\.rawValue).joined(separator: ", "))), \"#RRGGBB\", or a pair of them for light and dark"
+    static let notAColour = "is not a colour: a Theme token (\(WidgetColour.Token.allCases.map(\.rawValue).joined(separator: ", "))), \"#RRGGBB\" or \"#RRGGBBAA\" (the last two digits its opacity), or a pair of them for light and dark"
     static let notADate = "is not an ISO 8601 date and time"
 
     func date(_ raw: Any) -> Date? {
