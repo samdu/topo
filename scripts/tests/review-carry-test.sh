@@ -90,16 +90,20 @@ esac
 SH
 chmod +x "$work/bin/gh"
 
-verdict() {  # verdict <sha or empty>: a Codex verdict comment as post_feedback posts it
-  local marker=""
+verdict() {  # verdict <sha or empty> [blocking]: a Codex verdict comment as post_feedback posts it
+  local marker="" said=$'\n\nLooks right.'
   [ -z "$1" ] || marker=$'\n'"<!-- agent-review-sha: $1 -->"
-  jq -nc --arg b "<!-- agent-review: codex -->$marker"$'\n'"### Codex review"$'\n\nLooks right.' \
+  [ -z "${2:-}" ] || said=$'\n\n'"**Blocking — this merge is held** until the findings below are fixed."
+  jq -nc --arg b "<!-- agent-review: codex -->$marker"$'\n'"### Codex review$said" \
     '{user: {login: "github-actions[bot]"}, body: $b}'
 }
-gate() {  # gate <conclusion>:<completed_at> ...
-  local runs="[]" c
+gate() {  # gate <conclusion>:<completed_at>[/<app slug>[/<PR number>]] ...
+  local runs="[]" c conclusion at app pr
   for c in "$@"; do
-    runs="$(jq -c --arg c "${c%%:*}" --arg t "${c#*:}" '. + [{status: "completed", conclusion: $c, completed_at: $t}]' <<<"$runs")"
+    conclusion="${c%%:*}"
+    IFS=/ read -r at app pr <<<"${c#*:}"
+    runs="$(jq -c --arg c "$conclusion" --arg t "$at" --arg a "${app:-github-actions}" --argjson n "${pr:-7}" \
+      '. + [{status: "completed", conclusion: $c, completed_at: $t, app: {slug: $a}, pull_requests: [{number: $n}]}]' <<<"$runs")"
   done
   jq -c '{check_runs: .}' <<<"$runs"
 }
@@ -139,6 +143,13 @@ FAKE_COMMENTS="[$(jq -nc --arg b "<!-- agent-review: codex -->"$'\n'"<!-- agent-
 is "a verdict posted by anyone but the bot is no verdict" "$out" "carried=false"
 
 FAKE_CHECKS="$(gate failure:2026-12-01T10:00:00Z)" run "$M1"; is "a blocking gate is not carried" "$out" "carried=false"
+FAKE_COMMENTS="[$(verdict "$P"),$(verdict "$P" blocking)]" run "$M1"
+is "a blocking newest verdict is not carried over an earlier gate's success" "$out" "carried=false"
+FAKE_CHECKS="$(gate success:2026-12-01T10:00:00Z failure:2026-12-01T11:00:00Z/some-other-app)" run "$M1"
+is "another app's check named review_gate is not the gate" "$out" "carried=true
+carried_from=$P"
+FAKE_CHECKS="$(gate success:2026-12-01T10:00:00Z/other-app)" run "$M1"; is "another app's success is not the gate's" "$out" "carried=false"
+FAKE_CHECKS="$(gate success:2026-12-01T10:00:00Z/github-actions/9)" run "$M1"; is "another PR's gate at the head is not this PR's" "$out" "carried=false"
 FAKE_CHECKS="$(gate)" run "$M1"; is "no gate is not carried" "$out" "carried=false"
 FAKE_CHECKS="$(gate success:2026-12-01T10:00:00Z failure:2026-12-01T11:00:00Z)" run "$M1"
 is "a success older than a failure is not carried" "$out" "carried=false"

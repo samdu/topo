@@ -11,8 +11,9 @@
 # A verdict is carried only when all of these hold, and the reason one does not is said on stderr:
 #   - the newest Codex verdict (scripts/review-verdicts.sh) names the head it read on its second
 #     line, as post_feedback writes it, and that head is not this one;
-#   - `review_gate` passed at that head: the newest of its completed check runs there, cancelled
-#     and skipped ones aside, concluded `success`, which is the gate's own judgement of the verdict
+#   - that verdict is not blocking;
+#   - `review_gate` passed at that head: the newest of the completed check runs GitHub Actions
+#     made there for this PR, cancelled and skipped ones aside, concluded `success`, which is the gate's own judgement of the verdict
 #     (not blocking, not a reviewer that gave up), so a blocking verdict, the cap or no verdict is
 #     never carried;
 #   - that head is an ancestor of this one, and every commit this head has that neither it nor the
@@ -43,12 +44,16 @@ previous="$(tail -n 1 <<<"$bodies" | jq -r .)"
 prev_sha="$(sed -n '2s/^<!-- agent-review-sha: \([0-9a-f]\{40\}\) -->$/\1/p' <<<"$previous")"
 [ -n "$prev_sha" ] || fresh "the newest Codex verdict names no commit"
 [ "$prev_sha" != "$HEAD_SHA" ] || fresh "the newest Codex verdict read this head"
+# The newest verdict is the one carried, so a blocking one never is, whatever gate passed at its
+# head before it was posted (a head reviewed twice, its second run cancelled).
+case "$previous" in *'**Blocking —'*) fresh "the newest Codex verdict, at ${prev_sha:0:7}, is blocking" ;; esac
 
 err="$(mktemp)"
 trap 'rm -f "$err"' EXIT
 attempt=1
 until gate="$(gh api "repos/$GITHUB_REPOSITORY/commits/$prev_sha/check-runs?check_name=review_gate&per_page=100" \
-    --jq '[.check_runs[] | select(.status == "completed" and (.conclusion != "cancelled" and .conclusion != "skipped"))]
+    --jq '[.check_runs[] | select(.app.slug == "github-actions" and any(.pull_requests[]; .number == '"$PR_NUMBER"')
+                            and .status == "completed" and (.conclusion != "cancelled" and .conclusion != "skipped"))]
           | max_by(.completed_at) | .conclusion // "none"' 2>"$err")"; do
   if [ "$attempt" -ge "$GH_ATTEMPTS" ]; then
     log "::error::could not read review_gate at ${prev_sha:0:7} after $GH_ATTEMPTS attempts, so whether its verdict passed is unknown; re-run the job: $(head -n 1 "$err")"
@@ -62,9 +67,9 @@ done
 
 # The job's checkout is one commit deep, and an ancestry or a merge base is read across history: a
 # shallow repository is deepened whole (the checkout's blob filter keeps that to commits and trees).
-deepen=()
-[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != true ] || deepen=(--unshallow)
-if ! out="$(git fetch --no-tags --quiet "${deepen[@]}" "$REMOTE" "$prev_sha" "$HEAD_SHA" "$BASE_SHA" 2>&1)"; then
+deepen=""
+[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != true ] || deepen=--unshallow
+if ! out="$(git fetch --no-tags --quiet ${deepen:+"$deepen"} "$REMOTE" "$prev_sha" "$HEAD_SHA" "$BASE_SHA" 2>&1)"; then
   fresh "could not fetch ${prev_sha:0:7}, ${HEAD_SHA:0:7} and ${BASE_SHA:0:7}: $(head -n 1 <<<"$out")"
 fi
 git merge-base --is-ancestor "$prev_sha" "$HEAD_SHA" 2>/dev/null \
