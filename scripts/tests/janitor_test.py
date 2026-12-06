@@ -726,7 +726,7 @@ class Decisions(unittest.TestCase):
 
     def test_more_pending_lines_than_the_cap_drops_the_oldest_and_says_so(self):
         sent = []
-        class Sh:
+        class Sh(PmRunning):
             def post(self, url, body, token):
                 sent.append(body["text"]); return 200, "ok"
         with tempfile.TemporaryDirectory() as d:
@@ -983,11 +983,11 @@ class TickedFirst(unittest.TestCase):
     def test_leading_lines_survive_the_delivery_cap(self):
         lead = [janitor.LEAD + "#7 is a draft"]
         state = {"pending": lead + [f"line {i}" for i in range(janitor.PENDING_MAX + 50)]}
-        janitor.deliver(None, state, NOW, dry=True, log=lambda t: None)
+        janitor.deliver(PmRunning(), state, NOW, dry=True, log=lambda t: None)
         self.assertEqual(state["undelivered"], [])
         state = {"pending": lead + [f"line {i}" for i in range(janitor.PENDING_MAX + 50)]}
         sent = []
-        janitor.deliver(None, state, NOW, dry=True, log=sent.append)
+        janitor.deliver(PmRunning(), state, NOW, dry=True, log=sent.append)
         text = "\n".join(sent)
         self.assertIn("#7 is a draft", text)
         self.assertIn(f"line {janitor.PENDING_MAX + 49}", text)
@@ -998,7 +998,7 @@ class TickedFirst(unittest.TestCase):
         old = {"id": "a", "at": "x", "lines": [janitor.LEAD + "#7 is a draft"] + [f"old {i}" for i in range(10)]}
         state = {"undelivered": [old], "pending": [f"new {i}" for i in range(janitor.PENDING_MAX)]}
         sent = []
-        janitor.deliver(None, state, NOW, dry=True, log=sent.append)
+        janitor.deliver(PmRunning(), state, NOW, dry=True, log=sent.append)
         text = "\n".join(sent)
         self.assertIn("#7 is a draft", text)
         self.assertNotIn("old 3", text)
@@ -1568,6 +1568,7 @@ elif tool == "git":
     topo = "-C" in a and a[a.index("-C") + 1] == "/r/topo"
     def co(key, default):
         ph = phase() if topo else "read"
+        if ph == "merged" and key in S.get("after_merge", {}): return S["after_merge"][key]
         if ph != "read" and key in S.get("race", {}): return S["race"][key]
         if ph == "merged" and key == "checkout_head" and not S.get("ff_stuck"): return S.get("checkout_main", S.get("tip", "2222"))
         return S.get(key, default)
@@ -1603,6 +1604,10 @@ elif tool == "xcrun" and a[:2] == ["simctl", "shutdown"]:
     sys.exit(0)
 elif tool == "ps" and "lstart=" in a:
     out(S.get("lstart", {}).get(a[-1], ""))
+elif tool == "kubectl":
+    # topo-pm is running unless a test says otherwise.
+    if S.get("kubectl_fails"): print("error: You must be logged in to the server (Unauthorized)", file=sys.stderr); sys.exit(1)
+    out("" if S.get("pm_down") else "pod/agent-topo-pm-3-abcde")
 elif tool == "ps":
     # `ps_later` is the list from the pass's second read on: a run that began between them.
     second = open(os.environ["FAKE_LOG"]).read().count("ps -axwwo") > 1
@@ -1668,17 +1673,26 @@ class ReportTarget(unittest.TestCase):
                          ("buddy-prime", "http://192.168.1.201/mesh/buddy-prime/deliver"))
 
 
+class PmRunning:
+    """A shell that says topo-pm is running, for `deliver` called directly."""
+    def agent_running(self, name):
+        return True
+
+
 class Bridge(http.server.BaseHTTPRequestHandler):
     """The PM's bridge, as far as /deliver goes: records every body and
     bearer, answers what the test scripted."""
     status = 200
     received = []
     short_body = False   # a 200 with a Content-Length longer than what is sent: IncompleteRead at the client
+    hold = None          # a threading.Event: the bridge takes the body, then answers nothing until it is set
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
         Bridge.received.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        if Bridge.hold is not None:
+            Bridge.hold.wait(30)
         self.send_response(Bridge.status)
         self.send_header("Content-Type", "application/json")
         answer = json.dumps({"status": "delivered" if Bridge.status == 200 else "no"}).encode()
@@ -1714,7 +1728,7 @@ class WholePass(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", self.work]))
         self.bin = os.path.join(self.work, "bin")
         os.makedirs(self.bin)
-        for tool in ("gh", "git", "tmux", "curl", "bash", "claude", "xcrun", "ps"):
+        for tool in ("gh", "git", "tmux", "curl", "bash", "claude", "xcrun", "ps", "kubectl"):
             p = os.path.join(self.bin, tool)
             with open(p, "w") as f:
                 f.write(FAKE)
@@ -1733,6 +1747,7 @@ class WholePass(unittest.TestCase):
             json.dump(self.seed, f)
         self.env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_LOG=self.log,
                         FAKE_SCRIPT=self.script, HOME=self.work, TOPO_JANITOR_DELIVER_URL=self.url,
+                        TOPO_JANITOR_BACKUP_URL=self.url.replace("/mesh/daphne/", "/mesh/buddy-prime/"),
                         TOPO_JANITOR_MESH_ENV=self.mesh_env, JANITOR_STATE=self.state,
                         TOPO_JANITOR_CLAUDE=os.path.join(self.bin, "claude"))
 
@@ -1814,6 +1829,110 @@ class WholePass(unittest.TestCase):
         self.assertIn("swept worktree topo-old", got["body"]["text"])
         self.assertIn("killed tmux topo-old", got["body"]["text"])
         self.assertEqual((self.state_file()["pending"], self.undelivered()), ([], []))
+
+    def test_with_topo_pm_not_running_the_report_goes_to_buddy_prime_saying_so(self):
+        p, calls = self.run_pass(self.scripted())
+        self.assertIn("kubectl get pods -n apps -l agent-pod/name=topo-pm --field-selector=status.phase=Running -o name", calls)
+        self.assertEqual(Bridge.received[-1]["body"]["to"], "topo-pm")
+        self.assertNotIn("sent to buddy-prime", Bridge.received[-1]["body"]["text"])
+        for kw, why in ((dict(pm_down=True), "because topo-pm is not running."),
+                        (dict(kubectl_fails=True), "because whether topo-pm is running could not be read (")):
+            Bridge.received = []
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            p, calls = self.run_pass(self.scripted(**kw))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(len(Bridge.received), 1)
+            got = Bridge.received[0]
+            self.assertEqual((got["path"], got["body"]["to"]), ("/mesh/buddy-prime/deliver", "buddy-prime"))
+            self.assertIn(f"- For topo-pm, sent to buddy-prime {why}", got["body"]["text"])
+            self.assertTrue(got["body"]["notice"]["text"].startswith(f"- For topo-pm, sent to buddy-prime {why}"))
+            self.assertIn("merged #7", got["body"]["text"])
+            self.assertEqual(self.undelivered(), [])
+
+    def test_a_report_to_that_is_no_pod_is_sent_to_whatever_kubectl_says(self):
+        self.env["TOPO_JANITOR_REPORT_TO"] = "buddy-krista"
+        p, calls = self.run_pass(self.scripted(pm_down=True))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("kubectl", calls)
+        self.assertEqual(len(Bridge.received), 1)
+        got = Bridge.received[0]
+        self.assertEqual((got["path"], got["body"]["to"]), ("/mesh/daphne/deliver", "buddy-krista"))
+        self.assertNotIn("sent to buddy-prime", got["body"]["text"])
+
+    def test_with_topo_pm_down_queued_reports_and_a_new_one_go_to_buddy_prime_in_order(self):
+        seed = dict(self.seed, undelivered=[{"id": "old-1", "at": "2026-12-05T01:00Z", "lines": ["first queued"]},
+                                            {"id": "old-2", "at": "2026-12-05T01:15Z", "lines": ["second queued"]}])
+        with open(self.state, "w") as f:
+            json.dump(seed, f)
+        p, calls = self.run_pass(self.scripted(pm_down=True))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(calls.count("kubectl get pods"), 1, "read once a pass")
+        got = Bridge.received
+        self.assertEqual([m["path"] for m in got], ["/mesh/buddy-prime/deliver"] * 3)
+        self.assertEqual([m["body"]["to"] for m in got], ["buddy-prime"] * 3)
+        self.assertEqual([m["body"]["id"] for m in got][:2], ["old-1", "old-2"])
+        self.assertNotIn(got[2]["body"]["id"], ("old-1", "old-2"))
+        for m, line in zip(got, ("first queued", "second queued", "merged #7")):
+            text = m["body"]["text"].splitlines()
+            self.assertEqual(text[1], "- For topo-pm, sent to buddy-prime because topo-pm is not running.")
+            self.assertTrue(m["body"]["notice"]["text"].startswith("- For topo-pm, sent to buddy-prime because topo-pm is not running.\n"))
+            self.assertIn(line, m["body"]["text"])
+        self.assertIn("pass at 2026-12-05T01:00Z", got[0]["body"]["text"])
+        self.assertEqual(self.state_file()["undelivered"], [])
+
+    def test_a_pass_killed_mid_send_retries_the_envelope_it_saved(self):
+        Bridge.hold = threading.Event()
+        try:
+            with open(self.script, "w") as f:
+                json.dump(self.scripted(pm_down=True), f)
+            argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--no-triage"]
+            child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            deadline = time.time() + 30
+            while not Bridge.received and time.time() < deadline and child.poll() is None:
+                time.sleep(0.05)
+            child.kill()
+            child.communicate(timeout=30)
+        finally:
+            Bridge.hold.set()
+            Bridge.hold = None
+        first = Bridge.received[0]
+        self.assertEqual(first["body"]["to"], "buddy-prime")
+        queued = self.state_file()["undelivered"]
+        self.assertEqual(queued[0]["sent"]["body"], first["body"], "saved before it was posted")
+        # topo-pm is back: the retry is the body the killed pass posted, to where it posted it.
+        Bridge.received = []
+        p, _ = self.run_pass(self.scripted())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((Bridge.received[0]["path"], Bridge.received[0]["body"]), (first["path"], first["body"]))
+        self.assertEqual(self.state_file()["undelivered"], [])
+
+    def test_a_retry_posts_the_envelope_it_was_first_sent_in(self):
+        Bridge.status = 503
+        try:
+            p, _ = self.run_pass(self.scripted(pm_down=True))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            first = Bridge.received[-1]
+            self.assertEqual(first["body"]["to"], "buddy-prime")
+            queued = self.state_file()["undelivered"]
+            self.assertEqual([m["id"] for m in queued], [first["body"]["id"]])
+            self.assertEqual(queued[0]["sent"]["body"], first["body"])
+        finally:
+            Bridge.status = 200
+        # topo-pm is back: the kept message goes as it was, where it was going;
+        # this pass's new lines go to topo-pm.
+        Bridge.received = []
+        p, _ = self.run_pass(self.scripted())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(Bridge.received[0]["path"], first["path"])
+        self.assertEqual(Bridge.received[0]["body"], first["body"])
+        self.assertEqual(len(Bridge.received), 2, "the kept message, then this pass's own")
+        new = Bridge.received[1]
+        self.assertNotEqual(new["body"]["id"], first["body"]["id"])
+        self.assertEqual((new["path"], new["body"]["to"]), ("/mesh/daphne/deliver", "topo-pm"))
+        self.assertNotIn("sent to buddy-prime", new["body"]["text"])
+        self.assertIn("swept worktree topo-old", new["body"]["text"])
+        self.assertEqual(self.state_file()["undelivered"], [])
 
     def test_an_idle_signed_in_simulator_is_shut_and_one_in_use_is_left(self):
         u = janitor.SIGNED_IN_SIMULATOR
@@ -2090,6 +2209,8 @@ class WholePass(unittest.TestCase):
                  (dict(race={"checkout_branch": "buddy/z"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/buddy/z"),
                  (dict(race={"checkout_head": "4444"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/main at 4444)"),
                  (dict(race={"status": {"/r/topo": " M CLAUDE.md"}}), "would not fast-forward from 1111 to 3333: a tracked file changed under the pass"),
+                 (dict(after_merge={"checkout_branch": "buddy/w"}),
+                  "would not fast-forward from 1111 to 3333: after the merge it is refs/heads/buddy/w at 3333, not main at 3333"),
                  (dict(ff_stuck=True), "would not fast-forward from 1111 to 3333: after the merge it is refs/heads/main at 1111, not main at 3333"),
                  (dict(checkout_ancestor=False), "is at 1111, which origin/main (3333) does not contain"),
                  (dict(ff_refused=True), "would not fast-forward from 1111 to 3333")]
@@ -2101,7 +2222,7 @@ class WholePass(unittest.TestCase):
             p, calls = self.run_pass(s)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn(f"the main checkout /r/topo {why}", texts(), why)
-            if not {"ff_refused", "ff_stuck"} & set(kw):
+            if not {"ff_refused", "ff_stuck", "after_merge"} & set(kw):
                 self.assertNotIn("--ff-only", calls, why)
             self.run_pass(s)
             self.assertEqual(texts().count("the main checkout /r/topo"), 1, f"{why}: once per REPEAT")
@@ -3346,9 +3467,23 @@ class WholePass(unittest.TestCase):
         self.assertIn("/logs", calls)
         self.assertNotIn("run rerun", calls)
         self.assertEqual(self.state_file().get("allowance"), {}, "nothing kept, so the next pass reads again")
+        said = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("with its one rerun spent", said)
+        self.assertNotIn("it is rerun once more after", said)
         p, calls = self.run_pass(dict(s, codex_log_error=None, codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1))))
         self.assertIn("/logs", calls)
         self.assertIn(f"7:{HEAD}", self.state_file()["allowance"])
+        self.assertIn("it is rerun once more after", Bridge.received[-1]["body"]["text"], "the time read is said, though the PR was said red before")
+
+    def test_the_allowance_time_is_pruned_with_its_pr_and_head(self):
+        s, j = self.spent(codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1)))
+        self.run_pass(s)
+        st = self.state_file()
+        st["allowance"][f"9:{HEAD}"] = st["allowance"][f"7:{HEAD}"]   # another PR at the same head, since closed
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(list(self.state_file()["allowance"]), [f"7:{HEAD}"])
 
     def test_no_verdict_reruns_one_job_by_its_id_once_and_the_second_red_is_reported(self):
         j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),

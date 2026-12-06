@@ -121,7 +121,8 @@ step 7 included; everything it does is a `gh`, `git`, `tmux` or shell call
 behind `Shell`, so `--dry-run` prints the pass instead (the model is still
 asked: a question changes nothing). The report, when there is one, is posted to the PM's mesh
 bridge over the fleet's authenticated `/deliver` route with this host's own
-peer token, as `topo-janitor` on the host `buddy-janitor`; a report the far
+peer token, as `topo-janitor` on the host `buddy-janitor`, or to buddy-prime
+while the PM has no running pod; a report the far
 bridge does not take is kept in the state file and sent with the next. A
 pass with nothing new sends nothing, and no report wants an answer: its
 first line says nothing reads one. Nothing here reads a review, merges over a red or
@@ -188,6 +189,14 @@ CHECKOUT = "~/github/topo"
 REPORT_HOST = os.environ.get("TOPO_JANITOR_REPORT_HOST", "daphne")
 REPORT_TO = os.environ.get("TOPO_JANITOR_REPORT_TO", "topo-pm")
 MESH_DELIVER_URL = os.environ.get("TOPO_JANITOR_DELIVER_URL", f"http://192.168.1.201/mesh/{REPORT_HOST}/deliver")
+# While REPORT_TO is topo-pm, the agent of that name in its own pod, and that
+# agent is not running (no Running pod of it in `apps`, or none that can be
+# read), the report goes to BACKUP_TO, buddy-prime, through its own bridge, so
+# a PR waiting on a person is said somewhere read. Any other REPORT_TO is not
+# a pod, and its reports go to it whatever kubectl says.
+POD_AGENT = "topo-pm"
+BACKUP_TO = os.environ.get("TOPO_JANITOR_BACKUP_TO", "buddy-prime")
+BACKUP_URL = os.environ.get("TOPO_JANITOR_BACKUP_URL", f"http://192.168.1.201/mesh/{BACKUP_TO}/deliver")
 MESH_ENV = os.environ.get("TOPO_JANITOR_MESH_ENV", "~/.mesh-bridge-env")
 MESH_SELF = "buddy-janitor"   # this host's verified mesh name; the sender below is the janitor's
 FROM = "topo-janitor"
@@ -333,9 +342,10 @@ def fingerprint(*parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def pr_fingerprint(pr, run, jobs, conds):
+def pr_fingerprint(pr, run, jobs, conds, allowance=None):
     """What a PR's lines were said of: whether a device box is ticked, its head, the unticked boxes, its labels, base and review decision, the run's status and
-    conclusion, every job's conclusion, and which conditions hold. No age and
+    conclusion, every job's conclusion, which conditions hold, and the time
+    its reviewer's allowance is back, once one is known. No age and
     no updated-at, so time passing and a comment move nothing; `idle` is age
     alone and is left out, so a PR already reported is not said again for
     having sat."""
@@ -347,7 +357,7 @@ def pr_fingerprint(pr, run, jobs, conds):
                        sorted(l["name"] for l in pr.get("labels") or []), pr.get("baseRefName"),
                        pr.get("reviewDecision") or "", run.get("status"), run.get("conclusion"),
                        sorted((j["name"], j.get("conclusion") or "") for j in jobs),
-                       sorted(set(conds) - {"idle"}))
+                       sorted(set(conds) - {"idle"}), *((("allowance", allowance),) if allowance else ()))
 
 
 def owners(branch):
@@ -1954,7 +1964,7 @@ class Shell:
         """The main checkout as (branch or None when detached, its head, origin/main as
         last fetched, whether a tracked file is changed or staged)."""
         branch = self.run(["git", "-C", checkout, "symbolic-ref", "--short", "-q", "HEAD"], check=False).stdout.strip() or None
-        head = self.run(["git", "-C", checkout, "rev-parse", "HEAD"]).stdout.strip()
+        head = self.tip(checkout)
         main = self.run(["git", "-C", checkout, "rev-parse", "origin/main"]).stdout.strip()
         dirty = self.run(["git", "-C", checkout, "status", "--porcelain", "--untracked-files=no"]).stdout.strip() != ""
         return branch, head, main, dirty
@@ -1977,7 +1987,7 @@ class Shell:
 
         def where():
             ref = git("symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
-            return ref, git("rev-parse", "HEAD").stdout.strip()
+            return ref, self.tip(checkout)
 
         ref, at = where()
         if ref != "refs/heads/main" or at != head:
@@ -2066,6 +2076,13 @@ class Shell:
         the update when the ref has moved, so a commit that landed is kept."""
         self.run(["git", "-C", checkout, "update-ref", "-d", f"refs/heads/{branch}", head], mutating=True)
 
+    def agent_running(self, name):
+        """Whether the cluster agent `name` has a Running pod (`agent-pod/name`
+        label, namespace apps). Raises RuntimeError when kubectl cannot say."""
+        p = self.run(["kubectl", "get", "pods", "-n", "apps", "-l", f"agent-pod/name={name}",
+                      "--field-selector=status.phase=Running", "-o", "name"], timeout=30)
+        return p.stdout.strip() != ""
+
     def post(self, url, body, token):
         """POST JSON with a bearer. Answers (status, text); raises RuntimeError
         when nothing answers."""
@@ -2108,7 +2125,7 @@ def notice_text(lines):
     return lines[0] if len(lines) == 1 else "\n".join(f"- {l}" for l in lines)
 
 
-def deliver(sh, state, now, dry=False, log=print, warn=None):
+def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: None):
     """The reports to the PM, through its bridge's /deliver as the fleet's
     bridges forward to each other: this host's verified name as `from`, the
     janitor as `sender`. This pass's lines become one message under a new id;
@@ -2119,7 +2136,11 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
     settles a message, a 400 is the bridge refusing it for good (dropped, and
     said to have been), and anything else keeps it and every message after it.
     Of more than PENDING_MAX lines standing the oldest messages go, with a
-    message of its own saying how many lines."""
+    message of its own saying how many lines. A message goes to REPORT_TO, or
+    to BACKUP_TO while REPORT_TO is the POD_AGENT and its pod is not running,
+    and the envelope it is first sent in (where to, and the body) is kept with
+    it and saved (`persist`) before it is posted, so every retry, a pass
+    killed mid-send included, posts that envelope as it was."""
     warn = warn or (lambda s: print(s, file=sys.stderr, flush=True))
     queue = list(state.get("undelivered", []))
     lines = list(state.get("pending", []))
@@ -2152,24 +2173,47 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
     if not dry and not token:
         warn(f"report not delivered (no BRIDGE_PEER_TOKEN in {MESH_ENV}); kept for the next pass")
         return
+    route = []
+
+    def where():
+        """(to, url, why) for a message not yet sent, read once a pass."""
+        if not route:
+            why = None
+            if REPORT_TO == POD_AGENT:
+                try:
+                    if not sh.agent_running(REPORT_TO):
+                        why = f"{REPORT_TO} is not running"
+                except RuntimeError as ex:
+                    why = f"whether {REPORT_TO} is running could not be read ({str(ex)[:120]})"
+            route.append((REPORT_TO, MESH_DELIVER_URL, None) if why is None else (BACKUP_TO, BACKUP_URL, why))
+        return route[0]
+
     while queue:
         m = queue[0]
-        text = f"[{FROM}] pass at {m['at']}. {NO_REPLY}\n" + "\n".join(f"- {l}" for l in m["lines"])
+        sent = m.get("sent")
+        if not (isinstance(sent, dict) and isinstance(sent.get("url"), str) and isinstance(sent.get("body"), dict)):
+            to, url, why = where()
+            lines = m["lines"] if why is None else [f"For {REPORT_TO}, sent to {BACKUP_TO} because {why}."] + m["lines"]
+            text = f"[{FROM}] pass at {m['at']}. {NO_REPLY}\n" + "\n".join(f"- {l}" for l in lines)
+            sent = {"url": url, "body": {"id": m["id"], "from": MESH_SELF, "sender": FROM, "to": to, "text": text,
+                                         "notice": {"source": FROM, "text": notice_text(lines)}}}
         if dry:
-            log(text)
+            log(sent["body"]["text"])
             queue.pop(0)
             continue
-        body = {"id": m["id"], "from": MESH_SELF, "sender": FROM, "to": REPORT_TO, "text": text,
-                "notice": {"source": FROM, "text": notice_text(m["lines"])}}
+        if m.get("sent") is not sent:
+            m["sent"] = sent
+            persist()
+        url, body, to = sent["url"], sent["body"], sent["body"].get("to")
         try:
-            status, answer = sh.post(MESH_DELIVER_URL, body, token)
+            status, answer = sh.post(url, body, token)
         except RuntimeError as ex:
             warn(f"report not delivered ({ex}); kept for the next pass")
             break
         if status == 200:
             queue.pop(0)
         elif status == 400:
-            warn(f"report refused for good by {REPORT_TO}'s bridge ({answer}); {len(m['lines'])} line(s) dropped")
+            warn(f"report refused for good by {to}'s bridge ({answer}); {len(m['lines'])} line(s) dropped")
             queue.pop(0)
         else:
             warn(f"report not delivered ({status} {answer}); kept for the next pass")
@@ -2361,19 +2405,6 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         try:
             run = sh.newest_run(head, n)
             jobs = sh.jobs(run["id"]) if run and run["status"] == "completed" else []
-            # A head whose one rerun is spent and whose codex job is red again
-            # waits for the reviewer's allowance: when it is back is read from
-            # that job's log once per head and kept, and a log that cannot be
-            # read keeps nothing, so nothing is rerun on it this pass.
-            spent = f"{n}:{head}"
-            codex = next((j for j in jobs if j.get("name") == "codex" and j.get("conclusion") in NOT_GREEN), None)
-            if (codex and spent in state["rerun"] and f"{n}:allowance:{head}" not in state["rerun"]
-                    and spent not in state["allowance"]):
-                try:
-                    back = allowance_back(sh.job_log(codex["id"]), now)
-                    state["allowance"][spent] = (back or now + ALLOWANCE_WAIT).isoformat()
-                except BAD as ex:
-                    quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
             files = ()
             if run and run["status"] == "completed" and run.get("conclusion") == "success":
                 try:
@@ -2381,6 +2412,21 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 except RuntimeError:
                     files = None
             wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied)
+            # A head decide_pr reports red with its one rerun spent, whose codex
+            # job is red, waits for the reviewer's allowance: when it is back is
+            # read from that job's log once per head and kept, and the head
+            # decided again on it. A log that cannot be read keeps nothing, so
+            # nothing is rerun on it this pass.
+            spent = f"{n}:{head}"
+            codex = next((j for j in jobs or [] if j.get("name") == "codex" and j.get("conclusion") in NOT_GREEN), None)
+            if (codex and any(w["key"] == f"{n}:red:{head}" for w in wants) and spent not in state["allowance"]
+                    and f"{n}:allowance:{head}" not in state["rerun"]):
+                try:
+                    back = allowance_back(sh.job_log(codex["id"]), now)
+                    state["allowance"][spent] = (back or now + ALLOWANCE_WAIT).isoformat()
+                    wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied)
+                except BAD as ex:
+                    quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
         except RuntimeError as ex:
             say(f"{n}:read:{head}", f"#{n}: could not read its runs: {ex}")
             if "rate limit" in str(ex).lower():
@@ -2423,7 +2469,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             item = f"pr:{n}"
             conds = [w["key"].split(":")[1] for w in reports]
             standing[item] = ", ".join(conds)
-            fp = pr_fingerprint(pr, run, jobs or [], conds)
+            fp = pr_fingerprint(pr, run, jobs or [], conds, state["allowance"].get(f"{n}:{head}"))
             texts = [w["text"] for w in reports]
             tell(item, fp, texts, "prs", leading=leads(pr, conds))
     if prs_whole:
@@ -2973,7 +3019,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}
-        state["allowance"] = {k: v for k, v in state["allowance"].items() if k.rsplit(":", 1)[-1] in live}
+        pairs = {f"{pr['number']}:{pr['headRefOid']}" for pr in prs}
+        state["allowance"] = {k: v for k, v in state["allowance"].items() if k in pairs}
         state["reported"] = reported = {k: v for k, v in reported.items() if not k.startswith("pr:") or k in opened}
     state["publish"] = {k: v for k, v in state["publish"].items()
                         if (t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP}
@@ -3053,7 +3100,7 @@ def main(argv=None):
                          triage=not a.no_triage)
         except (Exception, SystemExit) as ex:  # noqa: BLE001 — the pass ends here, and what it did is still reported
             state.setdefault("pending", []).append(f"the pass stopped early: {type(ex).__name__}: {str(ex)[:200]}")
-        deliver(sh, state, now, dry=a.dry_run)
+        deliver(sh, state, now, dry=a.dry_run, persist=persist)
     finally:
         persist()
     return 0
