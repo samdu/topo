@@ -1763,9 +1763,12 @@ class Shell:
             if self.run(["git", "-C", path, "status", "--porcelain", "--untracked-files=no"]).stdout.strip():
                 raise RuntimeError(f"{path} has uncommitted changes")
             if held.get("head") != head:
-                # An ignored file of the engineer's in the way of one main tracks is
-                # refused rather than overwritten, as fast_forward does.
-                self.run(["git", "-C", path, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", head], mutating=True)
+                # The branch, head and tracked files read again before the merge
+                # and the result after it, as the main checkout's are.
+                try:
+                    self.fast_forward(path, held["head"], head, branch=branch)
+                except RuntimeError as ex:
+                    raise RuntimeError(f"{path}: {ex}")
         else:
             local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).stdout.strip()
             if local and not self.is_ancestor(checkout, local, head):
@@ -2102,8 +2105,9 @@ class Shell:
             raise RuntimeError(f"git could not relate {a[:7]} to {b[:7]}: {p.stderr.strip()[-200:]}")
         return p.returncode == 0
 
-    def fast_forward(self, checkout, head, to):
-        """Fast-forwards the main checkout from `head` to `to`, or raises. Git
+    def fast_forward(self, checkout, head, to, branch="main"):
+        """Fast-forwards a checkout on `branch` (the main checkout on main, or a
+        PR's worktree on its branch) from `head` to `to`, or raises. Git
         has no lock a checkout's branch or index can be held by, so a person
         switching branch or editing under the pass can only be narrowed
         against, never shut out: the branch, the head and the tracked files
@@ -2116,8 +2120,9 @@ class Shell:
             ref = git("symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
             return ref, self.tip(checkout)
 
+        want = f"refs/heads/{branch}"
         ref, at = where()
-        if ref != "refs/heads/main" or at != head:
+        if ref != want or at != head:
             raise RuntimeError(f"it moved under the pass (now {ref or 'a detached HEAD'} at {at[:7]})")
         if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
             raise RuntimeError("a tracked file changed under the pass")
@@ -2125,8 +2130,8 @@ class Shell:
         if self.dry:
             return
         ref, at = where()
-        if ref != "refs/heads/main" or at != to:
-            raise RuntimeError(f"after the merge it is {ref or 'a detached HEAD'} at {at[:7]}, not main at {to[:7]}")
+        if ref != want or at != to:
+            raise RuntimeError(f"after the merge it is {ref or 'a detached HEAD'} at {at[:7]}, not {branch} at {to[:7]}")
 
     def worktree_clean(self, path):
         return self.run(["git", "-C", path, "status", "--porcelain"]).stdout.strip() == ""
@@ -2474,12 +2479,13 @@ def follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persi
         return False
     if rec.get("revalidate") == head:
         session = REVALIDATE_SESSION.format(n)
+        under_way = sessions is None or session in sessions or (run is not None and run["status"] != "completed")
         since = parse_time(rec.get("revalidated_at"))
-        if since and now - since > REVALIDATE_LIMIT:
+        if under_way and since and now - since > REVALIDATE_LIMIT:
             say(f"{n}:revalidate-stuck:{head}", f"{title}: its revalidation at {head[:7]} began {minutes(now - since)} ago and has not "
                                                 f"finished; it no longer holds the next update (tmux session {session}).")
             return False
-        return sessions is None or session in sessions or (run is not None and run["status"] != "completed")
+        return under_way
     if rec.get("revalidate") is not None:
         return False
     try:
@@ -2503,6 +2509,8 @@ def follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persi
                      f"validate-and-push.sh --no-push in {path}, tmux session {REVALIDATE_SESSION.format(n)}, log {log}.")
         return True
     except RuntimeError as ex:
+        rec["revalidate"], rec["unstarted"] = "", head   # no revalidation stands to wait on
+        persist()
         say(f"{n}:revalidate:{head}", f"{title}: brought up to date at {head[:7]}, but its revalidation could not start: {ex}; "
                                       f"it waits on scripts/validate-and-push.sh --no-push at {head[:7]} on buddybox.")
         return False
@@ -2594,6 +2602,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     # partway still makes its one merge, which needs nothing of the PRs after it,
     # and no update, which needs every revalidation under way read first.
     unsure = []   # a merge whose outcome could not be read: main may have moved
+    all_read = True   # every open PR's runs were read this pass
     def merge_one():
         """One merge a pass, lowest number first; a refused one gives the next its turn."""
         for w in sorted(merges, key=lambda w: w["number"]):
@@ -2659,6 +2668,9 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                         quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
             except RuntimeError as ex:
                 say(f"{n}:read:{head}", f"#{n}: could not read its runs: {ex}")
+                # A PR not read may be one whose revalidation is under way, so no
+                # update is made off this pass.
+                all_read = False
                 if "rate limit" in str(ex).lower():
                     lines.append("GitHub is rate limiting; the rest of the PRs wait for the next pass.")
                     prs_whole = False
@@ -2708,7 +2720,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                                          f"the new head is validated again and merges on a later pass."))
     asked = {(int(k), v.get("from")) for k, v in updating.items() if k.isdigit() and not v.get("retry")}
     # A list not read whole may have left a revalidation under way unread.
-    w = next_update(updates, pending - {merged}, asked) if prs_whole and not unsure else None
+    w = next_update(updates, pending - {merged}, asked) if prs_whole and all_read and not unsure else None
     if w is not None:
         n, head = w["number"], w["head"]
         # Recorded before it is asked for, so a pass that ends between GitHub
@@ -2815,9 +2827,11 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 if key in state["fired"]:
                     quiet.append(f"#{n}: its stale dev build was said at this head")
                     continue
-                # A head that is the janitor's merge of main into the tested
-                # one moved by main alone, which Sam's test does not re-ask.
-                if (state["updating"].get(str(n)) or {}).get("revalidate") == head:
+                # A head that is the janitor's merge of main into the very head
+                # the build carries moved by main alone, which Sam's test does not
+                # re-ask; a build of an older head is stale all the same.
+                rec = state["updating"].get(str(n)) or {}
+                if rec.get("revalidate") == head and str(rec.get("from") or "").startswith(served):
                     quiet.append(f"#{n}: its head is the janitor's merge of main into the one its dev build carries")
                     continue
                 if os.path.isdir(os.path.join(os.path.expanduser(DEV_TREES), f"pr-{n}.lock")):

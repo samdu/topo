@@ -1639,6 +1639,16 @@ elif tool == "git":
         st = co("status", {}).get(a[a.index("-C") + 1], "") if topo else S.get("status", {}).get(a[a.index("-C") + 1], "")
         if "--untracked-files=no" in a: st = "\n".join(l for l in st.splitlines() if not l.startswith(("??", "!!")))
         out(st)
+    # A PR's worktree the janitor fast-forwards: `wt` by path gives its branch and
+    # its head, `wt_moved` the branch it is on by its own read since the worktree
+    # list (somebody switched it under the pass), and its head after a merge is the merge's.
+    wpath = a[a.index("-C") + 1] if "-C" in a else None
+    if wpath in S.get("wt", {}) and ("symbolic-ref" in a or ("rev-parse" in a and a[-1] == "HEAD")):
+        branch, head = S["wt"][wpath]
+        log = open(os.environ["FAKE_LOG"]).read().splitlines()[:-1]
+        merged = next((l.split()[-1] for l in log if l.startswith(f"git -C {wpath} merge --ff-only")), None)
+        if "symbolic-ref" in a: out(f"refs/heads/{S.get('wt_moved', {}).get(wpath, branch)}")
+        out(merged or head)
     if "symbolic-ref" in a:
         b = S.get("checkout_branch", "main") if "--short" in a else co("checkout_branch", "main")
         out(b if "--short" in a else (f"refs/heads/{b}" if b else ""))
@@ -1891,6 +1901,7 @@ class WholePass(unittest.TestCase):
         s = self.scripted(prs=[pr(number=8, headRefName="buddy/y", headRefOid=merged8)],
                           runs={merged8: [run(status="in_progress", conclusion=None, number=8)]},
                           parents={merged8: [head8, LONG_MAIN]}, origin_branch={"buddy/y": merged8},
+                          wt={wt8: ("buddy/y", head8)},
                           worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
                                     f"worktree {wt8}\nHEAD {head8}\nbranch refs/heads/buddy/y\n\n")
         p, calls = self.run_pass(s)
@@ -1898,6 +1909,8 @@ class WholePass(unittest.TestCase):
         self.assertNotIn("gh pr merge", calls)
         self.assertNotIn("update-branch", calls)
         self.assertIn(f"git -C {wt8} merge --ff-only --no-overwrite-ignore --quiet {merged8}", calls)
+        self.assertLess(calls.index(f"git -C {wt8} symbolic-ref -q HEAD"), calls.index(f"git -C {wt8} merge --ff-only"))
+        self.assertIn(f"git -C {wt8} rev-parse HEAD", calls[calls.index(f"git -C {wt8} merge --ff-only"):], "the result read after")
         self.assertIn(f"tmux -N new-session -d -s topo-revalidate-8 -c {wt8} scripts/validate-and-push.sh --no-push", calls)
         self.assertIn("revalidating #8 (buddy/y) at 8888bbb", Bridge.received[-1]["body"]["text"])
         self.assertEqual(self.state_file()["updating"]["8"]["revalidate"], merged8)
@@ -2046,6 +2059,93 @@ class WholePass(unittest.TestCase):
         self.assertNotIn("--ff-only", calls)
         self.assertIn("its revalidation could not start", Bridge.received[-1]["body"]["text"])
         self.assertIn("has uncommitted changes", Bridge.received[-1]["body"]["text"])
+
+    def updated(self, **kw):
+        """#7 updated 20 minutes ago from HEAD to `merged`, its run under way."""
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        base = dict(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                    parents={merged: [HEAD, LONG_MAIN]}, origin_branch={"buddy/x": merged},
+                    worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                              f"worktree {self.wt}\nHEAD {HEAD}\nbranch refs/heads/buddy/x\n\n",
+                    wt={self.wt: ("buddy/x", HEAD)})
+        base.update(kw)
+        return merged, self.scripted(**base)
+
+    def test_a_worktree_switched_under_the_pass_is_not_fast_forwarded(self):
+        merged, s = self.updated(wt_moved={self.wt: "buddy/other"})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("--ff-only", calls)
+        self.assertNotIn("new-session", calls)
+        self.assertIn("it moved under the pass (now refs/heads/buddy/other", Bridge.received[-1]["body"]["text"])
+
+    def test_a_worktree_at_another_head_is_refused(self):
+        merged, s = self.updated(worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                                           f"worktree {self.wt}\nHEAD {'9' * 40}\nbranch refs/heads/buddy/x\n\n")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+        self.assertIn("not the head before the update", Bridge.received[-1]["body"]["text"])
+
+    def test_a_local_branch_ahead_of_origin_gets_no_worktree(self):
+        merged, s = self.updated(worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n",
+                                 local_branch={"buddy/x": "9" * 40}, checkout_ancestor=False)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("worktree add", calls)
+        self.assertNotIn("new-session", calls)
+        self.assertIn("has commits origin's lacks", Bridge.received[-1]["body"]["text"])
+
+    def test_no_tmux_server_is_said_and_holds_nothing(self):
+        head8 = "8888aaaa" + "0" * 32
+        merged, s = self.updated(tmux_no_server=True)
+        s["prs"].append(pr(number=8, headRefName="buddy/y", headRefOid=head8))
+        s["runs"][head8] = [run(number=8)]
+        s["behind"] = {head8: 1}
+        p, calls = self.run_pass(s)
+        self.assertIn("its revalidation could not start", Bridge.received[-1]["body"]["text"])
+        self.assertIn("no server running", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+        self.assertIn("pulls/8/update-branch", calls, "a revalidation that never started holds nobody")
+        # A second pass: #7's run still under way, and nothing waits on it.
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+
+    def test_a_pr_whose_runs_could_not_be_read_holds_every_update(self):
+        head8 = "8888aaaa" + "0" * 32
+        merged, s = self.updated()
+        s["prs"].append(pr(number=8, headRefName="buddy/y", headRefOid=head8))
+        s["runs"][head8] = [run(number=8)]
+        s["behind"] = {head8: 1}
+        s["runs_error"] = {merged: "HTTP 502: Bad Gateway"}
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("update-branch", calls)
+
+    def test_a_finished_revalidation_past_the_limit_is_not_said_stuck(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged,
+                                                "revalidated_at": ago(timedelta(hours=7))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        # Green, and its own validation's, so it waits on an admin merge.
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run()]}, panes="",
+                          files={merged: [{"filename": ".github/workflows/pr-validate.yaml"}]})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("has not finished", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_build_of_an_older_head_is_stale_past_the_janitors_merge(self):
+        merged, older = "7777bbbb" + "0" * 32, "6666aaaa" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          slots=[{"slot": "pr-7", "commit": older[:7]}], final={"7": 0}, gate={merged: 0}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
 
     def test_a_branch_no_worktree_holds_gets_one_of_its_own(self):
         merged = "7777bbbb" + "0" * 32
