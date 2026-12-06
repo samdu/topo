@@ -770,6 +770,41 @@ class Decisions(unittest.TestCase):
             self.assertIsNone(janitor.peer_token(os.path.join(d, "absent")))
 
 
+class Sequence(unittest.TestCase):
+    """A PR merges only at a head that contains main; one that lacks it is
+    brought up to date, one PR at a time, and validated again (#807, #813)."""
+
+    def test_a_green_pr_behind_main_is_updated_not_merged(self):
+        w = janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, behind=2)
+        self.assertEqual(kinds(w), ["update"])
+        self.assertEqual(w[0]["head"], HEAD)
+        self.assertIn("lacked 2 commits of main", w[0]["text"])
+
+    def test_a_green_pr_behind_and_conflicting_is_its_engineers(self):
+        w = janitor.decide_pr(pr(mergeStateStatus="DIRTY"), run(), jobs(test="success"), {}, NOW, behind=1,
+                              sessions={"topo-x"})
+        self.assertEqual(kinds(w), ["report:stale"])
+        self.assertIn("its engineer merges main in", w[0]["text"])
+
+    def test_an_unread_count_merges_nothing(self):
+        w = janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, behind=None)
+        self.assertEqual(kinds(w), ["report:behind"])
+        w = janitor.decide_pr(pr(), run(since=timedelta(minutes=1)), jobs(test="success"), {}, NOW, behind=None)
+        self.assertEqual(w, [])
+
+    def test_a_pr_being_revalidated_is_not_idle(self):
+        js = jobs(select="success", test="failure")
+        self.assertEqual(kinds(janitor.decide_pr(pr(), run("failure"), js, {}, NOW)), ["report:idle"])
+        self.assertEqual(janitor.decide_pr(pr(), run("failure"), js, {}, NOW, revalidating=True), [])
+
+    def test_the_line_is_one_pr_at_a_time_lowest_first(self):
+        a, b = {"number": 9, "head": "a"}, {"number": 8, "head": "b"}
+        self.assertIs(janitor.next_update([a, b], set(), set()), b)
+        self.assertIsNone(janitor.next_update([a, b], {3}, set()), "a revalidation under way holds the line")
+        self.assertIs(janitor.next_update([a, b], set(), {(8, "b")}), a, "a head updated once is not asked again")
+        self.assertIsNone(janitor.next_update([], set(), set()))
+
+
 class Pool(unittest.TestCase):
     """A vm-linux job runnable and unserved past POOL_WAIT is said; one blocked
     on `needs`, held by a concurrency group, or beside a job in progress is not."""
@@ -1449,7 +1484,7 @@ if tool == "gh":
         # The compare's raw file objects, previous_filename only on a rename as GitHub sends it,
         # with the janitor's own --jq applied by jq itself, so the test reads what its query keeps.
         listed = S.get("files", {}).get(a[1].split("...")[1], [{"filename": "Apps/Client/x.swift"}])
-        raw = {"files": [dict({"sha": "0" * 40, "status": "renamed" if f.get("previous_filename") else "modified",
+        raw = {"behind_by": S.get("behind", {}).get(a[1].split("...")[1].split("?")[0], 0), "files": [dict({"sha": "0" * 40, "status": "renamed" if f.get("previous_filename") else "modified",
                                "additions": 1, "deletions": 0, "changes": 1},
                               **{k: v for k, v in f.items() if v is not None}) for f in listed]}
         import subprocess
@@ -1458,6 +1493,12 @@ if tool == "gh":
         out(q.stdout.strip())
     if a[0] == "api" and "/jobs?" in a[1]: out(S["jobs"])
     if a[0] == "api" and a[1].endswith("/commits/main"): out(S["main"])
+    if a[0] == "api" and "/commits/" in a[1]:
+        if S.get("parents_error"): print(S["parents_error"], file=sys.stderr); sys.exit(1)
+        out(S.get("parents", {}).get(a[1].rsplit("/", 1)[1], []))
+    if a[:3] == ["api", "-X", "PUT"] and a[3].endswith("/update-branch"):
+        if S.get("update_refused"): print(S["update_refused"], file=sys.stderr); sys.exit(1)
+        out({"message": "Updating pull request branch.", "url": "https://github.com/samdu/topo/pull/" + a[3].split("/")[-2]})
     if a[:2] == ["pr", "merge"] and S.get("merge_refused"): print(S["merge_refused"], file=sys.stderr); sys.exit(1)
     # GitHub's own check of --match-head-commit: a head pushed since the read refuses the merge.
     if a[:2] == ["pr", "merge"] and S.get("head_now") and a[a.index("--match-head-commit") + 1] != S["head_now"]:
@@ -1511,7 +1552,15 @@ elif tool == "claude":
     sys.exit(answer.get("exit", 0))
 elif tool == "git":
     if "log" in a: out(S.get("commits", ""))
-    if "worktree" in a and "add" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
+    if "worktree" in a and "add" in a and "--detach" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
+    if "worktree" in a and "add" in a: sys.exit(0)
+    if "fetch" in a and "--quiet" in a and any(x.startswith("+refs/heads/") for x in a): sys.exit(0)
+    if "rev-parse" in a and any(x.startswith("refs/remotes/origin/") for x in a):
+        out(S.get("origin_branch", {}).get(next(x for x in a if x.startswith("refs/remotes/origin/"))[len("refs/remotes/origin/"):], ""))
+    if "rev-parse" in a and "--verify" in a:
+        r = S.get("local_branch", {}).get(a[-1][len("refs/heads/"):]); 
+        if r: out(r)
+        sys.exit(1)
     # `missing` commits are unknown to the checkout until a fetch of one of `fetch_brings` is in the log.
     if "cat-file" in a or "diff" in a:
         log = open(os.environ["FAKE_LOG"]).read()
@@ -1561,6 +1610,7 @@ elif tool == "git":
     if "update-ref" in a and S.get("ref_moved"): print("cannot lock ref: is at 3333 but expected 2222", file=sys.stderr); sys.exit(1)
     sys.exit(0)
 elif tool == "tmux":
+    if a[:2] == ["-N", "new-session"] and S.get("tmux_no_server"): print("no server running on /private/tmp/tmux-501/default", file=sys.stderr); sys.exit(1)
     if a[0] == "list-panes":
         if S.get("tmux_stderr"): print(S["tmux_stderr"], file=sys.stderr); sys.exit(1)
         out(S["panes"])
@@ -1768,6 +1818,121 @@ class WholePass(unittest.TestCase):
              "panes": f"topo-old\t{self.wt}/sub\ntopo-old\t{self.wt}\nother\t/elsewhere\ntopo-older\t{self.wt}-2"}
         s.update(kw)
         return s
+
+    def sequenced(self, **kw):
+        """#7 and #8, both ready and green at heads that contain main."""
+        head8 = "8888aaaa" + "0" * 32
+        prs = [pr(), pr(number=8, headRefName="buddy/y", headRefOid=head8)]
+        runs = {HEAD: [run()], head8: [run(number=8)]}
+        return head8, self.scripted(prs=prs, runs=runs, **kw)
+
+    def test_two_green_prs_merge_in_sequence_the_second_updated_and_revalidated_first(self):
+        head8, s = self.sequenced()
+        merged8 = "8888bbbb" + "0" * 32
+        wt8 = os.path.join(self.work, "wt", "topo-y")
+        # Pass 1: both green, both contain main. #7 merges; #8 does not, since
+        # main has moved under it: it is brought up to date at its head.
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh pr merge 7 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {HEAD}", calls)
+        self.assertNotIn("gh pr merge 8", calls)
+        self.assertIn(f"gh api -X PUT repos/samdu/topo/pulls/8/update-branch -f expected_head_sha={head8}", calls)
+        self.assertLess(calls.index("gh pr merge 7"), calls.index("update-branch"))
+        text = Bridge.received[-1]["body"]["text"]
+        self.assertIn("merged #7", text)
+        self.assertIn("brought #8 (buddy/y) up to date with main after #7 merged", text)
+        self.assertEqual(self.state_file()["updating"]["8"]["from"], head8)
+
+        # Pass 2: GitHub's merge of main is #8's head, its run under way. It is
+        # not merged; its revalidation starts from the engineer's clean worktree.
+        s = self.scripted(prs=[pr(number=8, headRefName="buddy/y", headRefOid=merged8)],
+                          runs={merged8: [run(status="in_progress", conclusion=None, number=8)]},
+                          parents={merged8: [head8, LONG_MAIN]}, origin_branch={"buddy/y": merged8},
+                          worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                                    f"worktree {wt8}\nHEAD {head8}\nbranch refs/heads/buddy/y\n\n")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("gh pr merge", calls)
+        self.assertNotIn("update-branch", calls)
+        self.assertIn(f"git -C {wt8} merge --ff-only --quiet {merged8}", calls)
+        self.assertIn(f"tmux -N new-session -d -s topo-revalidate-8 -c {wt8} scripts/validate-and-push.sh --no-push", calls)
+        self.assertIn("revalidating #8 (buddy/y) at 8888bbb", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["updating"]["8"]["revalidate"], merged8)
+
+        # Pass 3: the revalidation still runs, `test` red meanwhile: nothing merges, nothing starts again.
+        s.update(runs={merged8: [run("failure", number=8)]}, jobs=jobs(select="success", test="failure"),
+                 panes=s["panes"] + f"\ntopo-revalidate-8\t{wt8}")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh pr merge", calls)
+        self.assertNotIn("new-session", calls)
+
+        # Pass 4: the session is gone and the new head's run is green: #8 merges at it.
+        s.update(runs={merged8: [run(number=8)]}, jobs=jobs(test="success", reviewer_ran="success"), panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh pr merge 8 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {merged8}", calls)
+        self.assertNotIn("new-session", calls)
+
+    def test_a_green_pr_behind_main_is_updated_once_and_a_refusal_is_said_once(self):
+        s = self.scripted(behind={HEAD: 3}, update_refused="HTTP 422: merge conflict between base and head")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh pr merge", calls)
+        self.assertIn(f"pulls/7/update-branch -f expected_head_sha={HEAD}", calls)
+        self.assertIn("GitHub refused to bring abc1234 up to date", Bridge.received[-1]["body"]["text"])
+        p, calls = self.run_pass(s)
+        self.assertNotIn("update-branch", calls, "a refused head is not asked again")
+        self.assertNotIn("gh pr merge", calls)
+
+    def test_only_the_pr_next_in_line_is_updated_and_the_rest_wait_for_its_revalidation(self):
+        head8, s = self.sequenced()
+        s["behind"] = {HEAD: 1, head8: 1}
+        p, calls = self.run_pass(s)
+        self.assertIn("pulls/7/update-branch", calls)
+        self.assertNotIn("pulls/8/update-branch", calls)
+        # #7's update has not landed yet: #8 waits behind it.
+        p, calls = self.run_pass(s)
+        self.assertNotIn("update-branch", calls)
+        self.assertNotIn("gh pr merge", calls)
+
+    def test_a_revalidation_that_cannot_start_is_said_and_holds_nothing(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          parents={merged: [HEAD, LONG_MAIN]}, origin_branch={"buddy/x": merged},
+                          worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                                    f"worktree {self.wt}\nHEAD {HEAD}\nbranch refs/heads/buddy/x\n\n",
+                          status={self.wt: " M Apps/x.swift"})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("new-session", calls)
+        self.assertNotIn("--ff-only", calls)
+        self.assertIn("its revalidation could not start", Bridge.received[-1]["body"]["text"])
+        self.assertIn("has uncommitted changes", Bridge.received[-1]["body"]["text"])
+
+    def test_a_branch_no_worktree_holds_gets_one_of_its_own(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          parents={merged: [HEAD, LONG_MAIN]}, origin_branch={"buddy/x": merged})
+        p, calls = self.run_pass(s)
+        path = os.path.join(self.work, "github", ".worktrees", "topo-revalidate-7")
+        self.assertIn(f"git -C /r/topo worktree add --quiet -B buddy/x {path} {merged}", calls)
+        self.assertIn(f"-s topo-revalidate-7 -c {path} ", calls)
+
+    def test_somebody_elses_push_after_an_update_is_not_revalidated_by_the_janitor(self):
+        pushed = "7777cccc" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=pushed)], runs={pushed: [run(status="in_progress", conclusion=None)]},
+                          parents={pushed: ["5555" + "0" * 36]})
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
 
     def test_a_pass_merges_pinned_to_the_head_sweeps_and_delivers_as_the_host_to_buddy_prime(self):
         p, calls = self.run_pass(self.scripted())

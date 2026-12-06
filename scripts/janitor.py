@@ -13,10 +13,16 @@ judgement:
   1. merges a PR that meets every condition — ready, on main, its newest
      pull_request validate run green, no unchecked box in the description,
      the automerge label when the repository requires one, nothing changed
-     under the paths its own validation runs from — on the first pass that
-     reads it so, pinned to the head the green run was read for, with `--admin`,
-     since gh itself refuses a PR the ruleset leaves BLOCKED. Nothing else
-     merges unattended, because main's ruleset lets only an admin move it,
+     under the paths its own validation runs from, its head containing main —
+     on the first pass that reads it so, pinned to the head the green run was
+     read for, with `--admin`, since gh itself refuses a PR the ruleset leaves
+     BLOCKED. One PR merges a pass. A PR that meets every condition but lacks
+     main's newest commits is brought up to date instead (GitHub's
+     update-branch, a merge of main, pinned to its head), one PR at a time,
+     the lowest number first, and its new head revalidated: validate-and-push.sh
+     --no-push in a tmux session of its own, from the worktree that holds its
+     branch. It merges on a later pass once that head's run is green. Nothing
+     else merges unattended, because main's ruleset lets only an admin move it,
      and no workflow's token is an admin's (docs/janitor.md);
   2. reruns the reviewer once per head when a red validate run has no
      verdict: `reviewer_ran` red and nothing red outside the reviewer chain.
@@ -177,6 +183,9 @@ DEV_TREES = "~/github/topo-ota-dev.pr"   # pr-N.lock stands there while that PR'
 GATE = "~/github/experiments/ota/topo-suites-gate.sh"
 FINAL_GATE = "~/github/experiments/ota/topo-final-gate.sh"
 CHECKOUT = "~/github/topo"
+REVALIDATE_TREES = "~/github/.worktrees"            # topo-revalidate-<n>, for a branch no worktree holds
+REVALIDATE_LOGS = "~/Library/Logs/topo-revalidate"  # <n>-<head>.log, one revalidation's output
+REVALIDATE_SESSION = "topo-revalidate-{}"           # the tmux session a revalidation runs in, by PR number
 # The Topo PM (docs/process.md): the session REPORT_TO reached through the
 # bridge whose mesh name is REPORT_HOST. topo-pm runs in its own cluster agent
 # pod and is reached through `daphne`'s bridge, as the decisions pane reaches
@@ -434,10 +443,15 @@ def allowance_back(log, failed):
     return None
 
 
-def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, files=(), occupied=frozenset()):
+def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, files=(), occupied=frozenset(),
+              behind=0, revalidating=False):
     """What one open PR wants from this pass.
 
-    Returns a list of dicts: {"kind": merge|rerun|report, "key": ..., "text": ...}.
+    Returns a list of dicts: {"kind": merge|update|rerun|report, "key": ..., "text": ...}.
+    `behind` is how many of main's commits the head lacks, read with `files`
+    (None when it could not be read); `revalidating` says the janitor's own
+    update of this PR is landing or being revalidated, so a red `test` meanwhile
+    is no PR left idle.
     `run` is the newest pull_request validate run for the PR's head, or None;
     `jobs` its jobs as [{name, conclusion, id, steps}]. `sessions` is the set of
     tmux session names standing on this Mac, or None when they could not be
@@ -530,8 +544,27 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
                 report("own", f"{title}: validate green, but it changes {', '.join(own[:3])}{' …' if len(own) > 3 else ''}, "
                               f"so its own copy validated it; it is admin-merged at its reviewed head once its review is clean.")
             return out
+        # Validated is not enough: the head has to contain main as main is now,
+        # or two PRs each green on a base without the other merge into a main
+        # neither was validated as (#807 and #813). One that lacks main is
+        # brought up to date and validated again; one that conflicts with it
+        # is its engineer's to merge main into.
+        if behind is None:
+            if since > GRACE:
+                report("behind", f"{title}: validate green, but whether {short} contains main could not be read; not merged.")
+            return out
+        if behind:
+            lacks = f"{behind} commit{'s' if behind > 1 else ''} of main"
+            if pr.get("mergeStateStatus") == "DIRTY":
+                report("stale", f"{title}: validate green at {short}, but it lacks {lacks} and conflicts with main, "
+                                f"so the janitor cannot bring it up to date; its engineer merges main in.")
+                return out
+            out.append({"kind": "update", "key": f"{n}:update:{head}", "head": head, "number": n,
+                        "text": f"brought {title} up to date with main: {short} was green but lacked {lacks}; "
+                                f"the new head is validated again and merges on a later pass."})
+            return out
         out.append({"kind": "merge", "key": f"{n}:merge:{head}", "head": head, "number": n,
-                    "text": f"merged {title}: validate green {minutes(since)} ago, no unchecked box."})
+                    "text": f"merged {title}: validate green {minutes(since)} ago at a head that contains main, no unchecked box."})
         return out
 
     red = [j for j in jobs if j.get("conclusion") in NOT_GREEN]
@@ -600,10 +633,24 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
         report("red", f"{title}: red on {short} with its one rerun spent ({detail}); {why}.")
         return out
 
-    if age > IDLE:
+    if age > IDLE and not revalidating:
         detail = ", ".join(red_names) or conclusion
         report("idle", f"{title}: nothing has moved for {minutes(age)}; validate is {conclusion} ({detail}).")
     return out
+
+
+def next_update(candidates, pending, asked):
+    """The one PR brought up to date this pass, or None. `candidates` are the
+    update wants of this pass (a PR green and ready but lacking main, a merge
+    this pass made included); `pending` the numbers of PRs whose update by the
+    janitor is landing or being revalidated; `asked` the (number, head) pairs
+    already updated once. The line is one PR at a time, lowest number first:
+    every merge leaves every other PR behind again, so an update ahead of its
+    turn is a validation spent twice on the one slot. Pure."""
+    if pending:
+        return None
+    line = sorted((w for w in candidates if (w["number"], w["head"]) not in asked), key=lambda w: w["number"])
+    return line[0] if line else None
 
 
 def decide_issues(issues, now):
@@ -1616,15 +1663,69 @@ class Shell:
         return self.whole(f"repos/{REPO}/actions/runners", "runners",
                           f'select(any(.labels[]; .name == "{POOL_LABEL}")) | {{status, busy}}')
 
-    def changed_files(self, head):
-        """The paths a PR changes at this head against main, renames' old paths
-        included. The compare lists at most 300 files, so a list that long is
-        refused rather than read as whole."""
-        listed = self.gh_api(f"repos/{REPO}/compare/main...{head}",
-                             "[.files[] | {filename, previous_filename}]") or []
+    def compare(self, head):
+        """The compare of main, as GitHub has it now, with a PR's head: the
+        paths the PR changes, renames' old paths included, and how many of
+        main's commits the head lacks (`behind_by`). The compare lists at most
+        300 files, so a list that long is refused rather than read as whole."""
+        got = self.gh_api(f"repos/{REPO}/compare/main...{head}",
+                          "{behind: .behind_by, files: [.files[] | {filename, previous_filename}]}") or {}
+        listed = got.get("files") or []
         if len(listed) >= 300:
             raise RuntimeError(f"the compare of main...{head} answered {len(listed)} files; the list may not be whole")
-        return [p for f in listed for p in (f.get("filename"), f.get("previous_filename")) if p]
+        behind = got.get("behind")
+        if not isinstance(behind, int) or isinstance(behind, bool) or behind < 0:
+            raise RuntimeError(f"the compare of main...{head} gave no count of the commits it lacks")
+        return [p for f in listed for p in (f.get("filename"), f.get("previous_filename")) if p], behind
+
+    def update_branch(self, number, head):
+        """GitHub's own update of a PR branch, a merge of main into it (what
+        `gh pr update-branch` asks, made through the REST endpoint because gh
+        has no flag for its `expected_head_sha`), refused by GitHub once the
+        head is not the one read."""
+        self.run(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{number}/update-branch",
+                  "-f", f"expected_head_sha={head}"], mutating=True)
+
+    def parents(self, sha):
+        return self.gh_api(f"repos/{REPO}/commits/{sha}", "[.parents[].sha]") or []
+
+    def revalidate(self, checkout, number, branch, was, head):
+        """Starts `validate-and-push.sh --no-push` at `head`, origin's tip of
+        `branch`, in a tmux session of its own (`REVALIDATE_SESSION`) on buddy's
+        server, which holds the microphone grant `topo_ui` needs; `-N` fails
+        rather than start a server that would not. The script runs from a
+        worktree on the branch: the one that holds it, fast-forwarded from
+        `was` when it stands clean there, or a new one when none does. Returns
+        (worktree, log). Raises, having started nothing, on a worktree with
+        tracked changes or at another commit, or a local branch with commits
+        origin's lacks: those are the engineer's."""
+        git = lambda *a, **kw: self.run(["git", "-C", checkout, *a], **kw)
+        git("fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+        at = git("rev-parse", f"refs/remotes/origin/{branch}").stdout.strip()
+        if at != head:
+            raise RuntimeError(f"origin's {branch} is at {at[:7]}, not {head[:7]}")
+        held = next((w for w in self.worktrees(checkout) if w.get("branch") == branch), None)
+        if held:
+            path = held["path"]
+            if held.get("head") not in (was, head):
+                raise RuntimeError(f"{path} holds {branch} at {(held.get('head') or '?')[:7]}, not the head before the update")
+            if self.run(["git", "-C", path, "status", "--porcelain", "--untracked-files=no"]).stdout.strip():
+                raise RuntimeError(f"{path} has uncommitted changes")
+            if held.get("head") != head:
+                self.run(["git", "-C", path, "merge", "--ff-only", "--quiet", head], mutating=True)
+        else:
+            local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).stdout.strip()
+            if local and not self.is_ancestor(checkout, local, head):
+                raise RuntimeError(f"the local {branch} has commits origin's lacks")
+            path = os.path.join(os.path.expanduser(REVALIDATE_TREES), f"topo-revalidate-{number}")
+            git("worktree", "add", "--quiet", "-B", branch, path, head, mutating=True)
+        logs = os.path.expanduser(REVALIDATE_LOGS)
+        log = os.path.join(logs, f"{number}-{head[:7]}.log")
+        if not self.dry:
+            os.makedirs(logs, exist_ok=True)
+        self.run(["tmux", "-N", "new-session", "-d", "-s", REVALIDATE_SESSION.format(number), "-c", path,
+                  f"scripts/validate-and-push.sh --no-push > {shlex.quote(log)} 2>&1"], mutating=True)
+        return path, log
 
     def merge(self, number, head):
         """`--admin` only skips gh's own refusal of a PR whose merge state is BLOCKED, which
@@ -2180,7 +2281,7 @@ def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: Non
 # --- one pass --------------------------------------------------------------
 
 STATE_SHAPE = {"fired": dict, "rerun": dict, "publish": dict, "hub_release": dict, "reported": dict, "seeded": dict, "triage": dict,
-               "pending": list, "undelivered": list, "allowance": dict}
+               "pending": list, "undelivered": list, "allowance": dict, "updating": dict}
 
 
 def load_state(path):
@@ -2279,6 +2380,50 @@ def triage_named(sh, state, numbers, now, checkout, persist=lambda: None):
         persist()
 
 
+def follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persist):
+    """Carries a PR the janitor brought up to date through its revalidation,
+    and says whether it is still under way: the update landing (its head
+    still the one updated, for `GRACE`), or the head GitHub's merge of main
+    made being validated (its tmux session standing, or its run not over).
+    The revalidation of that head is started once, recorded before it starts;
+    a head whose first parent is not the one updated is somebody's push, and
+    its validation is theirs."""
+    n, head = pr["number"], pr["headRefOid"]
+    rec = state["updating"].get(str(n))
+    if not rec or rec.get("refused"):
+        return False
+    title = f"#{n} ({pr['headRefName']})"
+    if head == rec.get("from"):
+        if now - (parse_time(rec.get("at")) or now) < GRACE:
+            return True
+        say(f"{n}:update-lost:{head}", f"{title}: brought up to date at {head[:7]} {minutes(now - parse_time(rec['at']))} ago, "
+                                       f"and its head has not moved; it is not asked again at this head.")
+        return False
+    if rec.get("revalidate") == head:
+        session = REVALIDATE_SESSION.format(n)
+        return sessions is None or session in sessions or (run is not None and run["status"] != "completed")
+    if rec.get("revalidate") is not None:
+        return False
+    try:
+        ours = (sh.parents(head) or [None])[0] == rec["from"]
+    except RuntimeError as ex:
+        say(f"{n}:parents:{head}", f"{title}: could not read whether {head[:7]} is the janitor's merge of main: {ex}")
+        return True
+    rec["revalidate"] = head if ours else ""
+    persist()
+    if not ours:
+        return False
+    try:
+        path, log = sh.revalidate(checkout, n, pr["headRefName"], rec["from"], head)
+        lines.append(f"revalidating {title} at {head[:7]}, the janitor's merge of main into {rec['from'][:7]}: "
+                     f"validate-and-push.sh --no-push in {path}, tmux session {REVALIDATE_SESSION.format(n)}, log {log}.")
+        return True
+    except RuntimeError as ex:
+        say(f"{n}:revalidate:{head}", f"{title}: brought up to date at {head[:7]}, but its revalidation could not start: {ex}; "
+                                      f"it waits on scripts/validate-and-push.sh --no-push at {head[:7]} on buddybox.")
+        return False
+
+
 def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, triage=True):
     """One pass. What it did and found goes onto `state["pending"]` as it goes,
     and `persist()` writes the state after every action that changed the world,
@@ -2288,6 +2433,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     state.setdefault("fired", {})
     state.setdefault("rerun", {})
     state.setdefault("allowance", {})
+    state.setdefault("updating", {})
     state.setdefault("publish", {})
     state.setdefault("hub_release", {})
     state.setdefault("pending", [])
@@ -2356,18 +2502,26 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     except RuntimeError as ex:
         sessions = None
         say("sessions:read", f"could not read the tmux sessions, so no conflicted PR is judged abandoned: {ex}")
+    # The merges and the updates this pass could make, made after every PR is
+    # read: one merge a pass, then one update, of the PR next in line.
+    merges, updates, pending = [], [], set()
+    updating = state["updating"]   # by PR number: the head the janitor updated, when, and the head it revalidated
     for pr in prs:
         n, head = pr["number"], pr["headRefOid"]
         try:
             run = sh.newest_run(head, n)
             jobs = sh.jobs(run["id"]) if run and run["status"] == "completed" else []
-            files = ()
+            files, behind = (), 0
             if run and run["status"] == "completed" and run.get("conclusion") == "success":
                 try:
-                    files = sh.changed_files(head)
+                    files, behind = sh.compare(head)
                 except RuntimeError:
-                    files = None
-            wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied)
+                    files, behind = None, None
+            waiting = follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persist)
+            if waiting:
+                pending.add(n)
+            wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied,
+                              behind=behind, revalidating=waiting)
             # A head decide_pr reports red with its one rerun spent, whose codex
             # job is red, waits for the reviewer's allowance: when it is back is
             # read from that job's log once per head and kept, and the head
@@ -2380,7 +2534,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 try:
                     back = allowance_back(sh.job_log(codex["id"]), now)
                     state["allowance"][spent] = (back or now + ALLOWANCE_WAIT).isoformat()
-                    wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied)
+                    wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied,
+                                      behind=behind, revalidating=waiting)
                 except BAD as ex:
                     quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
         except RuntimeError as ex:
@@ -2394,17 +2549,9 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             quiet.append(f"#{n}: nothing to do")
         for w in wants:
             if w["kind"] == "merge":
-                try:
-                    sh.merge(w["number"], w["head"])
-                    lines.append(w["text"])
-                    persist()
-                except RuntimeError as ex:
-                    text = f"#{n}: merge refused: {ex}"
-                    if ticked_device(pr.get("body")) and due(state, f"{n}:merge-refused:{head}", now):
-                        lead([text])
-                        state["fired"][f"{n}:merge-refused:{head}"] = now.isoformat()
-                    else:
-                        say(f"{n}:merge-refused:{head}", text)
+                merges.append(dict(w, pr=pr))
+            elif w["kind"] == "update":
+                updates.append(dict(w, pr=pr))
             elif w["kind"] == "rerun":
                 # The one rerun a head has is spent before it is asked for:
                 # GitHub may take the request and the pass end before an
@@ -2428,6 +2575,49 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             fp = pr_fingerprint(pr, run, jobs or [], conds, state["allowance"].get(f"{n}:{head}"))
             texts = [w["text"] for w in reports]
             tell(item, fp, texts, "prs", leading=leads(pr, conds))
+    # One merge a pass, lowest number first; a refused one gives the next its
+    # turn. Every PR it leaves behind is then in line for an update, as is any
+    # PR already green and behind, and the one next in line is updated.
+    merged = None
+    for w in sorted(merges, key=lambda w: w["number"]):
+        n, head = w["number"], w["head"]
+        try:
+            sh.merge(n, head)
+            lines.append(w["text"])
+            persist()
+            merged = n
+            break
+        except RuntimeError as ex:
+            text = f"#{n}: merge refused: {ex}"
+            if ticked_device(w["pr"].get("body")) and due(state, f"{n}:merge-refused:{head}", now):
+                lead([text])
+                state["fired"][f"{n}:merge-refused:{head}"] = now.isoformat()
+            else:
+                say(f"{n}:merge-refused:{head}", text)
+    if merged is not None:
+        for w in merges:
+            if w["number"] != merged:
+                updates.append(dict(w, kind="update", key=f"{w['number']}:update:{w['head']}",
+                                    text=f"brought #{w['number']} ({w['pr']['headRefName']}) up to date with main after #{merged} merged; "
+                                         f"the new head is validated again and merges on a later pass."))
+    asked = {(int(k), v.get("from")) for k, v in updating.items() if k.isdigit()}
+    w = next_update(updates, pending - {merged}, asked)
+    if w is not None:
+        n, head = w["number"], w["head"]
+        # Recorded before it is asked for, so a pass that ends between GitHub
+        # taking it and the record does not ask again at this head.
+        updating[str(n)] = {"from": head, "at": now.isoformat()}
+        persist()
+        try:
+            sh.update_branch(n, head)
+            lines.append(w["text"])
+        except RuntimeError as ex:
+            updating[str(n)]["refused"] = True
+            say(f"{n}:update-refused:{head}", f"#{n} ({w['pr']['headRefName']}): GitHub refused to bring {head[:7]} up to date "
+                                              f"with main, and it is not asked again at this head; its engineer merges main in: {ex}")
+    elif updates and pending - {merged}:
+        quiet.append(f"{len(updates)} PR(s) wait to be brought up to date behind #{min(pending - {merged})}'s revalidation")
+
     if prs_whole:
         seeded["prs"] = True
 
@@ -2962,6 +3152,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}
         pairs = {f"{pr['number']}:{pr['headRefOid']}" for pr in prs}
         state["allowance"] = {k: v for k, v in state["allowance"].items() if k in pairs}
+        state["updating"] = {k: v for k, v in state["updating"].items() if k in {str(pr["number"]) for pr in prs}}
         state["reported"] = reported = {k: v for k, v in reported.items() if not k.startswith("pr:") or k in opened}
     state["publish"] = {k: v for k, v in state["publish"].items()
                         if (t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP}
