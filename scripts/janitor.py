@@ -539,6 +539,14 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
                 report("files", f"{title}: validate green, but the files it changes could not be read whole; not merged.")
             return out
         own = sorted(f for f in files if OWN_VALIDATION.match(f))
+        if own and behind and pr.get("mergeStateStatus") != "DIRTY":
+            # Admin-merged, never by this step, and that merge too needs a head
+            # that contains main: it is brought up to date like any other.
+            lacks = f"{behind} commit{'s' if behind > 1 else ''} of main"
+            out.append({"kind": "update", "key": f"{n}:update:{head}", "head": head, "number": n,
+                        "text": f"brought {title} up to date with main: {short} was green but lacked {lacks}; "
+                                f"it changes its own validation, so it is admin-merged at its new head once that is green."})
+            return out
         if own:
             if since > GRACE:
                 report("own", f"{title}: validate green, but it changes {', '.join(own[:3])}{' …' if len(own) > 3 else ''}, "
@@ -2506,94 +2514,102 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     # read: one merge a pass, then one update, of the PR next in line.
     merges, updates, pending = [], [], set()
     updating = state["updating"]   # by PR number: the head the janitor updated, when, and the head it revalidated
-    for pr in prs:
-        n, head = pr["number"], pr["headRefOid"]
-        try:
-            run = sh.newest_run(head, n)
-            jobs = sh.jobs(run["id"]) if run and run["status"] == "completed" else []
-            files, behind = (), 0
-            if run and run["status"] == "completed" and run.get("conclusion") == "success":
-                try:
-                    files, behind = sh.compare(head)
-                except RuntimeError:
-                    files, behind = None, None
-            waiting = follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persist)
-            if waiting:
-                pending.add(n)
-            wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied,
-                              behind=behind, revalidating=waiting)
-            # A head decide_pr reports red with its one rerun spent, whose codex
-            # job is red, waits for the reviewer's allowance: when it is back is
-            # read from that job's log once per head and kept, and the head
-            # decided again on it. A log that cannot be read keeps nothing, so
-            # nothing is rerun on it this pass.
-            spent = f"{n}:{head}"
-            codex = next((j for j in jobs or [] if j.get("name") == "codex" and j.get("conclusion") in NOT_GREEN), None)
-            if (codex and any(w["key"] == f"{n}:red:{head}" for w in wants) and spent not in state["allowance"]
-                    and f"{n}:allowance:{head}" not in state["rerun"]):
-                try:
-                    back = allowance_back(sh.job_log(codex["id"]), now)
-                    state["allowance"][spent] = (back or now + ALLOWANCE_WAIT).isoformat()
-                    wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied,
-                                      behind=behind, revalidating=waiting)
-                except BAD as ex:
-                    quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
-        except RuntimeError as ex:
-            say(f"{n}:read:{head}", f"#{n}: could not read its runs: {ex}")
-            if "rate limit" in str(ex).lower():
-                lines.append("GitHub is rate limiting; the rest of the PRs wait for the next pass.")
-                prs_whole = False
-                break
-            continue
-        if not wants:
-            quiet.append(f"#{n}: nothing to do")
-        for w in wants:
-            if w["kind"] == "merge":
-                merges.append(dict(w, pr=pr))
-            elif w["kind"] == "update":
-                updates.append(dict(w, pr=pr))
-            elif w["kind"] == "rerun":
-                # The one rerun a head has is spent before it is asked for:
-                # GitHub may take the request and the pass end before an
-                # answer, and a refusal may have been taken all the same, so
-                # neither is a second chance.
-                state["rerun"][w["key"]] = {"run": w["run_id"], "job": w["job"], "at": now.isoformat()}
+    # The merges and updates are made once every PR is read. A pass that stops
+    # partway still makes its one merge, which needs nothing of the PRs after it,
+    # and no update, which needs every revalidation under way read first.
+    def merge_one():
+        """One merge a pass, lowest number first; a refused one gives the next its turn."""
+        for w in sorted(merges, key=lambda w: w["number"]):
+            n, head = w["number"], w["head"]
+            try:
+                sh.merge(n, head)
+                lines.append(w["text"])
                 persist()
-                try:
-                    if w["job_id"] is None:
-                        sh.rerun_run(w["run_id"])
-                    else:
-                        sh.rerun(w["job_id"])
-                    lines.append(w["text"])
-                except RuntimeError as ex:
-                    say(f"{n}:rerun-refused:{head}", f"#{n}: rerun refused, and not asked again at this head: {ex}")
-        reports = [w for w in wants if w["kind"] == "report"]
-        if reports:
-            item = f"pr:{n}"
-            conds = [w["key"].split(":")[1] for w in reports]
-            standing[item] = ", ".join(conds)
-            fp = pr_fingerprint(pr, run, jobs or [], conds, state["allowance"].get(f"{n}:{head}"))
-            texts = [w["text"] for w in reports]
-            tell(item, fp, texts, "prs", leading=leads(pr, conds))
-    # One merge a pass, lowest number first; a refused one gives the next its
-    # turn. Every PR it leaves behind is then in line for an update, as is any
+                return n
+            except RuntimeError as ex:
+                text = f"#{n}: merge refused: {ex}"
+                if ticked_device(w["pr"].get("body")) and due(state, f"{n}:merge-refused:{head}", now):
+                    lead([text])
+                    state["fired"][f"{n}:merge-refused:{head}"] = now.isoformat()
+                else:
+                    say(f"{n}:merge-refused:{head}", text)
+        return None
+    try:
+        for pr in prs:
+            n, head = pr["number"], pr["headRefOid"]
+            try:
+                run = sh.newest_run(head, n)
+                jobs = sh.jobs(run["id"]) if run and run["status"] == "completed" else []
+                files, behind = (), 0
+                if run and run["status"] == "completed" and run.get("conclusion") == "success":
+                    try:
+                        files, behind = sh.compare(head)
+                    except RuntimeError:
+                        files, behind = None, None
+                waiting = follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persist)
+                if waiting:
+                    pending.add(n)
+                wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied,
+                                  behind=behind, revalidating=waiting)
+                # A head decide_pr reports red with its one rerun spent, whose codex
+                # job is red, waits for the reviewer's allowance: when it is back is
+                # read from that job's log once per head and kept, and the head
+                # decided again on it. A log that cannot be read keeps nothing, so
+                # nothing is rerun on it this pass.
+                spent = f"{n}:{head}"
+                codex = next((j for j in jobs or [] if j.get("name") == "codex" and j.get("conclusion") in NOT_GREEN), None)
+                if (codex and any(w["key"] == f"{n}:red:{head}" for w in wants) and spent not in state["allowance"]
+                        and f"{n}:allowance:{head}" not in state["rerun"]):
+                    try:
+                        back = allowance_back(sh.job_log(codex["id"]), now)
+                        state["allowance"][spent] = (back or now + ALLOWANCE_WAIT).isoformat()
+                        wants = decide_pr(pr, run, jobs or [], state, now, require_label, sessions, files, occupied,
+                                          behind=behind, revalidating=waiting)
+                    except BAD as ex:
+                        quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
+            except RuntimeError as ex:
+                say(f"{n}:read:{head}", f"#{n}: could not read its runs: {ex}")
+                if "rate limit" in str(ex).lower():
+                    lines.append("GitHub is rate limiting; the rest of the PRs wait for the next pass.")
+                    prs_whole = False
+                    break
+                continue
+            if not wants:
+                quiet.append(f"#{n}: nothing to do")
+            for w in wants:
+                if w["kind"] == "merge":
+                    merges.append(dict(w, pr=pr))
+                elif w["kind"] == "update":
+                    updates.append(dict(w, pr=pr))
+                elif w["kind"] == "rerun":
+                    # The one rerun a head has is spent before it is asked for:
+                    # GitHub may take the request and the pass end before an
+                    # answer, and a refusal may have been taken all the same, so
+                    # neither is a second chance.
+                    state["rerun"][w["key"]] = {"run": w["run_id"], "job": w["job"], "at": now.isoformat()}
+                    persist()
+                    try:
+                        if w["job_id"] is None:
+                            sh.rerun_run(w["run_id"])
+                        else:
+                            sh.rerun(w["job_id"])
+                        lines.append(w["text"])
+                    except RuntimeError as ex:
+                        say(f"{n}:rerun-refused:{head}", f"#{n}: rerun refused, and not asked again at this head: {ex}")
+            reports = [w for w in wants if w["kind"] == "report"]
+            if reports:
+                item = f"pr:{n}"
+                conds = [w["key"].split(":")[1] for w in reports]
+                standing[item] = ", ".join(conds)
+                fp = pr_fingerprint(pr, run, jobs or [], conds, state["allowance"].get(f"{n}:{head}"))
+                texts = [w["text"] for w in reports]
+                tell(item, fp, texts, "prs", leading=leads(pr, conds))
+    except Exception:
+        merge_one()
+        raise
+    # Every PR the merge leaves behind is then in line for an update, as is any
     # PR already green and behind, and the one next in line is updated.
-    merged = None
-    for w in sorted(merges, key=lambda w: w["number"]):
-        n, head = w["number"], w["head"]
-        try:
-            sh.merge(n, head)
-            lines.append(w["text"])
-            persist()
-            merged = n
-            break
-        except RuntimeError as ex:
-            text = f"#{n}: merge refused: {ex}"
-            if ticked_device(w["pr"].get("body")) and due(state, f"{n}:merge-refused:{head}", now):
-                lead([text])
-                state["fired"][f"{n}:merge-refused:{head}"] = now.isoformat()
-            else:
-                say(f"{n}:merge-refused:{head}", text)
+    merged = merge_one()
     if merged is not None:
         for w in merges:
             if w["number"] != merged:
@@ -2601,7 +2617,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                                     text=f"brought #{w['number']} ({w['pr']['headRefName']}) up to date with main after #{merged} merged; "
                                          f"the new head is validated again and merges on a later pass."))
     asked = {(int(k), v.get("from")) for k, v in updating.items() if k.isdigit()}
-    w = next_update(updates, pending - {merged}, asked)
+    # A list not read whole may have left a revalidation under way unread.
+    w = next_update(updates, pending - {merged}, asked) if prs_whole else None
     if w is not None:
         n, head = w["number"], w["head"]
         # Recorded before it is asked for, so a pass that ends between GitHub
@@ -2698,6 +2715,11 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 key = f"{n}:slot:{head}"
                 if key in state["fired"]:
                     quiet.append(f"#{n}: its stale dev build was said at this head")
+                    continue
+                # A head that is the janitor's merge of main into the tested
+                # one moved by main alone, which Sam's test does not re-ask.
+                if (state["updating"].get(str(n)) or {}).get("revalidate") == head:
+                    quiet.append(f"#{n}: its head is the janitor's merge of main into the one its dev build carries")
                     continue
                 if os.path.isdir(os.path.join(os.path.expanduser(DEV_TREES), f"pr-{n}.lock")):
                     quiet.append(f"#{n}: its dev build is being cut")

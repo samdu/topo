@@ -792,6 +792,13 @@ class Sequence(unittest.TestCase):
         w = janitor.decide_pr(pr(), run(since=timedelta(minutes=1)), jobs(test="success"), {}, NOW, behind=None)
         self.assertEqual(w, [])
 
+    def test_a_pr_that_validates_itself_is_updated_but_never_merged(self):
+        files = [".github/workflows/pr-validate.yaml"]
+        w = janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, files=files, behind=2)
+        self.assertEqual(kinds(w), ["update"])
+        self.assertIn("admin-merged at its new head", w[0]["text"])
+        self.assertEqual(kinds(janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, files=files)), ["report:own"])
+
     def test_a_pr_being_revalidated_is_not_idle(self):
         js = jobs(select="success", test="failure")
         self.assertEqual(kinds(janitor.decide_pr(pr(), run("failure"), js, {}, NOW)), ["report:idle"])
@@ -1467,6 +1474,7 @@ if tool == "gh":
         out(S.get("codex_log", ""))
     if a[0] == "api" and "/runs?head_sha=" in a[1]:
         head = a[1].split("head_sha=")[1].split("&")[0]
+        if head in S.get("runs_error", {}): print(S["runs_error"][head], file=sys.stderr); sys.exit(1)
         out([dict({k: v for k, v in r.items() if k != "pull_requests"}, prs=[p["number"] for p in r.get("pull_requests", [])]) for r in S["runs"].get(head, [])])
     def page(path, items):
         # One page as the pool's reads ask for it; pool_full says that endpoint's page came back full,
@@ -1860,11 +1868,17 @@ class WholePass(unittest.TestCase):
         self.assertEqual(self.state_file()["updating"]["8"]["revalidate"], merged8)
 
         # Pass 3: the revalidation still runs, `test` red meanwhile: nothing merges, nothing starts again.
-        s.update(runs={merged8: [run("failure", number=8)]}, jobs=jobs(select="success", test="failure"),
+        s.update(runs={merged8: [run("failure", number=8)]},
+                 jobs=jobs(select="success", test="failure", review_cap="success", codex="skipped",
+                           post_feedback="skipped", reviewer_ran="failure", review_gate="failure"),
                  panes=s["panes"] + f"\ntopo-revalidate-8\t{wt8}")
         p, calls = self.run_pass(s)
         self.assertNotIn("gh pr merge", calls)
         self.assertNotIn("new-session", calls)
+        self.assertNotIn("run rerun", calls, "a red test is never rerun")
+        said = Bridge.received[-1]["body"]["text"] if Bridge.received else ""
+        self.assertNotIn("the reviewer blocked", said)
+        self.assertNotIn("nothing has moved", said)
 
         # Pass 4: the session is gone and the new head's run is green: #8 merges at it.
         s.update(runs={merged8: [run(number=8)]}, jobs=jobs(test="success", reviewer_ran="success"), panes="")
@@ -1893,6 +1907,26 @@ class WholePass(unittest.TestCase):
         p, calls = self.run_pass(s)
         self.assertNotIn("update-branch", calls)
         self.assertNotIn("gh pr merge", calls)
+
+    def test_a_list_not_read_whole_updates_nothing(self):
+        s = self.scripted(behind={HEAD: 1}, prs=[pr(), pr(number=8, headRefOid="8" * 40)],
+                          runs={HEAD: [run()]})
+        # #8's runs answer a rate limit, which ends the read of the list.
+        s["runs_error"] = {"8" * 40: "API rate limit exceeded"}
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("update-branch", calls)
+
+    def test_a_revalidated_head_is_no_stale_dev_build(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          slots=[{"slot": "pr-7", "commit": HEAD[:7]}], final={"7": 0}, gate={merged: 0}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
 
     def test_a_revalidation_that_cannot_start_is_said_and_holds_nothing(self):
         merged = "7777bbbb" + "0" * 32
