@@ -32,6 +32,14 @@ final class Connections {
         case finishing
         case connected(login: String)
         case failed(String)
+
+        /// Connected or not, with nothing under way: a row `refresh` may read again.
+        var settled: Bool {
+            switch self {
+            case .disconnected, .connected: true
+            default: false
+            }
+        }
     }
 
     enum OnePassword: Equatable {
@@ -40,6 +48,14 @@ final class Connections {
         case verifying
         case connected(vaults: String)
         case failed(String)
+
+        /// Connected or not, with nothing under way: a row `refresh` may read again.
+        var settled: Bool {
+            switch self {
+            case .disconnected, .connected: true
+            default: false
+            }
+        }
     }
 
     private(set) var github: GitHub
@@ -91,17 +107,33 @@ final class Connections {
         self.leftBehind = leftBehind
         self.secrets = secrets
         self.clearControlSecrets = clearControlSecrets
-        github = Self.standing(store)
-        self.onePassword = Self.standingOnePassword(store)
+        github = .disconnected
+        self.onePassword = .disconnected
         // A clear refused before, at a sign-out, a takeover or a demotion, is tried again at each
         // launch, since until it succeeds the tokens there are a login's that is gone. So is the
         // first launch of an install: the keychain outlives an uninstall and the app's defaults do
         // not, so a token found then is an earlier install's, and whose login it was is unknown.
         // Each clear is tried again alone, so a refusal of one never takes what a later login put
-        // in the other.
-        if leftBehind.words != nil || !leftBehind.installed { forgetConnections() }
+        // in the other. The clear comes before the rows are read, since a read moves a token kept
+        // on this device alone into the sync group (`KeychainItem.promote`), and an earlier
+        // install's must be gone before it could reach the person's other devices.
+        if leftBehind.words != nil || !leftBehind.installed {
+            forgetConnections()
+        } else {
+            github = Self.standing(store)
+            onePassword = Self.standingOnePassword(store)
+        }
         if leftBehind.controlSecrets != nil || !leftBehind.installed { forgetControlSecrets() }
         leftBehind.installed = true
+    }
+
+    /// The rows as the keychain now holds them, for a token connected or disconnected on another
+    /// device since they were read: iCloud Keychain says nothing when one arrives, so the
+    /// Connections screen asks as it opens. A row in the middle of a connect or a check, or one
+    /// saying a failure, is left as it is.
+    func refresh() {
+        if github.settled { github = Self.standing(store) }
+        if onePassword.settled { onePassword = Self.standingOnePassword(store) }
     }
 
     /// What the keychain holds for GitHub: connected, not, or unreadable — which is said, never
@@ -333,26 +365,29 @@ final class Connections {
         }
     }
 
-    /// Every connection forgotten, and every control secret, for a sign-out, a demotion or a
-    /// takeover: the generation moves first, so nothing in flight can save behind the clear. A
-    /// keychain that refuses the clear is said on the row rather than shown as disconnected, and
-    /// either refusal is said on the sign-in screen (`unforgotten`).
+    /// Every connection forgotten on this device, and every control secret, for a sign-out, a
+    /// demotion or a takeover: the generation moves first, so nothing in flight can save behind the
+    /// clear. A token synced from the person's other devices stays theirs (`clearHere`): a takeover
+    /// is a new phone taking the place of this one, and a sign-out here is not a disconnect there,
+    /// so the row then says what still stands. A keychain that refuses the clear is said on the row
+    /// rather than shown as disconnected, and either refusal is said on the sign-in screen
+    /// (`unforgotten`).
     func forget() {
         forgetConnections()
         forgetControlSecrets()
     }
 
-    /// Every connection forgotten, and not the control secrets: also a Disconnect's or a connect's
-    /// retry of a clear refused before, which the person makes signed in.
+    /// Every connection forgotten on this device, and not the control secrets: also a Disconnect's
+    /// or a connect's retry of a clear refused before, which the person makes signed in.
     private func forgetConnections() {
         supersede()
         supersedeOnePassword()
         closeBrowser()
         secrets.clearing {
             do {
-                try store.clearAll()
-                github = .disconnected
-                onePassword = .disconnected
+                try store.clearAllHere()
+                github = Self.standing(store)
+                onePassword = Self.standingOnePassword(store)
                 leftBehind.words = nil
             } catch {
                 let words = "the connections' tokens could not be removed from this phone's keychain: \(error)"
