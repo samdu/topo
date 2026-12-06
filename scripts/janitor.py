@@ -102,7 +102,11 @@ judgement:
      validation line's lock, every slot's and simulator-run.sh's mutex,
      and reading the simulators and their caches again under them;
  13. fast-forwards the main checkout to origin/main when it is on main,
-     clean and behind, and says one it cannot.
+     clean and behind, and says one it cannot;
+ 14. reports a validation slot a `validate-and-push.sh --hold` command still
+     holds `HOLD_GRACE` past the limit on the slot's record: the hold ends
+     its command at that limit, by SIGKILL if it must, so one still standing
+     is a command whose hold was killed outright.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, a reviewer still red after its
@@ -227,6 +231,7 @@ PUBLISH_RETRY = timedelta(hours=2)  # a publish is not tried again for one commi
 PUBLISH_KEEP = timedelta(days=7)   # publish records older than this are forgotten
 SIM_IDLE = timedelta(minutes=30)   # a simulator-run.sh device booted with nothing using it is shut after this
 SIM_STATE = "~/Library/Caches/topo-sim"   # simulator-run.sh's lock and last use (TOPO_SIM_STATE)
+HOLD_GRACE = timedelta(minutes=5)   # a --hold command past its limit by this much is reported
 SIGNED_IN_SIMULATOR = "B2A3C283-54BE-4AB2-825F-2E507EFF8739"   # the iCloud-signed-in iPhone 17 (docs/simulator.md)
 # CoreML's compiled bundles under the Topo app's Caches in a simulator: a new one per build, never evicted.
 COMPILE_CACHE = re.compile(r"com\.apple\.e5rt\.e5bundlecache(\.old)?")   # exactly these names, in `zone.hexagon.topo`
@@ -1541,6 +1546,28 @@ def gb(n):
     return f"{n / 1024 ** 3:.1f} GB"
 
 
+def decide_holds(records, now):
+    """The --hold commands standing past their limit and HOLD_GRACE, as
+    [{slot, pid, held, limit}]. `records` maps a slot to the lines of its
+    record (slots/<n>/suite: the pid, its start as `ps -o lstart=` gives it in
+    UTC, the name, and a hold's limit in seconds) and the start `ps` gives that
+    pid now, so a record of a pid gone or reused stands for nothing. Pure."""
+    out = []
+    for slot, (lines, began_now) in sorted(records.items()):
+        if len(lines) < 4 or lines[2] != "hold" or not lines[0].isdigit() or not lines[3].isdigit():
+            continue
+        if not began_now or began_now.split() != lines[1].split():
+            continue
+        try:
+            start = datetime.strptime(" ".join(lines[1].split()), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        held, limit = now - start, timedelta(seconds=int(lines[3]))
+        if held >= limit + HOLD_GRACE:
+            out.append({"slot": slot, "pid": int(lines[0]), "held": held, "limit": limit})
+    return out
+
+
 def due(state, key, now):
     """A report key is due when it has not fired inside REPEAT."""
     last = parse_time(state.get("fired", {}).get(key))
@@ -2122,6 +2149,23 @@ class Shell:
             f = l.split()
             if len(f) > 1 and f[0].isdigit():
                 out.append((int(f[0]), f[1:]))
+        return out
+
+    def validation_holds(self):
+        """Each validation slot's record, as decide_holds reads it: its lines
+        and the start `ps` gives the pid on its first line now."""
+        slots = os.path.join(os.path.expanduser(os.environ.get("TOPO_VALIDATE_CACHE", VALIDATE_CACHE)), "slots")
+        out = {}
+        for n in sorted(os.listdir(slots)) if os.path.isdir(slots) else []:
+            try:
+                with open(os.path.join(slots, n, "suite")) as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                continue   # no record, or one removed since the listing
+            if lines and lines[0].isdigit():
+                p = self.run(["ps", "-o", "lstart=", "-p", lines[0]], check=False,
+                             env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+                out[n] = (lines, p.stdout.strip() if p.returncode == 0 else "")
         return out
 
     def shutdown_simulator(self, udid):
@@ -3103,6 +3147,21 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         state["fired"].pop("compile-cache:read", None)
     except (RuntimeError, OSError) as ex:
         say("compile-cache:read", f"could not read the simulators' compile caches: {ex}")
+    # 14: a --hold command standing past its limit, said once a REPEAT while
+    # it stands: the hold ends its command at its limit, by SIGKILL if it
+    # must, so this is a hold killed outright, with nothing to signal it.
+    try:
+        held = set()
+        for h in decide_holds(sh.validation_holds(), now):
+            key = f"hold:{h['slot']}:{h['pid']}"
+            held.add(key)
+            say(key, f"validation slot {h['slot']}: a --hold command, pid {h['pid']}, has held it {minutes(h['held'])}, "
+                     f"past its {minutes(h['limit'])} limit; `kill -- -{h['pid']}` on buddybox ends its process group "
+                     f"and lets the slot go, and `kill -9 -- -{h['pid']}` if it still stands ten seconds on.")
+        state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("hold:") or k in held}
+        state["fired"].pop("holds:read", None)
+    except (RuntimeError, OSError) as ex:
+        say("holds:read", f"could not read the validation slots: {ex}")
 
     # 6: the open issues nobody has triaged.
     # Issue lines are the first cut: the pass's PR lines come first, a pass
@@ -3223,7 +3282,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         live = {pr["headRefOid"] for pr in prs}
         opened = {f"pr:{pr['number']}" for pr in prs}
         state["fired"] = {k: v for k, v in state["fired"].items()
-                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:"))
+                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:", "hold:"))
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}

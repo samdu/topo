@@ -53,8 +53,9 @@
 # keeps its place, and is out of the line while its suite runs there. And of --hold: the
 # command runs with the slot held and its own status, in any tree, a validation waiting
 # meanwhile; nothing is pushed or posted; what it leaves behind holds nothing; a signal ends
-# it; its slot's holder goes as it ends, by a signal too; and one a SIGKILL left running is
-# an orphan the next run starts nothing beside.
+# it; its slot's holder goes as it ends, by a signal too; its command is ended at its limit,
+# which is on the slot's record, and a limit that is no time is refused; and one a SIGKILL
+# left running is an orphan the next run starts nothing beside.
 #
 #   scripts/tests/validate-and-push-test.sh
 set -uo pipefail
@@ -1773,6 +1774,141 @@ kill "$held_pid" 2>/dev/null
 until_true eval "! kill -0 $held_pid 2>/dev/null"
 LOCK_WAIT=5 validate
 is "the command left behind ended: the next validation runs" "$status" 0
+# A hold's limit: the command is ended at it and the hold exits 124, its slot let go; the
+# limit is on the slot's record, in seconds, while the command runs (30 minutes unless
+# --limit names another); and a limit that is no time is refused before anything waits.
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo \$\$ > '$work/hold/marker'; exec sleep 60") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold: its command never started: $(cat "$work/hold/out")"
+until_true test -s "$TOPO_VALIDATE_CACHE/slots/1/suite"
+is "a hold with no limit named: 30 minutes on the slot's record" "$(sed -n 3,4p "$TOPO_VALIDATE_CACHE/slots/1/suite" | tr '\n' ' ')" "hold 1800 "
+kill -TERM "$holding"; wait "$holding" 2>/dev/null
+: > "$work/hold/marker"
+started=$SECONDS
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold --limit 3s -- sh -c "echo \$\$ > '$work/hold/marker'; exec sleep 60") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a limited hold: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+until_true test -s "$TOPO_VALIDATE_CACHE/slots/1/suite"
+is "a limited hold: its limit on the slot's record" "$(sed -n 3,4p "$TOPO_VALIDATE_CACHE/slots/1/suite" | tr '\n' ' ')" "hold 3 "
+wait "$holding"; is "a hold past its limit: exits 124" "$?" 124
+took=$((SECONDS - started))
+[ "$took" -ge 3 ] && [ "$took" -lt 10 ] && ok "a hold past its limit: ended at it, not before and not at its command's end" || fail "a hold past its limit: took $took s for a limit of 3 s"
+kill -0 "$held_pid" 2>/dev/null && fail "a hold past its limit: its command is still running" || ok "a hold past its limit: its command is ended"
+case "$(cat "$work/hold/out")" in *"ran past its limit of 3s"*) ok "a hold past its limit: says so" ;; *) fail "a hold past its limit: $(cat "$work/hold/out")" ;; esac
+is "a hold past its limit: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+LOCK_WAIT=0 validate
+is "a hold past its limit: the next validation waits for nothing" "$status" 0
+# A command that ignores SIGTERM: killed HOLD_KILL_AFTER seconds on, and the hold exits 124.
+: > "$work/hold/marker"
+started=$SECONDS
+(cd "$work" && PATH="$work/bin:$PATH" HOLD_KILL_AFTER=2 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold ignoring SIGTERM: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+wait "$holding"; is "a hold whose command ignores SIGTERM: exits 124" "$?" 124
+took=$((SECONDS - started))
+[ "$took" -ge 4 ] && [ "$took" -lt 12 ] && ok "a hold whose command ignores SIGTERM: killed at its limit and two seconds" || fail "a hold whose command ignores SIGTERM: took $took s"
+kill -0 "$held_pid" 2>/dev/null && { fail "a hold whose command ignores SIGTERM: it is still running"; kill -KILL "$held_pid"; } || ok "a hold whose command ignores SIGTERM: it is killed"
+case "$(cat "$work/hold/out")" in *"did not end at SIGTERM in 2s; it is killed"*) ok "a hold whose command ignores SIGTERM: says so" ;; *) fail "a hold whose command ignores SIGTERM: $(cat "$work/hold/out")" ;; esac
+is "a hold whose command ignores SIGTERM: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+# The command's process group is ended, not its leader alone: what it started that ignores
+# SIGTERM too is killed with it, and so is what outlived a leader that SIGTERM ended.
+for case in "both ignore" "child ignores"; do
+  : > "$work/hold/marker"; : > "$work/hold/child"
+  if [ "$case" = "both ignore" ]; then
+    held="trap '' TERM; echo \$\$ > '$work/hold/marker'; sleep 600 & echo \$! > '$work/hold/child'; wait"
+  else
+    held="echo \$\$ > '$work/hold/marker'; (trap '' TERM; exec sleep 600) & echo \$! > '$work/hold/child'; wait"
+  fi
+  (cd "$work" && PATH="$work/bin:$PATH" HOLD_KILL_AFTER=2 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "$held") > "$work/hold/out" 2>&1 &
+  holding=$!
+  until_true reached "$work/hold/child" || fail "a hold, $case: its command never started: $(cat "$work/hold/out")"
+  held_pid="$(cat "$work/hold/marker")" child="$(cat "$work/hold/child")"
+  wait "$holding"; is "a hold, $case SIGTERM: exits 124" "$?" 124
+  until_true eval "! kill -0 $child 2>/dev/null" && ok "a hold, $case SIGTERM: what its command started is killed" || { fail "a hold, $case SIGTERM: pid $child still runs: $(cat "$work/hold/out")"; kill -KILL "$child"; }
+  kill -0 -- "-$held_pid" 2>/dev/null && { fail "a hold, $case SIGTERM: its group still has a member"; kill -KILL -- "-$held_pid"; } || ok "a hold, $case SIGTERM: its group is empty"
+done
+# The record gone by the limit (the command ending at it, here taking it away itself): the
+# hold still ends its command and exits 124.
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "echo \$\$ > '$work/hold/marker'; while [ ! -s '$TOPO_VALIDATE_CACHE/slots/1/suite' ]; do sleep 0.1; done; rm -f '$TOPO_VALIDATE_CACHE/slots/1/suite'; exec sleep 60") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold whose record is gone: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+wait "$holding"; is "a hold whose record is gone by its limit: exits 124" "$?" 124
+until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a hold whose record is gone by its limit: its command is ended" || { fail "a hold whose record is gone: its command still runs"; kill -KILL "$held_pid"; }
+# The leader's pid another process's by the SIGKILL (its start reads otherwise, by a fake ps
+# that turns once the hold has sent SIGTERM): nothing is killed, and the hold still exits 124.
+mkdir -p "$work/hold/turn"
+cat > "$work/hold/turn/ps" <<'PS'
+#!/bin/sh
+if [ "$1 $2 $3" = "-o lstart= -p" ] && [ -s "$HOLD_PS_FLAG" ] && [ "$4" = "$(cat "$HOLD_PS_FLAG")" ]; then
+  echo "Mon Jan  1 00:00:00 2001"; exit 0
+fi
+exec /bin/ps "$@"
+PS
+chmod +x "$work/hold/turn/ps"
+: > "$work/hold/marker"; : > "$work/hold/flag"
+(cd "$work" && PATH="$work/hold/turn:$work/bin:$PATH" HOLD_PS_FLAG="$work/hold/flag" HOLD_KILL_AFTER=3 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold whose pid turns: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+for _ in $(seq 100); do grep -q "ran past its limit" "$work/hold/out" && break; perl -e 'select(undef,undef,undef,0.1)'; done
+echo "$held_pid" > "$work/hold/flag"
+wait "$holding"; is "a hold whose pid reads another's by the SIGKILL: exits 124" "$?" 124
+kill -0 "$held_pid" 2>/dev/null && ok "a hold whose pid reads another's by the SIGKILL: it is not killed" || fail "a hold whose pid reads another's by the SIGKILL: it was killed: $(cat "$work/hold/out")"
+case "$(cat "$work/hold/out")" in *"pid $held_pid is another process's by now; nothing of it is killed"*) ok "a hold whose pid turns: says so" ;; *) fail "a hold whose pid turns: $(cat "$work/hold/out")" ;; esac
+kill -KILL -- "-$held_pid" 2>/dev/null
+# A command that is not there: 127, as a shell gives.
+(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold -- no-such-command-here) > "$work/hold/out" 2>&1 && status=0 || status=$?
+is "a hold of a command that is not there: exits 127" "$status" 127
+# The timer signals only the process that began when the hold did: one whose start reads
+# otherwise by then (its pid another's), or not at all (gone), is signalled nothing, and the
+# command runs to its own end. The start reads so from the moment the command has begun, well
+# inside the limit.
+mkdir -p "$work/hold/ps"
+cat > "$work/hold/ps/ps" <<'PS'
+#!/bin/sh
+if [ "$1 $2 $3" = "-o lstart= -p" ] && [ -s "$HOLD_PS_FLAG" ] && [ "$4" = "$(cut -d' ' -f1 "$HOLD_PS_FLAG")" ]; then
+  [ "$(cut -d' ' -f2 "$HOLD_PS_FLAG")" = missing ] || echo "Mon Jan  1 00:00:00 2001"
+  exit 0
+fi
+exec /bin/ps "$@"
+PS
+chmod +x "$work/hold/ps/ps"
+for mode in changed missing; do
+  : > "$work/hold/marker"; : > "$work/hold/flag"
+  (cd "$work" && PATH="$work/hold/ps:$work/bin:$PATH" HOLD_PS_FLAG="$work/hold/flag" exec "$repo/scripts/validate-and-push.sh" --hold --limit 5s -- sh -c "echo \$\$ > '$work/hold/marker'; sleep 8") > "$work/hold/out" 2>&1 &
+  holding=$!
+  until_true reached "$work/hold/marker" || fail "a hold's start $mode: its command never started: $(cat "$work/hold/out")"
+  echo "$holding $mode" > "$work/hold/flag"
+  wait "$holding"; is "a hold whose start reads $mode at its limit: its command runs to its end" "$?" 0
+  case "$(cat "$work/hold/out")" in *"past its limit"*) fail "a hold whose start reads $mode: signalled: $(cat "$work/hold/out")" ;; *) ok "a hold whose start reads $mode: not signalled" ;; esac
+done
+# A hold killed outright leaves its timer, which holds none of its output and no lock.
+rm -f "$work/hold/fifo"; mkfifo "$work/hold/fifo"
+cat "$work/hold/fifo" > "$work/hold/out" &
+reader=$!
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold --limit 1m -- sh -c "echo \$\$ > '$work/hold/marker'; exec sleep 60") > "$work/hold/fifo" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold killed outright with its timer: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+kill -KILL "$holding"; wait "$holding" 2>/dev/null
+kill "$held_pid" 2>/dev/null
+until_true eval "! kill -0 $reader 2>/dev/null" && ok "a hold killed outright: its timer holds none of its output" || { fail "a hold killed outright: its output is still held open"; kill "$reader"; }
+is "a hold killed outright: its timer holds no slot's lock" "$(lockf -k -s -t 0 "$TOPO_VALIDATE_CACHE/slots/1/lock" echo free 2>/dev/null || echo held)" free
+held_out="$(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold --limit 1h -- sh -c 'for _ in $(seq 100); do [ -z "$(sed -n 4p "$0" 2>/dev/null)" ] || break; sleep 0.1; done; sed -n 4p "$0"' "$TOPO_VALIDATE_CACHE/slots/1/suite" 2>/dev/null)" && status=0 || status=$?
+is "a hold limited in hours: in seconds on the record" "$status:$held_out" "0:3600"
+for limit in 0 0s 5d m -3 ""; do
+  (cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold --limit "$limit" -- sh -c "echo ran > '$work/hold/refused.ran'") > /dev/null 2>&1 && status=0 || status=$?
+  is "a hold limited by '$limit': refused" "$status" 2
+done
+(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold --limit) > /dev/null 2>&1 && status=0 || status=$?
+is "a hold with --limit and nothing after: refused" "$status" 2
+[ ! -e "$work/hold/refused.ran" ] && ok "a refused limit: the command never ran" || fail "a refused limit: the command ran"
 # From a worktree no validation would run in, detached and dirty: the command runs, and the
 # tree, origin and the commit's statuses are as they were.
 git -C "$repo" checkout -q --detach

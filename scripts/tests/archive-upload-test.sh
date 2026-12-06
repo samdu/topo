@@ -218,6 +218,15 @@ if (unset OP_SERVICE_ACCOUNT_TOKEN; KEYCHAIN="$work/blank" OPVAULT="$work/vault"
 fi
 [ ! -s "$work/opcalls" ] || fail "1Password was asked with no service account: $(cat "$work/opcalls")"
 grep -q 'No App Store Connect API key' "$work/out" || fail "an empty keychain is not said as no key: $(cat "$work/out")"
+# On a SCOPED_SECRETS host the token is in no environment; with dotfiles'
+# with-secrets installed, 1Password is asked through the op shim, which loads it.
+: > "$work/opcalls"
+printf '#!/bin/sh\nexit 0\n' > "$work/home/.local/shims/with-secrets"
+chmod +x "$work/home/.local/shims/with-secrets"
+(unset OP_SERVICE_ACCOUNT_TOKEN; KEYCHAIN="$work/blank" OPVAULT="$work/vault" OPCALLS="$work/opcalls" run "$work/scoped" --validate) \
+    || fail "a validation on a SCOPED_SECRETS host failed: $(cat "$work/out")"
+[ "$(grep -c '^shim op read ' "$work/opcalls")" = 3 ] || fail "1Password was not asked through the shim on a SCOPED_SECRETS host: $(cat "$work/opcalls")"
+rm "$work/home/.local/shims/with-secrets"
 # A key in part is said, and builds nothing.
 rm "$work/vault/issuer_id"
 if KEYCHAIN="$work/blank" OPVAULT="$work/vault" OP_SERVICE_ACCOUNT_TOKEN=ops_fake run "$work/partial"; then
