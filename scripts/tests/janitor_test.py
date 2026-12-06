@@ -1480,11 +1480,14 @@ class Bridge(http.server.BaseHTTPRequestHandler):
     status = 200
     received = []
     short_body = False   # a 200 with a Content-Length longer than what is sent: IncompleteRead at the client
+    hold = None          # a threading.Event: the bridge takes the body, then answers nothing until it is set
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
         Bridge.received.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        if Bridge.hold is not None:
+            Bridge.hold.wait(30)
         self.send_response(Bridge.status)
         self.send_header("Content-Type", "application/json")
         answer = json.dumps({"status": "delivered" if Bridge.status == 200 else "no"}).encode()
@@ -1668,8 +1671,35 @@ class WholePass(unittest.TestCase):
         for m, line in zip(got, ("first queued", "second queued", "merged #7")):
             text = m["body"]["text"].splitlines()
             self.assertEqual(text[1], "- For topo-pm, sent to buddy-prime because topo-pm is not running.")
+            self.assertTrue(m["body"]["notice"]["text"].startswith("- For topo-pm, sent to buddy-prime because topo-pm is not running.\n"))
             self.assertIn(line, m["body"]["text"])
         self.assertIn("pass at 2026-12-05T01:00Z", got[0]["body"]["text"])
+        self.assertEqual(self.state_file()["undelivered"], [])
+
+    def test_a_pass_killed_mid_send_retries_the_envelope_it_saved(self):
+        Bridge.hold = threading.Event()
+        try:
+            with open(self.script, "w") as f:
+                json.dump(self.scripted(pm_down=True), f)
+            argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--no-triage"]
+            child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            deadline = time.time() + 30
+            while not Bridge.received and time.time() < deadline and child.poll() is None:
+                time.sleep(0.05)
+            child.kill()
+            child.communicate(timeout=30)
+        finally:
+            Bridge.hold.set()
+            Bridge.hold = None
+        first = Bridge.received[0]
+        self.assertEqual(first["body"]["to"], "buddy-prime")
+        queued = self.state_file()["undelivered"]
+        self.assertEqual(queued[0]["sent"]["body"], first["body"], "saved before it was posted")
+        # topo-pm is back: the retry is the body the killed pass posted, to where it posted it.
+        Bridge.received = []
+        p, _ = self.run_pass(self.scripted())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((Bridge.received[0]["path"], Bridge.received[0]["body"]), (first["path"], first["body"]))
         self.assertEqual(self.state_file()["undelivered"], [])
 
     def test_a_retry_posts_the_envelope_it_was_first_sent_in(self):
@@ -1691,9 +1721,12 @@ class WholePass(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(Bridge.received[0]["path"], first["path"])
         self.assertEqual(Bridge.received[0]["body"], first["body"])
-        for m in Bridge.received[1:]:
-            self.assertEqual(m["body"]["to"], "topo-pm")
-            self.assertNotIn("sent to buddy-prime", m["body"]["text"])
+        self.assertEqual(len(Bridge.received), 2, "the kept message, then this pass's own")
+        new = Bridge.received[1]
+        self.assertNotEqual(new["body"]["id"], first["body"]["id"])
+        self.assertEqual((new["path"], new["body"]["to"]), ("/mesh/daphne/deliver", "topo-pm"))
+        self.assertNotIn("sent to buddy-prime", new["body"]["text"])
+        self.assertIn("swept worktree topo-old", new["body"]["text"])
         self.assertEqual(self.state_file()["undelivered"], [])
 
     def test_an_idle_signed_in_simulator_is_shut_and_one_in_use_is_left(self):

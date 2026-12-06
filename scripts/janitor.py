@@ -1865,7 +1865,7 @@ def notice_text(lines):
     return lines[0] if len(lines) == 1 else "\n".join(f"- {l}" for l in lines)
 
 
-def deliver(sh, state, now, dry=False, log=print, warn=None):
+def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: None):
     """The reports to the PM, through its bridge's /deliver as the fleet's
     bridges forward to each other: this host's verified name as `from`, the
     janitor as `sender`. This pass's lines become one message under a new id;
@@ -1879,7 +1879,8 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
     message of its own saying how many lines. A message goes to REPORT_TO, or
     to BACKUP_TO while REPORT_TO is the POD_AGENT and its pod is not running,
     and the envelope it is first sent in (where to, and the body) is kept with
-    it, so every retry posts that envelope as it was."""
+    it and saved (`persist`) before it is posted, so every retry, a pass
+    killed mid-send included, posts that envelope as it was."""
     warn = warn or (lambda s: print(s, file=sys.stderr, flush=True))
     queue = list(state.get("undelivered", []))
     lines = list(state.get("pending", []))
@@ -1940,7 +1941,9 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
             log(sent["body"]["text"])
             queue.pop(0)
             continue
-        m["sent"] = sent
+        if m.get("sent") is not sent:
+            m["sent"] = sent
+            persist()
         url, body, to = sent["url"], sent["body"], sent["body"].get("to")
         try:
             status, answer = sh.post(url, body, token)
@@ -2763,7 +2766,7 @@ def main(argv=None):
                          triage=not a.no_triage)
         except (Exception, SystemExit) as ex:  # noqa: BLE001 — the pass ends here, and what it did is still reported
             state.setdefault("pending", []).append(f"the pass stopped early: {type(ex).__name__}: {str(ex)[:200]}")
-        deliver(sh, state, now, dry=a.dry_run)
+        deliver(sh, state, now, dry=a.dry_run, persist=persist)
     finally:
         persist()
     return 0
