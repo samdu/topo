@@ -2000,7 +2000,7 @@ class WholePass(unittest.TestCase):
 
     def test_a_revalidation_past_its_limit_no_longer_holds_the_line(self):
         merged, head8 = "7777bbbb" + "0" * 32, "8888aaaa" + "0" * 32
-        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged,
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged, "launched": True,
                                                 "revalidated_at": ago(timedelta(hours=7))}})
         with open(self.state, "w") as f:
             json.dump(state, f)
@@ -2034,7 +2034,7 @@ class WholePass(unittest.TestCase):
 
     def test_a_revalidated_head_is_no_stale_dev_build(self):
         merged = "7777bbbb" + "0" * 32
-        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged}})
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged, "merge": merged, "launched": True}})
         with open(self.state, "w") as f:
             json.dump(state, f)
         s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
@@ -2112,6 +2112,31 @@ class WholePass(unittest.TestCase):
         p, calls = self.run_pass(s)
         self.assertNotIn("new-session", calls)
 
+    def test_a_merge_whose_revalidation_never_started_is_no_stale_build(self):
+        # Built at HEAD; the janitor merged main into it; the revalidation could not start.
+        merged, s = self.updated(tmux_no_server=True)
+        self.run_pass(s)
+        self.assertEqual(self.state_file()["updating"]["7"]["merge"], merged)
+        # Validated by hand since, green and final, waiting on an admin merge.
+        s.update(runs={merged: [run()]}, slots=[{"slot": "pr-7", "commit": HEAD[:7]}], final={"7": 0}, gate={merged: 0},
+                 files={merged: [{"filename": ".github/workflows/pr-validate.yaml"}]})
+        Bridge.received.clear()
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_revalidation_recorded_but_never_launched_is_said_and_holds_nothing(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=30)), "revalidate": merged,
+                                                "merge": merged, "revalidated_at": ago(timedelta(minutes=29))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("its revalidation never started", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+
     def test_a_pr_whose_runs_could_not_be_read_holds_every_update(self):
         head8 = "8888aaaa" + "0" * 32
         merged, s = self.updated()
@@ -2125,7 +2150,7 @@ class WholePass(unittest.TestCase):
 
     def test_a_finished_revalidation_past_the_limit_is_not_said_stuck(self):
         merged = "7777bbbb" + "0" * 32
-        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged,
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged, "launched": True,
                                                 "revalidated_at": ago(timedelta(hours=7))}})
         with open(self.state, "w") as f:
             json.dump(state, f)
@@ -2138,7 +2163,7 @@ class WholePass(unittest.TestCase):
 
     def test_a_build_of_an_older_head_is_stale_past_the_janitors_merge(self):
         merged, older = "7777bbbb" + "0" * 32, "6666aaaa" + "0" * 32
-        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged}})
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged, "merge": merged, "launched": True}})
         with open(self.state, "w") as f:
             json.dump(state, f)
         s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},

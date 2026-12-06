@@ -2479,6 +2479,13 @@ def follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persi
         return False
     if rec.get("revalidate") == head:
         session = REVALIDATE_SESSION.format(n)
+        if not rec.get("launched") and sessions is not None and session not in sessions:
+            # Recorded, and the pass stopped before tmux started it.
+            rec["revalidate"], rec["unstarted"] = "", head
+            persist()
+            say(f"{n}:revalidate:{head}", f"{title}: brought up to date at {head[:7]}, but its revalidation never started (the pass "
+                                          f"stopped before it); it waits on scripts/validate-and-push.sh --no-push at {head[:7]} on buddybox.")
+            return False
         under_way = sessions is None or session in sessions or (run is not None and run["status"] != "completed")
         since = parse_time(rec.get("revalidated_at"))
         if under_way and since and now - since > REVALIDATE_LIMIT:
@@ -2500,11 +2507,15 @@ def follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persi
         return True
     rec["revalidate"] = head if ours else ""
     rec["revalidated_at"] = now.isoformat()
+    if ours:
+        rec["merge"] = head   # GitHub's merge for the update, whether or not its revalidation starts
     persist()
     if not ours:
         return False
     try:
         path, log = sh.revalidate(checkout, n, pr["headRefName"], rec["from"], head)
+        rec["launched"] = True
+        persist()
         lines.append(f"revalidating {title} at {head[:7]}, the janitor's merge of main into {rec['from'][:7]}: "
                      f"validate-and-push.sh --no-push in {path}, tmux session {REVALIDATE_SESSION.format(n)}, log {log}.")
         return True
@@ -2831,7 +2842,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 # the build carries moved by main alone, which Sam's test does not
                 # re-ask; a build of an older head is stale all the same.
                 rec = state["updating"].get(str(n)) or {}
-                if rec.get("revalidate") == head and str(rec.get("from") or "").startswith(served):
+                if rec.get("merge") == head and str(rec.get("from") or "").startswith(served):
                     quiet.append(f"#{n}: its head is the janitor's merge of main into the one its dev build carries")
                     continue
                 if os.path.isdir(os.path.join(os.path.expanduser(DEV_TREES), f"pr-{n}.lock")):
