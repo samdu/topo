@@ -81,6 +81,8 @@ When a PR, or several PRs at once, are final with device boxes to run:
 
 The shape the loop aims at is Sam's: most PRs are good first try (one review) or pass after one round of changes (two reviews). Three Codex verdicts is the cap: `scripts/review-cap.sh` counts them as `scripts/review-prompt.sh` counts the round, at the start of a run and again immediately before a verdict is posted; at the cap the reviewer does not run again and no further verdict is posted, one comment on the PR says the cap is reached, and `review_gate` stays red, so nothing merges it by itself. The PR's `second-chance` label raises the cap to five (*When the rounds run out*). The count is the PR's, so work taken out of it is reviewed as a new PR.
 
+A head that adds only merges of main to the head of the PR's newest verdict, where that verdict passed `review_gate` and each merge is the tree an automatic merge of its parents makes, carries that verdict: Codex is not run, no round is spent, and `review_gate` passes on it (`scripts/review-carry.sh`, run in `review_cap`). That is how the janitor's update of a green PR that lacks main is reviewed (`docs/janitor.md`, step 1), and it holds for an engineer's merge of main too. A merge whose conflict was resolved by hand, or that carries a change of its own, is the PR's own change and is reviewed as a round.
+
 Findings are Critical, Important or Minor, and the severity decides whether the loop spends a round on them.
 
 - **Critical** — a Global Constraint violated, or the change is unsafe or wrong as built.

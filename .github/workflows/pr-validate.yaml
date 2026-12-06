@@ -69,7 +69,10 @@
 # reviews the change since; a finding in code the change since does not touch
 # is reported and does not block. Three verdicts is the cap (five once the PR
 # carries `second-chance`), and `review_cap` holds the reviewer from one past
-# it. No earlier verdict, one
+# it. A head that adds only clean merges of the base to the head of a verdict
+# that passed review_gate carries that verdict (scripts/review-carry.sh, in
+# `review_cap`): codex is skipped, nothing is counted, and reviewer_ran and
+# review_gate pass on it, so bringing a PR up to date spends no round. No earlier verdict, one
 # with no SHA marker, or a SHA that is not an ancestor is a first review,
 # said in the prompt step's log; a `gh` that still fails after its retries
 # fails the step, since the review round rests on what it reads.
@@ -299,6 +302,8 @@ jobs:
             scripts/tests/ci-select-lane-test.sh scripts
             scripts/review-cap.sh scripts
             scripts/tests/review-cap-test.sh scripts
+            scripts/review-carry.sh scripts
+            scripts/tests/review-carry-test.sh scripts
             scripts/review-prompt.sh scripts
             scripts/tests/review-prompt-test.sh scripts
             scripts/hub-dev-build.sh scripts
@@ -493,9 +498,13 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
+      # Read-only, for review_gate's conclusion at the head the newest verdict read.
+      checks: read
     outputs:
       draft: ${{ steps.draft.outputs.draft }}
       capped: ${{ steps.count.outputs.capped }}
+      carried: ${{ steps.carry.outputs.carried }}
+      carried_from: ${{ steps.carry.outputs.carried_from }}
     steps:
       - name: Read whether the PR is a draft now
         id: draft
@@ -519,9 +528,24 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      # A head that is the newest verdict's head with merges of main and
+      # nothing else carries that verdict: Codex is not run and no round is
+      # spent (scripts/review-carry.sh). The janitor brings a green PR that
+      # lacks main up to date that way before it merges, and without this
+      # every such PR would spend a round, and one that passed on its last
+      # round would be held at the cap.
+      - name: Carry the newest verdict over a merge of main
+        id: carry
+        if: steps.draft.outputs.draft == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: scripts/review-carry.sh >> "$GITHUB_OUTPUT"
       - name: Count the Codex verdicts on this PR
         id: count
-        if: steps.draft.outputs.draft == 'false'
+        if: steps.draft.outputs.draft == 'false' && steps.carry.outputs.carried != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -566,6 +590,7 @@ jobs:
       needs.test.result == 'success' &&
       needs.review_cap.outputs.draft == 'false' &&
       needs.review_cap.outputs.capped == 'false' &&
+      needs.review_cap.outputs.carried != 'true' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository
     concurrency:
@@ -1150,6 +1175,8 @@ jobs:
           CAPPED: ${{ needs.review_cap.outputs.capped == 'true' || needs.post_feedback.outputs.capped == 'true' }}
           CODEX_RESULT: ${{ needs.codex.result }}
           FEEDBACK_RESULT: ${{ needs.post_feedback.result }}
+          CARRIED: ${{ needs.review_cap.outputs.carried }}
+          CARRIED_FROM: ${{ needs.review_cap.outputs.carried_from }}
         run: |
           set -euo pipefail
 
@@ -1187,6 +1214,12 @@ jobs:
           if [ -n "$red" ]; then
             echo "::error::Not mergeable: the suite did not pass —$red — so the reviewer was deliberately not spent on it (codex: $CODEX_RESULT, post_feedback: $FEEDBACK_RESULT). The \`test\` job says which status is missing or red — nothing here is a review decision."
             exit 1
+          fi
+          # A carried verdict is the review of this head: it adds merges of
+          # main alone to the head that verdict read and passed review_gate at.
+          if [ "${CARRIED:-}" = "true" ]; then
+            echo "The verdict read at ${CARRIED_FROM:0:7} is carried: this head adds merges of main alone, so the reviewer was deliberately not run."
+            exit 0
           fi
           if [ "$CODEX_RESULT" != "success" ]; then
             echo "::error::No verdict: the reviewer job did not complete (result: $CODEX_RESULT). Re-run the failed jobs — nothing here is a review decision."
@@ -1246,6 +1279,8 @@ jobs:
           CODEX_RESULT: ${{ needs.codex.result }}
           HAS_VERDICT: ${{ needs.codex.outputs.has_verdict }}
           VERDICT_FILE: ${{ runner.temp }}/codex-verdict/verdict.json
+          CARRIED: ${{ needs.review_cap.outputs.carried }}
+          CARRIED_FROM: ${{ needs.review_cap.outputs.carried_from }}
         run: |
           set -euo pipefail
 
@@ -1284,6 +1319,15 @@ jobs:
           if [ "${CAPPED:-}" = "true" ]; then
             echo "::error::Review cap reached: this PR is not reviewed again. The PM rules on it (docs/process.md, *When the rounds run out*) — not a new review decision."
             finish block "review cap reached; the PM rules on it" 1
+          fi
+
+          # A carried verdict passed this gate at the head it read
+          # (scripts/review-carry.sh), and this head adds merges of main alone:
+          # the reviewer was not run, so there is nothing else to judge. Only
+          # with the reviewer not run, so a verdict of this run always wins.
+          if [ "${CARRIED:-}" = "true" ] && [ "$CODEX_RESULT" = "skipped" ] && [ "$PRECHECK_RESULT" = "success" ]; then
+            echo "Review verdict: carried from ${CARRIED_FROM:0:7}, which passed review_gate; this head adds merges of main alone."
+            finish pass "carried from ${CARRIED_FROM:0:7}: this head adds merges of main alone" 0
           fi
 
           if [ "$CODEX_RESULT" != "success" ]; then

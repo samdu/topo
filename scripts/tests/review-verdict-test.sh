@@ -261,6 +261,23 @@ CAPPED=true gate review-cap false "$work/absent/verdict.json" block \
   "review cap reached; the PM rules on it"
 CAPPED=true gate review-cap-beside-a-pass true "$work/passing-scoped.json" block
 CAPPED=false gate not-capped true "$work/passing-scoped.json" pass
+# A carried verdict (scripts/review-carry.sh): the reviewer skipped and reviewer_ran green pass the
+# gate with the carry as the summary. With the reviewer not skipped, or reviewer_ran red, the carry
+# is not read, and a verdict of the run's own, a blocking one included, is what the gate enforces.
+carried() {  # carried <name> <codex> <precheck> <flag> <file> <want>
+  local status got
+  CARRIED=true CARRIED_FROM=0123456789abcdef0123456789abcdef01234567 PRECHECK_RESULT="$3" CODEX_RESULT="$2" \
+    HAS_VERDICT="$4" VERDICT_FILE="$5" CAPPED=false GITHUB_OUTPUT="$work/$1.gate-output" \
+    bash "$work/gate.sh" > "$work/$1.gate.log" 2>&1
+  status=$?
+  if [ "$status" = 0 ]; then got=pass; else got=block; fi
+  if [ "$got" = "$6" ]; then echo "ok   $1: the gate would $6"; else fail "$1: wanted $6, the gate exited $status"; sed 's/^/    | /' "$work/$1.gate.log"; fi
+}
+carried carried-pass skipped success false "$work/absent/verdict.json" pass
+grep -q "carried from 0123456" "$work/carried-pass.gate-output" \
+  && echo "ok   carried-pass: the summary names the head carried from" || fail "carried-pass: no carry in the summary"
+carried carried-but-reviewer-ran-red skipped failure false "$work/absent/verdict.json" block
+carried carried-beside-a-blocking-verdict success success true "$work/blocking/verdict.json" block
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed against $workflow"
