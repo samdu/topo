@@ -117,7 +117,8 @@ step 7 included; everything it does is a `gh`, `git`, `tmux` or shell call
 behind `Shell`, so `--dry-run` prints the pass instead (the model is still
 asked: a question changes nothing). The report, when there is one, is posted to the PM's mesh
 bridge over the fleet's authenticated `/deliver` route with this host's own
-peer token, as `topo-janitor` on the host `buddy-janitor`; a report the far
+peer token, as `topo-janitor` on the host `buddy-janitor`, or to buddy-prime
+while the PM has no running pod; a report the far
 bridge does not take is kept in the state file and sent with the next. A
 pass with nothing new sends nothing, and no report wants an answer: its
 first line says nothing reads one. Nothing here reads a review, merges over a red or
@@ -184,6 +185,14 @@ CHECKOUT = "~/github/topo"
 REPORT_HOST = os.environ.get("TOPO_JANITOR_REPORT_HOST", "daphne")
 REPORT_TO = os.environ.get("TOPO_JANITOR_REPORT_TO", "topo-pm")
 MESH_DELIVER_URL = os.environ.get("TOPO_JANITOR_DELIVER_URL", f"http://192.168.1.201/mesh/{REPORT_HOST}/deliver")
+# While REPORT_TO is topo-pm, the agent of that name in its own pod, and that
+# agent is not running (no Running pod of it in `apps`, or none that can be
+# read), the report goes to BACKUP_TO, buddy-prime, through its own bridge, so
+# a PR waiting on a person is said somewhere read. Any other REPORT_TO is not
+# a pod, and its reports go to it whatever kubectl says.
+POD_AGENT = "topo-pm"
+BACKUP_TO = os.environ.get("TOPO_JANITOR_BACKUP_TO", "buddy-prime")
+BACKUP_URL = os.environ.get("TOPO_JANITOR_BACKUP_URL", f"http://192.168.1.201/mesh/{BACKUP_TO}/deliver")
 MESH_ENV = os.environ.get("TOPO_JANITOR_MESH_ENV", "~/.mesh-bridge-env")
 MESH_SELF = "buddy-janitor"   # this host's verified mesh name; the sender below is the janitor's
 FROM = "topo-janitor"
@@ -2022,6 +2031,13 @@ class Shell:
         the update when the ref has moved, so a commit that landed is kept."""
         self.run(["git", "-C", checkout, "update-ref", "-d", f"refs/heads/{branch}", head], mutating=True)
 
+    def agent_running(self, name):
+        """Whether the cluster agent `name` has a Running pod (`agent-pod/name`
+        label, namespace apps). Raises RuntimeError when kubectl cannot say."""
+        p = self.run(["kubectl", "get", "pods", "-n", "apps", "-l", f"agent-pod/name={name}",
+                      "--field-selector=status.phase=Running", "-o", "name"], timeout=30)
+        return p.stdout.strip() != ""
+
     def post(self, url, body, token):
         """POST JSON with a bearer. Answers (status, text); raises RuntimeError
         when nothing answers."""
@@ -2064,7 +2080,7 @@ def notice_text(lines):
     return lines[0] if len(lines) == 1 else "\n".join(f"- {l}" for l in lines)
 
 
-def deliver(sh, state, now, dry=False, log=print, warn=None):
+def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: None):
     """The reports to the PM, through its bridge's /deliver as the fleet's
     bridges forward to each other: this host's verified name as `from`, the
     janitor as `sender`. This pass's lines become one message under a new id;
@@ -2075,7 +2091,11 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
     settles a message, a 400 is the bridge refusing it for good (dropped, and
     said to have been), and anything else keeps it and every message after it.
     Of more than PENDING_MAX lines standing the oldest messages go, with a
-    message of its own saying how many lines."""
+    message of its own saying how many lines. A message goes to REPORT_TO, or
+    to BACKUP_TO while REPORT_TO is the POD_AGENT and its pod is not running,
+    and the envelope it is first sent in (where to, and the body) is kept with
+    it and saved (`persist`) before it is posted, so every retry, a pass
+    killed mid-send included, posts that envelope as it was."""
     warn = warn or (lambda s: print(s, file=sys.stderr, flush=True))
     queue = list(state.get("undelivered", []))
     lines = list(state.get("pending", []))
@@ -2108,24 +2128,47 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
     if not dry and not token:
         warn(f"report not delivered (no BRIDGE_PEER_TOKEN in {MESH_ENV}); kept for the next pass")
         return
+    route = []
+
+    def where():
+        """(to, url, why) for a message not yet sent, read once a pass."""
+        if not route:
+            why = None
+            if REPORT_TO == POD_AGENT:
+                try:
+                    if not sh.agent_running(REPORT_TO):
+                        why = f"{REPORT_TO} is not running"
+                except RuntimeError as ex:
+                    why = f"whether {REPORT_TO} is running could not be read ({str(ex)[:120]})"
+            route.append((REPORT_TO, MESH_DELIVER_URL, None) if why is None else (BACKUP_TO, BACKUP_URL, why))
+        return route[0]
+
     while queue:
         m = queue[0]
-        text = f"[{FROM}] pass at {m['at']}. {NO_REPLY}\n" + "\n".join(f"- {l}" for l in m["lines"])
+        sent = m.get("sent")
+        if not (isinstance(sent, dict) and isinstance(sent.get("url"), str) and isinstance(sent.get("body"), dict)):
+            to, url, why = where()
+            lines = m["lines"] if why is None else [f"For {REPORT_TO}, sent to {BACKUP_TO} because {why}."] + m["lines"]
+            text = f"[{FROM}] pass at {m['at']}. {NO_REPLY}\n" + "\n".join(f"- {l}" for l in lines)
+            sent = {"url": url, "body": {"id": m["id"], "from": MESH_SELF, "sender": FROM, "to": to, "text": text,
+                                         "notice": {"source": FROM, "text": notice_text(lines)}}}
         if dry:
-            log(text)
+            log(sent["body"]["text"])
             queue.pop(0)
             continue
-        body = {"id": m["id"], "from": MESH_SELF, "sender": FROM, "to": REPORT_TO, "text": text,
-                "notice": {"source": FROM, "text": notice_text(m["lines"])}}
+        if m.get("sent") is not sent:
+            m["sent"] = sent
+            persist()
+        url, body, to = sent["url"], sent["body"], sent["body"].get("to")
         try:
-            status, answer = sh.post(MESH_DELIVER_URL, body, token)
+            status, answer = sh.post(url, body, token)
         except RuntimeError as ex:
             warn(f"report not delivered ({ex}); kept for the next pass")
             break
         if status == 200:
             queue.pop(0)
         elif status == 400:
-            warn(f"report refused for good by {REPORT_TO}'s bridge ({answer}); {len(m['lines'])} line(s) dropped")
+            warn(f"report refused for good by {to}'s bridge ({answer}); {len(m['lines'])} line(s) dropped")
             queue.pop(0)
         else:
             warn(f"report not delivered ({status} {answer}); kept for the next pass")
@@ -2994,7 +3037,7 @@ def main(argv=None):
                          triage=not a.no_triage)
         except (Exception, SystemExit) as ex:  # noqa: BLE001 — the pass ends here, and what it did is still reported
             state.setdefault("pending", []).append(f"the pass stopped early: {type(ex).__name__}: {str(ex)[:200]}")
-        deliver(sh, state, now, dry=a.dry_run)
+        deliver(sh, state, now, dry=a.dry_run, persist=persist)
     finally:
         persist()
     return 0
