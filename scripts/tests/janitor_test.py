@@ -2522,7 +2522,7 @@ class WholePass(unittest.TestCase):
             "gh issue close 44 --repo samdu/topo --reason completed --comment Closed by the janitor's triage as fixed on main by 75af080 (The badge stays green (#44)). main has the fix"])
         self.assertNotIn("gh issue view 46", calls, "a triaged issue is not read")
         self.assertNotIn("gh issue view 47", calls, "nor one with a comment")
-        self.assertIn("--model sonnet --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
+        self.assertIn("--model claude-sonnet-5-5 --effort medium --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
         self.assertIn("SECRET-MARKER", self.asked(), "the body reaches the model")
         text = Bridge.received[-1]["body"]["text"]
         self.assertNotIn("SECRET-MARKER", text, "and no report")
@@ -3441,6 +3441,8 @@ class WholePass(unittest.TestCase):
         self.assertIn("the reviewer's allowance was back at", Bridge.received[-1]["body"]["text"])
         p, calls = self.run_pass(s)
         self.assertNotIn("run rerun", calls, "the allowance key persists: once per head")
+        self.assertIn("The janitor reruns it no more", "".join(m["body"]["text"] for m in Bridge.received),
+                      "both reruns spent: handed on")
         self.assertNotIn("/logs", calls)
         # A new head: the head's keys are pruned with it.
         self.run_pass(self.scripted(prs=[pr(headRefOid="f" * 40)], runs={}, jobs=j))
@@ -3470,6 +3472,7 @@ class WholePass(unittest.TestCase):
         said = "".join(m["body"]["text"] for m in Bridge.received)
         self.assertIn("with its one rerun spent", said)
         self.assertNotIn("it is rerun once more after", said)
+        self.assertNotIn("reruns it no more", said, "the allowance rerun may yet come")
         p, calls = self.run_pass(dict(s, codex_log_error=None, codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1))))
         self.assertIn("/logs", calls)
         self.assertIn(f"7:{HEAD}", self.state_file()["allowance"])
