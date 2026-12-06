@@ -65,7 +65,8 @@ PY
 
 extract "Sanitise the verdict" > "$work/sanitise.sh" || exit 2
 extract "Enforce the review verdict" > "$work/gate.sh" || exit 2
-[ -s "$work/sanitise.sh" ] && [ -s "$work/gate.sh" ] || { echo "extracted an empty snippet" >&2; exit 2; }
+extract "Assert a verdict was produced and delivered" > "$work/reviewer-ran.sh" || exit 2
+[ -s "$work/sanitise.sh" ] && [ -s "$work/gate.sh" ] && [ -s "$work/reviewer-ran.sh" ] || { echo "extracted an empty snippet" >&2; exit 2; }
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -149,7 +150,7 @@ no_verdict() {
 # and holds the recorded summary to the fifth argument when one is given.
 gate() {
   local name="$1" flag="$2" file="$3" want="$4" got
-  PRECHECK_RESULT=success CODEX_RESULT=success HAS_VERDICT="$flag" VERDICT_FILE="$file" \
+  PRECHECK_RESULT="${PRECHECK:-success}" CODEX_RESULT="${CODEX:-success}" HAS_VERDICT="$flag" VERDICT_FILE="$file" \
   GITHUB_OUTPUT="$work/$name.gate-output" \
     bash "$work/gate.sh" > "$work/$name.gate.log" 2>&1
   local status=$?
@@ -264,20 +265,28 @@ CAPPED=false gate not-capped true "$work/passing-scoped.json" pass
 # A carried verdict (scripts/review-carry.sh): the reviewer skipped and reviewer_ran green pass the
 # gate with the carry as the summary. With the reviewer not skipped, or reviewer_ran red, the carry
 # is not read, and a verdict of the run's own, a blocking one included, is what the gate enforces.
-carried() {  # carried <name> <codex> <precheck> <flag> <file> <want>
-  local status got
-  CARRIED=true CARRIED_FROM=0123456789abcdef0123456789abcdef01234567 PRECHECK_RESULT="$3" CODEX_RESULT="$2" \
-    HAS_VERDICT="$4" VERDICT_FILE="$5" CAPPED=false GITHUB_OUTPUT="$work/$1.gate-output" \
-    bash "$work/gate.sh" > "$work/$1.gate.log" 2>&1
+# Each through gate(), so the output file, the state and the summary are held as for any verdict.
+CARRIED=true CARRIED_FROM=0123456789abcdef0123456789abcdef01234567 CAPPED=false CODEX=skipped \
+  gate carried-pass false "$work/absent/verdict.json" pass "carried from 0123456: this head adds merges of main alone"
+CARRIED=true CARRIED_FROM=0123456789abcdef0123456789abcdef01234567 CAPPED=false CODEX=skipped PRECHECK=failure \
+  gate carried-but-reviewer-ran-red false "$work/absent/verdict.json" block
+CARRIED=true CARRIED_FROM=0123456789abcdef0123456789abcdef01234567 CAPPED=false \
+  gate carried-beside-a-blocking-verdict true "$work/blocking/verdict.json" block
+
+# reviewer_ran on a carry: green once the suites passed, with the carry said; red on a red
+# `test`, named, whatever the carry says, since that is why no reviewer was wanted.
+ran() {  # ran <name> <test result> <want exit> <wanted in the log>
+  local status
+  IS_DRAFT=false SUITE_RESULTS="select=success test=$2" CAP_RESULT=success CAPPED=false CODEX_RESULT=skipped \
+    FEEDBACK_RESULT=skipped CARRIED=true CARRIED_FROM=0123456789abcdef0123456789abcdef01234567 \
+    bash "$work/reviewer-ran.sh" > "$work/$1.ran.log" 2>&1
   status=$?
-  if [ "$status" = 0 ]; then got=pass; else got=block; fi
-  if [ "$got" = "$6" ]; then echo "ok   $1: the gate would $6"; else fail "$1: wanted $6, the gate exited $status"; sed 's/^/    | /' "$work/$1.gate.log"; fi
+  if [ "$status" != "$3" ]; then fail "$1: reviewer_ran exited $status, wanted $3"; sed 's/^/    | /' "$work/$1.ran.log"; return; fi
+  if grep -qF "$4" "$work/$1.ran.log"; then echo "ok   $1: reviewer_ran exits $3 and says so"
+  else fail "$1: reviewer_ran's log does not say '$4'"; sed 's/^/    | /' "$work/$1.ran.log"; fi
 }
-carried carried-pass skipped success false "$work/absent/verdict.json" pass
-grep -q "carried from 0123456" "$work/carried-pass.gate-output" \
-  && echo "ok   carried-pass: the summary names the head carried from" || fail "carried-pass: no carry in the summary"
-carried carried-but-reviewer-ran-red skipped failure false "$work/absent/verdict.json" block
-carried carried-beside-a-blocking-verdict success success true "$work/blocking/verdict.json" block
+ran carried-suites-green success 0 "The verdict read at 0123456 is carried"
+ran carried-test-red failure 1 "the suite did not pass — test (failure)"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed against $workflow"

@@ -45,8 +45,10 @@ prev_sha="$(sed -n '2s/^<!-- agent-review-sha: \([0-9a-f]\{40\}\) -->$/\1/p' <<<
 [ -n "$prev_sha" ] || fresh "the newest Codex verdict names no commit"
 [ "$prev_sha" != "$HEAD_SHA" ] || fresh "the newest Codex verdict read this head"
 # The newest verdict is the one carried, so a blocking one never is, whatever gate passed at its
-# head before it was posted (a head reviewed twice, its second run cancelled).
-case "$previous" in *'**Blocking —'*) fresh "the newest Codex verdict, at ${prev_sha:0:7}, is blocking" ;; esac
+# head before it was posted (a head reviewed twice, its second run cancelled). Blocking is the
+# banner post_feedback writes as the line after its heading and the blank line under it (line 5),
+# never the banner's words quoted in a passing verdict's prose.
+case "$(sed -n '5p' <<<"$previous")" in '**Blocking —'*) fresh "the newest Codex verdict, at ${prev_sha:0:7}, is blocking" ;; esac
 
 err="$(mktemp)"
 trap 'rm -f "$err"' EXIT
