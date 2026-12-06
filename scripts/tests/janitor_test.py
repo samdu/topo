@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -215,6 +216,45 @@ class Decisions(unittest.TestCase):
         self.assertEqual(kinds(w), ["report:red"])
         self.assertIn("no verdict", w[0]["text"])
         self.assertIn("(codex, reviewer_ran)", w[0]["text"], "the second red names its red jobs")
+
+    def test_a_spent_rerun_is_spent_once_more_when_the_allowance_is_back(self):
+        """A reviewer at its allowance fails with no verdict; its log said when the allowance is back."""
+        j = jobs(test="success", codex=("failure", "Run Codex"), reviewer_ran="failure", review_gate="success")
+        spent = {"rerun": {f"7:{HEAD}": {"run": 99}}}
+        r = run("failure", since=timedelta(minutes=30))
+        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, spent, NOW)), ["report:red"], "no time read yet")
+        later = dict(spent, allowance={f"7:{HEAD}": (NOW + timedelta(minutes=5)).isoformat()})
+        w = janitor.decide_pr(pr(), r, j, later, NOW)
+        self.assertEqual(kinds(w), ["report:red"])
+        self.assertIn("it is rerun once more after 2026-09-26 20:05Z, when the reviewer's allowance is back", w[0]["text"])
+        state = dict(spent, allowance={f"7:{HEAD}": (NOW - timedelta(minutes=1)).isoformat()})
+        w = janitor.decide_pr(pr(), r, j, state, NOW)
+        self.assertEqual(kinds(w), ["rerun"])
+        self.assertEqual((w[0]["key"], w[0]["job"]), (f"7:allowance:{HEAD}", "codex"))
+        self.assertIn("the reviewer's allowance was back at 2026-09-26 19:59Z", w[0]["text"])
+        state["rerun"][f"7:allowance:{HEAD}"] = {"run": 99}
+        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, state, NOW)), ["report:red"], "once per head")
+        w = janitor.decide_pr(pr(), r, j, {"allowance": state["allowance"]}, NOW)
+        self.assertEqual((kinds(w), w[0]["key"]), (["rerun"], f"7:{HEAD}"), "the first rerun is the ordinary one")
+
+    def test_the_allowance_is_read_from_codexs_own_words(self):
+        failed = datetime(2026, 12, 5, 21, 33, 30, tzinfo=timezone.utc)
+        line = lambda stamp, when: (f"{stamp} \x1b[31mERROR: You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), "
+                                    f"visit https://chatgpt.com/settings/usage to purchase more credits or try again at {when}.\x1b[0m")
+        back = janitor.allowance_back
+        self.assertEqual(back("noise\n" + line("2026-12-05T21:33:11.3130859Z", "10:41 PM") + "\nmore", failed),
+                         datetime(2026, 12, 5, 22, 41, tzinfo=timezone.utc))
+        self.assertEqual(back(line("2026-12-05T23:50:00.0Z", "10:41 PM"), failed), datetime(2026, 12, 6, 22, 41, tzinfo=timezone.utc),
+                         "a time already past on the line's own clock is tomorrow's")
+        self.assertEqual(back(line("", "1:05 AM").strip(), failed), datetime(2026, 12, 6, 1, 5, tzinfo=timezone.utc),
+                         "with no timestamp, the time after the run failed")
+        self.assertEqual(back(line("2026-12-05T21:33:11Z", "Dec 8th, 2026 10:41 PM"), failed), datetime(2026, 12, 8, 22, 41, tzinfo=timezone.utc))
+        self.assertEqual(back(line("2026-12-05T21:33:11Z", "December 8, 2026 9:00 AM"), failed), datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc))
+        self.assertEqual(back(line("2026-12-05T21:33:11Z", "11:00 PM") + "\n" + line("2026-12-05T21:40:00Z", "11:30 PM"), failed),
+                         datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc), "the last such line")
+        for log in ("", None, "ERROR: You've hit your usage limit.", line("2026-12-05T21:33:11Z", "soon"),
+                    "::error::CODEX_AUTH_JSON secret is unset; the reviewer has no login."):
+            self.assertIsNone(back(log, failed), log)
 
     def test_a_red_outside_the_reviewer_chain_holds_the_rerun(self):
         for outside in ("select", "test", "a_job_nobody_knows"):
@@ -1013,6 +1053,100 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual(self.ticks([result(device=None), result(at=20)], boxed("(2)")), [], "and one author is not two by leaving the device out")
         self.assertEqual(held([result(device=None, author="natasha", assoc="COLLABORATOR"), result(at=20)]), ["report"], "another author's does not")
 
+    def test_a_build_with_no_result_a_day_after_it_was_opened_is_said_for_the_pr_it_holds(self):
+        """samdu/topo-link#66: a tested build with no device result sat four days unsaid."""
+        old = dict(build(), createdAt=ago(janitor.BUILD_SILENT + timedelta(minutes=1)))
+        silent = lambda cs, p=None, b=old: janitor.decide_silent([(b, cs)], [p or boxed()], NOW)
+        w = silent([])
+        self.assertEqual([(x["number"], x["key"]) for x in w], [(7, f"7:build-silent:3:{HEAD}")])
+        self.assertIn("samdu/topo-link#3 (Build 404650 (21b2755)) has had no device result in the 24 h", w[0]["text"])
+        plain = {"author": {"login": "samdu"}, "authorAssociation": "OWNER", "body": "Sam is out today.",
+                 "createdAt": ago(timedelta(hours=1)), "url": "u"}
+        self.assertEqual(silent([plain]), w, "a comment that is no result is no result")
+        self.assertEqual(silent([result()]), [], "a pass")
+        self.assertEqual(silent([result(status="fail")]), [], "a fail is a result too")
+        self.assertEqual(silent([result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | fail |\n")]), [],
+                         "a summary of the build is a result too")
+        self.assertEqual(silent([result(check="another")]), silent([]), "a result for no check of this issue")
+        self.assertEqual(silent([], b=dict(build(), createdAt=ago(janitor.BUILD_SILENT - timedelta(minutes=1)))), [], "younger")
+        self.assertEqual(silent([], b=build()), [], "an issue whose age cannot be read")
+        self.assertEqual(silent([], b=dict(build(), createdAt="not-a-date")), [], "an age that is not a date passes over that issue")
+        bad = dict(build(number=4), createdAt="not-a-date")
+        self.assertEqual([x["key"] for x in janitor.decide_silent([(bad, []), (old, [])], [boxed()], NOW)], [f"7:build-silent:3:{HEAD}"],
+                         "and no other issue")
+        # The box rules are decide_ticks': a box two checks of one issue name stands for neither.
+        dup = dict(build(checks=(("log", 7, HEAD[:7], BOX), ("again", 7, HEAD[:7], BOX))), createdAt=old["createdAt"])
+        self.assertEqual(silent([], b=dup), [])
+        self.assertEqual(silent([], p=boxed("(0)")), [], "a box that asks for none")
+        self.assertEqual(silent([], p=boxed(headRefOid="f" * 40)), [], "the PR has moved from the build's head")
+        self.assertEqual(silent([], p=pr(body="- [x] device: " + BOX)), [], "its box is ticked")
+
+    def test_a_summary_of_the_builds_results_is_a_result_for_each_check_it_has_a_row_for(self):
+        """samdu/topo-link#52 and #53: Topo answered a build with one summary, not a comment per check."""
+        def summary(rows, heading="## Results: build 404650 (21b2755)", device=None, at=10, author="samdu", assoc="OWNER"):
+            body = heading + "\n" + (f"device: {device}\n" if device else "iPhone, AirPods (route BluetoothHFP), Phonon voice.\n") \
+                   + "\n| check | result |\n|---|---|\n" + "".join(f"| {n} | {r} |\n" for n, r in rows) \
+                   + "\n### log: details\n```\n## result: log\nstatus: fail\n```\n"
+            return result(body=body, at=at, author=author, assoc=assoc)
+        kinds_of = lambda cs, p=None, b=None: [x["kind"] for x in self.ticks(cs, p, b)]
+        self.assertEqual(kinds_of([summary([("log", "**pass**")])]), ["tick"])
+        self.assertEqual(kinds_of([summary([("log", "pass")], heading="## Results: build 404650")]), ["tick"])
+        two = build(checks=(("log", 7, HEAD[:7], BOX), ("other", 7, HEAD[:7], "another thing only a phone shows")))
+        w = self.ticks([summary([("other", "pass"), ("log", "**pass**")])], b=two)
+        self.assertEqual(sorted(x["box"].strip() for x in w if x["kind"] == "tick"), sorted([BOX, "another thing only a phone shows"]))
+        for said in ("**fail**", "pass, with a note", "fail (Topo suspended behind the lock)"):
+            self.assertEqual(kinds_of([summary([("log", said)])]), ["report"], said)
+        for said in ("**could not run**: speech waits for the whole reply", "not run"):
+            self.assertEqual(kinds_of([summary([("log", said)])]), [], said)
+        self.assertEqual(kinds_of([summary([("other", "pass")])]), [], "a row for another check is nothing for this one")
+        # A comment that is no summary of this build is read as any other: its rows pass nothing, and the
+        # result's heading it quotes lower down is a fail.
+        for heading in ("## Results: build 404651 (21b2755)", "Results: build 404650", "## Results: build 404650 and more"):
+            self.assertEqual(kinds_of([summary([("log", "pass")], heading=heading)]), ["report"], heading)
+        self.assertEqual(kinds_of([summary([("log", "pass")], assoc="NONE")]), [])
+        # A row outside the first `| check | result |` table is not read.
+        loose = result(body="## Results: build 404650\n\n| log | pass |\n")
+        self.assertEqual(kinds_of([loose]), [])
+        # Only a bare or bold `pass` passes: marks inside or around it are something else.
+        for said in ("p_ass", "`pass`", "_pass_", "*pass*", "PASS", "pass."):
+            self.assertEqual(kinds_of([summary([("log", said)])]), ["report"], said)
+        # A summary of this build with no `| check | result |` table is no result, and nothing
+        # under it is read as one.
+        bare = result(body="## Results: build 404650\n\nAll fine.\n\n## result: log\nstatus: fail\n")
+        self.assertEqual(kinds_of([bare]), [])
+        self.assertEqual(janitor.build_results([bare], build()), [])
+        # The heading on a later line is no summary: its rows are nothing.
+        later = result(body="Here are the results.\n## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n")
+        self.assertEqual(kinds_of([later]), [])
+        # Only the first table is read: a second that says otherwise is nothing.
+        twice = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n\n"
+                            "| check | result |\n|---|---|\n| log | fail |\n")
+        self.assertEqual(kinds_of([twice]), ["tick"])
+        # Summary against summary: the newer stands, either way round.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), summary([("log", "fail")], at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), summary([("log", "pass")], at=20)]), ["tick"])
+        # A summary earlier than a per-check result: the per-check one, naming its device, replaces it.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(status="fail", at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), result(at=20)]), ["tick"])
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(at=20)]), ["tick"])
+        # Newest per respondent: a later fail holds, a later pass replaces a fail.
+        self.assertEqual(kinds_of([summary([("log", "pass")]), result(status="fail", device=None, at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")]), result(at=20)]), ["tick"], "its author's whole result replaces it")
+
+    def test_a_summary_that_names_no_device_is_never_a_second_respondent_of_its_author(self):
+        summary = result(body="## Results: build 404650\nan iPhone\n\n| check | result |\n|---|---|\n| log | pass |\n", at=20)
+        named = lambda d, at: result(body=f"## Results: build 404650\ndevice: {d}\n\n| check | result |\n|---|---|\n| log | pass |\n", at=at)
+        self.assertEqual([r["who"] for r in janitor.build_results([summary], build())], [("samdu", "")])
+        self.assertEqual(self.ticks([summary, result(at=10)], boxed("(2)")), [], "one phone's summary and its result are one")
+        self.assertEqual(self.ticks([result(at=10), summary], boxed("(2)")), [], "in either order")
+        older = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n", at=10)
+        self.assertEqual(self.ticks([older, result(at=20)], boxed("(2)")), [], "a summary before its author's named pass")
+        self.assertEqual([x["kind"] for x in self.ticks([summary, result(at=30, author="natasha", assoc="COLLABORATOR")], boxed("(2)"))], ["tick"])
+        self.assertEqual([x["kind"] for x in self.ticks([named("iPhone", 10), named("iPad", 20)], boxed("(2)"))], ["tick"],
+                         "summaries that name two devices are two")
+        self.assertEqual([r["who"] for r in janitor.build_results([named("iPad", 20)])], [],
+                         "with no build to judge its number against, a summary is no result")
+
     def test_a_box_that_asks_for_none_is_never_ticked(self):
         self.assertEqual(self.ticks([result()], boxed("(0)")), [])
 
@@ -1320,6 +1454,9 @@ if tool == "gh":
         more = start + 100 < len(S.get("issues", []))
         out({"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": more, "endCursor": str(start + 100) if more else None},
                                                 "nodes": page}}}})
+    if a[:2] == ["api", "--allow-escape-sequences"] and a[2].endswith("/logs"):
+        if S.get("codex_log_error"): print(S["codex_log_error"], file=sys.stderr); sys.exit(1)
+        out(S.get("codex_log", ""))
     if a[0] == "api" and "/runs?head_sha=" in a[1]:
         head = a[1].split("head_sha=")[1].split("&")[0]
         out([dict({k: v for k, v in r.items() if k != "pull_requests"}, prs=[p["number"] for p in r.get("pull_requests", [])]) for r in S["runs"].get(head, [])])
@@ -1419,8 +1556,34 @@ elif tool == "git":
     if "worktree" in a and "list" in a:
         if S.get("worktrees_fail"): print("fatal: not a git repository", file=sys.stderr); sys.exit(128)
         out(S["worktrees"])
-    if "status" in a: out(S.get("status", {}).get(a[a.index("-C") + 1], ""))
+    # The main checkout as this pass sees it: `phase` is "read" up to its is-ancestor
+    # call, "recheck" between that and the merge, "merged" after it; `race` is what
+    # stands from the recheck on, somebody's change while the pass ran.
+    def phase():
+        log = open(os.environ["FAKE_LOG"]).read().splitlines()[:-1]
+        first = max((i for i, l in enumerate(log) if l.startswith("git -C /r/topo symbolic-ref --short")), default=-1)
+        later = log[first + 1:]
+        if any("--ff-only" in l for l in later): return "merged"
+        return "recheck" if any("--is-ancestor" in l for l in later) else "read"
+    topo = "-C" in a and a[a.index("-C") + 1] == "/r/topo"
+    def co(key, default):
+        ph = phase() if topo else "read"
+        if ph != "read" and key in S.get("race", {}): return S["race"][key]
+        if ph == "merged" and key == "checkout_head" and not S.get("ff_stuck"): return S.get("checkout_main", S.get("tip", "2222"))
+        return S.get(key, default)
+    if "status" in a:
+        st = co("status", {}).get(a[a.index("-C") + 1], "") if topo else S.get("status", {}).get(a[a.index("-C") + 1], "")
+        if "--untracked-files=no" in a: st = "\n".join(l for l in st.splitlines() if not l.startswith(("??", "!!")))
+        out(st)
+    if "symbolic-ref" in a:
+        b = S.get("checkout_branch", "main") if "--short" in a else co("checkout_branch", "main")
+        out(b if "--short" in a else (f"refs/heads/{b}" if b else ""))
+    if "rev-parse" in a and "origin/main" in a: out(S.get("checkout_main", S.get("tip", "2222")))
+    if "rev-parse" in a and topo: out(co("checkout_head", S.get("tip", "2222")))
     if "rev-parse" in a: out(S.get("tip", "2222"))
+    if "--is-ancestor" in a: sys.exit(0 if S.get("checkout_ancestor", True) else 1)
+    if "--ff-only" in a and S.get("ff_refused"): print("fatal: Not possible to fast-forward, aborting.", file=sys.stderr); sys.exit(128)
+    if "--ff-only" in a: sys.exit(0)
     if "update-ref" in a and S.get("ref_moved"): print("cannot lock ref: is at 3333 but expected 2222", file=sys.stderr); sys.exit(1)
     sys.exit(0)
 elif tool == "tmux":
@@ -1865,6 +2028,101 @@ class WholePass(unittest.TestCase):
             json.dump(st, f)
         self.run_pass(s)
         self.assertEqual(said(), 2, "again once REPEAT is up")
+
+    def test_a_clean_main_checkout_behind_origin_is_fast_forwarded(self):
+        p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("git -C /r/topo status --porcelain --untracked-files=no", calls)
+        self.assertIn("git -C /r/topo merge-base --is-ancestor 1111 3333", calls)
+        merge = calls.index("git -C /r/topo merge --ff-only --no-overwrite-ignore --quiet 3333")
+        before, after = calls[:merge], calls[merge:]
+        tail = before[before.index("--is-ancestor"):]
+        for read in ("git -C /r/topo symbolic-ref -q HEAD", "git -C /r/topo rev-parse HEAD",
+                     "git -C /r/topo status --porcelain --untracked-files=no"):
+            self.assertIn(read, tail, f"read again just before the merge: {read}")
+        self.assertIn("git -C /r/topo symbolic-ref -q HEAD", after)
+        self.assertIn("git -C /r/topo rev-parse HEAD", after, "and the result after it")
+        self.assertNotIn("main checkout", "".join(m["body"]["text"] for m in Bridge.received), "a fast-forward is not said")
+        p, calls = self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333"))
+        self.assertNotIn("--ff-only", calls, "at origin/main: nothing to do")
+        self.assertNotIn("--is-ancestor", calls)
+        # An untracked file is not judged; a staged one is.
+        p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333", status={"/r/topo": "?? notes.txt"}))
+        self.assertIn("--ff-only", calls, "an untracked file holds nothing")
+
+    def test_a_dry_run_fast_forwards_nothing(self):
+        p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333"), extra=["--dry-run"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("--ff-only", calls)
+        self.assertIn("dry-run: git -C /r/topo merge --ff-only --no-overwrite-ignore --quiet 3333", p.stdout + p.stderr)
+
+    def test_a_fast_forward_refuses_to_overwrite_an_ignored_file(self):
+        """Real git: main comes to track a path the checkout holds as an ignored file."""
+        root = tempfile.mkdtemp(prefix="janitor-ff-")
+        self.addCleanup(shutil.rmtree, root, True)
+        git = lambda *a: subprocess.run(["git", "-C", root, *a], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "t@t"); git("config", "user.name", "t")
+        with open(os.path.join(root, ".gitignore"), "w") as f:
+            f.write("local.env\n")
+        git("add", ".gitignore"); git("commit", "-q", "-m", "one")
+        head = git("rev-parse", "HEAD")
+        git("checkout", "-q", "-b", "ahead")
+        with open(os.path.join(root, "local.env"), "w") as f:
+            f.write("tracked\n")
+        git("add", "-f", "local.env"); git("commit", "-q", "-m", "two")
+        to = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        with open(os.path.join(root, "local.env"), "w") as f:
+            f.write("mine\n")
+        with self.assertRaises(RuntimeError):
+            janitor.Shell(log=lambda s: None).fast_forward(root, head, to)
+        with open(os.path.join(root, "local.env")) as f:
+            self.assertEqual(f.read(), "mine\n", "the ignored file is left as it was")
+        self.assertEqual(git("rev-parse", "HEAD"), head)
+
+    def test_a_main_checkout_that_cannot_follow_is_said_once_per_repeat_and_left(self):
+        texts = lambda: "".join(m["body"]["text"] for m in Bridge.received)
+        cases = [(dict(checkout_branch="buddy/x"), "is on buddy/x, not main"),
+                 (dict(checkout_branch=""), "is on a detached HEAD"),
+                 (dict(status={"/r/topo": " M CLAUDE.md"}), "has changes to tracked files"),
+                 (dict(status={"/r/topo": "M  CLAUDE.md"}), "has changes to tracked files"),
+                 (dict(race={"checkout_branch": "buddy/z"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/buddy/z"),
+                 (dict(race={"checkout_head": "4444"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/main at 4444)"),
+                 (dict(race={"status": {"/r/topo": " M CLAUDE.md"}}), "would not fast-forward from 1111 to 3333: a tracked file changed under the pass"),
+                 (dict(ff_stuck=True), "would not fast-forward from 1111 to 3333: after the merge it is refs/heads/main at 1111, not main at 3333"),
+                 (dict(checkout_ancestor=False), "is at 1111, which origin/main (3333) does not contain"),
+                 (dict(ff_refused=True), "would not fast-forward from 1111 to 3333")]
+        for kw, why in cases:
+            Bridge.received = []
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            s = self.scripted(checkout_head="1111", checkout_main="3333", **kw)
+            p, calls = self.run_pass(s)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"the main checkout /r/topo {why}", texts(), why)
+            if not {"ff_refused", "ff_stuck"} & set(kw):
+                self.assertNotIn("--ff-only", calls, why)
+            self.run_pass(s)
+            self.assertEqual(texts().count("the main checkout /r/topo"), 1, f"{why}: once per REPEAT")
+        # Past REPEAT it is said again.
+        st = self.state_file()
+        st["fired"]["checkout:behind"] = (datetime.now(timezone.utc) - janitor.REPEAT - timedelta(minutes=1)).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(texts().count("the main checkout /r/topo"), 2, "again after REPEAT")
+        # At origin/main's commit but off main, or with a tracked change, is not following.
+        for kw, why in ((dict(checkout_branch="buddy/x"), "is on buddy/x"), (dict(status={"/r/topo": "M  CLAUDE.md"}), "has changes")):
+            Bridge.received = []
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333", **kw))
+            self.assertIn(f"the main checkout /r/topo {why}", texts(), why)
+        # Once it follows again, the next time it cannot is said at once.
+        self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333"))
+        self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333", checkout_branch="buddy/y"))
+        self.assertIn("is on buddy/y", texts())
 
     def test_a_stalled_pool_is_said_once_and_again_after_it_clears(self):
         stalled = self.scripted(
@@ -3023,6 +3281,75 @@ class WholePass(unittest.TestCase):
         self.assertIn("the pass stopped early: KeyError", text)
         self.assertEqual((self.state_file()["pending"], self.undelivered()), ([], []))
 
+    def spent(self, **kw):
+        """A PR whose reviewer never ran and whose one rerun is spent, with
+        the failed codex job's log as `kw` gives it."""
+        j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),
+                 post_feedback="skipped", reviewer_ran="failure", review_gate="failure")
+        st = dict(self.seed, rerun={f"7:{HEAD}": {"run": 99, "job": "codex", "at": ago(timedelta(minutes=50))}})
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        return self.scripted(runs={HEAD: [run("failure", since=timedelta(minutes=30))]}, jobs=j, **kw), j
+
+    def limit_log(self, back):
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
+        return (f"{stamp} ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit "
+                f"https://chatgpt.com/settings/usage to purchase more credits or try again at {back:%I:%M %p}.\n")
+
+    def age_allowance(self, by):
+        st = self.state_file()
+        st["allowance"][f"7:{HEAD}"] = (janitor.parse_time(st["allowance"][f"7:{HEAD}"]) - by).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+
+    def test_a_spent_reviewer_is_rerun_once_when_its_log_says_the_allowance_is_back(self):
+        back = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(second=0, microsecond=0)
+        s, j = self.spent(codex_log=self.limit_log(back))
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh api --allow-escape-sequences repos/samdu/topo/actions/jobs/{job_id(j, 'codex')}/logs", calls)
+        self.assertNotIn("run rerun", calls, "not before the time it gave")
+        self.assertEqual(janitor.parse_time(self.state_file()["allowance"][f"7:{HEAD}"]), back)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("/logs", calls, "read once per head")
+        self.assertNotIn("run rerun", calls)
+        self.age_allowance(timedelta(hours=2, minutes=1))
+        p, calls = self.run_pass(s)
+        self.assertIn(f"gh run rerun --repo samdu/topo --job {job_id(j, 'codex')}", calls)
+        self.assertIn(f"7:allowance:{HEAD}", self.state_file()["rerun"])
+        self.assertIn("the reviewer's allowance was back at", Bridge.received[-1]["body"]["text"])
+        p, calls = self.run_pass(s)
+        self.assertNotIn("run rerun", calls, "the allowance key persists: once per head")
+        self.assertNotIn("/logs", calls)
+        # A new head: the head's keys are pruned with it.
+        self.run_pass(self.scripted(prs=[pr(headRefOid="f" * 40)], runs={}, jobs=j))
+        st = self.state_file()
+        self.assertFalse([k for k in list(st["rerun"]) + list(st["allowance"]) if k.endswith(HEAD)], "pruned with the head")
+
+    def test_a_log_with_no_time_waits_the_fixed_delay(self):
+        s, j = self.spent(codex_log="::error::CODEX_AUTH_JSON secret is unset; the reviewer has no login.\n")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        kept = janitor.parse_time(self.state_file()["allowance"][f"7:{HEAD}"]) - janitor.ALLOWANCE_WAIT
+        self.assertLess(abs(kept - datetime.now(timezone.utc)), timedelta(minutes=2), "ALLOWANCE_WAIT after the pass")
+        self.assertNotIn("run rerun", calls)
+        self.age_allowance(janitor.ALLOWANCE_WAIT)
+        p, calls = self.run_pass(s)
+        self.assertIn(f"gh run rerun --repo samdu/topo --job {job_id(j, 'codex')}", calls)
+
+    def test_the_log_is_read_only_for_a_spent_reviewer_and_a_failed_read_reruns_nothing(self):
+        p, calls = self.run_pass(self.scripted(runs={HEAD: [run("failure")]}, jobs=jobs(test="success", codex="failure", reviewer_ran="failure")))
+        self.assertNotIn("/logs", calls, "a first rerun reads no log")
+        s, _ = self.spent(codex_log_error="HTTP 502")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("/logs", calls)
+        self.assertNotIn("run rerun", calls)
+        self.assertEqual(self.state_file().get("allowance"), {}, "nothing kept, so the next pass reads again")
+        p, calls = self.run_pass(dict(s, codex_log_error=None, codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1))))
+        self.assertIn("/logs", calls)
+        self.assertIn(f"7:{HEAD}", self.state_file()["allowance"])
+
     def test_no_verdict_reruns_one_job_by_its_id_once_and_the_second_red_is_reported(self):
         j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),
                  post_feedback="skipped", reviewer_ran="failure", review_gate="failure")
@@ -3127,6 +3454,47 @@ class WholePass(unittest.TestCase):
                           build_comments={"3": [result()]}, worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n")
         s.update(kw)
         return s
+
+    def test_a_silent_build_is_said_once_per_repeat(self):
+        s = self.device_pass(builds=[dict(build(), createdAt=ago(timedelta(hours=30)))], build_comments={"3": []})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("--json number,title,body,createdAt", calls)
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count("has had no device result")
+        self.assertEqual(said(), 1)
+        self.run_pass(s)
+        self.assertEqual(said(), 1, "once per REPEAT")
+        # Past REPEAT it is said again.
+        st = self.state_file()
+        key = f"7:build-silent:3:{HEAD}"
+        self.assertIn(key, st["fired"])
+        st["fired"][key] = (datetime.now(timezone.utc) - janitor.REPEAT - timedelta(minutes=1)).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(said(), 2, "again after REPEAT")
+
+    def test_two_prs_on_one_silent_build_are_said_and_held_apart(self):
+        other = "a second thing only a phone shows"
+        two = dict(build(checks=(("log", 7, HEAD[:7], BOX), ("other", 8, HEAD[:7], other))), createdAt=ago(timedelta(hours=30)))
+        prs = [boxed(), boxed(box=other, number=8, headRefName="buddy/y")]
+        s = self.device_pass(prs=prs, builds=[two], build_comments={"3": []})
+        self.run_pass(s)
+        texts = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("#7 (buddy/x): samdu/topo-link#3", texts)
+        self.assertIn("#8 (buddy/y): samdu/topo-link#3", texts)
+        st = self.state_file()
+        self.assertIn(f"7:build-silent:3:{HEAD}", st["fired"])
+        self.assertIn(f"8:build-silent:3:{HEAD}", st["fired"])
+        # #7's line comes due again and #8's does not: only #7 is said.
+        st["fired"][f"7:build-silent:3:{HEAD}"] = (datetime.now(timezone.utc) - janitor.REPEAT - timedelta(minutes=1)).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        Bridge.received = []
+        self.run_pass(s)
+        texts = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("#7 (buddy/x): samdu/topo-link#3", texts)
+        self.assertNotIn("#8 (buddy/y): samdu/topo-link#3", texts)
 
     def written(self, verb):
         path = self.log + "." + verb

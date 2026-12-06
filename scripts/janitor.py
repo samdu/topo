@@ -63,10 +63,15 @@ judgement:
      count the box asks for as `device(2):`, each from another respondent —
      another author, or the same author on another device. A pass is read
      from the lines directly under a comment's first, and anything else of
-     a respondent's that reads as a result for the check is a fail. Each
+     a respondent's that reads as a result for the check is a fail. A
+     `## Results: build N` summary is a result for each check its table
+     has a row for; one that names no device counts only for an author
+     with no pass that names one. Each
      respondent's newest result counts, across every open build issue that
      names the box at the PR's head. A fail at that head, and passes on a
      head that has moved since the build, tick nothing and are reported.
+     A build issue with no result a day after it was opened
+     (`BUILD_SILENT`) is said for the PR whose box it holds.
      GitHub writes a description whole and unconditionally, so the issues
      and the PR are read again right before the write, one line of the
      body changes, and all of it is read back after: the tick stands only
@@ -89,14 +94,18 @@ judgement:
      com.apple.e5rt.e5bundlecache`, and its `.old`) in each shut-down
      simulator whose caches hold `COMPILE_CACHE_MIN`, holding the
      validation line's lock, every slot's and simulator-run.sh's mutex,
-     and reading the simulators and their caches again under them.
- 13. reports a validation slot a `validate-and-push.sh --hold` command still
+     and reading the simulators and their caches again under them;
+ 13. fast-forwards the main checkout to origin/main when it is on main,
+     clean and behind, and says one it cannot;
+ 14. reports a validation slot a `validate-and-push.sh --hold` command still
      holds `HOLD_GRACE` past the limit on the slot's record: the hold ends
      its command at that limit, by SIGKILL if it must, so one still standing
      is a command whose hold was killed outright.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
-time limit) as a reviewer that never ran, and reruns any other cancelled run
+time limit) as a reviewer that never ran, a reviewer still red after its
+one rerun as one at its allowance, run once more when the failed codex
+job's log says the allowance is back, and reruns any other cancelled run
 whole, once per head, when no run on the head is queued or in progress; step
 5 also reports a ready PR that conflicts with main while no tmux session of
 its engineer stands.
@@ -145,6 +154,12 @@ from datetime import datetime, timedelta, timezone
 
 REPO = "samdu/topo"
 WORKFLOW = "pr-validate.yaml"
+# A reviewer still red after its one rerun is one at its allowance: Codex
+# says when it is back ("try again at 10:41 PM", the runner's clock, UTC),
+# and with no such line the head is rerun once ALLOWANCE_WAIT after the pass
+# that read the log.
+ALLOWANCE_WAIT = timedelta(hours=5)
+TRY_AGAIN = re.compile(r"try again at (.+?)\.?\s*$", re.I)
 INSTALL_PAGE = "https://experiments.hexagon.zone/ota/files/623f17f9f38db5b81d0b/version.json"
 PUBLISH = "~/github/experiments/ota/publish-topo.sh"
 # The hub's release (docs/hub.md, *Updates*): what is published, the worktree a
@@ -214,6 +229,7 @@ ISSUE_LINES = 60                   # issue lines one pass says, so a report is m
 TRIAGED = "triaged"                # the PM has read it: planned, parked or put to Sam
 FROM_TOPO = "from-topo"            # the mind on the phone filed it
 LINK = "samdu/topo-link"           # the mailbox repository: an issue per build that carries device checks
+BUILD_SILENT = timedelta(hours=24) # a build issue with no device result, before it is said
 BUILDS_LIMIT = 50                  # open issues read there; a list that fills it is not read as whole
 BUILD_TITLE = re.compile(r"build \d+ \([0-9a-f]{7,40}\)", re.I)
 # An unticked device box: `- [ ] device: …` wants one verification, `- [ ] device(2): …` two.
@@ -224,6 +240,9 @@ RESULT = re.compile(r"## result:[ \t]*([a-z0-9][a-z0-9-]*)[ \t]*")   # a comment
 # Anything else of a respondent's that starts a line like a result's heading: it is no pass, and holds the box it names.
 ALMOST = re.compile(r"^[^\w\n]*result\s*:\s*([a-z0-9][a-z0-9-]*)", re.M | re.I)
 DEVICE_SAID = re.compile(r"[^\w\n]*device\s*:(.*)", re.I)   # a device line in any marks, under a heading that is no whole one
+SUMMARY = re.compile(r"## results:[ \t]*build[ \t]+(\d+)(?:[ \t]+\([0-9a-f]{7,40}\))?[ \t]*", re.I)   # a summary's first line, whole
+SUMMARY_ROW = re.compile(r"\|[ \t]*([a-z0-9][a-z0-9-]*)[ \t]*\|(.*)\|")
+NOT_RUN = re.compile(r"(could )?not run\b")
 LINE_ENDS = re.compile(r"\r\n|[\r\x0b\x0c\x85\u2028\u2029]")
 RESPONDENTS = ("OWNER", "MEMBER", "COLLABORATOR")   # whose comment on a build issue can be a result
 CLAUDE = os.environ.get("TOPO_JANITOR_CLAUDE", "claude")
@@ -384,6 +403,32 @@ def review_capped(jobs):
                for j in jobs)
 
 
+def allowance_back(log, failed):
+    """When a codex job's log says the reviewer's allowance is back, or None:
+    its last `try again at <when>` line, `<when>` a time (the next one after
+    the line's own timestamp, or after `failed`, the pass's time, with none) or a date and
+    time, read as UTC, the runner's clock. Pure."""
+    for line in reversed(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", log or "").splitlines()):
+        said = TRY_AGAIN.search(line)
+        if not said:
+            continue
+        stamp = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", line)
+        at = datetime.fromisoformat(stamp.group(1)).replace(tzinfo=timezone.utc) if stamp else failed
+        when = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", said.group(1)).replace(",", " ")
+        when = " ".join(when.split())
+        for fmt in ("%I:%M %p", "%b %d %Y %I:%M %p", "%B %d %Y %I:%M %p"):
+            try:
+                t = datetime.strptime(when, fmt)
+            except ValueError:
+                continue
+            if fmt != "%I:%M %p":
+                return t.replace(tzinfo=timezone.utc)
+            back = at.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
+            return back if back > at else back + timedelta(days=1)
+        return None
+    return None
+
+
 def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, files=(), occupied=frozenset()):
     """What one open PR wants from this pass.
 
@@ -525,6 +570,16 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
     if no_verdict:
         why = ("the run was cancelled inside the reviewer (a time limit), so it has no verdict of its own"
                if conclusion == "cancelled" else "the reviewer never ran (no verdict)")
+        # The one rerun spent, the reviewer is one at its allowance, and the
+        # chain is run once more on this head once the time its failed codex
+        # job gave for the allowance's return (`allowance`) has come.
+        back = parse_time((state.get("allowance") or {}).get(rerun_key) or "")
+        allowance_key = f"{n}:allowance:{head}"
+        if rerun_key in state.get("rerun", {}) and back and allowance_key not in state["rerun"]:
+            if now >= back:
+                rerun_key, why = allowance_key, why + f", and the reviewer's allowance was back at {back:%Y-%m-%d %H:%MZ}"
+            else:
+                why += f"; it is rerun once more after {back:%Y-%m-%d %H:%MZ}, when the reviewer's allowance is back"
         if rerun_key not in state.get("rerun", {}):
             if since > SETTLE:
                 # One job, the first red one of the chain, and what waits on
@@ -811,7 +866,37 @@ def under(lines, i):
     return rest[:rest.index("")] if "" in rest else rest
 
 
-def build_results(comments):
+def summary_results(lines, build):
+    """The rows of a summary comment, one result for several checks, as
+    [(check, ok)], or None for a comment that is no summary: its first line is `## Results: build N`, N the build its
+    issue is for, and its first table has the header `| check | result |`.
+    A row whose result is exactly `pass` or `**pass**` passes; one
+    that says the check could not run, or was not run, is no result; any
+    other is a fail, and a summary with no such table is a result for
+    nothing. The comment says nothing else: its device, when it names one,
+    is a `device:` line directly under that first line."""
+    head = SUMMARY.fullmatch(lines[0])
+    title = re.match(r"build (\d+)", str((build or {}).get("title") or ""), re.I)
+    if not head or not title or head.group(1) != title.group(1):
+        return None
+    rows = None
+    for line in lines:
+        if rows is None:
+            cells = [c.strip().casefold() for c in line.strip().strip("|").split("|")]
+            if line.lstrip().startswith("|") and cells == ["check", "result"]:
+                rows = []
+            continue
+        if not line.lstrip().startswith("|"):
+            break
+        row = SUMMARY_ROW.fullmatch(line.strip())
+        if row:
+            cell = row.group(2).strip()
+            if not NOT_RUN.match(re.sub(r"[*_`]", "", cell).strip().casefold()):
+                rows.append((row.group(1), cell in ("pass", "**pass**")))
+    return rows or []
+
+
+def build_results(comments, build=None):
     """The results on a build issue, oldest first, as [{check, who, ok, whole,
     at, url}]. A pass is a comment by someone with write access whose first
     line is `## result: name`, with, in the lines directly under that one and
@@ -824,7 +909,11 @@ def build_results(comments):
     another way — is a fail for each check it names so, by the one device the
     lines directly under that heading name if they name one: a result that
     cannot be read as a pass holds the box and is said, and is never passed
-    over."""
+    over. A summary of the build's results (`summary_results`) is a result
+    for each check it has a row for, by its author on the device its
+    `device:` line names, or on no device it names; such a pass counts for
+    a box only while its author has no pass that names a device (see
+    `decide_ticks`)."""
     out = []
     for c in sorted(comments or [], key=lambda c: str(c.get("createdAt") or "")):
         author = (c.get("author") or {}).get("login")
@@ -837,6 +926,13 @@ def build_results(comments):
         said = [l.split(":", 1)[1].strip() for l in own if l.lower().startswith("status:")]
         named = [l.split(":", 1)[1].strip() for l in own if l.lower().startswith("device:")]
         who = respondent(author, named[0] if len(named) == 1 else "")
+        rows = summary_results(lines, build)
+        if rows is not None:
+            summary = under(lines, 0)
+            named = [l.split(":", 1)[1].strip() for l in summary if l.lower().startswith("device:")]
+            who = respondent(author, named[0] if len(named) == 1 else "")
+            out += [{"check": check, "who": who, "ok": ok, "whole": True, "at": at, "url": url} for check, ok in rows]
+            continue
         if said and who[1]:
             out.append({"check": head.group(1), "who": who, "ok": all(v.lower() == "pass" for v in said),
                         "whole": True, "at": at, "url": url})
@@ -863,6 +959,51 @@ def newest_results(results):
     return out
 
 
+def box_checks(checks, by_number):
+    """The checks of one build issue that stand for a device box, as
+    [(name, check, pr, verifications wanted)]: a check counts for the one
+    unticked device box of its PR whose text is the check's `box:` line,
+    character for character, for no box two checks of the issue name, and
+    only while the box asks for at least one verification."""
+    named = [(c["number"], c["box"]) for c in checks.values()]
+    out = []
+    for name, c in checks.items():
+        pr = by_number.get(c["number"])
+        wanted = [need for text, need in device_boxes(pr.get("body")) if text == c["box"]] if pr else []
+        if len(wanted) != 1 or wanted[0] < 1 or named.count((c["number"], c["box"])) != 1:
+            continue
+        out.append((name, c, pr, wanted[0]))
+    return out
+
+
+def decide_silent(builds, prs, now):
+    """The open PRs waiting on a build issue that has had no device result
+    for `BUILD_SILENT` since it was opened, as reports. `builds` is [(issue,
+    its comments)]. An issue counts for a PR while one of its checks names
+    a device box of that PR (`box_checks`) at the PR's head; it is silent while no
+    comment on it reads as a result for any of its checks, a pass or a fail
+    (`build_results`). An issue whose age cannot be read is passed over. Pure."""
+    by_number = {pr["number"]: pr for pr in prs}
+    out = []
+    for build, comments in builds:
+        try:
+            opened = parse_time(build.get("createdAt"))
+        except (ValueError, TypeError, AttributeError):
+            opened = None
+        if not opened or now - opened < BUILD_SILENT:
+            continue
+        checks = build_checks(build.get("body"))
+        if any(r["check"] in checks for r in build_results(comments, build)):
+            continue
+        waiting = sorted({pr["number"] for _, c, pr, _ in box_checks(checks, by_number) if pr["headRefOid"].startswith(c["head"])})
+        for n in waiting:
+            pr = by_number[n]
+            out.append({"kind": "report", "number": n, "key": f"{n}:build-silent:{build['number']}:{pr['headRefOid']}",
+                        "text": f"#{n} ({pr['headRefName']}): {LINK}#{build['number']} ({build.get('title')}) has had no device "
+                                f"result in the {minutes(now - opened)} since it was opened, and its device box waits on one."})
+    return out
+
+
 def decide_ticks(builds, prs):
     """What the open build issues' results want of the open PRs: a list of
     {"kind": tick|report, "number", "head", "box", …}. `builds` is [(issue,
@@ -880,20 +1021,15 @@ def decide_ticks(builds, prs):
     out, pools, moved = [], {}, {}
     for build, comments in builds:
         checks = build_checks(build.get("body"))
-        named = [(c["number"], c["box"]) for c in checks.values()]
-        results = build_results(comments)
-        for name, c in checks.items():
-            pr = by_number.get(c["number"])
-            wanted = [need for text, need in device_boxes(pr.get("body")) if text == c["box"]] if pr else []
-            if len(wanted) != 1 or wanted[0] < 1 or named.count((c["number"], c["box"])) != 1:
-                continue
+        results = build_results(comments, build)
+        for name, c, pr, need in box_checks(checks, by_number):
             mine = [dict(r, issue=build["number"], name=name) for r in results if r["check"] == name]
             n, head = pr["number"], pr["headRefOid"]
             if head.startswith(c["head"]):
-                pool = pools.setdefault((n, c["box"]), {"pr": pr, "need": wanted[0], "results": []})
+                pool = pools.setdefault((n, c["box"]), {"pr": pr, "need": need, "results": []})
                 pool["results"] += mine
                 continue
-            moved.setdefault((n, c["box"], c["head"]), {"pr": pr, "need": wanted[0], "results": [], "name": name})["results"] += mine
+            moved.setdefault((n, c["box"], c["head"]), {"pr": pr, "need": need, "results": [], "name": name})["results"] += mine
     for (n, box, built), pool in moved.items():
         pr, answers = pool["pr"], newest_results(pool["results"]).values()
         passed = [r for r in answers if r["ok"]]
@@ -907,7 +1043,11 @@ def decide_ticks(builds, prs):
         pr, need = pool["pr"], pool["need"]
         head, title = pr["headRefOid"], f"#{n} ({pr['headRefName']})"
         answers = newest_results(pool["results"]).values()
-        passed = sorted((r for r in answers if r["ok"]), key=lambda r: r["url"])
+        passed = [r for r in answers if r["ok"]]
+        # A pass that names no device (a summary's) may be any of its author's
+        # devices, so it counts only for an author with no pass that names one.
+        named = {r["who"][0] for r in passed if r["who"][1]}
+        passed = sorted((r for r in passed if r["who"][1] or r["who"][0] not in named), key=lambda r: r["url"])
         failed = [r for r in answers if not r["ok"]]
         want = {"number": n, "head": head, "box": box}
         for issue, name in sorted({(r["issue"], r["name"]) for r in failed}):
@@ -949,7 +1089,7 @@ def read_device(sh, number, box):
         try:
             comments = sh.build_comments(build["number"])
             if comments is not None:
-                build_results(comments)
+                build_results(comments, build)
                 read.append((build, comments))
         except BAD:
             if (number, box) in {(c["number"], c["box"]) for c in checks}:
@@ -1459,6 +1599,10 @@ class Shell:
                            "[.workflow_runs[] | {id, status, conclusion, created_at, updated_at, prs: [.pull_requests[].number]}]") or []
         return pick_run(runs, number)
 
+    def job_log(self, job_id):
+        """A job's whole log, as GitHub keeps it, escape sequences and all."""
+        return self.run(["gh", "api", "--allow-escape-sequences", f"repos/{REPO}/actions/jobs/{job_id}/logs"]).stdout
+
     def jobs(self, run_id):
         return self.gh_api(f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100",
                            "[.jobs[] | {id, name, conclusion, steps: [.steps[] | {name, conclusion}]}]") or []
@@ -1574,7 +1718,7 @@ class Shell:
     def builds(self):
         """The mailbox repository's open build issues: number, title and body."""
         issues = self.gh_json("issue", "list", "--repo", LINK, "--state", "open", "--limit", str(BUILDS_LIMIT),
-                              "--json", "number,title,body") or []
+                              "--json", "number,title,body,createdAt") or []
         if len(issues) >= BUILDS_LIMIT:
             raise RuntimeError(f"gh issue list answered {len(issues)} issues, its limit; the list may not be whole")
         return [i for i in issues if BUILD_TITLE.match(i.get("title") or "")]
@@ -1806,6 +1950,47 @@ class Shell:
     def worktrees(self, checkout):
         return parse_worktrees(self.run(["git", "-C", checkout, "worktree", "list", "--porcelain"]).stdout)
 
+    def checkout_state(self, checkout):
+        """The main checkout as (branch or None when detached, its head, origin/main as
+        last fetched, whether a tracked file is changed or staged)."""
+        branch = self.run(["git", "-C", checkout, "symbolic-ref", "--short", "-q", "HEAD"], check=False).stdout.strip() or None
+        head = self.run(["git", "-C", checkout, "rev-parse", "HEAD"]).stdout.strip()
+        main = self.run(["git", "-C", checkout, "rev-parse", "origin/main"]).stdout.strip()
+        dirty = self.run(["git", "-C", checkout, "status", "--porcelain", "--untracked-files=no"]).stdout.strip() != ""
+        return branch, head, main, dirty
+
+    def is_ancestor(self, checkout, a, b):
+        p = self.run(["git", "-C", checkout, "merge-base", "--is-ancestor", a, b], check=False)
+        if p.returncode not in (0, 1):
+            raise RuntimeError(f"git could not relate {a[:7]} to {b[:7]}: {p.stderr.strip()[-200:]}")
+        return p.returncode == 0
+
+    def fast_forward(self, checkout, head, to):
+        """Fast-forwards the main checkout from `head` to `to`, or raises. Git
+        has no lock a checkout's branch or index can be held by, so a person
+        switching branch or editing under the pass can only be narrowed
+        against, never shut out: the branch, the head and the tracked files
+        are read again just before the merge, and the result after it. An
+        ignored file in the way of one the merge tracks is refused rather than
+        overwritten (`--no-overwrite-ignore`)."""
+        git = lambda *a, **kw: self.run(["git", "-C", checkout, *a], **kw)
+
+        def where():
+            ref = git("symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+            return ref, git("rev-parse", "HEAD").stdout.strip()
+
+        ref, at = where()
+        if ref != "refs/heads/main" or at != head:
+            raise RuntimeError(f"it moved under the pass (now {ref or 'a detached HEAD'} at {at[:7]})")
+        if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+            raise RuntimeError("a tracked file changed under the pass")
+        git("merge", "--ff-only", "--no-overwrite-ignore", "--quiet", to, mutating=True)
+        if self.dry:
+            return
+        ref, at = where()
+        if ref != "refs/heads/main" or at != to:
+            raise RuntimeError(f"after the merge it is {ref or 'a detached HEAD'} at {at[:7]}, not main at {to[:7]}")
+
     def worktree_clean(self, path):
         return self.run(["git", "-C", path, "status", "--porcelain"]).stdout.strip() == ""
 
@@ -1995,7 +2180,7 @@ def deliver(sh, state, now, dry=False, log=print, warn=None):
 # --- one pass --------------------------------------------------------------
 
 STATE_SHAPE = {"fired": dict, "rerun": dict, "publish": dict, "hub_release": dict, "reported": dict, "seeded": dict, "triage": dict,
-               "pending": list, "undelivered": list}
+               "pending": list, "undelivered": list, "allowance": dict}
 
 
 def load_state(path):
@@ -2102,6 +2287,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     quiet = []
     state.setdefault("fired", {})
     state.setdefault("rerun", {})
+    state.setdefault("allowance", {})
     state.setdefault("publish", {})
     state.setdefault("hub_release", {})
     state.setdefault("pending", [])
@@ -2175,6 +2361,19 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         try:
             run = sh.newest_run(head, n)
             jobs = sh.jobs(run["id"]) if run and run["status"] == "completed" else []
+            # A head whose one rerun is spent and whose codex job is red again
+            # waits for the reviewer's allowance: when it is back is read from
+            # that job's log once per head and kept, and a log that cannot be
+            # read keeps nothing, so nothing is rerun on it this pass.
+            spent = f"{n}:{head}"
+            codex = next((j for j in jobs if j.get("name") == "codex" and j.get("conclusion") in NOT_GREEN), None)
+            if (codex and spent in state["rerun"] and f"{n}:allowance:{head}" not in state["rerun"]
+                    and spent not in state["allowance"]):
+                try:
+                    back = allowance_back(sh.job_log(codex["id"]), now)
+                    state["allowance"][spent] = (back or now + ALLOWANCE_WAIT).isoformat()
+                except BAD as ex:
+                    quiet.append(f"#{n}: codex's log could not be read for when its allowance is back: {str(ex)[:160]}")
             files = ()
             if run and run["status"] == "completed" and run.get("conclusion") == "success":
                 try:
@@ -2245,7 +2444,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 try:
                     comments = sh.build_comments(number)
                     if comments is not None:   # closed since the list: no longer read
-                        build_results(comments)
+                        build_results(comments, build)
                         read.append((build, comments))
                     state["fired"].pop(f"build:{number}:read", None)
                 except BAD as ex:
@@ -2253,6 +2452,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                     # this issue names waits for a pass that reads them.
                     held |= {(c["number"], c["box"]) for c in checks}
                     say(f"build:{number}:read", f"could not read the results on {LINK}#{number}: {type(ex).__name__}: {str(ex)[:200]}")
+            for w in decide_silent(read, prs, now):
+                say(w["key"], w["text"])
             by_number = {pr["number"]: pr for pr in prs}
             for w in decide_ticks(read, prs):
                 n, head = w["number"], w["head"]
@@ -2418,6 +2619,36 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             quiet.append(f"hub release: at {cut[:7]}, main is {(main_sha or '')[:7]}")
     except RuntimeError as ex:
         say("hub:read", f"could not check or release the hub: {ex}")
+
+    # 13: the main checkout follows origin/main. Engineers are spawned in it,
+    # so its CLAUDE.md, agents and hooks are what they load: a clean checkout
+    # on main whose head origin/main contains is fast-forwarded to it, and one
+    # that cannot be is said once per REPEAT while it stands.
+    try:
+        branch, head, main, dirty = sh.checkout_state(checkout)
+        state["fired"].pop("checkout:read", None)
+        why = None
+        if branch != "main":
+            why = f"is on {branch or 'a detached HEAD'}, not main"
+        elif dirty:
+            why = "has changes to tracked files"
+        elif head == main:
+            pass
+        elif not sh.is_ancestor(checkout, head, main):
+            why = f"is at {head[:7]}, which origin/main ({main[:7]}) does not contain"
+        else:
+            try:
+                sh.fast_forward(checkout, head, main)
+                quiet.append(f"checkout: fast-forwarded {checkout} from {head[:7]} to {main[:7]}")
+            except RuntimeError as ex:
+                why = f"would not fast-forward from {head[:7]} to {main[:7]}: {ex}"
+        if why:
+            say("checkout:behind", f"the main checkout {checkout} {why}, so it was not brought to origin/main ({main[:7]}): "
+                                   f"engineers spawned there load its CLAUDE.md and agents as they stand.")
+        else:
+            state["fired"].pop("checkout:behind", None)
+    except RuntimeError as ex:
+        say("checkout:read", f"could not read the main checkout {checkout}: {ex}")
 
     # 4: worktrees whose tip is a merged PR's head.
     try:
@@ -2603,7 +2834,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         state["fired"].pop("compile-cache:read", None)
     except (RuntimeError, OSError) as ex:
         say("compile-cache:read", f"could not read the simulators' compile caches: {ex}")
-    # 13: a --hold command standing past its limit, said once a REPEAT while
+    # 14: a --hold command standing past its limit, said once a REPEAT while
     # it stands: the hold ends its command at its limit, by SIGKILL if it
     # must, so this is a hold killed outright, with nothing to signal it.
     try:
@@ -2738,10 +2969,11 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         live = {pr["headRefOid"] for pr in prs}
         opened = {f"pr:{pr['number']}" for pr in prs}
         state["fired"] = {k: v for k, v in state["fired"].items()
-                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "hold:"))
+                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:", "hold:"))
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}
+        state["allowance"] = {k: v for k, v in state["allowance"].items() if k.rsplit(":", 1)[-1] in live}
         state["reported"] = reported = {k: v for k, v in reported.items() if not k.startswith("pr:") or k in opened}
     state["publish"] = {k: v for k, v in state["publish"].items()
                         if (t := parse_time(v.get("at"))) and now - t < PUBLISH_KEEP}
