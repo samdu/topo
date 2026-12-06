@@ -94,7 +94,9 @@ judgement:
      com.apple.e5rt.e5bundlecache`, and its `.old`) in each shut-down
      simulator whose caches hold `COMPILE_CACHE_MIN`, holding the
      validation line's lock, every slot's and simulator-run.sh's mutex,
-     and reading the simulators and their caches again under them.
+     and reading the simulators and their caches again under them;
+ 13. fast-forwards the main checkout to origin/main when it is on main,
+     clean and behind, and says one it cannot.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, a reviewer still red after its
@@ -1921,6 +1923,47 @@ class Shell:
     def worktrees(self, checkout):
         return parse_worktrees(self.run(["git", "-C", checkout, "worktree", "list", "--porcelain"]).stdout)
 
+    def checkout_state(self, checkout):
+        """The main checkout as (branch or None when detached, its head, origin/main as
+        last fetched, whether a tracked file is changed or staged)."""
+        branch = self.run(["git", "-C", checkout, "symbolic-ref", "--short", "-q", "HEAD"], check=False).stdout.strip() or None
+        head = self.run(["git", "-C", checkout, "rev-parse", "HEAD"]).stdout.strip()
+        main = self.run(["git", "-C", checkout, "rev-parse", "origin/main"]).stdout.strip()
+        dirty = self.run(["git", "-C", checkout, "status", "--porcelain", "--untracked-files=no"]).stdout.strip() != ""
+        return branch, head, main, dirty
+
+    def is_ancestor(self, checkout, a, b):
+        p = self.run(["git", "-C", checkout, "merge-base", "--is-ancestor", a, b], check=False)
+        if p.returncode not in (0, 1):
+            raise RuntimeError(f"git could not relate {a[:7]} to {b[:7]}: {p.stderr.strip()[-200:]}")
+        return p.returncode == 0
+
+    def fast_forward(self, checkout, head, to):
+        """Fast-forwards the main checkout from `head` to `to`, or raises. Git
+        has no lock a checkout's branch or index can be held by, so a person
+        switching branch or editing under the pass can only be narrowed
+        against, never shut out: the branch, the head and the tracked files
+        are read again just before the merge, and the result after it. An
+        ignored file in the way of one the merge tracks is refused rather than
+        overwritten (`--no-overwrite-ignore`)."""
+        git = lambda *a, **kw: self.run(["git", "-C", checkout, *a], **kw)
+
+        def where():
+            ref = git("symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+            return ref, git("rev-parse", "HEAD").stdout.strip()
+
+        ref, at = where()
+        if ref != "refs/heads/main" or at != head:
+            raise RuntimeError(f"it moved under the pass (now {ref or 'a detached HEAD'} at {at[:7]})")
+        if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+            raise RuntimeError("a tracked file changed under the pass")
+        git("merge", "--ff-only", "--no-overwrite-ignore", "--quiet", to, mutating=True)
+        if self.dry:
+            return
+        ref, at = where()
+        if ref != "refs/heads/main" or at != to:
+            raise RuntimeError(f"after the merge it is {ref or 'a detached HEAD'} at {at[:7]}, not main at {to[:7]}")
+
     def worktree_clean(self, path):
         return self.run(["git", "-C", path, "status", "--porcelain"]).stdout.strip() == ""
 
@@ -2533,6 +2576,36 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     except RuntimeError as ex:
         say("hub:read", f"could not check or release the hub: {ex}")
 
+    # 13: the main checkout follows origin/main. Engineers are spawned in it,
+    # so its CLAUDE.md, agents and hooks are what they load: a clean checkout
+    # on main whose head origin/main contains is fast-forwarded to it, and one
+    # that cannot be is said once per REPEAT while it stands.
+    try:
+        branch, head, main, dirty = sh.checkout_state(checkout)
+        state["fired"].pop("checkout:read", None)
+        why = None
+        if branch != "main":
+            why = f"is on {branch or 'a detached HEAD'}, not main"
+        elif dirty:
+            why = "has changes to tracked files"
+        elif head == main:
+            pass
+        elif not sh.is_ancestor(checkout, head, main):
+            why = f"is at {head[:7]}, which origin/main ({main[:7]}) does not contain"
+        else:
+            try:
+                sh.fast_forward(checkout, head, main)
+                quiet.append(f"checkout: fast-forwarded {checkout} from {head[:7]} to {main[:7]}")
+            except RuntimeError as ex:
+                why = f"would not fast-forward from {head[:7]} to {main[:7]}: {ex}"
+        if why:
+            say("checkout:behind", f"the main checkout {checkout} {why}, so it was not brought to origin/main ({main[:7]}): "
+                                   f"engineers spawned there load its CLAUDE.md and agents as they stand.")
+        else:
+            state["fired"].pop("checkout:behind", None)
+    except RuntimeError as ex:
+        say("checkout:read", f"could not read the main checkout {checkout}: {ex}")
+
     # 4: worktrees whose tip is a merged PR's head.
     try:
         seen = {}
@@ -2837,7 +2910,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         live = {pr["headRefOid"] for pr in prs}
         opened = {f"pr:{pr['number']}" for pr in prs}
         state["fired"] = {k: v for k, v in state["fired"].items()
-                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:"))
+                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:"))
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}
