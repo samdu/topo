@@ -1272,6 +1272,74 @@ out="$(cd "$theirs" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-two/second
 is "a host lent for one: a second run's suite runs here" "$status:$(ran_in "$work/host-two/second")" "0:$(here_slot)"
 release "$work/host-two/first.hold"; wait "$first" 2>/dev/null
 
+# A hold run on the lent Mac, from a worktree there: it takes that Mac's slot, and a
+# validation sent there finds the Mac busy and runs its suite here, by the slot's lock while
+# the hold's script lives, and by the slot's record of the hold once a SIGKILL has ended the
+# script with its command still going. With the command ended the suite runs there again.
+# Lent for two, the hold has a slot of the two.
+scratch host-hold Packages/TopoLink/Package.swift
+sibling host-hold theirs Packages/TopoLink/x; theirs="$other"
+there="$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
+mkdir -p "$there"
+here_slot() { (cd "$TOPO_VALIDATE_CACHE/slots/1/checkout" 2>/dev/null && pwd -P); }
+hold_there() {  # hold_there <marker> — a hold on the lent Mac, its command held until the marker is empty; its pid in $holding
+  : > "$1"
+  (cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" exec "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo \$\$ > '$1'; while [ -s '$1' ]; do sleep 0.1; done") > "$1.out" 2>&1 &
+  holding=$!
+  until_true test -s "$1" || fail "a hold on the lent Mac: its command never started: $(cat "$1.out")"
+}
+hold_there "$work/host-hold/marker"
+held_pid="$(cat "$work/host-hold/marker")"
+until_true test -s "$there/slots/1/run"
+is "a hold on the lent Mac: its run is on the slot's record there" "$(sed -n 1,3p "$there/slots/1/run" | tr '\n' ' ')" "hold-$held_pid hold $held_pid "
+out="$(cd "$theirs" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-hold/record" TOPO_VALIDATE_HOSTS=laptop LOCK_WAIT=5 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
+is "a hold on the lent Mac: a validation's suite runs here" "$status:$(ran_in "$work/host-hold/record")" "0:$(here_slot)"
+case "$out" in *"others: laptop is busy with another validation."*) ok "a hold on the lent Mac: the Mac is said busy" ;; *) fail "a hold on the lent Mac: $out" ;; esac
+kill -KILL "$holding"; wait "$holding" 2>/dev/null
+kill -0 "$held_pid" 2>/dev/null && ok "a hold on the lent Mac killed outright: its command is still running" || fail "a hold on the lent Mac killed outright: its command ended"
+is "a hold on the lent Mac killed outright: the slot's lock is free" "$(lockf -s -t 0 "$there/slots/1/lock" echo free 2>&1)" free
+git -C "$theirs" commit -q --allow-empty -m "beside a hold left going"
+out="$(cd "$theirs" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-hold/record" TOPO_VALIDATE_HOSTS=laptop LOCK_WAIT=5 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
+is "a hold left going on the lent Mac: a validation's suite runs here" "$status:$(ran_in "$work/host-hold/record")" "0:$(here_slot)"
+case "$out" in *"others: laptop is busy with another validation."*) ok "a hold left going on the lent Mac: the Mac is said busy" ;; *) fail "a hold left going on the lent Mac: $out" ;; esac
+: > "$work/host-hold/marker"
+until_true eval "! kill -0 $held_pid 2>/dev/null" || fail "a hold left going on the lent Mac: its command never ended"
+until_true eval "[ ! -e '$there/slots/1/run' ]" && ok "a hold's command ended: its record there is gone with it" || fail "a hold's command ended: its record is still there: $(cat "$there/slots/1/run")"
+git -C "$theirs" commit -q --allow-empty -m "the hold over"
+out="$(cd "$theirs" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-hold/record" TOPO_VALIDATE_HOSTS=laptop LOCK_WAIT=5 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
+is "the hold over: the suite runs on the lent Mac again" "$status:$(ran_in "$work/host-hold/record")" "0:$(cd "$there/checkout" && pwd -P)"
+# A record the hold's script left, its command's pid now another process's: no hold.
+printf 'hold-%s\nhold\n%s\nThu Jan  1 00:00:00 1970\n' "$$" "$$" > "$there/slots/1/run"
+git -C "$theirs" commit -q --allow-empty -m "a stale hold record"
+out="$(cd "$theirs" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-hold/record" TOPO_VALIDATE_HOSTS=laptop LOCK_WAIT=5 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
+is "a hold's record whose pid began at another time: the suite runs there" "$status:$(ran_in "$work/host-hold/record")" "0:$(cd "$there/checkout" && pwd -P)"
+# Lent for two: the hold takes one of the two slots there, and a second hold the other at once.
+echo 2 > "$there/slots.count"
+hold_there "$work/host-hold/first"; first_hold=$holding
+second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
+is "lent for two: a second hold there has the other slot at once" "$status" 0
+case "$second_out" in *"Slot 2 is held for"*) ok "lent for two: the second hold is in slot 2" ;; *) fail "lent for two: $second_out" ;; esac
+: > "$work/host-hold/first"; wait "$first_hold"; is "lent for two: the first hold exits as its command did" "$?" 0
+rm -f "$there/slots.count"
+
+# A Mac lent while a run waits here: its next look reads the hosts file again, and the suite
+# it waited for runs there, with the run here ahead of it still in its suite.
+scratch host-lent-mid Packages/TopoLink/Package.swift
+sibling host-lent-mid theirs Packages/TopoLink/x; theirs="$other"
+there="$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
+begin "$repo" "$work/host-lent-mid/first" "$work/host-lent-mid/first.hold"; first=$run
+(cd "$theirs" && exec env PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-lent-mid/second" scripts/validate-and-push.sh > "$work/host-lent-mid/second.out" 2>&1) &
+second=$!
+until_true grep -q 'Waiting for' "$work/host-lent-mid/second.out" || fail "a Mac lent mid-wait: the second run never waited: $(cat "$work/host-lent-mid/second.out")"
+is "a Mac lent mid-wait: nothing was asked of it before the lend" "$(grep -c . "$SSH_CALLS")" 0
+printf 'laptop\n' > "$TOPO_VALIDATE_CACHE/hosts"
+wait "$second"; is "a Mac lent mid-wait: the waiting run exits 0" "$?" 0
+is "a Mac lent mid-wait: its suite ran there" "$(ran_in "$work/host-lent-mid/second")" "$(cd "$there/checkout" && pwd -P)"
+case "$(cat "$work/host-lent-mid/second.out")" in *"Lent now: laptop"*) ok "a Mac lent mid-wait: the run says so" ;; *) fail "a Mac lent mid-wait: $(cat "$work/host-lent-mid/second.out")" ;; esac
+kill -0 "$(cat "$work/host-lent-mid/first.hold")" 2>/dev/null && ok "a Mac lent mid-wait: the run ahead was still in its suite here" || fail "a Mac lent mid-wait: the run ahead had ended"
+release "$work/host-lent-mid/first.hold"; wait "$first"; is "a Mac lent mid-wait: the run ahead exits 0" "$?" 0
+rm -f "$TOPO_VALIDATE_CACHE/hosts"
+
 # main is never pushed from here, and a detached HEAD has no branch to push to.
 scratch main docs/design.md
 git -C "$repo" checkout -q main

@@ -130,7 +130,10 @@ HOLD_KILL_AFTER="${HOLD_KILL_AFTER:-10}"   # seconds a held command has to end a
 # the time of day puts a later run first; a ticket from before a restart is of a pid long gone.
 arrived="$(perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%.0f", clock_gettime(CLOCK_MONOTONIC) * 1e6')"
 [[ "$arrived" =~ ^[0-9]{1,16}$ ]] || { echo "error: could not read this Mac's clock for a place in the line." >&2; exit 2; }
-SLOTS="${TOPO_VALIDATE_SLOTS:-1}"
+# The slots here: TOPO_VALIDATE_SLOTS, or on a Mac validate-host.sh lent, the count it wrote
+# there (slots.count), so a hold run on that Mac takes the slots its validations use.
+SLOTS="${TOPO_VALIDATE_SLOTS:-$(cat "$cache/slots.count" 2>/dev/null || true)}"
+case "${TOPO_VALIDATE_SLOTS-}:$SLOTS" in :1 | :2) ;; :*) SLOTS=1 ;; esac
 KEEP_LOGS=10
 KEEP_RUNS=5
 POST_RETRY="${POST_RETRY:-3}"   # seconds before a status is posted again, times the try
@@ -399,18 +402,30 @@ waiting() {  # waiting <for what> <who holds it> [seconds already waited, in pla
 }
 
 # The other Macs a suite may run on, off unless named: TOPO_VALIDATE_HOSTS, or the lines of
-# $cache/hosts when that is not set at all, each an ssh alias.
-if [ -n "${TOPO_VALIDATE_HOSTS+set}" ]; then
-  hosts="$TOPO_VALIDATE_HOSTS"
-else
-  hosts="$(sed -e 's/#.*//' "$cache/hosts" 2>/dev/null | tr '\n' ' ' || true)"
-fi
-set -f   # a name is never a pattern over this directory
-hosts="$(echo $hosts)"
-for name in $hosts; do
-  case "$name" in *[!A-Za-z0-9._-]* | -*) die "'$name' is not a host: TOPO_VALIDATE_HOSTS and $cache/hosts name ssh aliases." ;; esac
-done
-set +f
+# $cache/hosts when that is not set at all, each an ssh alias. The file is read again at each
+# look of a run that has suites still to run, so a Mac lent while it waits takes its next one and
+# one taken back is asked nothing more; a Mac this run has dropped stays dropped.
+dropped=" "   # the Macs that ran nothing more of this validation
+read_hosts() {  # read_hosts <die|skip>: $hosts, a name that is no ssh alias refused or left out
+  local name named
+  if [ -n "${TOPO_VALIDATE_HOSTS+set}" ]; then
+    named="$TOPO_VALIDATE_HOSTS"
+  else
+    named="$(sed -e 's/#.*//' "$cache/hosts" 2>/dev/null | tr '\n' ' ' || true)"
+  fi
+  hosts=""
+  set -f   # a name is never a pattern over this directory
+  for name in $named; do
+    case "$name" in
+      *[!A-Za-z0-9._-]* | -*)
+        [ "$1" = skip ] || die "'$name' is not a host: TOPO_VALIDATE_HOSTS and $cache/hosts name ssh aliases."
+        continue ;;
+    esac
+    case "$dropped$hosts " in *" $name "*) ;; *) hosts="$hosts${hosts:+ }$name" ;; esac
+  done
+  set +f
+}
+read_hosts die
 ran_on=""   # `<suite>=<host>` lines, for a suite that ran on another Mac
 # Every connection gives up on a Mac that stops answering within a minute, so one that fell
 # asleep is found out and not waited on; and each is a connection of its own, since one
@@ -445,7 +460,18 @@ busy() { echo "busy: $1 on $(hostname -s)." >&2; exit 75; }
 # to start the suite still has until it is the suite. So a script killed as it starts its
 # suite leaves a run that is going from the fork on, with no moment between.
 going() { ps -axww -o args= | grep -v grep | grep -q -e "$cache/logs/$1[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $1\$"; }
-left_in() { [ -s "$1/run" ] && going "$(sed -n 1p "$1/run")"; }
+# A hold run on this Mac (validate-and-push.sh --hold) puts `hold-<pid>`, `hold`, its command'"'"'s
+# pid and when that began on its slot'"'"'s record, and is going while that pid is that process.
+left_in() {
+  [ -s "$1/run" ] || return 1
+  if [ "$(sed -n 2p "$1/run")" = hold ]; then
+    local pid began
+    pid="$(sed -n 3p "$1/run")" began="$(sed -n 4p "$1/run")"
+    [ -n "$pid" ] && [ -n "$began" ] && [ "$(env LC_ALL=C TZ=UTC ps -o lstart= -p "$pid" 2>/dev/null)" = "$began" ]
+  else
+    going "$(sed -n 1p "$1/run")"
+  fi
+}
 # What the attempt leaves, whatever it ends in: the ref the commit was pushed to, and the
 # slot'"'"'s record of its run while it is still this run'"'"'s. A SIGKILL leaves the record, which is
 # what keeps a suite it left going in its checkout.
@@ -768,6 +794,14 @@ start_held() {
     "${hold_command[@]}" >&3 2>&4 3>&- 4>&-
 }
 
+# A hold's record as a run (slots/<n>/run, which on_host reads on a lent Mac), taken away as
+# the hold ends; given a name, only while the record is still that one.
+drop_hold_run() {  # drop_hold_run [hold-<pid>]
+  local first="" second=""
+  { IFS= read -r first; IFS= read -r second; } 2>/dev/null < "$slot_dir/run" || return 0
+  [ "$second" = hold ] && [ "${1:-$first}" = "$first" ] && rm -f "$slot_dir/run"
+  return 0
+}
 # keep <starter> <name> [<line>] — what the starter starts, in this run's slot under a keeper,
 # its exit status in $kept. A line given is the record's fourth.
 kept=0
@@ -784,27 +818,31 @@ keep() {
   # The trap before the keeper it ends, so no signal finds one started and nothing to end
   # it. `|| true`: under `set -e` the wait's own status, the signal's, would end the trap there.
   suite_pid=""
-  trap '[ -z "$suite_pid" ] || kill "$suite_pid" 2>/dev/null || true; [ -z "$suite_pid" ] || wait "$suite_pid" 2>/dev/null || true; rm -f "$slot_dir/suite"; exit 143' TERM INT HUP
+  trap '[ -z "$suite_pid" ] || kill "$suite_pid" 2>/dev/null || true; [ -z "$suite_pid" ] || wait "$suite_pid" 2>/dev/null || true; rm -f "$slot_dir/suite"; drop_hold_run; exit 143' TERM INT HUP
   (
     child="" child_status=0
-    trap '[ -z "$child" ] || kill "$child" 2>/dev/null || true; [ -z "$child" ] || wait "$child" 2>/dev/null || true; rm -f "$slot_dir/suite"; exit 143' TERM INT HUP
+    trap '[ -z "$child" ] || kill "$child" 2>/dev/null || true; [ -z "$child" ] || wait "$child" 2>/dev/null || true; rm -f "$slot_dir/suite"; [ -z "$child" ] || drop_hold_run "hold-$child"; exit 143' TERM INT HUP
     kill -0 $$ 2>/dev/null || exit 143
     ("$starter" "$name") &
     child=$!
     began="$(began_of "$child")"
     if [ -n "$began" ]; then
       printf '%s\n' "$child" "$began" "$name" ${more:+"$more"} > "$slot_dir/suite.$$" && mv -f "$slot_dir/suite.$$" "$slot_dir/suite"
+      # A hold's also as a run on a lent Mac is on record, where a validation sent there reads it.
+      [ "$name" != hold ] || { printf 'hold-%s\nhold\n%s\n%s\n' "$child" "$child" "$began" > "$slot_dir/run.$$" && mv -f "$slot_dir/run.$$" "$slot_dir/run"; }
     else
       rm -f "$slot_dir/suite"
     fi
     wait "$child" || child_status=$?
     rm -f "$slot_dir/suite"
+    drop_hold_run "hold-$child"
     exit "$child_status"
   ) > /dev/null 2>&1 6>&- 7>&- &
   suite_pid=$!
   wait "$suite_pid" || kept=$?
   trap 'exit 143' TERM INT HUP
   rm -f "$slot_dir/suite"
+  drop_hold_run
 }
 
 # run_here <suite> <name> — the suite in this run's checkout, the lock of its name already on
@@ -892,6 +930,7 @@ if [ "$hold" = yes ]; then
       wait "$suite_pid" 2>/dev/null || true
     fi
     rm -f "$slot_dir/suite"
+    drop_hold_run
     exit 124
   }
   trap over_limit USR1
@@ -925,16 +964,22 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   started=$SECONDS
 
   remaining=" ${chosen[*]} "
-  # With another Mac named, topo_ui is its two parts: the quiet one, which may leave this Mac
-  # as any suite may, and the microphone's, which never does and is the last thing the run
-  # does.
-  if [ -n "$hosts" ]; then
-    case "$remaining" in *" topo_ui "*) remaining="${remaining/ topo_ui / topo_ui:quiet }topo_ui:mic " ;; esac
-  fi
   hosts_at=0   # when a host found busy is asked again
   refused_once=""   # the hosts whose --check has refused a suite once already
   while [ "$remaining" != " " ]; do
     suite=""
+    # The Macs lent now: one lent since the last look is asked at once. With one named, a
+    # topo_ui not yet begun is its two parts: the quiet one, which may leave this Mac as any
+    # suite may, and the microphone's, which never does and is the last thing the run does.
+    hosts_were="$hosts"
+    read_hosts skip
+    if [ "$hosts" != "$hosts_were" ]; then
+      echo "Lent now: ${hosts:-none}"
+      hosts_at=0
+    fi
+    if [ -n "$hosts" ]; then
+      case "$remaining" in *" topo_ui "*) remaining="${remaining/ topo_ui / topo_ui:quiet }topo_ui:mic " ;; esac
+    fi
     # Another Mac first, when any is named: the first that is free takes the first suite still
     # to run that may leave this one.
     if [ -n "$hosts" ] && [ "$SECONDS" -ge "$hosts_at" ]; then
@@ -950,7 +995,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
           case "$outcome" in
             0) suite="$candidate"; break 2 ;;
             1) hosts_at=$((SECONDS + HOST_RETRY)) ;;
-            *) hosts=" $hosts "; hosts="${hosts/ $at / }"; hosts="$(echo $hosts)" ;;
+            *) dropped="$dropped$at "; hosts=" $hosts "; hosts="${hosts/ $at / }"; hosts="$(echo $hosts)" ;;
           esac
         done
         break
