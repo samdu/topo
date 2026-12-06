@@ -1,0 +1,288 @@
+import CryptoKit
+import Foundation
+import Testing
+import TopoAuth
+import TopoTools
+@testable import TopoMind
+
+/// A stand-in for 1Password's `op`, run as `op` is: what it does is its first argument. `env`
+/// prints its arguments and environment as JSON; `daemon` leaves a process in a session of its
+/// own and writes its pid where `op` writes its daemon's, holding the streams as `op daemon` may;
+/// `hang` never returns; `fail` says the token on stderr and exits 3; `bare` prints with no line
+/// break at the end.
+private let fakeOp = #"""
+#!/usr/bin/python3
+import json, os, sys, time
+what = sys.argv[1] if len(sys.argv) > 1 else ""
+if what == "env":
+    print(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd()}))
+elif what == "daemon":
+    if os.fork() == 0:
+        os.setsid()
+        if os.fork() == 0:
+            folder = os.path.join(os.environ["TMPDIR"], "com.agilebits.op.%d" % os.getuid())
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "op-daemon.pid"), "w") as f:
+                f.write(str(os.getpid()))
+            time.sleep(120)
+        os._exit(0)
+    time.sleep(0.2)
+    print("started")
+elif what == "hang":
+    time.sleep(600)
+elif what == "fail":
+    sys.stderr.write("[ERROR] bad token " + os.environ.get("OP_SERVICE_ACCOUNT_TOKEN", "") + "\n")
+    sys.exit(3)
+elif what == "bare":
+    sys.stdout.write("no line break")
+"""#
+
+private let token = "ops_mac_test_token"
+
+/// A folder of the test's own, with the fake `op` in it.
+private struct Scratch {
+    let root = FileManager.default.temporaryDirectory.appending(path: "topo-op-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+    var op: URL { root.appending(path: "op") }
+    var runs: URL { root.appending(path: "runs", directoryHint: .isDirectory) }
+
+    init() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(fakeOp.utf8).write(to: op)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: op.path)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+@Suite(.serialized) struct OnePasswordProcessTests {
+    @Test func theTokenIsInOpsEnvironmentAloneAndItsFolderGoesAfter() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        setenv("TOPO_OP_TEST_SENTINEL", "hub", 1)
+        defer { unsetenv("TOPO_OP_TEST_SENTINEL") }
+        let exit = try await OnePasswordProcess.run(scratch.op, ["env", "vault", "list"], token: token, runs: scratch.runs)
+        #expect(exit.status == 0)
+        struct Seen: Decodable { var argv: [String]; var env: [String: String]; var cwd: String }
+        let seen = try JSONDecoder().decode(Seen.self, from: Data(exit.output.utf8))
+        #expect(seen.argv == ["env", "vault", "list"])
+        #expect(!seen.argv.joined().contains(token), "the token is never an argument")
+        #expect(seen.env["OP_SERVICE_ACCOUNT_TOKEN"] == token)
+        #expect(seen.env["OP_CACHE"] == "false")
+        #expect(seen.env["OP_BIOMETRIC_UNLOCK_ENABLED"] == "false")
+        let folder = try #require(seen.env["HOME"])
+        #expect(seen.env["OP_CONFIG_DIR"] == folder + "/config")
+        #expect(seen.env["TMPDIR"] == folder + "/")
+        #expect(folder.hasPrefix(scratch.runs.path))
+        // Nothing of this process's own environment is handed on.
+        #expect(seen.env["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin")
+        #expect(seen.env["TOPO_OP_TEST_SENTINEL"] == nil, "the hub's environment reached op")
+        #expect(!FileManager.default.fileExists(atPath: folder), "the call's folder outlived it")
+    }
+
+    @Test func whatOpPrintsComesBackAsItPrintedIt() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let exit = try await OnePasswordProcess.run(scratch.op, ["bare"], token: token, runs: scratch.runs)
+        #expect(exit.output == "no line break")
+    }
+
+    @Test func theDaemonOpLeavesIsEndedAfterIt() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        // The daemon's pid, read from where it writes it, before the call removes its folder.
+        let exit = try await OnePasswordProcess.run(scratch.op, ["daemon"], token: token, runs: scratch.runs)
+        #expect(exit.status == 0)
+        #expect(exit.output == "started\n")
+        // Every process running the fake (python) with the call's folder is gone: none is left
+        // holding the streams, or the call would not have answered.
+        let left = try Self.processes(mentioning: scratch.root.path)
+        #expect(left.isEmpty, "left running: \(left)")
+    }
+
+    @Test func aHungOpIsEndedAtTheBound() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let started = ContinuousClock.now
+        await #expect(throws: OnePasswordProcess.Failure.unfinished(.seconds(1))) {
+            try await OnePasswordProcess.run(scratch.op, ["hang"], token: token, bound: .seconds(1), runs: scratch.runs)
+        }
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(try Self.processes(mentioning: scratch.op.path).isEmpty)
+    }
+
+    @Test func aCancelEndsOp() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let run = Task { try await OnePasswordProcess.run(scratch.op, ["hang"], token: token, runs: scratch.runs) }
+        for _ in 0..<200 where try Self.processes(mentioning: scratch.op.path).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let started = ContinuousClock.now
+        run.cancel()
+        await #expect(throws: CancellationError.self) { try await run.value }
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(try Self.processes(mentioning: scratch.op.path).isEmpty)
+    }
+
+    @Test func theTokenIsTakenOutOfWhatOpSaid() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let op = MacOnePassword(install: { scratch.op }, runner: { try await OnePasswordProcess.run($0, $1, token: $2, runs: scratch.runs) })
+        let exit = try await op.run(["fail"], token: token)
+        #expect(exit.status == 3)
+        #expect(exit.errors == "[ERROR] bad token [token]\n")
+    }
+
+    @Test func aRunCancelledWhileOpIsFetchedRunsNothing() async throws {
+        let ran = Flag()
+        let fetching = AsyncStream<Void>.makeStream()
+        let op = MacOnePassword(install: {
+            fetching.continuation.yield()
+            try? await Task.sleep(for: .seconds(1))
+            return URL(filePath: "/nonexistent/op")
+        }, runner: { _, _, _ in
+            ran.set()
+            return OnePasswordExit(status: 0, output: "", errors: "")
+        })
+        let run = Task { try await op.run(["vault", "list"], token: token) }
+        for await _ in fetching.stream { break }
+        run.cancel()
+        await #expect(throws: CancellationError.self) { try await run.value }
+        #expect(!ran.isSet)
+    }
+
+    /// The processes whose command line names `text`, by `ps`.
+    static func processes(mentioning text: String) throws -> [String] {
+        let ps = Process()
+        ps.executableURL = URL(filePath: "/bin/ps")
+        ps.arguments = ["-axww", "-o", "pid=,command="]
+        let out = Pipe()
+        ps.standardOutput = out
+        try ps.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        ps.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init).filter { $0.contains(text) }
+    }
+}
+
+/// The fetch, against zips of the suite's own: no test here reaches 1Password.
+@Suite struct OnePasswordInstallTests {
+    private let root = FileManager.default.temporaryDirectory.appending(path: "topo-op-install-\(UUID().uuidString)", directoryHint: .isDirectory)
+
+    /// A zip holding an `op` saying `words`, and the pin that names it.
+    private func release(_ words: String, version: String = "9.9.9") throws -> (Data, OnePasswordPin) {
+        let folder = root.appending(path: "release-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let op = Data("#!/bin/sh\necho \(words)\n".utf8)
+        try op.write(to: folder.appending(path: "op"))
+        try Data("signature".utf8).write(to: folder.appending(path: "op.sig"))
+        let zip = Process()
+        zip.executableURL = URL(filePath: "/usr/bin/zip")
+        zip.arguments = ["-q", "release.zip", "op", "op.sig"]
+        zip.currentDirectoryURL = folder
+        try zip.run()
+        zip.waitUntilExit()
+        let data = try Data(contentsOf: folder.appending(path: "release.zip"))
+        let pin = OnePasswordPin(version: version, url: URL(string: "https://cache.agilebits.com/dist/1P/op2/pkg/v\(version)/op.zip")!,
+                                 size: data.count, sha256: SHA256.hash(data: data).hex,
+                                 binarySize: op.count, binarySHA256: SHA256.hash(data: op).hex)
+        return (data, pin)
+    }
+
+    private final class Downloads: @unchecked Sendable {
+        let lock = NSLock()
+        var count = 0
+        func add() { lock.withLock { count += 1 } }
+        var made: Int { lock.withLock { count } }
+    }
+
+    @Test func opIsFetchedOnceAndRunsFromItsPin() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (zip, pin) = try release("one")
+        let downloads = Downloads()
+        let install = OnePasswordInstall(directory: root.appending(path: "op-cli"), pin: pin) { url in
+            #expect(url == pin.url)
+            downloads.add()
+            return zip
+        }
+        let op = try await install.ensure()
+        #expect(op == root.appending(path: "op-cli/9.9.9/op"))
+        #expect(FileManager.default.isExecutableFile(atPath: op.path))
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "op-cli/9.9.9/op.sig").path), "only op is taken")
+        _ = try await install.ensure()
+        #expect(downloads.made == 1)
+        // A binary changed where it stands is not run: it is fetched again.
+        try Data("#!/bin/sh\necho changed\n".utf8).write(to: op)
+        _ = try await install.ensure()
+        #expect(downloads.made == 2)
+        #expect(try String(contentsOf: op, encoding: .utf8).contains("echo one"))
+    }
+
+    @Test func aZipThatIsNotThePinnedOneIsRefused() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (_, pin) = try release("one")
+        let (other, _) = try release("two")
+        let install = OnePasswordInstall(directory: root.appending(path: "op-cli"), pin: pin) { _ in other }
+        await #expect(throws: OnePasswordInstall.Failure.self) { try await install.ensure() }
+        #expect(!FileManager.default.fileExists(atPath: install.binary.path))
+    }
+
+    @Test func anOpThatIsNotThePinnedOneIsRefused() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (zip, pinned) = try release("one")
+        var pin = pinned
+        pin.binarySHA256 = String(repeating: "0", count: 64)
+        let install = OnePasswordInstall(directory: root.appending(path: "op-cli"), pin: pin) { _ in zip }
+        await #expect(throws: OnePasswordInstall.Failure.pin("the op in the zip is not the one pinned")) { try await install.ensure() }
+        #expect(!FileManager.default.fileExists(atPath: install.binary.path))
+    }
+
+    @Test func anotherVersionIsRemovedOnceThisOneIsIn() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = root.appending(path: "op-cli/1.0.0", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        let (zip, pin) = try release("one")
+        _ = try await OnePasswordInstall(directory: root.appending(path: "op-cli"), pin: pin) { _ in zip }.ensure()
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+    }
+
+    @Test func aCallerCancelledStopsWaitingAndTheFetchGoesOn() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (zip, pin) = try release("one")
+        let gate = AsyncStream<Void>.makeStream()
+        let downloads = Downloads()
+        let install = OnePasswordInstall(directory: root.appending(path: "op-cli"), pin: pin) { _ in
+            downloads.add()
+            for await _ in gate.stream { break }
+            return zip
+        }
+        let waiting = Task { try await install.ensure() }
+        for _ in 0..<200 where downloads.made == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        gate.continuation.yield()
+        _ = try await install.ensure()
+        #expect(downloads.made == 1, "the second caller joined the fetch the first left")
+    }
+
+    @Test func onlyOnePasswordsHostOverHTTPSIsAsked() {
+        #expect(OnePasswordInstall.allows(OnePasswordPin.arm64.url))
+        #expect(OnePasswordInstall.allows(OnePasswordPin.x86_64.url))
+        #expect(!OnePasswordInstall.allows(URL(string: "http://cache.agilebits.com/x.zip")))
+        #expect(!OnePasswordInstall.allows(URL(string: "https://cache.agilebits.com.example/x.zip")))
+        #expect(!OnePasswordInstall.allows(URL(string: "https://example.com/x.zip")))
+    }
+
+    /// The hub's `op` is the release the phone's guest runs: the pin's version is the phone's
+    /// `op-cli` entry's.
+    @Test func thePinIsThePhonesRelease() throws {
+        let models = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../Apps/Topo/Resources/models.json")
+        struct Manifest: Decodable { struct Entry: Decodable { var id: String; var version: String? }; var models: [Entry] }
+        let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: models))
+        let phone = try #require(manifest.models.first { $0.id == "op-cli" }?.version)
+        #expect(OnePasswordPin.arm64.version == phone)
+        #expect(OnePasswordPin.x86_64.version == phone)
+        #expect(OnePasswordPin.arm64.url.lastPathComponent == "op_darwin_arm64_v\(phone).zip")
+        #expect(OnePasswordPin.x86_64.url.lastPathComponent == "op_darwin_amd64_v\(phone).zip")
+    }
+}

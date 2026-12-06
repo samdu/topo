@@ -55,6 +55,7 @@ struct TopoHubApp: App {
 struct HubMenu: View {
     @Environment(HubModel.self) private var hub
     @State private var showingCode = false
+    @State private var showingConnections = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -70,6 +71,10 @@ struct HubMenu: View {
             MindSection()
             Divider()
             KeepingSection()
+            Divider()
+            DisclosureGroup("Connections", isExpanded: $showingConnections) {
+                ConnectionsPane()
+            }
             Divider()
             DevicesList()
             Divider()

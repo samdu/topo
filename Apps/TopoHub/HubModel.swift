@@ -99,6 +99,10 @@ final class HubModel {
     private let portMapping = HubPortMapping()
     /// The mind's `topo` (`HubTools`), on the loopback.
     private var tools: ToolService?
+    /// GitHub and 1Password as this Mac's keychain holds them, for the menu's Connections and the
+    /// mind's `topo secret`, which reads the token at each call.
+    let connections = HubConnections(pasteboardChanges: { NSPasteboard.general.changeCount },
+                                     clearPasteboard: { NSPasteboard.general.clearContents() })
     /// The sources the mind has asked to be watched, run and told to it in batches (`InboxService`).
     private var inbox: InboxService?
     private var nudgeKeySaved = false
@@ -450,6 +454,10 @@ final class HubModel {
                 AlertTool(hub: device, database: database),
                 DevicesTool(devices: everyDevice),
                 InboxTool(hear: { [weak self] text in await self?.hubMind?.hear(text) ?? false }),
+                // `op` on this Mac, with the token read from the keychain at each call; the hub has
+                // no sign-out whose refused clear would stand (`refusal`).
+                SecretTool(store: connections.store, onePassword: MacOnePassword(), refusal: { nil },
+                           requests: connections.secrets, connectIn: SecretTool.hub),
             ], token: token, bound: .seconds(190))
             let port = try await service.start()
             try HubTools.install(port: port, token: token, root: mindRoot,

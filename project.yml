@@ -41,7 +41,8 @@ packages:
   TopoUserland:
     path: Packages/TopoUserland
   # The guest's two doors on the app's loopback: the DNS forwarder its resolver asks, and the tool
-  # service the guest's `topo` calls (TopoTools). The iOS app only.
+  # service the guest's `topo` calls (TopoTools), whose tool service and `topo secret` the hub
+  # serves its mind too.
   TopoProxy:
     path: Packages/TopoProxy
   # Topo the octopus, drawn in pixels from the agent's state, on the composer's glass. Sam's own
