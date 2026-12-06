@@ -66,7 +66,7 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # The Mac's own default for a direction, to put back at stop: the default now unless that is
 # BlackHole, then the last one start found, while the Mac still lists it, then the first device
-# the Mac lists that is not BlackHole. Empty when there is none.
+# the Mac lists that is not BlackHole. An empty line when there is none.
 own_default() {  # own_default input|output
   local now listed remembered
   now="$(SwitchAudioSource -c -t "$1" 2>/dev/null || true)"
@@ -81,7 +81,8 @@ own_default() {  # own_default input|output
     printf '%s\n' "$remembered"
     return
   fi
-  grep -vxF -- "$device" <<< "$listed" | head -n 1 || true
+  # One line whatever is found, an empty one for none: stop reads the input's line, then the output's.
+  printf '%s\n' "$(grep -vxF -- "$device" <<< "$listed" | head -n 1 || true)"
 }
 
 # Whether the default output is muted, as macOS says: true, false, or what it answered instead
