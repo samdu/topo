@@ -78,6 +78,8 @@ expected=(
   'scripts/tests/ci-select-lane-test.sh scripts'
   'scripts/review-cap.sh scripts'
   'scripts/tests/review-cap-test.sh scripts'
+  'scripts/review-carry.sh scripts'
+  'scripts/tests/review-carry-test.sh scripts'
   'scripts/review-prompt.sh scripts'
   'scripts/tests/review-prompt-test.sh scripts'
   'scripts/hub-dev-build.sh scripts'
