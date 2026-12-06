@@ -1413,7 +1413,7 @@ class Scripted:
 
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 tool = os.path.basename(sys.argv[0]); a = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f: f.write(tool + " " + " ".join(a) + "\n")
 S = json.load(open(os.environ["FAKE_SCRIPT"]))
@@ -1503,11 +1503,17 @@ if tool == "gh":
     if a[0] == "api" and a[1].endswith("/commits/main"): out(S["main"])
     if a[0] == "api" and "/commits/" in a[1]:
         if S.get("parents_error"): print(S["parents_error"], file=sys.stderr); sys.exit(1)
-        out(S.get("parents", {}).get(a[1].rsplit("/", 1)[1], []))
+        sha = a[1].rsplit("/", 1)[1]
+        out({"parents": S.get("parents", {}).get(sha, []), "committer": S.get("committers", {}).get(sha, "web-flow"), "verified": True})
     if a[:3] == ["api", "-X", "PUT"] and a[3].endswith("/update-branch"):
         if S.get("update_refused"): print(S["update_refused"], file=sys.stderr); sys.exit(1)
         out({"message": "Updating pull request branch.", "url": "https://github.com/samdu/topo/pull/" + a[3].split("/")[-2]})
+    if a[0] == "api" and re.fullmatch(r"repos/samdu/topo/pulls/\d+", a[1]):
+        if S.get("pr_state_error"): print(S["pr_state_error"], file=sys.stderr); sys.exit(1)
+        st = S.get("pr_states", {}).get(a[1].rsplit("/", 1)[1], "OPEN")
+        out({"merged": st == "MERGED", "state": "open" if st == "OPEN" else "closed"})
     if a[:2] == ["pr", "merge"] and S.get("merge_refused"): print(S["merge_refused"], file=sys.stderr); sys.exit(1)
+    if a[:2] == ["pr", "merge"] and a[2] in S.get("merge_fails", {}): print(S["merge_fails"][a[2]], file=sys.stderr); sys.exit(1)
     # GitHub's own check of --match-head-commit: a head pushed since the read refuses the merge.
     if a[:2] == ["pr", "merge"] and S.get("head_now") and a[a.index("--match-head-commit") + 1] != S["head_now"]:
         print("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)", file=sys.stderr); sys.exit(1)
@@ -1862,7 +1868,7 @@ class WholePass(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("gh pr merge", calls)
         self.assertNotIn("update-branch", calls)
-        self.assertIn(f"git -C {wt8} merge --ff-only --quiet {merged8}", calls)
+        self.assertIn(f"git -C {wt8} merge --ff-only --no-overwrite-ignore --quiet {merged8}", calls)
         self.assertIn(f"tmux -N new-session -d -s topo-revalidate-8 -c {wt8} scripts/validate-and-push.sh --no-push", calls)
         self.assertIn("revalidating #8 (buddy/y) at 8888bbb", Bridge.received[-1]["body"]["text"])
         self.assertEqual(self.state_file()["updating"]["8"]["revalidate"], merged8)
@@ -1896,6 +1902,73 @@ class WholePass(unittest.TestCase):
         p, calls = self.run_pass(s)
         self.assertNotIn("update-branch", calls, "a refused head is not asked again")
         self.assertNotIn("gh pr merge", calls)
+
+    def test_a_failed_merge_that_github_made_anyway_ends_the_pass_merges(self):
+        head8, s = self.sequenced(merge_fails={"7": "failed to delete remote branch buddy/x: HTTP 502"},
+                                  pr_states={"7": "MERGED"})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("gh pr merge 7 ", calls)
+        self.assertNotIn("gh pr merge 8", calls, "one merge a pass, even one gh called failed")
+        self.assertIn("pulls/8/update-branch", calls)
+
+    def test_a_failed_merge_whose_outcome_is_unread_merges_nothing_else(self):
+        head8, s = self.sequenced(merge_fails={"7": "timed out"}, pr_state_error="HTTP 502")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh pr merge 8", calls)
+        self.assertNotIn("update-branch", calls)
+        self.assertIn("whether it merged could not be read", Bridge.received[-1]["body"]["text"])
+
+    def test_a_refused_merge_still_open_gives_the_next_its_turn(self):
+        head8, s = self.sequenced(merge_fails={"7": "GraphQL: Required status check is failing"})
+        p, calls = self.run_pass(s)
+        self.assertIn("gh pr merge 8 ", calls)
+
+    def test_an_update_that_failed_short_of_a_422_is_asked_again_and_then_left(self):
+        s = self.scripted(behind={HEAD: 3}, update_refused="HTTP 502: Bad Gateway")
+        p, calls = self.run_pass(s)
+        self.assertIn("pulls/7/update-branch", calls)
+        self.assertNotIn("refused", self.state_file()["updating"]["7"])
+        self.assertNotIn("GitHub refused", Bridge.received[-1]["body"]["text"] if Bridge.received else "")
+        for tries in (2, 3):
+            # GRACE later the head has not moved: it is asked again.
+            st = self.state_file(); st["updating"]["7"]["at"] = ago(timedelta(hours=1))
+            with open(self.state, "w") as f:
+                json.dump(st, f)
+            p, calls = self.run_pass(s)
+            self.assertIn("pulls/7/update-branch", calls, f"try {tries}")
+            self.assertEqual(self.state_file()["updating"]["7"]["tries"], tries)
+        st = self.state_file(); st["updating"]["7"]["at"] = ago(timedelta(hours=1))
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("update-branch", calls, "three asks of one head, then it is left")
+        self.assertIn("asked 3 times", Bridge.received[-1]["body"]["text"])
+
+    def test_an_engineers_own_merge_of_main_after_an_update_is_theirs(self):
+        mine = "7777dddd" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=mine)], runs={mine: [run(status="in_progress", conclusion=None)]},
+                          parents={mine: [HEAD, LONG_MAIN]}, committers={mine: "samdu"}, origin_branch={"buddy/x": mine})
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+
+    def test_a_revalidation_past_its_limit_no_longer_holds_the_line(self):
+        merged, head8 = "7777bbbb" + "0" * 32, "8888aaaa" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged,
+                                                "revalidated_at": ago(timedelta(hours=7))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged), pr(number=8, headRefName="buddy/y", headRefOid=head8)],
+                          runs={merged: [run(status="in_progress", conclusion=None)], head8: [run(number=8)]},
+                          behind={head8: 1}, panes=f"topo-revalidate-7\t{self.wt}")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("pulls/8/update-branch", calls)
+        self.assertIn("has not finished", Bridge.received[-1]["body"]["text"])
 
     def test_only_the_pr_next_in_line_is_updated_and_the_rest_wait_for_its_revalidation(self):
         head8, s = self.sequenced()

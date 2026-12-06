@@ -185,7 +185,9 @@ FINAL_GATE = "~/github/experiments/ota/topo-final-gate.sh"
 CHECKOUT = "~/github/topo"
 REVALIDATE_TREES = "~/github/.worktrees"            # topo-revalidate-<n>, for a branch no worktree holds
 REVALIDATE_LOGS = "~/Library/Logs/topo-revalidate"  # <n>-<head>.log, one revalidation's output
-REVALIDATE_SESSION = "topo-revalidate-{}"           # the tmux session a revalidation runs in, by PR number
+REVALIDATE_SESSION = "topo-revalidate-{}"
+REVALIDATE_LIMIT = timedelta(hours=6)   # past the five hours a validation may take
+UPDATE_TRIES = 3   # asks of one head whose update never lands, before it is said and left           # the tmux session a revalidation runs in, by PR number
 # The Topo PM (docs/process.md): the session REPORT_TO reached through the
 # bridge whose mesh name is REPORT_HOST. topo-pm runs in its own cluster agent
 # pod and is reached through `daphne`'s bridge, as the decisions pane reaches
@@ -1694,8 +1696,22 @@ class Shell:
         self.run(["gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{number}/update-branch",
                   "-f", f"expected_head_sha={head}"], mutating=True)
 
-    def parents(self, sha):
-        return self.gh_api(f"repos/{REPO}/commits/{sha}", "[.parents[].sha]") or []
+    def commit(self, sha):
+        """A commit's parents, its committer's login and whether GitHub verified
+        it: a merge GitHub made for the PR's update is committed by `web-flow`
+        and verified, which no push of an engineer's is."""
+        got = self.gh_api(f"repos/{REPO}/commits/{sha}",
+                          "{parents: [.parents[].sha], committer: .committer.login, verified: .commit.verification.verified}")
+        if not isinstance(got, dict) or not isinstance(got.get("parents"), list):
+            raise RuntimeError(f"commit {sha[:7]} answered {got!r}")
+        return got
+
+    def pr_state(self, number):
+        """The PR's state, OPEN, MERGED or CLOSED, read again."""
+        got = self.gh_api(f"repos/{REPO}/pulls/{number}", "{merged, state}")
+        if not isinstance(got, dict) or got.get("merged") not in (True, False) or got.get("state") not in ("open", "closed"):
+            raise RuntimeError(f"#{number}'s state answered {got!r}")
+        return "MERGED" if got["merged"] else got["state"].upper()
 
     def revalidate(self, checkout, number, branch, was, head):
         """Starts `validate-and-push.sh --no-push` at `head`, origin's tip of
@@ -1720,7 +1736,9 @@ class Shell:
             if self.run(["git", "-C", path, "status", "--porcelain", "--untracked-files=no"]).stdout.strip():
                 raise RuntimeError(f"{path} has uncommitted changes")
             if held.get("head") != head:
-                self.run(["git", "-C", path, "merge", "--ff-only", "--quiet", head], mutating=True)
+                # An ignored file of the engineer's in the way of one main tracks is
+                # refused rather than overwritten, as fast_forward does.
+                self.run(["git", "-C", path, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", head], mutating=True)
         else:
             local = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).stdout.strip()
             if local and not self.is_ancestor(checkout, local, head):
@@ -2404,20 +2422,34 @@ def follow_update(sh, state, pr, run, sessions, now, checkout, lines, say, persi
     if head == rec.get("from"):
         if now - (parse_time(rec.get("at")) or now) < GRACE:
             return True
-        say(f"{n}:update-lost:{head}", f"{title}: brought up to date at {head[:7]} {minutes(now - parse_time(rec['at']))} ago, "
+        if rec.get("tries", 1) < UPDATE_TRIES:
+            rec["retry"] = True   # asked again, as the next in line
+            return False
+        say(f"{n}:update-lost:{head}", f"{title}: asked {rec.get('tries', 1)} times to be brought up to date at {head[:7]}, "
                                        f"and its head has not moved; it is not asked again at this head.")
         return False
     if rec.get("revalidate") == head:
         session = REVALIDATE_SESSION.format(n)
+        since = parse_time(rec.get("revalidated_at"))
+        if since and now - since > REVALIDATE_LIMIT:
+            say(f"{n}:revalidate-stuck:{head}", f"{title}: its revalidation at {head[:7]} began {minutes(now - since)} ago and has not "
+                                                f"finished; it no longer holds the next update (tmux session {session}).")
+            return False
         return sessions is None or session in sessions or (run is not None and run["status"] != "completed")
     if rec.get("revalidate") is not None:
         return False
     try:
-        ours = (sh.parents(head) or [None])[0] == rec["from"]
+        c = sh.commit(head)
+        # GitHub's merge for the update: two parents, the first the head it was
+        # asked at, committed by GitHub. An engineer's merge of main, or any push
+        # of theirs, is theirs to validate.
+        ours = (len(c["parents"]) == 2 and c["parents"][0] == rec["from"]
+                and c.get("committer") == "web-flow" and c.get("verified") is True)
     except RuntimeError as ex:
         say(f"{n}:parents:{head}", f"{title}: could not read whether {head[:7]} is the janitor's merge of main: {ex}")
         return True
     rec["revalidate"] = head if ours else ""
+    rec["revalidated_at"] = now.isoformat()
     persist()
     if not ours:
         return False
@@ -2517,6 +2549,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     # The merges and updates are made once every PR is read. A pass that stops
     # partway still makes its one merge, which needs nothing of the PRs after it,
     # and no update, which needs every revalidation under way read first.
+    unsure = []   # a merge whose outcome could not be read: main may have moved
     def merge_one():
         """One merge a pass, lowest number first; a refused one gives the next its turn."""
         for w in sorted(merges, key=lambda w: w["number"]):
@@ -2527,6 +2560,19 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 persist()
                 return n
             except RuntimeError as ex:
+                # gh can fail after GitHub merged (a timeout, the branch's
+                # deletion), so the next is tried only once this one reads open.
+                try:
+                    after = sh.pr_state(n)
+                except RuntimeError as rex:
+                    say(f"{n}:merge-unknown:{head}", f"#{n}: merge failed ({ex}), and whether it merged could not be read "
+                                                     f"({rex}); nothing else merges or is updated this pass.")
+                    unsure.append(n)
+                    return n
+                if after == "MERGED":
+                    lines.append(w["text"])
+                    persist()
+                    return n
                 text = f"#{n}: merge refused: {ex}"
                 if ticked_device(w["pr"].get("body")) and due(state, f"{n}:merge-refused:{head}", now):
                     lead([text])
@@ -2616,22 +2662,31 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 updates.append(dict(w, kind="update", key=f"{w['number']}:update:{w['head']}",
                                     text=f"brought #{w['number']} ({w['pr']['headRefName']}) up to date with main after #{merged} merged; "
                                          f"the new head is validated again and merges on a later pass."))
-    asked = {(int(k), v.get("from")) for k, v in updating.items() if k.isdigit()}
+    asked = {(int(k), v.get("from")) for k, v in updating.items() if k.isdigit() and not v.get("retry")}
     # A list not read whole may have left a revalidation under way unread.
-    w = next_update(updates, pending - {merged}, asked) if prs_whole else None
+    w = next_update(updates, pending - {merged}, asked) if prs_whole and not unsure else None
     if w is not None:
         n, head = w["number"], w["head"]
         # Recorded before it is asked for, so a pass that ends between GitHub
         # taking it and the record does not ask again at this head.
-        updating[str(n)] = {"from": head, "at": now.isoformat()}
+        was = updating.get(str(n)) or {}
+        tries = was.get("tries", 1) + 1 if was.get("from") == head else 1
+        updating[str(n)] = {"from": head, "at": now.isoformat(), "tries": tries}
         persist()
         try:
             sh.update_branch(n, head)
             lines.append(w["text"])
         except RuntimeError as ex:
-            updating[str(n)]["refused"] = True
-            say(f"{n}:update-refused:{head}", f"#{n} ({w['pr']['headRefName']}): GitHub refused to bring {head[:7]} up to date "
-                                              f"with main, and it is not asked again at this head; its engineer merges main in: {ex}")
+            # GitHub's 422 is its answer (a conflict, a head moved); anything else
+            # may not have reached it, or reached it and timed out on the way back,
+            # so the record stands: a head that moves is followed, and one that
+            # does not is asked again once GRACE is up.
+            if "HTTP 422" in str(ex):
+                updating[str(n)]["refused"] = True
+                say(f"{n}:update-refused:{head}", f"#{n} ({w['pr']['headRefName']}): GitHub refused to bring {head[:7]} up to date "
+                                                  f"with main, and it is not asked again at this head; its engineer merges main in: {ex}")
+            else:
+                quiet.append(f"#{n}: the update at {head[:7]} failed ({ex}); it is followed, and asked again after {minutes(GRACE)}")
     elif updates and pending - {merged}:
         quiet.append(f"{len(updates)} PR(s) wait to be brought up to date behind #{min(pending - {merged})}'s revalidation")
 
