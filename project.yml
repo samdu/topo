@@ -670,6 +670,9 @@ targets:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
         com.apple.security.network.server: true
+        # EventKit's events, for the mind's `topo calendar` (HubTools): without it a hardened or
+        # sandboxed hub is refused at once, with no prompt. Reminders asks with no entitlement.
+        com.apple.security.personal-information.calendars: true
         # The log's container and the board's: the hub reads both, and the
         # board is a container of its own because it is shared across the
         # household's Apple IDs and the log never is.
@@ -684,6 +687,10 @@ targets:
       properties:
         LSUIElement: true
         CFBundleDisplayName: Topo Hub
+        # What macOS's prompt says at the mind's first `topo calendar` and `topo reminders`. A hub
+        # without them is ended at that call.
+        NSCalendarsFullAccessUsageDescription: Topo reads your calendar and adds events when you ask it to, and tells you what is new on it when you have it watch.
+        NSRemindersFullAccessUsageDescription: Topo reads and adds your reminders when you ask it to, and tells you what is new when you have it watch.
         # Never literals: Sparkle orders builds by CFBundleVersion, which scripts/hub-release.sh
         # passes on the command line.
         CFBundleShortVersionString: $(MARKETING_VERSION)

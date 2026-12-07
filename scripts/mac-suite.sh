@@ -771,7 +771,7 @@ suite_scripts() {
     started=()
     for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload hub-dev-build hub-release hub-mind \
                 suite-gate ci-require-tests check-built-plist check-built-assets maps-opens-nothing places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
-                model-manifest review-prompt review-cap validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall; do
+                model-manifest review-prompt review-cap review-carry validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall; do
       if [ ! -x "scripts/tests/$test-test.sh" ]; then
         say "scripts/tests/$test-test.sh"
         err "scripts/tests/$test-test.sh is missing."
