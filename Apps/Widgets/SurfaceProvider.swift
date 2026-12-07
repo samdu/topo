@@ -21,6 +21,13 @@ enum Surface: Sendable {
     case drawn(node: WidgetNode, context: WidgetContext, tint: WidgetColour?, tap: WidgetAction?)
     /// Nothing written: the phone is signed out, or has never been signed in.
     case signedOut
+
+    /// The same drawing at another moment: where the carets fall is all that differs.
+    func at(_ moment: Date) -> Surface {
+        guard case .drawn(let node, var context, let tint, let tap) = self else { return self }
+        context.now = moment
+        return .drawn(node: node, context: context, tint: tint, tap: tap)
+    }
 }
 
 struct SurfaceProvider: AppIntentTimelineProvider {
@@ -55,16 +62,52 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     }
     #endif
 
-    /// One entry now, and one at the slot's `until` when it has one, after which the default is
-    /// drawn. A document with no date is read again only when the app reloads it.
+    /// How often a caret's entries are made, and how far ahead: a five-minute step is a caret
+    /// that moves a hair at a time on a bar a few hundred points wide, and six hours of them is 72
+    /// entries, after which the provider is asked again.
+    static let markStep: TimeInterval = 5 * 60
+    static let markHorizon: TimeInterval = 6 * 60 * 60
+
+    /// One entry now; while a progress bar's mark runs, one every `markStep` with the caret moved
+    /// on, up to the last mark's end or `markHorizon`; and one at the slot's `until` when it has
+    /// one, after which the default is drawn. The provider is asked again at the earlier of the
+    /// caret's last entry and `until`, so a mark running past the horizon keeps moving under a
+    /// later `until`. A document with neither is read again only when the app reloads it.
     static func timeline(slot: String?, family: WidgetFamilyName, now: Date,
                          store: SurfaceStore? = SurfaceStore.shared()) -> Timeline<SurfaceEntry> {
         let current = SurfaceEntry(date: now, surface: surface(slot: slot, family: family, at: now, store: store))
-        guard let slot, let until = store?.read(slot: slot)?.document.until, until > now else {
-            return Timeline(entries: [current], policy: .never)
+        let until = slot.flatMap { store?.read(slot: $0)?.document.until }.flatMap { $0 > now ? $0 : nil }
+        var entries = [current]
+        var refresh: Date?
+        if let end = markEnd(current.surface, after: now) {
+            let stop = min(end, now + markHorizon, until ?? .distantFuture)
+            var moment = now + markStep
+            while moment < stop {
+                entries.append(SurfaceEntry(date: moment, surface: current.surface.at(moment)))
+                moment += markStep
+            }
+            // The window's end, or the horizon, is its own entry, so the caret reaches the end of
+            // the bar and moves on to the horizon whenever the reload comes; `until` has its own.
+            if stop < (until ?? .distantFuture) { entries.append(SurfaceEntry(date: stop, surface: current.surface.at(stop))) }
+            refresh = stop
         }
-        let after = SurfaceEntry(date: until, surface: surface(slot: slot, family: family, at: until, store: store))
-        return Timeline(entries: [current, after], policy: .after(until))
+        if let until {
+            entries.append(SurfaceEntry(date: until, surface: surface(slot: slot, family: family, at: until, store: store)))
+            return Timeline(entries: entries, policy: .after(min(refresh ?? until, until)))
+        }
+        return Timeline(entries: entries, policy: refresh.map { .after($0) } ?? .never)
+    }
+
+    /// The latest end of a mark still running after `now` in what is drawn, or nil.
+    static func markEnd(_ surface: Surface, after now: Date) -> Date? {
+        guard case .drawn(let node, _, _, _) = surface else { return nil }
+        var end: Date?
+        node.walk { each in
+            if case .progress(let progress) = each, let mark = progress.mark, mark.to > now {
+                end = max(end ?? mark.to, mark.to)
+            }
+        }
+        return end
     }
 
     /// The slot's tree for `family` while it has one and its `until` has not passed; the default's
@@ -87,7 +130,7 @@ struct SurfaceProvider: AppIntentTimelineProvider {
             let context = WidgetContext(slot: name, revision: document.revision, family: family, images: images,
                                         privateText: isDefault && !family.isAccessory,
                                         failed: store.failed(slot: name, revision: document.revision),
-                                        relevance: document.relevance)
+                                        relevance: document.relevance, now: date)
             return .drawn(node: node, context: context, tint: document.tint, tap: document.tap)
         }
         return .signedOut

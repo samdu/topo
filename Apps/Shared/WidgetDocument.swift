@@ -421,6 +421,21 @@ indirect enum WidgetNode: Equatable, Sendable {
     struct Progress: Equatable, Sendable {
         var value: Double
         var colour: WidgetColour?
+        /// A window of time the bar's caret marks how far through, drawn where the entry's moment
+        /// falls in it: a usage bar's period, say, beside how much of it is spent.
+        var mark: Mark?
+
+        struct Mark: Equatable, Sendable {
+            var from: Date
+            var to: Date
+
+            /// How far through the window `now` is, held to 0 before it and 1 after.
+            func fraction(at now: Date) -> Double {
+                let span = to.timeIntervalSince(from)
+                guard span > 0 else { return 1 }
+                return min(max(now.timeIntervalSince(from) / span, 0), 1)
+            }
+        }
     }
 
     /// Topo himself, in one of the poses the engine draws for work, and idle.
@@ -565,6 +580,12 @@ extension WidgetNode {
         case .progress(let progress):
             object["value"] = progress.value
             if let colour = progress.colour { object["colour"] = colour.json }
+            if let mark = progress.mark {
+                // To the millisecond: a window under a second wide is one the reader takes, and
+                // whole seconds would write it back with its ends equal, which it refuses.
+                object["mark"] = ["from": WidgetReader.fractionalDates.string(from: mark.from),
+                                  "to": WidgetReader.fractionalDates.string(from: mark.to)]
+            }
         case .topo(let pose):
             object["pose"] = pose.rawValue
         case .spacer(let min):
@@ -620,7 +641,7 @@ final class WidgetReader {
         formatter.formatOptions = [.withInternetDateTime]
         return formatter
     }()
-    nonisolated(unsafe) private static let fractionalDates: ISO8601DateFormatter = {
+    nonisolated(unsafe) static let fractionalDates: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter
@@ -928,7 +949,16 @@ final class WidgetReader {
 
     private func progress(_ fields: Fields) -> WidgetNode.Progress {
         let value = fields.number("value", in: -1e9...1e9, "a number").map { Self.clamp($0, 0, 1, fields, "value") } ?? 0
-        return .init(value: value, colour: fields.colour("colour"))
+        var progress = WidgetNode.Progress(value: value, colour: fields.colour("colour"))
+        if let raw = fields.take("mark") {
+            if let window = raw as? [String: Any], Set(window.keys) == ["from", "to"],
+               let from = window["from"].flatMap(date), let to = window["to"].flatMap(date), to > from {
+                progress.mark = .init(from: from, to: to)
+            } else {
+                fields.note("mark", "is not {\"from\": ISO 8601, \"to\": ISO 8601} with the end after the start, so no caret is drawn")
+            }
+        }
+        return progress
     }
 
     private static func clamp(_ value: Double, _ low: Double, _ high: Double, _ fields: Fields, _ key: String) -> Double {

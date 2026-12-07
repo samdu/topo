@@ -47,6 +47,8 @@ struct WidgetTool: Tool {
         A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
         Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them.
         Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, topo, spacer, divider, button, toggle, link.
+        A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
+        that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say.
         Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
         text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
         Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
@@ -338,7 +340,7 @@ struct WidgetTool: Tool {
                 {"kind": "glyph", "symbol": "sun.max.fill", "colour": "highlight", "size": 18}
               ]},
               {"kind": "gauge", "value": 18, "min": 0, "max": 30, "label": "°C", "style": "circularCapacity"},
-              {"kind": "progress", "value": 0.4, "colour": "signal"}
+              {"kind": "progress", "value": 0.4, "colour": "signal", "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
             ]},
             {"kind": "hstack", "spacing": 8, "children": [
               {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}],
