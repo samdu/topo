@@ -1127,7 +1127,7 @@ gap="$(awk 'NR == 1 { a = $1 } NR == 2 { print ($1 - a >= 4) ? "after" : "before
 is "a host in its cooldown: asked again only once the cooldown was up" "$gap" after
 is "a host in its cooldown: the suites went on here meanwhile" "$(said_on topo_unit) $(said_on others)" "$(hostname -s) $(hostname -s)"
 is "a host in its cooldown: the next went there" "$(said_on scripts)" laptop
-# Refused at both asks: dropped after the second, and every suite runs here.
+# Refused at both asks: not asked again until HOST_REFUSED_RETRY is up, and every suite runs here.
 scratch host-twice Packages/TopoLink/Package.swift Womble/x
 mkdir -p "$work/host-twice/home"
 TOPO_VALIDATE_LOGS="$work/host-twice/home/Library/Logs/topo-validate"
@@ -1135,6 +1135,17 @@ HOME="$work/host-twice/home" HOST_RETRY=0 FAKE_CHECK="the lid is closed" TOPO_VA
 is "a host refused twice: exits 0" "$status" 0
 is "a host refused twice: asked twice and no more" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 2
 is "a host refused twice: every suite ran here" "$(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s)"
+case "$out" in *"laptop cannot run it again, and is asked again every 600 s"*"the lid is closed"*) ok "a host refused twice: it is said, with why" ;; *) fail "a host refused twice: $out" ;; esac
+# Refused at every ask with no wait between: still asked for each suite, never dropped, and the
+# same reasons said once more after the first, not at every ask.
+scratch host-again Packages/TopoLink/Package.swift Womble/x
+mkdir -p "$work/host-again/home"
+TOPO_VALIDATE_LOGS="$work/host-again/home/Library/Logs/topo-validate"
+HOME="$work/host-again/home" HOST_RETRY=0 HOST_REFUSED_RETRY=0 FAKE_CHECK="the lid is closed" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
+is "a host refused at every ask: exits 0" "$status" 0
+is "a host refused at every ask: asked for each suite" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 3
+is "a host refused at every ask: every suite ran here" "$(said_on topo_unit) $(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s) $(hostname -s)"
+is "a host refused at every ask: the same reasons said again once" "$(grep -c 'cannot run it again' <<<"$out")" 1
 # A pass the connection did not outlive is no result: the suite runs here, and is not red.
 scratch host-drop Packages/TopoLink/Package.swift
 FAKE_DROP=1 TOPO_VALIDATE_HOSTS=laptop validate

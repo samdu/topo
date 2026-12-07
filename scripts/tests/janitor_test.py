@@ -812,6 +812,23 @@ class Sequence(unittest.TestCase):
         self.assertIsNone(janitor.next_update([], set(), set()))
 
 
+class Lent(unittest.TestCase):
+    """A lent Mac whose own --check refuses, or that is not reached, is said
+    while a run waits; one only not held awake, or with nobody waiting, is not."""
+
+    REFUSING = "held awake for 4 h 3 min more, 1 at once; unlocked, its lid open; and its --check refuses: 7 GB available"
+
+    def test_a_refusing_or_unreached_mac_is_said_while_a_run_waits(self):
+        statuses = {"flat-boi": self.REFUSING, "thicc-boi": "not reached", "other": "held awake for 1 h 0 min more, 1 at once; unlocked, its lid open"}
+        self.assertEqual(janitor.decide_lent(statuses, True), [("flat-boi", self.REFUSING), ("thicc-boi", "not reached")])
+
+    def test_a_mac_only_not_held_awake_is_not(self):
+        self.assertEqual(janitor.decide_lent({"thicc-boi": "not held awake"}, True), [])
+
+    def test_nothing_is_said_while_nobody_waits(self):
+        self.assertEqual(janitor.decide_lent({"flat-boi": self.REFUSING}, False), [])
+
+
 class Holds(unittest.TestCase):
     """A --hold command on a slot's record is said once it stands HOLD_GRACE
     past the limit beside it, and only while its pid is the one that began then."""

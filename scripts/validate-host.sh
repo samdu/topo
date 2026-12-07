@@ -18,8 +18,10 @@
 #
 # `off` takes the name out and ends that `caffeinate`: the one whose pid, hours and end `on`
 # left on record there, and only while that pid is still that command and its hours are not
-# up. `status` says which Macs are named, how each is held, and whether each is unlocked with
-# its lid open now, which a hold does not keep so. `on` again starts the hours
+# up. `status` says which Macs are named, how each is held, whether each is unlocked with
+# its lid open now, which a hold does not keep so, and what else that Mac's own
+# `scripts/mac-suite.sh --check` refuses of the suites it takes (its disk, say), which stops
+# every run from sending it a suite. `on` again starts the hours
 # afresh. One `on` or `off` runs at a time on this Mac.
 set -euo pipefail
 
@@ -106,6 +108,15 @@ case "$what" in
     ;;
   off) release ;;
   status)
+    # What the Mac'"'"'s own scripts/mac-suite.sh --check refuses of the suites a lent Mac takes,
+    # run from its validation checkout as a run there runs it, less the lid and the session,
+    # said below: the disk, the toolchain, a runtime. A Mac no run has reached has no checkout.
+    refuses=""
+    if [ -x "$cache/checkout/scripts/mac-suite.sh" ]; then
+      refuses="$(cd "$cache/checkout" && bash -lc "scripts/mac-suite.sh --check --cache \"$cache\" topo_unit others topo_ui:quiet" 2>&1 >/dev/null \
+        | sed -n "s/^error: //p" | grep -v -e "lid is closed" -e "the session of" | sed "s/\.$//" | paste -sd ";" - | sed "s/;/; /g" || true)"
+    fi
+    refuses="${refuses:+; and its --check refuses: $refuses}"
     if held; then
       left=$((ends - $(date +%s)))
       # Each thing that stops a suite there, as --check judges it: a closed lid stops every
@@ -120,9 +131,9 @@ case "$what" in
         state="${state:+$state; and }$lock"
       fi
       state="${state:+but }${state:-unlocked, its lid open}"
-      echo "held awake for $((left / 3600)) h $((left % 3600 / 60)) min more, $(cat "$cache/slots.count" 2>/dev/null || echo 1) at once; $state"
+      echo "held awake for $((left / 3600)) h $((left % 3600 / 60)) min more, $(cat "$cache/slots.count" 2>/dev/null || echo 1) at once; $state$refuses"
     else
-      echo "not held awake"
+      echo "not held awake$refuses"
     fi
     ;;
 esac

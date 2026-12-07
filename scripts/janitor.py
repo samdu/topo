@@ -107,6 +107,10 @@ judgement:
      holds `HOLD_GRACE` past the limit on the slot's record: the hold ends
      its command at that limit, by SIGKILL if it must, so one still standing
      is a command whose hold was killed outright.
+ 15. reports a Mac lent to validation that takes no suite while a run waits
+     on buddybox: one whose own `mac-suite.sh --check` refuses (its disk,
+     say), or that is not reached, as origin/main's `validate-host.sh
+     status` says it.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, a reviewer still red after its
@@ -1568,6 +1572,18 @@ def decide_holds(records, now):
     return out
 
 
+def decide_lent(statuses, waiting):
+    """The lent Macs that take no suite while a run waits on buddybox, as
+    [(host, status)]. `statuses` maps each Mac `scripts/validate-host.sh status`
+    names to what it says of it; one its own --check refuses, or one not
+    reached, is sent no suite by any run. A Mac only not held awake still takes
+    suites, and is not one. Nothing while nobody waits. Pure."""
+    if not waiting:
+        return []
+    return [(host, text) for host, text in sorted(statuses.items())
+            if "--check refuses" in text or text == "not reached"]
+
+
 def due(state, key, now):
     """A report key is due when it has not fired inside REPEAT."""
     last = parse_time(state.get("fired", {}).get(key))
@@ -2172,6 +2188,37 @@ class Shell:
                              env=dict(os.environ, LC_ALL="C", TZ="UTC"))
                 out[n] = (lines, p.stdout.strip() if p.returncode == 0 else "")
         return out
+
+    def validation_waiting(self):
+        """Whether a run waits for a slot on buddybox or holds one: a ticket in
+        the line, or a slot's suite record, whose pid is running. A label
+        (`holder`) a SIGKILL left behind is not read."""
+        cache = os.path.expanduser(os.environ.get("TOPO_VALIDATE_CACHE", VALIDATE_CACHE))
+        queue, slots = os.path.join(cache, "queue"), os.path.join(cache, "slots")
+        records = [os.path.join(queue, n) for n in (sorted(os.listdir(queue)) if os.path.isdir(queue) else [])]
+        records += [os.path.join(slots, n, "suite") for n in (sorted(os.listdir(slots)) if os.path.isdir(slots) else [])]
+        for path in records:
+            try:
+                with open(path) as f:
+                    pid = f.readline().strip()
+            except OSError:
+                continue
+            if pid.isdigit():
+                try:
+                    os.kill(int(pid), 0)
+                    return True
+                except PermissionError:
+                    return True
+                except OSError:
+                    continue
+        return False
+
+    def lent_status(self, checkout):
+        """What origin/main's scripts/validate-host.sh status says of each Mac
+        named, by host: the copy on origin/main, as this janitor is."""
+        script = self.run(["git", "-C", checkout, "show", "origin/main:scripts/validate-host.sh"]).stdout
+        out = self.run(["bash", "-s", "--", "status"], input=script, timeout=300).stdout
+        return {host: text for host, _, text in (line.partition(": ") for line in out.splitlines()) if text}
 
     def shutdown_simulator(self, udid):
         self.run(["xcrun", "simctl", "shutdown", udid], timeout=120, mutating=True)
@@ -3190,6 +3237,22 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         state["fired"].pop("holds:read", None)
     except (RuntimeError, OSError) as ex:
         say("holds:read", f"could not read the validation slots: {ex}")
+
+    # 15: a lent Mac that takes no suite while a run waits on buddybox: its own
+    # --check refuses (its disk, say) or it is not reached, so every run sends
+    # its suites to buddybox's one slot. Said once a REPEAT while it stands.
+    try:
+        lent = set()
+        if sh.validation_waiting():
+            for host, text in decide_lent(sh.lent_status(checkout), True):
+                key = f"lent:{host}"
+                lent.add(key)
+                say(key, f"{host} is lent to validation and takes no suite while runs wait on buddybox: {text}. "
+                         f"`scripts/validate-host.sh status` on buddybox says it again once that is mended.")
+        state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lent:") or k in lent}
+        state["fired"].pop("lent:read", None)
+    except (RuntimeError, OSError) as ex:
+        say("lent:read", f"could not read the lent Macs: {ex}")
 
     # 6: the open issues nobody has triaged.
     # Issue lines are the first cut: the pass's PR lines come first, a pass

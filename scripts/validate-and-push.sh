@@ -123,6 +123,7 @@ LOCK_WAIT="${LOCK_WAIT:-10800}"
 LOCK_POLL="${LOCK_POLL:-5}"   # seconds between looks at a lock that is held
 QUEUE_WAIT="${QUEUE_WAIT:-60}"   # seconds to wait for the line's lock before looking again
 HOST_RETRY="${HOST_RETRY:-60}"   # seconds before a Mac found busy is asked again
+HOST_REFUSED_RETRY="${HOST_REFUSED_RETRY:-600}"   # seconds before a Mac that refused twice is asked again
 HOLD_LIMIT=30m   # what a --hold command has unless --limit names another
 HOLD_KILL_AFTER="${HOLD_KILL_AFTER:-10}"   # seconds a held command has to end at its limit before SIGKILL
 # When this run began, in microseconds: its place in the line for a slot, whenever it gets
@@ -522,9 +523,22 @@ wait "$child" || status=$?
 exit "$status"
 '
 
+# The reasons a Mac's --check last gave, kept by host for this run, so a refusal said once is not
+# said again at every ask; and when a Mac that refused twice is next asked ($refused_until,
+# `host=seconds` words, the newest last).
+# They are kept in the run's own log directory, beside what the Mac said in mac-suite.log.
+refusal_of() { cat "$logs/refusal-$1" 2>/dev/null || true; }
+refusal_set() { printf '%s' "$2" > "$logs/refusal-$1"; }
+refused_until=""
+asked_after() {
+  local word at=""
+  for word in $refused_until; do [ "${word%=*}" != "$1" ] || at="${word##*=}"; done
+  [ -n "$at" ] && [ "$SECONDS" -lt "$at" ]
+}
+
 # run_on <host> <suite> — the suite on that Mac, its result gathered like one run here. It
-# returns 0 with a result, 1 when the Mac is busy, and 2 when it cannot be used: not reached,
-# lacking something, or lost partway. Only a suite that ran to a result there has one: a Mac
+# returns 0 with a result, 1 when the Mac is busy or refused it once, 3 when it refused it
+# again, and 2 when it cannot be used: not reached, or lost partway. Only a suite that ran to a result there has one: a Mac
 # that fell asleep is not a red suite, and the suite is still to run.
 run_on() {
   local at="$1" suite="$2" run="$short-$$-${2/:/-}" status=0 began said logged
@@ -554,16 +568,28 @@ run_on() {
     75) echo "$suite: $at is busy with another validation."; return 1 ;;
     76)
       # What --check refuses is often a moment's (a lid shut, a screen locked, a simulator
-      # still being made): the Mac is asked again once, HOST_RETRY seconds on, and only then
-      # dropped. The suites run here meanwhile.
+      # still being made): the Mac is asked again HOST_RETRY seconds on. One that refuses
+      # again lacks something a person has to give it (disk, a runtime), so it is asked every
+      # HOST_REFUSED_RETRY seconds for the rest of the run, and its reasons are said again only
+      # when they change. The suites run here meanwhile.
+      local why
+      why="$(tail -n "+$((logged + 1))" "$logs/mac-suite.log" | sed -n '/^error: /p' | tail -n 12)"
       case " $refused_once " in
         *" $at "*)
-          echo "$suite: $at cannot run it again and runs nothing more of this validation:"
-          tail -n "+$((logged + 1))" "$logs/mac-suite.log" | sed -n '/^error: /p' | tail -n 12; return 2 ;;
+          local again=yes
+          case " $refused_until " in *" $at="*) [ "$why" != "$(refusal_of "$at")" ] || again=no ;; esac
+          refused_until="$refused_until $at=$((SECONDS + HOST_REFUSED_RETRY))"
+          if [ "$again" = yes ]; then
+            echo "$suite: $at cannot run it again, and is asked again every $HOST_REFUSED_RETRY s:"
+            echo "$why"
+          fi
+          refusal_set "$at" "$why"
+          return 3 ;;
       esac
       refused_once="$refused_once $at"
+      refusal_set "$at" "$why"
       echo "$suite: $at cannot run it now, and is asked once more in $HOST_RETRY s:"
-      tail -n "+$((logged + 1))" "$logs/mac-suite.log" | sed -n '/^error: /p' | tail -n 12; return 1 ;;
+      echo "$why"; return 1 ;;
   esac
   mkdir -p "$logs/$at"
   if ! rsync -a --exclude '*.xcresult' -e "ssh $ssh_options" "$at:$there/logs/$run/" "$logs/$at/" 2>/dev/null; then
@@ -941,6 +967,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
       for candidate in $remaining; do
         case "$candidate" in topo_ui | topo_ui:mic) continue ;; esac
         for at in $hosts; do
+          ! asked_after "$at" || continue
           # Out of the line for as long as this takes: the Mac says it is busy on the same
           # connection that would start the suite, and nobody waits here behind a run that
           # is running there.
@@ -950,6 +977,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
           case "$outcome" in
             0) suite="$candidate"; break 2 ;;
             1) hosts_at=$((SECONDS + HOST_RETRY)) ;;
+            3) ;;
             *) hosts=" $hosts "; hosts="${hosts/ $at / }"; hosts="$(echo $hosts)" ;;
           esac
         done

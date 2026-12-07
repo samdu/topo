@@ -122,6 +122,15 @@ FAKE_LID=Yes run status
 case "$out" in $held_for"but $shut") ok "status: a held Mac whose lid is since closed is said" ;; *) fail "status, lid closed since: $out" ;; esac
 FAKE_LID=Yes FAKE_LOCKED=1 run status
 case "$out" in $held_for"but $shut; and $locked_encrypted") ok "status: a Mac both shut and locked names both" ;; *) fail "status, shut and locked: $out" ;; esac
+# What the Mac's own --check refuses, run from its validation checkout, is said after the rest,
+# less the lid and the session already said: here, its disk.
+checkout="$FAKE_HOSTS/laptop/Library/Caches/topo-validate/checkout"
+mkdir -p "$checkout/scripts"
+printf '#!/bin/sh\necho "error: 7 GB available under the cache, and a suite wants 10." >&2\necho "error: this Mac'"'"'s lid is closed." >&2\nexit 1\n' > "$checkout/scripts/mac-suite.sh"
+chmod +x "$checkout/scripts/mac-suite.sh"
+run status
+case "$out" in $held_for"unlocked, its lid open; and its --check refuses: 7 GB available under the cache, and a suite wants 10") ok "status: what the Mac's own --check refuses is said" ;; *) fail "status, --check refuses: $out" ;; esac
+rm -rf "$checkout"
 run on laptop 1
 second="$(awake laptop)"
 settled "$second"
