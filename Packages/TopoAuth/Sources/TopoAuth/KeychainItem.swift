@@ -170,7 +170,16 @@ public struct KeychainItem: Sendable {
             let local = SecItemDelete(try query() as CFDictionary)
             guard local == errSecSuccess || local == errSecItemNotFound else { throw Error(status: local) }
         case errSecItemNotFound:
-            try write(data)
+            // Added and never updated: a synced copy that arrived since the check above is the
+            // newer, and stays.
+            var add = syncedQuery(group)
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            let added = SecItemAdd(add as CFDictionary, nil)
+            if added == errSecMissingEntitlement { return }
+            guard added == errSecSuccess || added == errSecDuplicateItem else { throw Error(status: added) }
+            let local = SecItemDelete(try query() as CFDictionary)
+            guard local == errSecSuccess || local == errSecItemNotFound else { throw Error(status: local) }
         case errSecMissingEntitlement:
             return
         case let other:
