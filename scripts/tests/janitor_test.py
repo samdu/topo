@@ -1733,6 +1733,8 @@ elif tool == "bash" and a[0].endswith("hub-release.sh"):
         subprocess.Popen(["/bin/sh", "-c", "sleep 30; echo late > " + S["hub_hang"]])
         time.sleep(30)
     print("fake hub release in " + os.getcwd()); sys.exit(S.get("hub_exit", 0))
+elif tool == "bash" and a[:3] == ["-s", "--", "status"]:
+    out(S.get("lent_status", ""))
 elif tool == "bash":
     if S.get("publish_snapshot"):
         import shutil; shutil.copy(os.environ["JANITOR_STATE"], S["publish_snapshot"])
@@ -1895,6 +1897,27 @@ class WholePass(unittest.TestCase):
         prs = [pr(), pr(number=8, headRefName="buddy/y", headRefOid=head8)]
         runs = {HEAD: [run()], head8: [run(number=8)]}
         return head8, self.scripted(prs=prs, runs=runs, **kw)
+
+    def test_a_lent_mac_that_refuses_is_said_while_a_run_waits_and_forgotten_after(self):
+        Bridge.received = []
+        queue = os.path.join(self.work, "Library", "Caches", "topo-validate", "queue")
+        os.makedirs(queue)
+        refusing = "flat-boi: held awake for 4 h 3 min more, 1 at once; unlocked, its lid open; and its --check refuses: 7 GB available"
+        with open(os.path.join(queue, "0000115566770913-0096103"), "w") as f:
+            f.write(f"{os.getpid()}\nMon Dec  7 04:15:43 2026\nbuddy/x e71c753\ntopo_ui\n")
+        p, calls = self.run_pass(self.scripted(lent_status=refusing + "\nthicc-boi: not held awake"))
+        self.assertIn("bash -s -- status", calls)
+        said = "\n".join(m["body"]["text"] for m in Bridge.received) + "\n".join(self.undelivered())
+        self.assertIn("flat-boi is lent to validation and takes no suite while runs wait on buddybox", said)
+        self.assertNotIn("thicc-boi is lent", said)
+        self.assertIn("lent:flat-boi", self.state_file()["fired"])
+        # Mended: the key goes, so a refusal later is said at once.
+        p, calls = self.run_pass(self.scripted(lent_status="flat-boi: held awake for 4 h 0 min more, 1 at once; unlocked, its lid open"))
+        self.assertNotIn("lent:flat-boi", self.state_file()["fired"])
+        # Nobody waiting: the Macs are not asked.
+        os.remove(os.path.join(queue, "0000115566770913-0096103"))
+        p, calls = self.run_pass(self.scripted(lent_status=refusing))
+        self.assertNotIn("bash -s -- status", calls)
 
     def test_two_green_prs_merge_in_sequence_the_second_updated_and_revalidated_first(self):
         head8, s = self.sequenced()
