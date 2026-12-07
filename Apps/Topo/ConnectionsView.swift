@@ -39,6 +39,9 @@ struct ConnectionsView: View {
             .onChange(of: connections.codeOverPage == nil) { _, gone in
                 if gone { seen.leave() }
             }
+            // A token connected or disconnected on the person's other devices since the rows were
+            // read: iCloud Keychain says nothing as it arrives.
+            .onAppear { connections.refresh() }
             .navigationTitle("Connections")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -98,7 +101,7 @@ struct ConnectionsView: View {
                         .confirmationDialog("Disconnect GitHub?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
                             Button("Disconnect", role: .destructive) { connections.disconnectGitHub() }
                         } message: {
-                            Text("Topo forgets the token on this phone. GitHub keeps the authorization until you revoke it at github.com/settings/applications.")
+                            Text("Topo forgets the token on this phone and on your other devices it synced to through iCloud Keychain. GitHub keeps the authorization until you revoke it at github.com/settings/applications.")
                         }
                 }
             }
@@ -150,7 +153,7 @@ struct ConnectionsView: View {
                                             titleVisibility: .visible) {
                             Button("Disconnect", role: .destructive) { connections.disconnectOnePassword() }
                         } message: {
-                            Text("Topo forgets the service-account token on this phone. Revoke the service account in 1Password too: a copy of its token taken while it was connected keeps working until you do.")
+                            Text("Topo forgets the service-account token on this phone and on your other devices it synced to through iCloud Keychain. Revoke the service account in 1Password too: a copy of its token taken while it was connected keeps working until you do.")
                         }
                 }
             }
@@ -158,7 +161,7 @@ struct ConnectionsView: View {
             Text("1Password")
         } footer: {
             if case .connected = connections.onePassword {
-                Text("Topo reads secrets from these vaults when you ask it to, through a service account only this phone holds.")
+                Text("Topo reads secrets from these vaults when you ask it to, through a service account kept in your iCloud Keychain, so your Mac's Topo Hub has it too.")
             } else {
                 Text("Make a service account for the one vault Topo may read, read-only, and copy its token; then paste it here.")
             }
@@ -172,7 +175,7 @@ struct ConnectionsView: View {
         case .waiting:
             Text("Copy the code, then paste it on GitHub's page and approve Topo; this screen finishes by itself.")
         case .connected:
-            Text("git and gh in Topo's Linux use this connection, with your access to every repository, your organizations' membership and workflow files. Disconnecting forgets the token here; revoke it at github.com/settings/applications.")
+            Text("git and gh in Topo's Linux use this connection, with your access to every repository, your organizations' membership and workflow files. The token is kept in your iCloud Keychain, so your Mac's Topo Hub has it too. Disconnecting forgets it on every device; revoke it at github.com/settings/applications.")
         default:
             Text("Lets Topo clone, push and open pull requests as you, on any repository you can reach.")
         }
