@@ -257,19 +257,6 @@ final class VoiceToolTests: XCTestCase {
         }
         XCTAssertNil(defaults.object(forKey: EarconsSetting.key))
     }
-}
-
-/// An engine that keeps the temperature each sentence was asked for at and makes no audio.
-final class TemperatureRecorder: VoiceEngine, @unchecked Sendable {
-    private let lock = NSLock()
-    private var temperatures: [Float] = []
-    var handed: [Float] { lock.withLock { temperatures } }
-
-    func load(folder: URL, temperature: Float) async throws {}
-    func stream(_ text: String, temperature: Float) async throws -> AsyncThrowingStream<Voice.Frame, Error> {
-        lock.withLock { temperatures.append(temperature) }
-        return AsyncThrowingStream { $0.finish() }
-    }
 
     // MARK: The name match
 
@@ -315,5 +302,18 @@ final class TemperatureRecorder: VoiceEngine, @unchecked Sendable {
         }
         XCTAssertNil(defaults.object(forKey: NameMatch.similarityKey))
         XCTAssertNil(defaults.object(forKey: NameMatch.keepsHeardKey))
+    }
+}
+
+/// An engine that keeps the temperature each sentence was asked for at and makes no audio.
+final class TemperatureRecorder: VoiceEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private var temperatures: [Float] = []
+    var handed: [Float] { lock.withLock { temperatures } }
+
+    func load(folder: URL, temperature: Float) async throws {}
+    func stream(_ text: String, temperature: Float) async throws -> AsyncThrowingStream<Voice.Frame, Error> {
+        lock.withLock { temperatures.append(temperature) }
+        return AsyncThrowingStream { $0.finish() }
     }
 }
