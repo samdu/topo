@@ -647,9 +647,14 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
                             "text": f"reran {first['name']} of {title} (run {run['id']}) and the jobs that wait on it: {why}."})
             return out
         detail = ", ".join(red_names) or conclusion
-        report("red", f"{title}: red on {short} with its one rerun spent ({detail}); {why}."
-                      + ("" if allowance_key not in state.get("rerun", {}) and (back or "codex" in red_names) else
-                         " The janitor reruns it no more: hand it to an engineer, or card Sam if it needs him."))
+        # `spent`, not `red`, once no rerun is coming (none scheduled, and no
+        # allowance still to be read off a red codex): its own condition, so
+        # the fingerprint moves and the hand-on is said even where the jobs
+        # read as they did when the head was last said red.
+        coming = allowance_key not in state.get("rerun", {}) and bool(back or "codex" in red_names)
+        report("red" if coming else "spent",
+               f"{title}: red on {short} with its one rerun spent ({detail}); {why}."
+               + ("" if coming else " The janitor reruns it no more: hand it to an engineer, or card Sam if it needs him."))
         return out
 
     if age > IDLE and not revalidating:
