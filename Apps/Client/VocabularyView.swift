@@ -45,7 +45,7 @@ struct VocabularyView: View {
                         get: { match.keepsHeard }, set: { voice.ear.vocabulary.setKeepsHeard($0) }))
                         .accessibilityIdentifier(VocabularyView.keepHeard)
                 } footer: {
-                    Text("How alike a heard word must sound to one of these before it is written as that word. Lower it if a name keeps being missed; raise it if names turn up in place of ordinary words. Keep words heard clearly leaves a word the recogniser was sure of alone unless a name sounds very like it. \(NameMatch.said(NameMatch.standardSimilarity)) and on unless changed. Applies from the next press. Kept on this device.")
+                    Text("How alike in spelling a heard word must be to one of these before it is written as that word, once the list has more than 10 words; a shorter list is matched without it. Lower it if a name keeps being missed; raise it if names turn up in place of ordinary words. Keep words heard clearly gives a word the recogniser was sure of no boost toward a name spelt only somewhat like it, so the name has to win on what was heard alone. \(NameMatch.said(NameMatch.standardSimilarity)) and on unless changed. Applies from the next press. Kept on this device.")
                 }
             }
             .navigationTitle("Vocabulary")

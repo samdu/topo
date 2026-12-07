@@ -32,16 +32,17 @@ struct VoiceTool: Tool {
     On unless turned off. A change applies from the person's next press of the microphone, on this
     phone only, and they can change it back in Settings.
 
-    topo voice name-match [status]          how alike a heard word must sound to a vocabulary word to be written as it
+    topo voice name-match [status]          how alike in spelling a heard word must be to a vocabulary word to be written as it
     topo voice name-match VALUE             set it: from \(NameMatch.said(NameMatch.range.lowerBound)) to \(NameMatch.said(NameMatch.range.upperBound)); lower swaps in vocabulary words more
                                             readily, higher only for a close match
 
-    \(NameMatch.said(NameMatch.standardSimilarity)) unless changed. Lower it when a name on the list keeps being missed, raise it when
-    names turn up in place of ordinary words.
+    \(NameMatch.said(NameMatch.standardSimilarity)) unless changed. It governs a list of more than 10 words; a shorter list is matched without
+    it. Lower it when a name on the list keeps being missed, raise it when names turn up in place
+    of ordinary words.
 
-    topo voice keep-heard [status]          whether a word heard clearly is kept over a vocabulary word only somewhat like it
-    topo voice keep-heard on                keep it: a word heard at 0.99 or better is replaced only by one at least 0.80 like it
-    topo voice keep-heard off               any vocabulary word past the name match may replace it
+    topo voice keep-heard [status]          whether a word heard clearly gets no boost toward a vocabulary word only somewhat like it
+    topo voice keep-heard on                on: a word heard at 0.99 or better is boosted only toward one at least 0.80 like it; another must win on what was heard alone
+    topo voice keep-heard off               off: every word heard is boosted toward the vocabulary alike
 
     On unless turned off. Both apply from the person's next press of the microphone, on this phone
     only, and they can change them back in Settings, under Vocabulary.

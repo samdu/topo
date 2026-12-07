@@ -177,6 +177,8 @@ final class VoiceToolTests: XCTestCase {
         XCTAssertTrue(GuestTools.skill.contains("`topo voice temperature`"), "the mind is not told of the temperature")
         XCTAssertTrue(usage.text.contains("topo voice speed VALUE"), usage.text)
         XCTAssertTrue(GuestTools.skill.contains("`topo voice speed`"), "the mind is not told of the speed")
+        XCTAssertTrue(GuestTools.skill.contains("`topo voice name-match`"), "the mind is not told of the name match")
+        XCTAssertTrue(GuestTools.skill.contains("`topo voice keep-heard`"), "the mind is not told of keep heard")
         XCTAssertTrue(usage.text.contains("topo voice working sounds"), usage.text)
         XCTAssertTrue(GuestTools.skill.contains("`topo voice working`"), "the mind is not told of the working sounds")
         XCTAssertTrue(usage.text.contains("topo voice wait VALUE"), usage.text)

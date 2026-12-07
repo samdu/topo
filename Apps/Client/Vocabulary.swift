@@ -49,7 +49,7 @@ final class Vocabulary {
         reread()
     }
 
-    /// Whether a word Parakeet heard clearly is kept over a vocabulary word only somewhat like it.
+    /// Whether a word Parakeet heard clearly gets no boost toward a vocabulary word only somewhat like it.
     func setKeepsHeard(_ on: Bool) {
         defaults.set(on, forKey: NameMatch.keepsHeardKey)
         reread()
@@ -102,18 +102,21 @@ final class Vocabulary {
     }
 }
 
-/// How readily the rescorer writes a vocabulary word in place of what Parakeet heard: the two
-/// knobs of FluidAudio's that decide a swap, the person's to move from Vocabulary in the settings
+/// How readily the rescorer writes a vocabulary word in place of what Parakeet heard: two
+/// knobs of FluidAudio's that bear on a swap, the person's to move from Vocabulary in the settings
 /// sheet or through `topo voice`.
 ///
-/// `similarity` is the bar a heard span must clear, as like the vocabulary word as that, before
-/// the word replaces it. Daphne's sweep (160 configurations over Sam's own recordings) found 0.65
+/// `similarity` is the bar a heard span must clear, as like the vocabulary word in spelling
+/// (FluidAudio's similarity is edit distance), before the word replaces it. It is the context's
+/// bar, which FluidAudio's word- and term-centric passes read; on a list of 10 terms or fewer its
+/// spotter-rescue pass runs too, and takes its floor from `spotterRescueMinSimilarity` (0) and not
+/// from this, so on such a list the bar does not keep a name off a word unlike it. Daphne's sweep (160 configurations over Sam's own recordings) found 0.65
 /// the gate that zeroed invented words over its list, so it is the standard; a longer list of
 /// names sits under the same bar, and the slider is there for the list a person has.
 ///
 /// `keepsHeard` is FluidAudio's confident-word bias gate: a span Parakeet heard at 0.99 or better
-/// keeps its words unless the vocabulary word is at least 0.80 like it, so a clearly heard word is
-/// not replaced by a name merely somewhat like it. On unless turned off. The sweep measured the
+/// gets no context bonus toward a vocabulary word under 0.80 like it, so such a word replaces the
+/// span only if it wins on the CTC evidence alone, and fewer replacements happen. On unless turned off. The sweep measured the
 /// rescorer without it; it is on because a name swapped over a clearly heard word is the failure a
 /// longer list of names brings.
 struct NameMatch: Sendable, Equatable {
