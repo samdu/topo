@@ -39,6 +39,17 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(again.document.families, reading.document.families)
     }
 
+    /// A window under a second wide is kept to the millisecond, so the kept copy keeps its caret.
+    func testAMarkUnderASecondWideIsKeptWhole() throws {
+        let reading = read(#"{"kind": "progress", "value": 0.5, "mark": {"from": "2026-12-05T21:00:00.100Z", "to": "2026-12-05T21:00:00.900Z"}}"#)
+        XCTAssertEqual(reading.notes, [])
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        guard case .progress(let progress) = try tree(again) else { return XCTFail("not a progress") }
+        XCTAssertNotNil(progress.mark)
+        XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
     /// A bad mark costs the caret alone: the bar is drawn without one.
     func testABadMarkCostsTheCaretAlone() throws {
         for mark in [#""soon""#, #"{"from": "2026-12-05T21:00:00Z"}"#,

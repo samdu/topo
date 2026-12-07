@@ -581,8 +581,10 @@ extension WidgetNode {
             object["value"] = progress.value
             if let colour = progress.colour { object["colour"] = colour.json }
             if let mark = progress.mark {
-                object["mark"] = ["from": WidgetReader.dates.string(from: mark.from),
-                                  "to": WidgetReader.dates.string(from: mark.to)]
+                // To the millisecond: a window under a second wide is one the reader takes, and
+                // whole seconds would write it back with its ends equal, which it refuses.
+                object["mark"] = ["from": WidgetReader.fractionalDates.string(from: mark.from),
+                                  "to": WidgetReader.fractionalDates.string(from: mark.to)]
             }
         case .topo(let pose):
             object["pose"] = pose.rawValue
@@ -639,7 +641,7 @@ final class WidgetReader {
         formatter.formatOptions = [.withInternetDateTime]
         return formatter
     }()
-    nonisolated(unsafe) private static let fractionalDates: ISO8601DateFormatter = {
+    nonisolated(unsafe) static let fractionalDates: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter

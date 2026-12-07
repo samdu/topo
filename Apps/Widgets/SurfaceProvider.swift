@@ -86,8 +86,9 @@ struct SurfaceProvider: AppIntentTimelineProvider {
                 entries.append(SurfaceEntry(date: moment, surface: current.surface.at(moment)))
                 moment += markStep
             }
-            // The window's end is its own entry, so the caret reaches the end of the bar.
-            if stop == end, end < (until ?? .distantFuture) { entries.append(SurfaceEntry(date: end, surface: current.surface.at(end))) }
+            // The window's end, or the horizon, is its own entry, so the caret reaches the end of
+            // the bar and moves on to the horizon whenever the reload comes; `until` has its own.
+            if stop < (until ?? .distantFuture) { entries.append(SurfaceEntry(date: stop, surface: current.surface.at(stop))) }
             refresh = stop
         }
         if let until {

@@ -344,7 +344,9 @@ final class WidgetActionTests: XCTestCase {
         let text = #"{"families": {"systemSmall": {"kind": "progress", "value": 0.6, "mark": {"from": "\#(dates.string(from: now - 86_400))", "to": "\#(dates.string(from: now + 3 * 86_400))"}}}}"#
         try store.write(WidgetDocument.read(text).document, slot: "demo")
         let timeline = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: now, store: store)
-        XCTAssertEqual(timeline.entries.count, Int(SurfaceProvider.markHorizon / SurfaceProvider.markStep))
+        XCTAssertEqual(timeline.entries.count, Int(SurfaceProvider.markHorizon / SurfaceProvider.markStep) + 1)
+        XCTAssertEqual(timeline.entries.last?.date, now + SurfaceProvider.markHorizon, "the horizon is an entry")
+        XCTAssertEqual(timeline.policy, .after(now + SurfaceProvider.markHorizon))
     }
 
     /// A long window under a later `until` is asked again at the horizon, not at `until`, so the
