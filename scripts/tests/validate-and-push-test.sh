@@ -1321,22 +1321,51 @@ sent_there "a hold left going on the lent Mac" here
 until_true eval "! kill -0 $held_pid 2>/dev/null" || fail "a hold left going: its command never ended"
 no_record "a hold left going, its command ended"
 sent_there "the hold over" there
-# The moment between the lock and the command: the keeper paused with its record written.
-# Killed then, before the keeper asks after it, the script starts nothing and its record goes;
-# killed just after (the pause comes before the ask, so the ask is what decides), the
-# command starts with the record standing throughout.
+# The moment between the lock and the command. The script writes the record naming its keeper
+# while it holds the slot's lock, and the keeper starts nothing until the record names it:
+# - the script killed after the record and before the keeper starts the command: the record
+#   stands for the keeper, the Mac is busy, and the command starts under it;
+# - the script killed before the record, its keeper paused: another hold takes the slot and
+#   starts; the keeper, let go, finds the record not its own and starts nothing, writes and
+#   removes nothing, so the other hold's record stands, also once its own script is killed.
 : > "$work/host-hold/pause"
 hold_there "$work/host-hold/marker" FAKE_KEEP_PAUSE="$work/host-hold/pause"
 until_true test -e "$work/host-hold/pause.reached" || fail "the keeper's moment: never reached: $(cat "$work/host-hold/marker.out")"
+keeper="$(sed -n 1p "$there/slots/1/suite" 2>/dev/null)"
+until_true eval "keeper=\$(sed -n 1p '$there/slots/1/suite' 2>/dev/null); [ -n \"\$keeper\" ]"
 kill -KILL "$holding"; wait "$holding" 2>/dev/null
 is "the keeper's moment, its script killed: the slot's lock is free" "$(lockf -s -t 0 "$there/slots/1/lock" echo free 2>&1)" free
-keeper="$(sed -n 1p "$there/slots/1/suite" 2>/dev/null)"
-[ -n "$keeper" ] && kill -0 "$keeper" 2>/dev/null && ok "the keeper's moment: the record names the keeper, which runs" || fail "the keeper's moment: the record is '$keeper'"
+kill -0 "$keeper" 2>/dev/null && ok "the keeper's moment: the record names the keeper, which runs" || fail "the keeper's moment: the record is '$keeper'"
 sent_there "the keeper's moment, its script killed" here
+rm -f "$work/host-hold/pause" "$work/host-hold/pause.reached"
+started_there "$work/host-hold/marker"
+held_pid="$(cat "$work/host-hold/marker")"
+until_true eval "[ \"\$(sed -n 1p '$there/slots/1/suite')\" = '$held_pid' ]" && ok "the keeper's moment, its script gone: the command starts under the record" || fail "the keeper's moment: the record is $(cat "$there/slots/1/suite" 2>/dev/null)"
+: > "$work/host-hold/marker"
+until_true eval "! kill -0 $held_pid 2>/dev/null"
+no_record "the keeper's moment, its command ended"
+: > "$work/host-hold/pause"; : > "$work/host-hold/record-pause"
+hold_there "$work/host-hold/stale" FAKE_KEEP_PAUSE="$work/host-hold/pause" FAKE_RECORD_PAUSE="$work/host-hold/record-pause"
+until_true test -e "$work/host-hold/pause.reached" || fail "a keeper before the record: never reached: $(cat "$work/host-hold/stale.out")"
+until_true test -e "$work/host-hold/record-pause.reached" || fail "a script before the record: never reached: $(cat "$work/host-hold/stale.out")"
+stale_hold=$holding
+stale_keeper="$(pgrep -P "$stale_hold" -f validate-and-push.sh | head -n 1)"
+[ -n "$stale_keeper" ] || fail "a keeper before the record: no keeper found"
+kill -KILL "$stale_hold"; wait "$stale_hold" 2>/dev/null
+rm -f "$work/host-hold/record-pause"
+is "a script killed before the record: no record" "$(cat "$there/slots/1/suite" 2>/dev/null)" ""
+hold_there "$work/host-hold/marker"; started_there "$work/host-hold/marker"
+held_pid="$(cat "$work/host-hold/marker")"
+until_true eval "[ \"\$(sed -n 1p '$there/slots/1/suite')\" = '$held_pid' ]" || fail "another hold: its record is $(cat "$there/slots/1/suite" 2>/dev/null)"
 rm -f "$work/host-hold/pause"
-until_true eval "! kill -0 $keeper 2>/dev/null" || fail "the keeper's moment: the keeper never ended"
-is "the keeper's moment, its script gone: the command never started" "$(cat "$work/host-hold/marker")" ""
-no_record "the keeper's moment, its script gone"
+until_true eval "! kill -0 $stale_keeper 2>/dev/null" && ok "the stale keeper, let go: it ends" || fail "the stale keeper, let go: it still runs"
+is "the stale keeper: it started nothing" "$(cat "$work/host-hold/stale")" ""
+is "the stale keeper: the other hold's record stands" "$(sed -n 1p "$there/slots/1/suite" 2>/dev/null)" "$held_pid"
+kill -KILL "$holding"; wait "$holding" 2>/dev/null
+sent_there "the other hold's script killed after a stale keeper" here
+: > "$work/host-hold/marker"
+until_true eval "! kill -0 $held_pid 2>/dev/null"
+no_record "the other hold's command ended"
 sent_there "after the keeper's moment" there
 # Ended by its end, by a signal, by its limit: no record is left there.
 hold_there "$work/host-hold/marker"; started_there "$work/host-hold/marker"
@@ -1374,7 +1403,23 @@ until_true eval "ps -axww -o args= | grep -v grep | grep -qF 'logs/ghost-$$'"
 second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
 is "a sent suite left going in slot 2: a second hold does not take it" "$status" 2
 case "$second_out" in *"slot 2: a suite another Mac sent here (run ghost-$$) is still running without its script"*) ok "a sent suite left going in slot 2: it is named" ;; *) fail "a sent suite left going in slot 2: $second_out" ;; esac
-kill "$ghost" 2>/dev/null; wait "$ghost" 2>/dev/null; rm -f "$there/slots/2/run"
+kill "$ghost" 2>/dev/null; wait "$ghost" 2>/dev/null
+# The listing read whole: the sent run first in a listing far longer than a pipe holds, which a
+# grep that stopped at the first match would end its writer partway through.
+mkdir -p "$work/bigps"
+cat > "$work/bigps/ps" <<FAKE
+#!/bin/sh
+if [ "\$*" = "-axww -o args=" ]; then
+  echo "perl -e sleep $there/logs/ghost-$$ left"
+  perl -e 'print "filler process number \$_ with arguments enough to fill a pipe\n" for 1..200000'
+  exit 0
+fi
+exec /bin/ps "\$@"
+FAKE
+chmod +x "$work/bigps/ps"
+second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bigps:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
+is "a sent suite left going, a long listing: a second hold does not take its slot" "$status" 2
+rm -f "$there/slots/2/run"
 : > "$work/host-hold/first"; wait "$first_hold"; is "lent for two: the first hold exits as its command did" "$?" 0
 rm -f "$there/slots.count"
 
@@ -1410,7 +1455,8 @@ kill -0 "$second" 2>/dev/null && ok "topo_ui waiting, a Mac lent: the microphone
 release "$work/host-lent-ui/first.hold"; wait "$first"
 wait "$second"; is "topo_ui waiting, a Mac lent: exits 0" "$?" 0
 is "topo_ui waiting, a Mac lent: the microphone's part ran here, last" "$(sed -n 's/^suites=//p' "$work/host-lent-ui/second")" "topo_unit topo_ui:quiet others topo_ui:mic"
-is "topo_ui waiting, a Mac lent: one status" "$(sed -n "s|^api --silent -X POST repos/samdu/topo/statuses/\([0-9a-f]*\) -f context=local/topo_ui -f state=\([a-z]*\) .*|\2|p" "$GH_CALLS" | sort -u | tr '\n' ' ')" "success "
+theirs_sha="$(git -C "$theirs" rev-parse HEAD)"
+is "topo_ui waiting, a Mac lent: one status, a success" "$(grep -c "^api --silent -X POST repos/samdu/topo/statuses/$theirs_sha -f context=local/topo_ui " "$GH_CALLS"):$(sed -n "s|^api --silent -X POST repos/samdu/topo/statuses/$theirs_sha -f context=local/topo_ui -f state=\([a-z]*\) .*|\1|p" "$GH_CALLS")" "1:success"
 rm -f "$TOPO_VALIDATE_CACHE/hosts"
 # A Mac taken back between looks: asked nothing more, and the suite runs here.
 scratch host-taken-back Packages/TopoLink/Package.swift
