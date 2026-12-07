@@ -414,6 +414,102 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertFalse(all.text.contains("…"))
     }
 
+    /// The inbox keeps a hash of each line, so a watched line may change only when its item does.
+    /// Mutant: a moment written in the device's zone, which a change of zone tells again as news.
+    func testAWatchedLineIsWrittenTheSameInAnyTimeZone() async {
+        let moment = Date(timeIntervalSince1970: 1_790_000_000)   // 2026-09-21T14:13:20Z
+        let event = EventRecord(id: "e1", title: "Dentist", calendar: "Home (iCloud)", start: moment, end: moment.addingTimeInterval(3600),
+                                allDay: false, location: "Valencia St")
+        XCTAssertEqual(CalendarTool.watched(event), "e1 | Dentist | 2026-09-21T14:13:20Z to 2026-09-21T15:13:20Z | Home (iCloud)")
+        let zoned = ReminderRecord(id: "r1", title: "Call", list: "Home", due: ToolDates.Reading(date: moment, hasTime: true), done: false, notes: "long notes")
+        XCTAssertEqual(RemindersTool.watched(zoned), "r1 | Call | Home | due 2026-09-21T14:13:20Z")
+        var held = zoned
+        held.dueHeld = "2026-09-21T09:00"
+        XCTAssertEqual(RemindersTool.watched(held), "r1 | Call | Home | due 2026-09-21T09:00")
+        // An all-day event's days are the device's own, which is what EventKit hands a day in.
+        let day = Calendar.current.startOfDay(for: moment)
+        let visit = EventRecord(id: "e2", title: "Helen visits", calendar: "Home", start: day, end: day.addingTimeInterval(2 * 86400), allDay: true, location: nil)
+        XCTAssertEqual(CalendarTool.watched(visit), "e2 | Helen visits | all day \(ToolDates.day(day)) to \(ToolDates.day(day.addingTimeInterval(86400 + 3600))) | Home")
+        XCTAssertEqual(RemindersTool.watched(ReminderRecord(id: "r2", title: "Someday", list: "Home", due: nil, done: false, notes: nil)),
+                       "r2 | Someday | Home | no due date")
+
+        // What the reminder holds: its own day and minute where it names no zone, the moment where it does.
+        var floating = DateComponents(year: 2026, month: 9, day: 21, hour: 9, minute: 5)
+        XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T09:05")
+        XCTAssertEqual(EventKitStore.held(DateComponents(year: 2026, month: 9, day: 21), at: moment), "2026-09-21")
+        floating.timeZone = TimeZone(identifier: "America/Los_Angeles")
+        XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T14:13:20Z")
+    }
+
+    /// Codex on #837: the cut falls after the same reminders wherever the device is, so the order
+    /// is by what each line says. A reminder with no time zone is a different moment in each zone
+    /// (its `due.date` here is one zone's reading of it); its written due date is not.
+    /// Mutant: the listing ordered by `due.date`, which puts the floating one first in one zone and last in another.
+    func testTheWatchedOrderDoesNotMoveWithTheTimeZone() async {
+        let store = Reminders()
+        let tool = RemindersTool(store: store, authorizer: Permission("Reminders"), broker: PermissionBroker())
+        let noonUTC = ISO8601DateFormatter().date(from: "2026-09-21T12:00:00Z")!
+        var orders: [String] = []
+        // 09:00 with no zone, read in Los Angeles (16:00Z) and then in UTC (09:00Z).
+        for reading in ["2026-09-21T16:00:00Z", "2026-09-21T09:00:00Z"] {
+            let moment = ISO8601DateFormatter().date(from: reading)!
+            store.records = [
+                ReminderRecord(id: "floating", title: "A", list: "Home", due: ToolDates.Reading(date: moment, hasTime: true), done: false, notes: nil,
+                               dueHeld: "2026-09-21T09:00"),
+                ReminderRecord(id: "zoned", title: "B", list: "Home", due: ToolDates.Reading(date: noonUTC, hasTime: true), done: false, notes: nil,
+                               dueHeld: "2026-09-21T12:00:00Z"),
+                ReminderRecord(id: "undated", title: "C", list: "Home", due: nil, done: false, notes: nil),
+            ]
+            orders.append((await tool.run(["--watch"])).text)
+        }
+        XCTAssertEqual(orders[0], "floating | A | Home | due 2026-09-21T09:00\nzoned | B | Home | due 2026-09-21T12:00:00Z\nundated | C | Home | no due date\n")
+        XCTAssertEqual(orders[1], orders[0])
+    }
+
+    /// Mutant: the watched listing left as long as the reminders are, which the inbox ends and
+    /// tells nothing for, at every run.
+    func testAWatchedListingFitsWhatASourceMayPrint() async {
+        let store = Reminders()
+        store.records = (1...900).map {
+            ReminderRecord(id: "u\($0)", title: String(repeating: "é", count: 300), list: "Home", due: nil, done: false,
+                           notes: String(repeating: "n", count: 400))
+        } + [ReminderRecord(id: "x1", title: "Finished", list: "Home", due: nil, done: true, notes: nil)]
+        let tool = RemindersTool(store: store, authorizer: Permission("Reminders"), broker: PermissionBroker())
+        XCTAssertEqual(try tool.parse(["--watch", "--list", "Home"]), .watch(list: "Home"))
+        XCTAssertThrowsError(try tool.parse(["--watch", "--done"]))
+        let reply = await tool.run(["--watch"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertLessThanOrEqual(reply.text.utf8.count, WatchListing.budget)
+        let lines = reply.text.split(separator: "\n")
+        XCTAssertTrue(lines.allSatisfy { $0.count <= 600 })
+        XCTAssertTrue(lines.last?.hasPrefix("more reminders than a source may print") ?? false, String(lines.last ?? ""))
+        XCTAssertFalse(reply.text.contains("nnnn") || reply.text.contains("Finished"))
+        // Reminders are kept, each title cut to its 120 characters. Mutant: only the last line printed.
+        XCTAssertGreaterThan(lines.count, 100)
+        XCTAssertEqual(lines.first.map(String.init), "u1 | " + String(repeating: "é", count: 120) + " | Home | no due date")
+        // The same list printed again is the same lines.
+        let again = await tool.run(["--watch"])
+        XCTAssertEqual(again.text, reply.text)
+
+        let events = Events()
+        let now = noon
+        let calendar = CalendarTool(store: events, authorizer: Permission("Calendars"), broker: PermissionBroker(), now: { now })
+        let none = await calendar.run(["--watch"])
+        events.records = (1...900).map {
+            EventRecord(id: "e\($0)", title: String(repeating: "é", count: 300), calendar: "Home", start: now.addingTimeInterval(Double($0) * 60),
+                        end: now.addingTimeInterval(Double($0) * 60 + 600), allDay: false, location: String(repeating: "l", count: 400))
+        }
+        let many = await calendar.run(["--watch"])
+        let rows = many.text.split(separator: "\n")
+        XCTAssertLessThanOrEqual(many.text.utf8.count, WatchListing.budget)
+        XCTAssertGreaterThan(rows.count, 100)
+        XCTAssertTrue(rows.first?.hasPrefix("e1 | " + String(repeating: "é", count: 120) + " | 2026-09-26T19:01:00Z to ") ?? false, String(rows.first ?? ""))
+        XCTAssertTrue(rows.last?.hasPrefix("more events than a source may print") ?? false)
+        XCTAssertFalse(many.text.contains("llll"))
+        XCTAssertEqual(none.text, "no events\n")
+        XCTAssertEqual(events.asked?.1, noon.addingTimeInterval(7 * 86400))
+    }
+
     func testRemindersRefuseWhatTheyDoNotTake() async {
         let tool = RemindersTool(store: Reminders(), authorizer: Permission(), broker: PermissionBroker())
         for arguments in [["add"], ["add", "a", "b"], ["done"], ["delete", "r1"], ["--colour", "red"], ["add", "x", "--due", "tomorrow"]] {
