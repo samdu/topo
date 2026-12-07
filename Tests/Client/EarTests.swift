@@ -122,7 +122,9 @@ final class EarTests: XCTestCase {
         ear.load(acoustic: URL(fileURLWithPath: "/parakeet"), spotter: URL(fileURLWithPath: "/ctc"))
         await settle { ear.state == .ready && ear.spotterResident }
         await settle { await engine.rebuilds.count == 1 }
-        await Task.detached { defaults.set(0.75, forKey: NameMatch.similarityKey) }.value
+        // UserDefaults is thread-safe; the test hands the one instance the ear watches to another task.
+        nonisolated(unsafe) let written = defaults
+        await Task.detached { written.set(0.75, forKey: NameMatch.similarityKey) }.value
         await settle { await engine.rebuilds.count == 2 }
         let matches = await engine.matches
         XCTAssertEqual(matches.last, NameMatch(similarity: 0.75, keepsHeard: true))
