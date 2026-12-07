@@ -121,7 +121,7 @@ final class Connections {
             forgetConnections()
         } else {
             github = Self.standing(store)
-            onePassword = Self.standingOnePassword(store)
+            self.onePassword = Self.standingOnePassword(store)
         }
         if leftBehind.controlSecrets != nil || !leftBehind.installed { forgetControlSecrets() }
         leftBehind.installed = true
