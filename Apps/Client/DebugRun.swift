@@ -890,7 +890,7 @@ extension DebugRun {
             guard !loads else { return }
             while true { try await Task.sleep(for: .seconds(3600)) }
         }
-        func rebuild(terms: [String], version: Int) async throws {}
+        func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
         func transcribe(_ samples: [Float], boosted: Bool) async throws -> String { samples.isEmpty ? "" : hears }
     }
 }

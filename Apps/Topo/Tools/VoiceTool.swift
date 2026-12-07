@@ -1,14 +1,16 @@
 import Foundation
 import TopoTools
 
-/// `topo voice`: the mind's hand on how this phone hears and speaks. Six settings, each read and
+/// `topo voice`: the mind's hand on how this phone hears and speaks. Eight settings, each read and
 /// written in the defaults its reader reads, so the settings sheet shows a change at once:
 /// Settings' Noise suppression (`NoiseSuppression`), which the microphone reads at each press,
 /// Voice temperature (`VoiceTemperature`), which the voice reads as each sentence is asked for, so a change is the next reply's,
 /// Voice speed (`VoiceSpeed`), which the play queue reads as it queues each frame, so a change is heard from the next frame queued,
 /// While Topo works (`WorkingSounds`), which the keeper's sounds read at each sound,
 /// Open mic waits (`QuietWait`), which the conversation's rule reads at each verdict,
-/// and Earcons (`EarconsSetting`), which each cue reads as it sounds.
+/// Earcons (`EarconsSetting`), which each cue reads as it sounds,
+/// and Vocabulary's Name match and Keep words heard clearly (`NameMatch`), which the store follows
+/// in the defaults and rebuilds the ear's session over, so a change is the next press's.
 struct VoiceTool: Tool {
     /// The defaults are read and written from the service's own task; `UserDefaults` is safe there.
     private let defaults: Defaults
@@ -20,7 +22,7 @@ struct VoiceTool: Tool {
     private struct Defaults: @unchecked Sendable { let store: UserDefaults }
 
     let name = "voice"
-    let summary = "how this phone hears the person and speaks: the microphone's noise suppression, the voice's temperature and speed, the sounds while Topo works, the open microphone's wait, the earcons"
+    let summary = "how this phone hears the person and speaks: the microphone's noise suppression, how readily a vocabulary word replaces what was heard, the voice's temperature and speed, the sounds while Topo works, the open microphone's wait, the earcons"
     let usage = """
     topo voice noise-suppression [status]   whether the microphone is cleaned up before it is heard
     topo voice noise-suppression on         clean it up: Apple's voice processing (noise suppression, echo
@@ -29,6 +31,21 @@ struct VoiceTool: Tool {
 
     On unless turned off. A change applies from the person's next press of the microphone, on this
     phone only, and they can change it back in Settings.
+
+    topo voice name-match [status]          how alike in spelling a heard word must be to a vocabulary word to be written as it
+    topo voice name-match VALUE             set it: from \(NameMatch.said(NameMatch.range.lowerBound)) to \(NameMatch.said(NameMatch.range.upperBound)); lower swaps in vocabulary words more
+                                            readily, higher only for a close match
+
+    \(NameMatch.said(NameMatch.standardSimilarity)) unless changed. On a list of 10 words or fewer, a second pass also runs that it does
+    not govern. Lower it when a name on the list keeps being missed, raise it when names turn up in place
+    of ordinary words.
+
+    topo voice keep-heard [status]          whether a word heard clearly gets no boost toward a vocabulary word only somewhat like it
+    topo voice keep-heard on                on: a word heard at 0.99 or better is boosted only toward one at least 0.80 like it; another must win on what was heard alone
+    topo voice keep-heard off               off: every word heard is boosted toward the vocabulary alike
+
+    On unless turned off. Both apply from the person's next press of the microphone, on this phone
+    only, and they can change them back in Settings, under Vocabulary.
 
     topo voice temperature [status]         how much chance your voice is drawn with
     topo voice temperature VALUE            set it: a number from \(VoiceTemperature.said(VoiceTemperature.range.lowerBound)) to \(VoiceTemperature.said(VoiceTemperature.range.upperBound)); lower is steadier, higher livelier
@@ -72,6 +89,8 @@ struct VoiceTool: Tool {
         guard arguments.count <= 2 else { return .usage(usage + "\n") }
         switch arguments.first {
         case "noise-suppression": return noiseSuppression(arguments)
+        case "name-match": return nameMatch(arguments)
+        case "keep-heard": return keepHeard(arguments)
         case "temperature": return temperature(arguments)
         case "speed": return speed(arguments)
         case "working": return working(arguments)
@@ -97,6 +116,29 @@ struct VoiceTool: Tool {
     private func set(_ on: Bool) -> ToolReply {
         defaults.store.set(on, forKey: NoiseSuppression.key)
         return .ok("noise suppression \(on ? "on" : "off"), from the next press\n")
+    }
+
+    private func nameMatch(_ arguments: [String]) -> ToolReply {
+        guard arguments.count == 2, arguments[1] != "status" else {
+            return .ok("name match \(NameMatch.said(NameMatch.read(defaults.store).similarity))\n")
+        }
+        // Judged as the store judges it, so nothing is kept that the rescorer would not take.
+        guard let value = NameMatch.judged(Double(arguments[1])) else { return .usage(usage + "\n") }
+        defaults.store.set(value, forKey: NameMatch.similarityKey)
+        return .ok("name match \(NameMatch.said(value)), from the next press\n")
+    }
+
+    private func keepHeard(_ arguments: [String]) -> ToolReply {
+        switch arguments.count == 2 ? arguments[1] : "status" {
+        case "status":
+            return .ok("keep heard \(NameMatch.read(defaults.store).keepsHeard ? "on" : "off")\n")
+        case "on", "off":
+            let on = arguments[1] == "on"
+            defaults.store.set(on, forKey: NameMatch.keepsHeardKey)
+            return .ok("keep heard \(on ? "on" : "off"), from the next press\n")
+        default:
+            return .usage(usage + "\n")
+        }
     }
 
     private func working(_ arguments: [String]) -> ToolReply {
