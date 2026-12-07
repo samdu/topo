@@ -71,7 +71,7 @@ final class VocabularyTests: XCTestCase {
         let store = Vocabulary(defaults: makeDefaults())
         var told = 0
         store.changed = { told += 1 }
-        for value in [0.49, 0.91, .nan, .infinity, -1] { store.setSimilarity(value) }
+        for value in [0.49, 0.496, 0.904, 0.91, .nan, .infinity, -1] { store.setSimilarity(value) }
         XCTAssertEqual(store.match, .standard)
         XCTAssertEqual(told, 0)
     }

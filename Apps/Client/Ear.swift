@@ -569,8 +569,13 @@ actor EarEngine: SpeechEngine {
             guard !vterms.isEmpty else { return nil }
             let context = CustomVocabularyContext(terms: vterms, minSimilarity: Float(match.similarity),
                                                   minTermLength: Ear.minTermLength)
-            return try await VocabularyBoostingSession(vocabulary: context, ctcModels: ctcModels,
-                                                       config: .init(confidentWordBiasGate: match.keepsHeard))
+            // The bar is handed to the session too: the session takes the stricter of its own and
+            // a size default (0.55 past 10 terms, 0.60 past 100), so without it a lower bar the
+            // person chose would not be the one applied.
+            return try await VocabularyBoostingSession(
+                vocabulary: context, ctcModels: ctcModels,
+                config: .init(confidentWordBiasGate: match.keepsHeard),
+                thresholds: .init(minSimilarity: Float(match.similarity)))
         }
     }
 

@@ -144,14 +144,17 @@ struct NameMatch: Sendable, Equatable {
         return NameMatch(similarity: similarity, keepsHeard: keepsHeard)
     }
 
-    /// A bar the rescorer can take, to a hundredth (a slider's sums drift past the last place),
-    /// or nil.
+    /// A bar the rescorer can take, to a hundredth, or nil. The range is judged on the value as
+    /// given, so 0.496 is refused rather than rounded in; only a slider's drift past the last place
+    /// (`drift`) is let through to be rounded.
     static func judged(_ raw: Double?) -> Double? {
-        guard let raw, raw.isFinite else { return nil }
-        let hundredths = (raw * 100).rounded() / 100
-        guard range.contains(hundredths) else { return nil }
-        return hundredths
+        guard let raw, raw.isFinite,
+              raw >= range.lowerBound - drift, raw <= range.upperBound + drift else { return nil }
+        return (raw * 100).rounded() / 100
     }
+
+    /// How far a slider's sums of `step` stray from the value they mean.
+    static let drift = 1e-9
 
     static func said(_ value: Double) -> String { String(format: "%.2f", value) }
 }

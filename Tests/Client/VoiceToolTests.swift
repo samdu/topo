@@ -295,7 +295,7 @@ final class VoiceToolTests: XCTestCase {
     func testRefusesAGateTheRescorerWouldNotTake() async {
         let defaults = defaults()
         let tool = VoiceTool(defaults: defaults)
-        for arguments in [["name-match", "0.4"], ["name-match", "0.95"], ["name-match", "close"],
+        for arguments in [["name-match", "0.4"], ["name-match", "0.496"], ["name-match", "0.904"], ["name-match", "0.95"], ["name-match", "close"],
                           ["name-match", "nan"], ["name-match", "0.7", "now"], ["keep-heard", "maybe"],
                           ["keep-heard", "on", "now"], ["keep", "on"]] {
             let reply = await tool.run(arguments)
