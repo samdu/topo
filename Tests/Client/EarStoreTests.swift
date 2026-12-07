@@ -22,7 +22,7 @@ private actor LoadingEngine: SpeechEngine {
     func loadSpotter(_ ctc: URL, onProgress: @escaping @Sendable (String) -> Void) async throws {
         spotters.append(ctc)
     }
-    func rebuild(terms: [String], version: Int) async throws { rebuilds.append(terms) }
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws { rebuilds.append(terms) }
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String { "" }
 }
 

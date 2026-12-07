@@ -42,6 +42,54 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertTrue(note.contains("clear"), note)
     }
 
+    // MARK: A progress bar's caret
+
+    func testAMarkIsReadAndKept() throws {
+        let reading = read(#"{"kind": "progress", "value": 0.38, "mark": {"from": "2026-12-05T21:00:00Z", "to": "2026-12-06T02:00:00Z"}}"#)
+        XCTAssertEqual(reading.notes, [])
+        guard case .progress(let progress) = try tree(reading) else { return XCTFail("not a progress") }
+        let mark = try XCTUnwrap(progress.mark)
+        XCTAssertEqual(mark.from, ISO8601DateFormatter().date(from: "2026-12-05T21:00:00Z"))
+        XCTAssertEqual(mark.to, ISO8601DateFormatter().date(from: "2026-12-06T02:00:00Z"))
+        // The kept copy reads back as the same document, with no notes.
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    /// A window under a second wide is kept to the millisecond, so the kept copy keeps its caret.
+    func testAMarkUnderASecondWideIsKeptWhole() throws {
+        let reading = read(#"{"kind": "progress", "value": 0.5, "mark": {"from": "2026-12-05T21:00:00.100Z", "to": "2026-12-05T21:00:00.900Z"}}"#)
+        XCTAssertEqual(reading.notes, [])
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        guard case .progress(let progress) = try tree(again) else { return XCTFail("not a progress") }
+        XCTAssertNotNil(progress.mark)
+        XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    /// A bad mark costs the caret alone: the bar is drawn without one.
+    func testABadMarkCostsTheCaretAlone() throws {
+        for mark in [#""soon""#, #"{"from": "2026-12-05T21:00:00Z"}"#,
+                     #"{"from": "2026-12-06T02:00:00Z", "to": "2026-12-05T21:00:00Z"}"#,
+                     #"{"from": "yesterday", "to": "2026-12-05T21:00:00Z"}"#,
+                     #"{"from": "2026-12-05T21:00:00Z", "to": "2026-12-06T02:00:00Z", "at": 1}"#] {
+            let reading = read(#"{"kind": "progress", "value": 0.5, "mark": \#(mark)}"#)
+            XCTAssertTrue(reading.notes.contains { $0.contains("mark") }, "\(mark): \(reading.notes)")
+            guard case .progress(let progress) = try tree(reading) else { return XCTFail("not a progress") }
+            XCTAssertEqual(progress.value, 0.5, mark)
+            XCTAssertNil(progress.mark, mark)
+        }
+    }
+
+    func testTheCaretIsHowFarThroughTheWindowHeldToItsEnds() {
+        let from = Date(timeIntervalSince1970: 1_000_000)
+        let mark = WidgetNode.Progress.Mark(from: from, to: from + 100)
+        XCTAssertEqual(mark.fraction(at: from + 25), 0.25, accuracy: 1e-9)
+        XCTAssertEqual(mark.fraction(at: from - 10), 0)
+        XCTAssertEqual(mark.fraction(at: from + 500), 1)
+    }
+
     // MARK: Review Focus 1
 
     /// One case per rule, each refused with a note that names the field and why.
