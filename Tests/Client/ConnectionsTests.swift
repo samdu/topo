@@ -580,6 +580,48 @@ final class ConnectionsTests: XCTestCase {
         connections.refresh()
         XCTAssertEqual(connections.github, .connected(login: "samdu"))
     }
+
+    /// A Disconnect that first gets a clear refused before through still removes the token
+    /// everywhere: the retry's clear of this device alone leaves a synced copy standing.
+    func testADisconnectAfterARefusedClearStillRemovesASyncedToken() throws {
+        let leftBehind = ConnectionsLeftBehind.isolated()
+        store = InMemoryConnectionStore([.github: Connection(token: "t", account: "samdu"),
+                                         .onePassword: Connection(token: "ops_t", account: "Homelab")],
+                                        synced: [.github, .onePassword])
+        let connections = Connections(store: store, flow: github, copy: { _ in }, browser: browser, leftBehind: leftBehind)
+        leftBehind.words = "the connections' tokens could not be removed from this phone's keychain: refused"
+        connections.disconnectGitHub()
+        XCTAssertNil(leftBehind.words)
+        XCTAssertNil(try store.load(.github))
+        XCTAssertEqual(connections.github, .disconnected)
+        connections.disconnectOnePassword()
+        XCTAssertNil(try store.load(.onePassword))
+        XCTAssertEqual(connections.onePassword, .disconnected)
+    }
+
+    /// A row saying a failure reads again as Connections opens, so a token connected on another
+    /// device since is shown rather than the failure.
+    func testRefreshReadsAFailedRowAgain() throws {
+        let connections = connections()
+        connections.connectOnePassword(pasted: "not a token")
+        guard case .failed = connections.onePassword else { return XCTFail("\(connections.onePassword)") }
+        try store.save(Connection(token: "ops_t", account: "Homelab"), for: .onePassword)
+        connections.refresh()
+        XCTAssertEqual(connections.onePassword, .connected(vaults: "Homelab"))
+    }
+
+    /// While a clear refused before stands, the rows keep saying so: a refresh reads nothing.
+    func testRefreshKeepsARefusedClearSaid() throws {
+        let leftBehind = ConnectionsLeftBehind.isolated()
+        let stubborn = StubbornStore(Connection(token: "gho_first", account: "first"))
+        let connections = Connections(store: stubborn, flow: github, copy: { _ in }, browser: browser, leftBehind: leftBehind)
+        connections.forget()
+        XCTAssertNotNil(leftBehind.words)
+        let said = connections.github
+        guard case .failed = said else { return XCTFail("\(said)") }
+        connections.refresh()
+        XCTAssertEqual(connections.github, said)
+    }
 }
 
 extension ConnectionsLeftBehind {

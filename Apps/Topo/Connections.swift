@@ -33,10 +33,11 @@ final class Connections {
         case connected(login: String)
         case failed(String)
 
-        /// Connected or not, with nothing under way: a row `refresh` may read again.
+        /// Nothing under way: a row `refresh` may read again. A failure is one, since what it
+        /// said may be mended on another device since (`refresh` keeps a refused clear's).
         var settled: Bool {
             switch self {
-            case .disconnected, .connected: true
+            case .disconnected, .connected, .failed: true
             default: false
             }
         }
@@ -49,10 +50,11 @@ final class Connections {
         case connected(vaults: String)
         case failed(String)
 
-        /// Connected or not, with nothing under way: a row `refresh` may read again.
+        /// Nothing under way: a row `refresh` may read again. A failure is one, since what it
+        /// said may be mended on another device since (`refresh` keeps a refused clear's).
         var settled: Bool {
             switch self {
-            case .disconnected, .connected: true
+            case .disconnected, .connected, .failed: true
             default: false
             }
         }
@@ -129,9 +131,11 @@ final class Connections {
 
     /// The rows as the keychain now holds them, for a token connected or disconnected on another
     /// device since they were read: iCloud Keychain says nothing when one arrives, so the
-    /// Connections screen asks as it opens. A row in the middle of a connect or a check, or one
-    /// saying a failure, is left as it is.
+    /// Connections screen asks as it opens. A row in the middle of a connect or a check is left as
+    /// it is, and so is every row while a clear refused before still stands (`leftBehind.words`),
+    /// whose words the rows say until a retry gets it through.
     func refresh() {
+        guard leftBehind.words == nil else { return }
         if github.settled { github = Self.standing(store) }
         if onePassword.settled { onePassword = Self.standingOnePassword(store) }
     }
@@ -209,9 +213,15 @@ final class Connections {
         onePassword = Self.standingOnePassword(store)
     }
 
-    /// Forgets the service-account token on this phone.
+    /// Forgets the service-account token everywhere; with a clear refused before, every connection
+    /// on this phone first.
     func disconnectOnePassword() {
-        if leftBehind.words != nil { return forgetConnections() }
+        // A clear refused before is tried again first; once it is through, the Disconnect still
+        // removes the token everywhere, which clearing this device alone does not.
+        if leftBehind.words != nil {
+            forgetConnections()
+            guard leftBehind.words == nil else { return }
+        }
         supersedeOnePassword()
         secrets.clearing {
             do {
@@ -349,9 +359,15 @@ final class Connections {
         github = Self.standing(store)
     }
 
-    /// Forgets the GitHub token on this phone; with a clear refused before, every connection.
+    /// Forgets the GitHub token everywhere; with a clear refused before, every connection on this
+    /// phone first.
     func disconnectGitHub() {
-        if leftBehind.words != nil { return forgetConnections() }
+        // A clear refused before is tried again first; once it is through, the Disconnect still
+        // removes the token everywhere, which clearing this device alone does not.
+        if leftBehind.words != nil {
+            forgetConnections()
+            guard leftBehind.words == nil else { return }
+        }
         supersede()
         do {
             try store.clear(.github)
