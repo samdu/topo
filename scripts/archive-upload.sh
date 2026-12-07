@@ -74,8 +74,9 @@ commit="$(git rev-parse HEAD)"
 # and in whatever shape it was kept (scripts/asc-pem.sh). Over ssh the keychain
 # answers nothing and exits 0, so an empty answer is what sends the read on to
 # the item `Topo App Store Connect` in the Homelab vault, asked only with a
-# service account in the environment, through dotfiles' op shim where there is
-# one. Nothing here writes it anywhere but a folder of its own, which is where
+# service account in the environment or dotfiles' with-secrets installed (a
+# SCOPED_SECRETS host such as buddybox, whose op shim loads the token from its
+# file), through dotfiles' op shim where there is one. Nothing here writes it anywhere but a folder of its own, which is where
 # altool looks and which is taken away on the way out. With it xcodebuild
 # registers a new target's App ID and makes its profile with no Apple ID signed
 # in to Xcode; without it the archive is whatever Xcode's own accounts allow,
@@ -88,7 +89,7 @@ asc_op() { if [ -x "$HOME/.local/shims/op" ]; then printf '%s' "$HOME/.local/shi
 asc_part() { # asc_part <the environment's value> <keychain service> <1Password field>
   local got="$1"
   [ -n "$got" ] || got="$(security find-generic-password -s "$2" -w 2>/dev/null || true)"
-  if [ -z "$got" ] && [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
+  if [ -z "$got" ] && { [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ] || [ -x "$HOME/.local/shims/with-secrets" ]; }; then
     got="$("$(asc_op)" read "op://Homelab/Topo App Store Connect/$3" 2>/dev/null || true)"
   fi
   printf '%s' "$got"

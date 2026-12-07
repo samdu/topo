@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -213,8 +214,53 @@ class Decisions(unittest.TestCase):
         state = {"rerun": {f"7:{HEAD}": {"run": 99}}}
         w = janitor.decide_pr(pr(), run("failure"), j, state, NOW)
         self.assertEqual(kinds(w), ["report:red"])
+        self.assertNotIn("reruns it no more", w[0]["text"], "codex red with no time read: the allowance rerun may come")
         self.assertIn("no verdict", w[0]["text"])
         self.assertIn("(codex, reviewer_ran)", w[0]["text"], "the second red names its red jobs")
+
+    def test_a_spent_rerun_is_spent_once_more_when_the_allowance_is_back(self):
+        """A reviewer at its allowance fails with no verdict; its log said when the allowance is back."""
+        j = jobs(test="success", codex=("failure", "Run Codex"), reviewer_ran="failure", review_gate="success")
+        spent = {"rerun": {f"7:{HEAD}": {"run": 99}}}
+        r = run("failure", since=timedelta(minutes=30))
+        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, spent, NOW)), ["report:red"], "no time read yet")
+        later = dict(spent, allowance={f"7:{HEAD}": (NOW + timedelta(minutes=5)).isoformat()})
+        w = janitor.decide_pr(pr(), r, j, later, NOW)
+        self.assertEqual(kinds(w), ["report:red"])
+        self.assertIn("it is rerun once more after 2026-09-26 20:05Z, when the reviewer's allowance is back", w[0]["text"])
+        state = dict(spent, allowance={f"7:{HEAD}": (NOW - timedelta(minutes=1)).isoformat()})
+        w = janitor.decide_pr(pr(), r, j, state, NOW)
+        self.assertEqual(kinds(w), ["rerun"])
+        self.assertEqual((w[0]["key"], w[0]["job"]), (f"7:allowance:{HEAD}", "codex"))
+        self.assertIn("the reviewer's allowance was back at 2026-09-26 19:59Z", w[0]["text"])
+        state["rerun"][f"7:allowance:{HEAD}"] = {"run": 99}
+        w = janitor.decide_pr(pr(), r, j, state, NOW)
+        self.assertEqual(kinds(w), ["report:spent"], "once per head, and handed on")
+        self.assertIn("The janitor reruns it no more", w[0]["text"])
+        said = janitor.pr_fingerprint(pr(), r, j, ["red"], state["allowance"][f"7:{HEAD}"])
+        self.assertNotEqual(janitor.pr_fingerprint(pr(), r, j, ["spent"], state["allowance"][f"7:{HEAD}"]), said,
+                            "the hand-on is said though the jobs and the allowance read as before")
+        w = janitor.decide_pr(pr(), r, j, {"allowance": state["allowance"]}, NOW)
+        self.assertEqual((kinds(w), w[0]["key"]), (["rerun"], f"7:{HEAD}"), "the first rerun is the ordinary one")
+
+    def test_the_allowance_is_read_from_codexs_own_words(self):
+        failed = datetime(2026, 12, 5, 21, 33, 30, tzinfo=timezone.utc)
+        line = lambda stamp, when: (f"{stamp} \x1b[31mERROR: You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), "
+                                    f"visit https://chatgpt.com/settings/usage to purchase more credits or try again at {when}.\x1b[0m")
+        back = janitor.allowance_back
+        self.assertEqual(back("noise\n" + line("2026-12-05T21:33:11.3130859Z", "10:41 PM") + "\nmore", failed),
+                         datetime(2026, 12, 5, 22, 41, tzinfo=timezone.utc))
+        self.assertEqual(back(line("2026-12-05T23:50:00.0Z", "10:41 PM"), failed), datetime(2026, 12, 6, 22, 41, tzinfo=timezone.utc),
+                         "a time already past on the line's own clock is tomorrow's")
+        self.assertEqual(back(line("", "1:05 AM").strip(), failed), datetime(2026, 12, 6, 1, 5, tzinfo=timezone.utc),
+                         "with no timestamp, the time after the run failed")
+        self.assertEqual(back(line("2026-12-05T21:33:11Z", "Dec 8th, 2026 10:41 PM"), failed), datetime(2026, 12, 8, 22, 41, tzinfo=timezone.utc))
+        self.assertEqual(back(line("2026-12-05T21:33:11Z", "December 8, 2026 9:00 AM"), failed), datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc))
+        self.assertEqual(back(line("2026-12-05T21:33:11Z", "11:00 PM") + "\n" + line("2026-12-05T21:40:00Z", "11:30 PM"), failed),
+                         datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc), "the last such line")
+        for log in ("", None, "ERROR: You've hit your usage limit.", line("2026-12-05T21:33:11Z", "soon"),
+                    "::error::CODEX_AUTH_JSON secret is unset; the reviewer has no login."):
+            self.assertIsNone(back(log, failed), log)
 
     def test_a_red_outside_the_reviewer_chain_holds_the_rerun(self):
         for outside in ("select", "test", "a_job_nobody_knows"):
@@ -321,6 +367,7 @@ class Decisions(unittest.TestCase):
         w = janitor.decide_pr(pr(), run("cancelled"), [], done, NOW)
         self.assertEqual(kinds(w), ["report:cancelled"])
         self.assertIn("its one rerun is spent", w[0]["text"])
+        self.assertIn("The janitor reruns it no more: hand it to an engineer", w[0]["text"])
         self.assertEqual(janitor.decide_pr(pr(), run("cancelled", since=timedelta(minutes=12)), [], done, NOW), [])
 
     def test_a_new_head_has_its_cancelled_run_rerun_again(self):
@@ -499,6 +546,66 @@ class Decisions(unittest.TestCase):
                                             {"B", "C"}, {}, long_ago, idle, NOW)
         self.assertEqual(shut, [])
 
+    def test_a_shut_down_simulator_whose_compile_caches_hold_the_minimum_is_swept(self):
+        big, small = janitor.COMPILE_CACHE_MIN, janitor.COMPILE_CACHE_MIN - 1
+        held = {"/A": {"/A/c": big}, "/B": {"/B/c": small}, "/C": {"/C/c": small, "/C/old": 1}, "/D": {"/D/c": big}, "/E": {}}
+        devices = [{"udid": "A", "name": "a", "state": "Shutdown", "dataPath": "/A"},
+                   {"udid": "B", "name": "b", "state": "Shutdown", "dataPath": "/B"},
+                   {"udid": "C", "name": "c", "state": "Shutdown", "dataPath": "/C"},
+                   {"udid": "D", "name": "d", "state": "Booted", "dataPath": "/D"},
+                   {"udid": "E", "name": "e", "state": "Shutdown", "dataPath": "/E"},
+                   {"udid": "F", "name": "f", "state": "Shutdown"}]
+        sweep = janitor.decide_compile_caches(devices, held.__getitem__)
+        self.assertEqual([(d["udid"], d["caches"]) for d in sweep], [("A", ["/A/c"]), ("C", ["/C/c", "/C/old"])])
+        for state in ("Booted", "Booting", "Shutting Down"):
+            self.assertEqual(janitor.decide_compile_caches([dict(devices[0], state=state)], held.__getitem__), [], state)
+
+    def test_a_cache_is_measured_by_its_regular_files_alone(self):
+        data = tempfile.mkdtemp(prefix="janitor-size")
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", data]))
+        os.makedirs(os.path.join(data, "b1", "nested"))
+        with open(os.path.join(data, "b1", "model.e5"), "wb") as h:
+            h.write(b"x" * 1000)
+        with open(os.path.join(data, "outside"), "wb") as h:
+            h.write(b"y" * 5000)
+        os.symlink(os.path.join(data, "outside"), os.path.join(data, "b1", "link"))
+        self.assertEqual(janitor.tree_size(os.path.join(data, "b1")), 1000, "no directory, no link, nothing behind one")
+
+    def test_a_link_anywhere_from_the_data_folder_down_hides_what_is_behind_it(self):
+        base = tempfile.mkdtemp(prefix="janitor-chain")
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", base]))
+        cache = os.path.join("Application", "APP", "Library", "Caches", "zone.hexagon.topo", "com.apple.e5rt.e5bundlecache")
+        os.makedirs(os.path.join(base, "far", "Data", cache))
+        a, b = os.path.join(base, "a"), os.path.join(base, "b")
+        os.makedirs(a)
+        os.symlink(os.path.join(base, "far"), os.path.join(a, "Containers"))   # Containers a link
+        os.makedirs(os.path.join(b, "Containers"))
+        os.symlink(os.path.join(base, "far", "Data"), os.path.join(b, "Containers", "Data"))   # Containers/Data a link
+        self.assertEqual(janitor.compile_caches(a), [])
+        self.assertEqual(janitor.compile_caches(b), [])
+        os.makedirs(os.path.join(base, "real", "Containers"))
+        os.rename(os.path.join(base, "far", "Data"), os.path.join(base, "real", "Containers", "Data"))
+        os.symlink(os.path.join(base, "real"), os.path.join(base, "linked"))
+        self.assertEqual(janitor.compile_caches(os.path.join(base, "linked")), [], "the data folder itself a link")
+        self.assertEqual(janitor.compile_caches(os.path.join(base, "real")), [os.path.join(base, "real", "Containers", "Data", cache)])
+
+    def test_only_the_exact_compile_cache_names_in_the_apps_caches_are_found(self):
+        data = tempfile.mkdtemp(prefix="janitor-sim")
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", data]))
+        caches = os.path.join(data, "Containers", "Data", "Application", "APP", "Library", "Caches")
+        for d in ("zone.hexagon.topo/com.apple.e5rt.e5bundlecache", "zone.hexagon.topo/com.apple.e5rt.e5bundlecache.old",
+                  "zone.hexagon.topo/com.apple.e5rt.e5bundlecache.bak", "zone.hexagon.topo/com.apple.metal",
+                  "com.apple.e5rt.e5bundlecache", "other.app/com.apple.e5rt.e5bundlecache"):
+            os.makedirs(os.path.join(caches, d))
+        elsewhere = os.path.join(data, "elsewhere")
+        os.makedirs(os.path.join(elsewhere, "com.apple.e5rt.e5bundlecache"))
+        os.makedirs(os.path.join(data, "Containers", "Data", "Application", "LINKED", "Library", "Caches"))
+        os.symlink(elsewhere, os.path.join(data, "Containers", "Data", "Application", "LINKED", "Library", "Caches", "zone.hexagon.topo"))
+        top = os.path.join(caches, "zone.hexagon.topo")
+        self.assertEqual(janitor.compile_caches(data), [os.path.join(top, "com.apple.e5rt.e5bundlecache"),
+                                                        os.path.join(top, "com.apple.e5rt.e5bundlecache.old")])
+        self.assertEqual(janitor.compile_caches(os.path.join(data, "nothing")), [])
+
     def test_an_untriaged_issue_past_the_grace_is_reported_and_a_triaged_one_is_not(self):
         issues = [issue(1, "Old", age=timedelta(hours=3)), issue(2, "Mine", labels=["from-topo", "bug"]),
                   issue(3, labels=["triaged"]), issue(4, comments=1), issue(5, age=timedelta(minutes=5))]
@@ -626,7 +733,7 @@ class Decisions(unittest.TestCase):
 
     def test_more_pending_lines_than_the_cap_drops_the_oldest_and_says_so(self):
         sent = []
-        class Sh:
+        class Sh(PmRunning):
             def post(self, url, body, token):
                 sent.append(body["text"]); return 200, "ok"
         with tempfile.TemporaryDirectory() as d:
@@ -668,6 +775,75 @@ class Decisions(unittest.TestCase):
                 f.write("export BRIDGE_TOKENS='{}'\nexport BRIDGE_PEER_TOKEN=\"secret-1\"\n")
             self.assertEqual(janitor.peer_token(p), "secret-1")
             self.assertIsNone(janitor.peer_token(os.path.join(d, "absent")))
+
+
+class Sequence(unittest.TestCase):
+    """A PR merges only at a head that contains main; one that lacks it is
+    brought up to date, one PR at a time, and validated again (#807, #813)."""
+
+    def test_a_green_pr_behind_main_is_updated_not_merged(self):
+        w = janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, behind=2)
+        self.assertEqual(kinds(w), ["update"])
+        self.assertEqual(w[0]["head"], HEAD)
+        self.assertIn("lacked 2 commits of main", w[0]["text"])
+
+    def test_a_green_pr_behind_and_conflicting_is_its_engineers(self):
+        w = janitor.decide_pr(pr(mergeStateStatus="DIRTY"), run(), jobs(test="success"), {}, NOW, behind=1,
+                              sessions={"topo-x"})
+        self.assertEqual(kinds(w), ["report:stale"])
+        self.assertIn("its engineer merges main in", w[0]["text"])
+
+    def test_an_unread_count_merges_nothing(self):
+        w = janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, behind=None)
+        self.assertEqual(kinds(w), ["report:behind"])
+        w = janitor.decide_pr(pr(), run(since=timedelta(minutes=1)), jobs(test="success"), {}, NOW, behind=None)
+        self.assertEqual(w, [])
+
+    def test_a_pr_that_validates_itself_is_updated_but_never_merged(self):
+        files = [".github/workflows/pr-validate.yaml"]
+        w = janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, files=files, behind=2)
+        self.assertEqual(kinds(w), ["update"])
+        self.assertIn("admin-merged at its new head", w[0]["text"])
+        self.assertEqual(kinds(janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, files=files)), ["report:own"])
+
+    def test_a_pr_being_revalidated_is_not_idle(self):
+        js = jobs(select="success", test="failure")
+        self.assertEqual(kinds(janitor.decide_pr(pr(), run("failure"), js, {}, NOW)), ["report:idle"])
+        self.assertEqual(janitor.decide_pr(pr(), run("failure"), js, {}, NOW, revalidating=True), [])
+
+    def test_the_line_is_one_pr_at_a_time_lowest_first(self):
+        a, b = {"number": 9, "head": "a"}, {"number": 8, "head": "b"}
+        self.assertIs(janitor.next_update([a, b], set(), set()), b)
+        self.assertIsNone(janitor.next_update([a, b], {3}, set()), "a revalidation under way holds the line")
+        self.assertIs(janitor.next_update([a, b], set(), {(8, "b")}), a, "a head updated once is not asked again")
+        self.assertIsNone(janitor.next_update([], set(), set()))
+
+
+class Holds(unittest.TestCase):
+    """A --hold command on a slot's record is said once it stands HOLD_GRACE
+    past the limit beside it, and only while its pid is the one that began then."""
+
+    def record(self, held, limit=1800, name="hold", now_began=None):
+        began = (NOW - held).strftime("%a %b %d %H:%M:%S %Y")
+        lines = ["4242", began, name] + ([str(limit)] if limit is not None else [])
+        return {"1": (lines, began if now_began is None else now_began)}
+
+    def test_a_hold_past_its_limit_and_the_grace_is_said(self):
+        out = janitor.decide_holds(self.record(timedelta(minutes=60)), NOW)
+        self.assertEqual(out, [{"slot": "1", "pid": 4242, "held": timedelta(minutes=60), "limit": timedelta(minutes=30)}])
+
+    def test_a_hold_inside_its_limit_and_the_grace_is_not(self):
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(minutes=33)), NOW), [])
+        self.assertEqual(len(janitor.decide_holds(self.record(timedelta(minutes=35)), NOW)), 1)
+
+    def test_a_record_of_a_pid_gone_or_reused_is_not(self):
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=2), now_began=""), NOW), [])
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=2), now_began="Sat Sep 26 19:59:00 2026"), NOW), [])
+
+    def test_a_suite_or_a_hold_with_no_limit_on_record_is_not(self):
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=5), name="topo_unit"), NOW), [])
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=5), limit=None), NOW), [])
+        self.assertEqual(janitor.decide_holds({"1": (["4242", "yesterday", "hold", "60"], "yesterday")}, NOW), [])
 
 
 class Pool(unittest.TestCase):
@@ -819,7 +995,7 @@ class TickedFirst(unittest.TestCase):
 
     def test_every_hold_but_more_boxes_leads_and_only_with_a_ticked_box(self):
         ticked, unticked = pr(body=self.TICKED), pr(body="- [x] suite\n- [ ] device: the phone")
-        for cond in ("verdict", "cap", "red", "cancelled", "norun", "idle", "dirty", "label"):
+        for cond in ("verdict", "cap", "red", "spent", "cancelled", "norun", "idle", "dirty", "label"):
             self.assertTrue(janitor.leads(ticked, [cond]), cond)
             self.assertTrue(janitor.leads(ticked, ["boxes", cond]), cond)
             self.assertFalse(janitor.leads(unticked, [cond]), cond)
@@ -856,11 +1032,11 @@ class TickedFirst(unittest.TestCase):
     def test_leading_lines_survive_the_delivery_cap(self):
         lead = [janitor.LEAD + "#7 is a draft"]
         state = {"pending": lead + [f"line {i}" for i in range(janitor.PENDING_MAX + 50)]}
-        janitor.deliver(None, state, NOW, dry=True, log=lambda t: None)
+        janitor.deliver(PmRunning(), state, NOW, dry=True, log=lambda t: None)
         self.assertEqual(state["undelivered"], [])
         state = {"pending": lead + [f"line {i}" for i in range(janitor.PENDING_MAX + 50)]}
         sent = []
-        janitor.deliver(None, state, NOW, dry=True, log=sent.append)
+        janitor.deliver(PmRunning(), state, NOW, dry=True, log=sent.append)
         text = "\n".join(sent)
         self.assertIn("#7 is a draft", text)
         self.assertIn(f"line {janitor.PENDING_MAX + 49}", text)
@@ -871,7 +1047,7 @@ class TickedFirst(unittest.TestCase):
         old = {"id": "a", "at": "x", "lines": [janitor.LEAD + "#7 is a draft"] + [f"old {i}" for i in range(10)]}
         state = {"undelivered": [old], "pending": [f"new {i}" for i in range(janitor.PENDING_MAX)]}
         sent = []
-        janitor.deliver(None, state, NOW, dry=True, log=sent.append)
+        janitor.deliver(PmRunning(), state, NOW, dry=True, log=sent.append)
         text = "\n".join(sent)
         self.assertIn("#7 is a draft", text)
         self.assertNotIn("old 3", text)
@@ -925,6 +1101,100 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual(held([result(device=None), result(at=20)]), ["tick"], "its author's whole result replaces it")
         self.assertEqual(self.ticks([result(device=None), result(at=20)], boxed("(2)")), [], "and one author is not two by leaving the device out")
         self.assertEqual(held([result(device=None, author="natasha", assoc="COLLABORATOR"), result(at=20)]), ["report"], "another author's does not")
+
+    def test_a_build_with_no_result_a_day_after_it_was_opened_is_said_for_the_pr_it_holds(self):
+        """samdu/topo-link#66: a tested build with no device result sat four days unsaid."""
+        old = dict(build(), createdAt=ago(janitor.BUILD_SILENT + timedelta(minutes=1)))
+        silent = lambda cs, p=None, b=old: janitor.decide_silent([(b, cs)], [p or boxed()], NOW)
+        w = silent([])
+        self.assertEqual([(x["number"], x["key"]) for x in w], [(7, f"7:build-silent:3:{HEAD}")])
+        self.assertIn("samdu/topo-link#3 (Build 404650 (21b2755)) has had no device result in the 24 h", w[0]["text"])
+        plain = {"author": {"login": "samdu"}, "authorAssociation": "OWNER", "body": "Sam is out today.",
+                 "createdAt": ago(timedelta(hours=1)), "url": "u"}
+        self.assertEqual(silent([plain]), w, "a comment that is no result is no result")
+        self.assertEqual(silent([result()]), [], "a pass")
+        self.assertEqual(silent([result(status="fail")]), [], "a fail is a result too")
+        self.assertEqual(silent([result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | fail |\n")]), [],
+                         "a summary of the build is a result too")
+        self.assertEqual(silent([result(check="another")]), silent([]), "a result for no check of this issue")
+        self.assertEqual(silent([], b=dict(build(), createdAt=ago(janitor.BUILD_SILENT - timedelta(minutes=1)))), [], "younger")
+        self.assertEqual(silent([], b=build()), [], "an issue whose age cannot be read")
+        self.assertEqual(silent([], b=dict(build(), createdAt="not-a-date")), [], "an age that is not a date passes over that issue")
+        bad = dict(build(number=4), createdAt="not-a-date")
+        self.assertEqual([x["key"] for x in janitor.decide_silent([(bad, []), (old, [])], [boxed()], NOW)], [f"7:build-silent:3:{HEAD}"],
+                         "and no other issue")
+        # The box rules are decide_ticks': a box two checks of one issue name stands for neither.
+        dup = dict(build(checks=(("log", 7, HEAD[:7], BOX), ("again", 7, HEAD[:7], BOX))), createdAt=old["createdAt"])
+        self.assertEqual(silent([], b=dup), [])
+        self.assertEqual(silent([], p=boxed("(0)")), [], "a box that asks for none")
+        self.assertEqual(silent([], p=boxed(headRefOid="f" * 40)), [], "the PR has moved from the build's head")
+        self.assertEqual(silent([], p=pr(body="- [x] device: " + BOX)), [], "its box is ticked")
+
+    def test_a_summary_of_the_builds_results_is_a_result_for_each_check_it_has_a_row_for(self):
+        """samdu/topo-link#52 and #53: Topo answered a build with one summary, not a comment per check."""
+        def summary(rows, heading="## Results: build 404650 (21b2755)", device=None, at=10, author="samdu", assoc="OWNER"):
+            body = heading + "\n" + (f"device: {device}\n" if device else "iPhone, AirPods (route BluetoothHFP), Phonon voice.\n") \
+                   + "\n| check | result |\n|---|---|\n" + "".join(f"| {n} | {r} |\n" for n, r in rows) \
+                   + "\n### log: details\n```\n## result: log\nstatus: fail\n```\n"
+            return result(body=body, at=at, author=author, assoc=assoc)
+        kinds_of = lambda cs, p=None, b=None: [x["kind"] for x in self.ticks(cs, p, b)]
+        self.assertEqual(kinds_of([summary([("log", "**pass**")])]), ["tick"])
+        self.assertEqual(kinds_of([summary([("log", "pass")], heading="## Results: build 404650")]), ["tick"])
+        two = build(checks=(("log", 7, HEAD[:7], BOX), ("other", 7, HEAD[:7], "another thing only a phone shows")))
+        w = self.ticks([summary([("other", "pass"), ("log", "**pass**")])], b=two)
+        self.assertEqual(sorted(x["box"].strip() for x in w if x["kind"] == "tick"), sorted([BOX, "another thing only a phone shows"]))
+        for said in ("**fail**", "pass, with a note", "fail (Topo suspended behind the lock)"):
+            self.assertEqual(kinds_of([summary([("log", said)])]), ["report"], said)
+        for said in ("**could not run**: speech waits for the whole reply", "not run"):
+            self.assertEqual(kinds_of([summary([("log", said)])]), [], said)
+        self.assertEqual(kinds_of([summary([("other", "pass")])]), [], "a row for another check is nothing for this one")
+        # A comment that is no summary of this build is read as any other: its rows pass nothing, and the
+        # result's heading it quotes lower down is a fail.
+        for heading in ("## Results: build 404651 (21b2755)", "Results: build 404650", "## Results: build 404650 and more"):
+            self.assertEqual(kinds_of([summary([("log", "pass")], heading=heading)]), ["report"], heading)
+        self.assertEqual(kinds_of([summary([("log", "pass")], assoc="NONE")]), [])
+        # A row outside the first `| check | result |` table is not read.
+        loose = result(body="## Results: build 404650\n\n| log | pass |\n")
+        self.assertEqual(kinds_of([loose]), [])
+        # Only a bare or bold `pass` passes: marks inside or around it are something else.
+        for said in ("p_ass", "`pass`", "_pass_", "*pass*", "PASS", "pass."):
+            self.assertEqual(kinds_of([summary([("log", said)])]), ["report"], said)
+        # A summary of this build with no `| check | result |` table is no result, and nothing
+        # under it is read as one.
+        bare = result(body="## Results: build 404650\n\nAll fine.\n\n## result: log\nstatus: fail\n")
+        self.assertEqual(kinds_of([bare]), [])
+        self.assertEqual(janitor.build_results([bare], build()), [])
+        # The heading on a later line is no summary: its rows are nothing.
+        later = result(body="Here are the results.\n## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n")
+        self.assertEqual(kinds_of([later]), [])
+        # Only the first table is read: a second that says otherwise is nothing.
+        twice = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n\n"
+                            "| check | result |\n|---|---|\n| log | fail |\n")
+        self.assertEqual(kinds_of([twice]), ["tick"])
+        # Summary against summary: the newer stands, either way round.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), summary([("log", "fail")], at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), summary([("log", "pass")], at=20)]), ["tick"])
+        # A summary earlier than a per-check result: the per-check one, naming its device, replaces it.
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(status="fail", at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")], at=10), result(at=20)]), ["tick"])
+        self.assertEqual(kinds_of([summary([("log", "pass")], at=10), result(at=20)]), ["tick"])
+        # Newest per respondent: a later fail holds, a later pass replaces a fail.
+        self.assertEqual(kinds_of([summary([("log", "pass")]), result(status="fail", device=None, at=20)]), ["report"])
+        self.assertEqual(kinds_of([summary([("log", "fail")]), result(at=20)]), ["tick"], "its author's whole result replaces it")
+
+    def test_a_summary_that_names_no_device_is_never_a_second_respondent_of_its_author(self):
+        summary = result(body="## Results: build 404650\nan iPhone\n\n| check | result |\n|---|---|\n| log | pass |\n", at=20)
+        named = lambda d, at: result(body=f"## Results: build 404650\ndevice: {d}\n\n| check | result |\n|---|---|\n| log | pass |\n", at=at)
+        self.assertEqual([r["who"] for r in janitor.build_results([summary], build())], [("samdu", "")])
+        self.assertEqual(self.ticks([summary, result(at=10)], boxed("(2)")), [], "one phone's summary and its result are one")
+        self.assertEqual(self.ticks([result(at=10), summary], boxed("(2)")), [], "in either order")
+        older = result(body="## Results: build 404650\n\n| check | result |\n|---|---|\n| log | pass |\n", at=10)
+        self.assertEqual(self.ticks([older, result(at=20)], boxed("(2)")), [], "a summary before its author's named pass")
+        self.assertEqual([x["kind"] for x in self.ticks([summary, result(at=30, author="natasha", assoc="COLLABORATOR")], boxed("(2)"))], ["tick"])
+        self.assertEqual([x["kind"] for x in self.ticks([named("iPhone", 10), named("iPad", 20)], boxed("(2)"))], ["tick"],
+                         "summaries that name two devices are two")
+        self.assertEqual([r["who"] for r in janitor.build_results([named("iPad", 20)])], [],
+                         "with no build to judge its number against, a summary is no result")
 
     def test_a_box_that_asks_for_none_is_never_ticked(self):
         self.assertEqual(self.ticks([result()], boxed("(0)")), [])
@@ -1177,7 +1447,7 @@ class Scripted:
 
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 tool = os.path.basename(sys.argv[0]); a = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f: f.write(tool + " " + " ".join(a) + "\n")
 S = json.load(open(os.environ["FAKE_SCRIPT"]))
@@ -1233,8 +1503,12 @@ if tool == "gh":
         more = start + 100 < len(S.get("issues", []))
         out({"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": more, "endCursor": str(start + 100) if more else None},
                                                 "nodes": page}}}})
+    if a[:2] == ["api", "--allow-escape-sequences"] and a[2].endswith("/logs"):
+        if S.get("codex_log_error"): print(S["codex_log_error"], file=sys.stderr); sys.exit(1)
+        out(S.get("codex_log", ""))
     if a[0] == "api" and "/runs?head_sha=" in a[1]:
         head = a[1].split("head_sha=")[1].split("&")[0]
+        if head in S.get("runs_error", {}): print(S["runs_error"][head], file=sys.stderr); sys.exit(1)
         out([dict({k: v for k, v in r.items() if k != "pull_requests"}, prs=[p["number"] for p in r.get("pull_requests", [])]) for r in S["runs"].get(head, [])])
     def page(path, items):
         # One page as the pool's reads ask for it; pool_full says that endpoint's page came back full,
@@ -1252,7 +1526,7 @@ if tool == "gh":
         # The compare's raw file objects, previous_filename only on a rename as GitHub sends it,
         # with the janitor's own --jq applied by jq itself, so the test reads what its query keeps.
         listed = S.get("files", {}).get(a[1].split("...")[1], [{"filename": "Apps/Client/x.swift"}])
-        raw = {"files": [dict({"sha": "0" * 40, "status": "renamed" if f.get("previous_filename") else "modified",
+        raw = {"behind_by": S.get("behind", {}).get(a[1].split("...")[1].split("?")[0], 0), "files": [dict({"sha": "0" * 40, "status": "renamed" if f.get("previous_filename") else "modified",
                                "additions": 1, "deletions": 0, "changes": 1},
                               **{k: v for k, v in f.items() if v is not None}) for f in listed]}
         import subprocess
@@ -1261,7 +1535,19 @@ if tool == "gh":
         out(q.stdout.strip())
     if a[0] == "api" and "/jobs?" in a[1]: out(S["jobs"])
     if a[0] == "api" and a[1].endswith("/commits/main"): out(S["main"])
+    if a[0] == "api" and "/commits/" in a[1]:
+        if S.get("parents_error"): print(S["parents_error"], file=sys.stderr); sys.exit(1)
+        sha = a[1].rsplit("/", 1)[1]
+        out({"parents": S.get("parents", {}).get(sha, []), "committer": S.get("committers", {}).get(sha, "web-flow"), "verified": True})
+    if a[:3] == ["api", "-X", "PUT"] and a[3].endswith("/update-branch"):
+        if S.get("update_refused"): print(S["update_refused"], file=sys.stderr); sys.exit(1)
+        out({"message": "Updating pull request branch.", "url": "https://github.com/samdu/topo/pull/" + a[3].split("/")[-2]})
+    if a[0] == "api" and re.fullmatch(r"repos/samdu/topo/pulls/\d+", a[1]):
+        if S.get("pr_state_error"): print(S["pr_state_error"], file=sys.stderr); sys.exit(1)
+        st = S.get("pr_states", {}).get(a[1].rsplit("/", 1)[1], "OPEN")
+        out({"merged": st == "MERGED", "state": "open" if st == "OPEN" else "closed"})
     if a[:2] == ["pr", "merge"] and S.get("merge_refused"): print(S["merge_refused"], file=sys.stderr); sys.exit(1)
+    if a[:2] == ["pr", "merge"] and a[2] in S.get("merge_fails", {}): print(S["merge_fails"][a[2]], file=sys.stderr); sys.exit(1)
     # GitHub's own check of --match-head-commit: a head pushed since the read refuses the merge.
     if a[:2] == ["pr", "merge"] and S.get("head_now") and a[a.index("--match-head-commit") + 1] != S["head_now"]:
         print("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)", file=sys.stderr); sys.exit(1)
@@ -1314,26 +1600,95 @@ elif tool == "claude":
     sys.exit(answer.get("exit", 0))
 elif tool == "git":
     if "log" in a: out(S.get("commits", ""))
-    if "worktree" in a and "add" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
+    if "worktree" in a and "add" in a and "--detach" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
+    if "worktree" in a and "add" in a: sys.exit(0)
+    if "fetch" in a and "--quiet" in a and any(x.startswith("+refs/heads/") for x in a): sys.exit(0)
+    if "rev-parse" in a and any(x.startswith("refs/remotes/origin/") for x in a):
+        out(S.get("origin_branch", {}).get(next(x for x in a if x.startswith("refs/remotes/origin/"))[len("refs/remotes/origin/"):], ""))
+    if "rev-parse" in a and "--verify" in a:
+        r = S.get("local_branch", {}).get(a[-1][len("refs/heads/"):]); 
+        if r: out(r)
+        sys.exit(1)
+    # `missing` commits are unknown to the checkout until a fetch of one of `fetch_brings` is in the log.
+    if "cat-file" in a or "diff" in a:
+        log = open(os.environ["FAKE_LOG"]).read()
+        fetched = any(f"fetch --quiet origin {h}" in log for h in S.get("fetch_brings", []))
+        unknown = set() if fetched else set(S.get("missing", []))
+    if "cat-file" in a: sys.exit(1 if a[-1].split("^")[0] in unknown else 0)
     if "diff" in a:
+        # Exactly what `git diff -z --name-only` writes: each path ended by a NUL, no newline.
+        if unknown & set(a[-2:]): print("fatal: bad object", file=sys.stderr); sys.exit(128)
+        if a[-2] in {v.get("commit") for v in S.get("slots", []) if isinstance(v, dict)}:
+            if S.get("slot_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
+            sys.stdout.buffer.write(b"".join(os.fsencode(p) + b"\0" for p in S.get("slot_diff", ["Apps/Client/ChatView.swift"]))); sys.exit(0)
         if S.get("hub_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
-        out(S.get("hub_changed", ""))
+        sys.stdout.write("".join(p + "\0" for p in S.get("hub_changed", "").splitlines())); sys.exit(0)
     if "worktree" in a and "list" in a:
         if S.get("worktrees_fail"): print("fatal: not a git repository", file=sys.stderr); sys.exit(128)
         out(S["worktrees"])
-    if "status" in a: out(S.get("status", {}).get(a[a.index("-C") + 1], ""))
+    # The main checkout as this pass sees it: `phase` is "read" up to its is-ancestor
+    # call, "recheck" between that and the merge, "merged" after it; `race` is what
+    # stands from the recheck on, somebody's change while the pass ran.
+    def phase():
+        log = open(os.environ["FAKE_LOG"]).read().splitlines()[:-1]
+        first = max((i for i, l in enumerate(log) if l.startswith("git -C /r/topo symbolic-ref --short")), default=-1)
+        later = log[first + 1:]
+        if any("--ff-only" in l for l in later): return "merged"
+        return "recheck" if any("--is-ancestor" in l for l in later) else "read"
+    topo = "-C" in a and a[a.index("-C") + 1] == "/r/topo"
+    def co(key, default):
+        ph = phase() if topo else "read"
+        if ph == "merged" and key in S.get("after_merge", {}): return S["after_merge"][key]
+        if ph != "read" and key in S.get("race", {}): return S["race"][key]
+        if ph == "merged" and key == "checkout_head" and not S.get("ff_stuck"): return S.get("checkout_main", S.get("tip", "2222"))
+        return S.get(key, default)
+    if "status" in a:
+        st = co("status", {}).get(a[a.index("-C") + 1], "") if topo else S.get("status", {}).get(a[a.index("-C") + 1], "")
+        if "--untracked-files=no" in a: st = "\n".join(l for l in st.splitlines() if not l.startswith(("??", "!!")))
+        out(st)
+    # A PR's worktree the janitor fast-forwards: `wt` by path gives its branch and
+    # its head, `wt_moved` the branch it is on by its own read since the worktree
+    # list (somebody switched it under the pass), and its head after a merge is the merge's.
+    wpath = a[a.index("-C") + 1] if "-C" in a else None
+    if wpath in S.get("wt", {}) and ("symbolic-ref" in a or ("rev-parse" in a and a[-1] == "HEAD")):
+        branch, head = S["wt"][wpath]
+        log = open(os.environ["FAKE_LOG"]).read().splitlines()[:-1]
+        merged = next((l.split()[-1] for l in log if l.startswith(f"git -C {wpath} merge --ff-only")), None)
+        if "symbolic-ref" in a: out(f"refs/heads/{S.get('wt_moved', {}).get(wpath, branch)}")
+        out(merged or head)
+    if "symbolic-ref" in a:
+        b = S.get("checkout_branch", "main") if "--short" in a else co("checkout_branch", "main")
+        out(b if "--short" in a else (f"refs/heads/{b}" if b else ""))
+    if "rev-parse" in a and "origin/main" in a: out(S.get("checkout_main", S.get("tip", "2222")))
+    if "rev-parse" in a and topo: out(co("checkout_head", S.get("tip", "2222")))
     if "rev-parse" in a: out(S.get("tip", "2222"))
+    if "--is-ancestor" in a: sys.exit(0 if S.get("checkout_ancestor", True) else 1)
+    if "--ff-only" in a and S.get("ff_refused"): print("fatal: Not possible to fast-forward, aborting.", file=sys.stderr); sys.exit(128)
+    if "--ff-only" in a: sys.exit(0)
     if "update-ref" in a and S.get("ref_moved"): print("cannot lock ref: is at 3333 but expected 2222", file=sys.stderr); sys.exit(1)
     sys.exit(0)
 elif tool == "tmux":
+    if a[:2] == ["-N", "new-session"] and S.get("tmux_no_server"): print("no server running on /private/tmp/tmux-501/default", file=sys.stderr); sys.exit(1)
     if a[0] == "list-panes":
         if S.get("tmux_stderr"): print(S["tmux_stderr"], file=sys.stderr); sys.exit(1)
         out(S["panes"])
     sys.exit(0)
 elif tool == "xcrun" and a[:3] == ["simctl", "list", "devices"]:
-    out({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": S.get("simulators", [])}})
+    # `simulators_later` is the list from the pass's `simulators_from`th read on (the log holds this one).
+    n = open(os.environ["FAKE_LOG"]).read().count("simctl list devices")
+    later = "simulators_later" in S and n >= S.get("simulators_from", 3)
+    if S.get("shrink") and n >= S.get("simulators_from", 3):
+        for path, size in S["shrink"].items(): os.truncate(path, size)   # a run changed the cache meanwhile
+    out({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": S["simulators_later"] if later else S.get("simulators", [])}})
 elif tool == "xcrun" and a[:2] == ["simctl", "shutdown"]:
+    if S.get("shutdown_refused"): print("Unable to shutdown device in current state: Booting", file=sys.stderr); sys.exit(149)
     sys.exit(0)
+elif tool == "ps" and "lstart=" in a:
+    out(S.get("lstart", {}).get(a[-1], ""))
+elif tool == "kubectl":
+    # topo-pm is running unless a test says otherwise.
+    if S.get("kubectl_fails"): print("error: You must be logged in to the server (Unauthorized)", file=sys.stderr); sys.exit(1)
+    out("" if S.get("pm_down") else "pod/agent-topo-pm-3-abcde")
 elif tool == "ps":
     # `ps_later` is the list from the pass's second read on: a run that began between them.
     second = open(os.environ["FAKE_LOG"]).read().count("ps -axwwo") > 1
@@ -1399,17 +1754,26 @@ class ReportTarget(unittest.TestCase):
                          ("buddy-prime", "http://192.168.1.201/mesh/buddy-prime/deliver"))
 
 
+class PmRunning:
+    """A shell that says topo-pm is running, for `deliver` called directly."""
+    def agent_running(self, name):
+        return True
+
+
 class Bridge(http.server.BaseHTTPRequestHandler):
     """The PM's bridge, as far as /deliver goes: records every body and
     bearer, answers what the test scripted."""
     status = 200
     received = []
     short_body = False   # a 200 with a Content-Length longer than what is sent: IncompleteRead at the client
+    hold = None          # a threading.Event: the bridge takes the body, then answers nothing until it is set
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
         Bridge.received.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        if Bridge.hold is not None:
+            Bridge.hold.wait(30)
         self.send_response(Bridge.status)
         self.send_header("Content-Type", "application/json")
         answer = json.dumps({"status": "delivered" if Bridge.status == 200 else "no"}).encode()
@@ -1445,7 +1809,7 @@ class WholePass(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", self.work]))
         self.bin = os.path.join(self.work, "bin")
         os.makedirs(self.bin)
-        for tool in ("gh", "git", "tmux", "curl", "bash", "claude", "xcrun", "ps"):
+        for tool in ("gh", "git", "tmux", "curl", "bash", "claude", "xcrun", "ps", "kubectl"):
             p = os.path.join(self.bin, tool)
             with open(p, "w") as f:
                 f.write(FAKE)
@@ -1464,6 +1828,7 @@ class WholePass(unittest.TestCase):
             json.dump(self.seed, f)
         self.env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_LOG=self.log,
                         FAKE_SCRIPT=self.script, HOME=self.work, TOPO_JANITOR_DELIVER_URL=self.url,
+                        TOPO_JANITOR_BACKUP_URL=self.url.replace("/mesh/daphne/", "/mesh/buddy-prime/"),
                         TOPO_JANITOR_MESH_ENV=self.mesh_env, JANITOR_STATE=self.state,
                         TOPO_JANITOR_CLAUDE=os.path.join(self.bin, "claude"))
 
@@ -1514,6 +1879,375 @@ class WholePass(unittest.TestCase):
         s.update(kw)
         return s
 
+    def sequenced(self, **kw):
+        """#7 and #8, both ready and green at heads that contain main."""
+        head8 = "8888aaaa" + "0" * 32
+        prs = [pr(), pr(number=8, headRefName="buddy/y", headRefOid=head8)]
+        runs = {HEAD: [run()], head8: [run(number=8)]}
+        return head8, self.scripted(prs=prs, runs=runs, **kw)
+
+    def test_two_green_prs_merge_in_sequence_the_second_updated_and_revalidated_first(self):
+        head8, s = self.sequenced()
+        merged8 = "8888bbbb" + "0" * 32
+        wt8 = os.path.join(self.work, "wt", "topo-y")
+        # Pass 1: both green, both contain main. #7 merges; #8 does not, since
+        # main has moved under it: it is brought up to date at its head.
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh pr merge 7 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {HEAD}", calls)
+        self.assertNotIn("gh pr merge 8", calls)
+        self.assertIn(f"gh api -X PUT repos/samdu/topo/pulls/8/update-branch -f expected_head_sha={head8}", calls)
+        self.assertLess(calls.index("gh pr merge 7"), calls.index("update-branch"))
+        text = Bridge.received[-1]["body"]["text"]
+        self.assertIn("merged #7", text)
+        self.assertIn("brought #8 (buddy/y) up to date with main after #7 merged", text)
+        self.assertEqual(self.state_file()["updating"]["8"]["from"], head8)
+
+        # Pass 2: GitHub's merge of main is #8's head, its run under way. It is
+        # not merged; its revalidation starts from the engineer's clean worktree.
+        s = self.scripted(prs=[pr(number=8, headRefName="buddy/y", headRefOid=merged8)],
+                          runs={merged8: [run(status="in_progress", conclusion=None, number=8)]},
+                          parents={merged8: [head8, LONG_MAIN]}, origin_branch={"buddy/y": merged8},
+                          wt={wt8: ("buddy/y", head8)},
+                          worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                                    f"worktree {wt8}\nHEAD {head8}\nbranch refs/heads/buddy/y\n\n")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("gh pr merge", calls)
+        self.assertNotIn("update-branch", calls)
+        self.assertIn(f"git -C {wt8} merge --ff-only --no-overwrite-ignore --quiet {merged8}", calls)
+        self.assertLess(calls.index(f"git -C {wt8} symbolic-ref -q HEAD"), calls.index(f"git -C {wt8} merge --ff-only"))
+        self.assertIn(f"git -C {wt8} rev-parse HEAD", calls[calls.index(f"git -C {wt8} merge --ff-only"):], "the result read after")
+        self.assertIn(f"tmux -N new-session -d -s topo-revalidate-8 -c {wt8} scripts/validate-and-push.sh --no-push", calls)
+        self.assertIn("revalidating #8 (buddy/y) at 8888bbb", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["updating"]["8"]["revalidate"], merged8)
+
+        # Pass 3: the revalidation still runs, `test` red meanwhile: nothing merges, nothing starts again.
+        s.update(runs={merged8: [run("failure", number=8)]},
+                 jobs=jobs(select="success", test="failure", review_cap="success", codex="skipped",
+                           post_feedback="skipped", reviewer_ran="failure", review_gate="failure"),
+                 panes=s["panes"] + f"\ntopo-revalidate-8\t{wt8}")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh pr merge", calls)
+        self.assertNotIn("new-session", calls)
+        self.assertNotIn("run rerun", calls, "a red test is never rerun")
+        said = Bridge.received[-1]["body"]["text"] if Bridge.received else ""
+        self.assertNotIn("the reviewer blocked", said)
+        self.assertNotIn("nothing has moved", said)
+
+        # Pass 4: the session is gone and the new head's run is green: #8 merges at it.
+        s.update(runs={merged8: [run(number=8)]}, jobs=jobs(test="success", reviewer_ran="success"), panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh pr merge 8 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {merged8}", calls)
+        self.assertNotIn("new-session", calls)
+
+    def test_a_green_pr_behind_main_is_updated_once_and_a_refusal_is_said_once(self):
+        s = self.scripted(behind={HEAD: 3}, update_refused="HTTP 422: merge conflict between base and head")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh pr merge", calls)
+        self.assertIn(f"pulls/7/update-branch -f expected_head_sha={HEAD}", calls)
+        self.assertIn("GitHub refused to bring abc1234 up to date", Bridge.received[-1]["body"]["text"])
+        p, calls = self.run_pass(s)
+        self.assertNotIn("update-branch", calls, "a refused head is not asked again")
+        self.assertNotIn("gh pr merge", calls)
+
+    def test_a_failed_merge_that_github_made_anyway_ends_the_pass_merges(self):
+        head8, s = self.sequenced(merge_fails={"7": "failed to delete remote branch buddy/x: HTTP 502"},
+                                  pr_states={"7": "MERGED"})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("gh pr merge 7 ", calls)
+        self.assertNotIn("gh pr merge 8", calls, "one merge a pass, even one gh called failed")
+        self.assertIn("pulls/8/update-branch", calls)
+
+    def test_a_failed_merge_whose_outcome_is_unread_merges_nothing_else(self):
+        head8, s = self.sequenced(merge_fails={"7": "timed out"}, pr_state_error="HTTP 502")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh pr merge 8", calls)
+        self.assertNotIn("update-branch", calls)
+        self.assertIn("whether it merged could not be read", Bridge.received[-1]["body"]["text"])
+
+    def test_a_refused_merge_still_open_gives_the_next_its_turn(self):
+        head8, s = self.sequenced(merge_fails={"7": "GraphQL: Required status check is failing"})
+        p, calls = self.run_pass(s)
+        self.assertIn("gh pr merge 8 ", calls)
+
+    def test_an_update_that_failed_short_of_a_422_is_asked_again_and_then_left(self):
+        s = self.scripted(behind={HEAD: 3}, update_refused="HTTP 502: Bad Gateway")
+        p, calls = self.run_pass(s)
+        self.assertIn("pulls/7/update-branch", calls)
+        self.assertNotIn("refused", self.state_file()["updating"]["7"])
+        self.assertNotIn("GitHub refused", Bridge.received[-1]["body"]["text"] if Bridge.received else "")
+        for tries in (2, 3):
+            # GRACE later the head has not moved: it is asked again.
+            st = self.state_file(); st["updating"]["7"]["at"] = ago(timedelta(hours=1))
+            with open(self.state, "w") as f:
+                json.dump(st, f)
+            p, calls = self.run_pass(s)
+            self.assertIn("pulls/7/update-branch", calls, f"try {tries}")
+            self.assertEqual(self.state_file()["updating"]["7"]["tries"], tries)
+        st = self.state_file(); st["updating"]["7"]["at"] = ago(timedelta(hours=1))
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("update-branch", calls, "three asks of one head, then it is left")
+        self.assertIn("asked 3 times", Bridge.received[-1]["body"]["text"])
+
+    def test_an_engineers_own_merge_of_main_after_an_update_is_theirs(self):
+        mine = "7777dddd" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=mine)], runs={mine: [run(status="in_progress", conclusion=None)]},
+                          parents={mine: [HEAD, LONG_MAIN]}, committers={mine: "samdu"}, origin_branch={"buddy/x": mine})
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+
+    def test_a_revalidation_past_its_limit_no_longer_holds_the_line(self):
+        merged, head8 = "7777bbbb" + "0" * 32, "8888aaaa" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged, "launched": True,
+                                                "revalidated_at": ago(timedelta(hours=7))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged), pr(number=8, headRefName="buddy/y", headRefOid=head8)],
+                          runs={merged: [run(status="in_progress", conclusion=None)], head8: [run(number=8)]},
+                          behind={head8: 1}, panes=f"topo-revalidate-7\t{self.wt}")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("pulls/8/update-branch", calls)
+        self.assertIn("has not finished", Bridge.received[-1]["body"]["text"])
+
+    def test_only_the_pr_next_in_line_is_updated_and_the_rest_wait_for_its_revalidation(self):
+        head8, s = self.sequenced()
+        s["behind"] = {HEAD: 1, head8: 1}
+        p, calls = self.run_pass(s)
+        self.assertIn("pulls/7/update-branch", calls)
+        self.assertNotIn("pulls/8/update-branch", calls)
+        # #7's update has not landed yet: #8 waits behind it.
+        p, calls = self.run_pass(s)
+        self.assertNotIn("update-branch", calls)
+        self.assertNotIn("gh pr merge", calls)
+
+    def test_a_list_not_read_whole_updates_nothing(self):
+        s = self.scripted(behind={HEAD: 1}, prs=[pr(), pr(number=8, headRefOid="8" * 40)],
+                          runs={HEAD: [run()]})
+        # #8's runs answer a rate limit, which ends the read of the list.
+        s["runs_error"] = {"8" * 40: "API rate limit exceeded"}
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("update-branch", calls)
+
+    def test_a_revalidated_head_is_no_stale_dev_build(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged, "merge": merged, "launched": True}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          slots=[{"slot": "pr-7", "commit": HEAD[:7]}], final={"7": 0}, gate={merged: 0}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_revalidation_that_cannot_start_is_said_and_holds_nothing(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          parents={merged: [HEAD, LONG_MAIN]}, origin_branch={"buddy/x": merged},
+                          worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                                    f"worktree {self.wt}\nHEAD {HEAD}\nbranch refs/heads/buddy/x\n\n",
+                          status={self.wt: " M Apps/x.swift"})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("new-session", calls)
+        self.assertNotIn("--ff-only", calls)
+        self.assertIn("its revalidation could not start", Bridge.received[-1]["body"]["text"])
+        self.assertIn("has uncommitted changes", Bridge.received[-1]["body"]["text"])
+
+    def updated(self, **kw):
+        """#7 updated 20 minutes ago from HEAD to `merged`, its run under way."""
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        base = dict(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                    parents={merged: [HEAD, LONG_MAIN]}, origin_branch={"buddy/x": merged},
+                    worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                              f"worktree {self.wt}\nHEAD {HEAD}\nbranch refs/heads/buddy/x\n\n",
+                    wt={self.wt: ("buddy/x", HEAD)})
+        base.update(kw)
+        return merged, self.scripted(**base)
+
+    def test_a_worktree_switched_under_the_pass_is_not_fast_forwarded(self):
+        merged, s = self.updated(wt_moved={self.wt: "buddy/other"})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("--ff-only", calls)
+        self.assertNotIn("new-session", calls)
+        self.assertIn("it moved under the pass (now refs/heads/buddy/other", Bridge.received[-1]["body"]["text"])
+
+    def test_a_worktree_at_another_head_is_refused(self):
+        merged, s = self.updated(worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                                           f"worktree {self.wt}\nHEAD {'9' * 40}\nbranch refs/heads/buddy/x\n\n")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+        self.assertIn("not the head before the update", Bridge.received[-1]["body"]["text"])
+
+    def test_a_local_branch_ahead_of_origin_gets_no_worktree(self):
+        merged, s = self.updated(worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n",
+                                 local_branch={"buddy/x": "9" * 40}, checkout_ancestor=False)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("worktree add", calls)
+        self.assertNotIn("new-session", calls)
+        self.assertIn("has commits origin's lacks", Bridge.received[-1]["body"]["text"])
+
+    def test_no_tmux_server_is_said_and_holds_nothing(self):
+        head8 = "8888aaaa" + "0" * 32
+        merged, s = self.updated(tmux_no_server=True)
+        s["prs"].append(pr(number=8, headRefName="buddy/y", headRefOid=head8))
+        s["runs"][head8] = [run(number=8)]
+        s["behind"] = {head8: 1}
+        p, calls = self.run_pass(s)
+        self.assertIn("its revalidation could not start", Bridge.received[-1]["body"]["text"])
+        self.assertIn("no server running", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+        self.assertIn("pulls/8/update-branch", calls, "a revalidation that never started holds nobody")
+        # A second pass: #7's run still under way, and nothing waits on it.
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+
+    def test_a_merge_whose_revalidation_never_started_is_no_stale_build(self):
+        # Built at HEAD; the janitor merged main into it; the revalidation could not start.
+        merged, s = self.updated(tmux_no_server=True)
+        self.run_pass(s)
+        self.assertEqual(self.state_file()["updating"]["7"]["merge"], merged)
+        # Validated by hand since, green and final, waiting on an admin merge.
+        s.update(runs={merged: [run()]}, slots=[{"slot": "pr-7", "commit": HEAD[:7]}], final={"7": 0}, gate={merged: 0},
+                 files={merged: [{"filename": ".github/workflows/pr-validate.yaml"}]})
+        Bridge.received.clear()
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def unlaunched(self, **kw):
+        """#7's revalidation recorded, and the pass that recorded it stopped
+        before `launched`; #8 green and behind, waiting its turn."""
+        merged, head8 = "7777bbbb" + "0" * 32, "8888aaaa" + "0" * 32
+        # Recorded now by the janitor's clock, inside every limit.
+        at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": at.isoformat(), "revalidate": merged,
+                                                "merge": merged, "revalidated_at": at.isoformat()}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        base = dict(prs=[pr(headRefOid=merged), pr(number=8, headRefName="buddy/y", headRefOid=head8)],
+                    runs={merged: [run(status="in_progress", conclusion=None)], head8: [run(number=8)]},
+                    behind={head8: 1}, panes="")
+        base.update(kw)
+        return merged, self.scripted(**base)
+
+    def test_a_revalidation_recorded_but_never_launched_is_said_and_holds_nothing(self):
+        merged, s = self.unlaunched()
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("its revalidation never started", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+        self.assertIn("pulls/8/update-branch", calls, "it holds nobody")
+        Bridge.received.clear()
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received), "said once")
+
+    def test_an_unlaunched_revalidation_is_not_judged_while_tmux_cannot_be_listed(self):
+        merged, s = self.unlaunched(tmux_stderr="error connecting to /private/tmp/tmux-501/default (Permission denied)")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], merged)
+        self.assertNotIn("update-branch", calls)
+
+    def test_an_unlaunched_revalidation_whose_session_stands_holds_the_line(self):
+        merged, s = self.unlaunched(panes=f"topo-revalidate-7\t{self.wt}")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+        self.assertNotIn("update-branch", calls)
+
+    def test_an_unlaunched_revalidation_whose_log_was_made_is_no_lost_start(self):
+        merged, s = self.unlaunched()
+        logs = os.path.join(self.work, "Library", "Logs", "topo-revalidate")
+        os.makedirs(logs, exist_ok=True)
+        open(os.path.join(logs, f"7-{merged[:7]}.log"), "w").close()
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], merged)
+
+    def test_a_launched_revalidation_is_marked_and_its_end_is_no_lost_start(self):
+        merged, s = self.updated()
+        self.run_pass(s)
+        self.assertTrue(self.state_file()["updating"]["7"]["launched"])
+        Bridge.received.clear()
+        s.update(runs={merged: [run(status="in_progress", conclusion=None)]}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_pr_whose_runs_could_not_be_read_holds_every_update(self):
+        head8 = "8888aaaa" + "0" * 32
+        merged, s = self.updated()
+        s["prs"].append(pr(number=8, headRefName="buddy/y", headRefOid=head8))
+        s["runs"][head8] = [run(number=8)]
+        s["behind"] = {head8: 1}
+        s["runs_error"] = {merged: "HTTP 502: Bad Gateway"}
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("update-branch", calls)
+
+    def test_a_finished_revalidation_past_the_limit_is_not_said_stuck(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged, "launched": True,
+                                                "revalidated_at": ago(timedelta(hours=7))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        # Green, and its own validation's, so it waits on an admin merge.
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run()]}, panes="",
+                          files={merged: [{"filename": ".github/workflows/pr-validate.yaml"}]})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("has not finished", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_build_of_an_older_head_is_stale_past_the_janitors_merge(self):
+        merged, older = "7777bbbb" + "0" * 32, "6666aaaa" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged, "merge": merged, "launched": True}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          slots=[{"slot": "pr-7", "commit": older[:7]}], final={"7": 0}, gate={merged: 0}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_branch_no_worktree_holds_gets_one_of_its_own(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          parents={merged: [HEAD, LONG_MAIN]}, origin_branch={"buddy/x": merged})
+        p, calls = self.run_pass(s)
+        path = os.path.join(self.work, "github", ".worktrees", "topo-revalidate-7")
+        self.assertIn(f"git -C /r/topo worktree add --quiet -B buddy/x {path} {merged}", calls)
+        self.assertIn(f"-s topo-revalidate-7 -c {path} ", calls)
+
+    def test_somebody_elses_push_after_an_update_is_not_revalidated_by_the_janitor(self):
+        pushed = "7777cccc" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=pushed)], runs={pushed: [run(status="in_progress", conclusion=None)]},
+                          parents={pushed: ["5555" + "0" * 36]})
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+
     def test_a_pass_merges_pinned_to_the_head_sweeps_and_delivers_as_the_host_to_buddy_prime(self):
         p, calls = self.run_pass(self.scripted())
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -1545,6 +2279,110 @@ class WholePass(unittest.TestCase):
         self.assertIn("swept worktree topo-old", got["body"]["text"])
         self.assertIn("killed tmux topo-old", got["body"]["text"])
         self.assertEqual((self.state_file()["pending"], self.undelivered()), ([], []))
+
+    def test_with_topo_pm_not_running_the_report_goes_to_buddy_prime_saying_so(self):
+        p, calls = self.run_pass(self.scripted())
+        self.assertIn("kubectl get pods -n apps -l agent-pod/name=topo-pm --field-selector=status.phase=Running -o name", calls)
+        self.assertEqual(Bridge.received[-1]["body"]["to"], "topo-pm")
+        self.assertNotIn("sent to buddy-prime", Bridge.received[-1]["body"]["text"])
+        for kw, why in ((dict(pm_down=True), "because topo-pm is not running."),
+                        (dict(kubectl_fails=True), "because whether topo-pm is running could not be read (")):
+            Bridge.received = []
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            p, calls = self.run_pass(self.scripted(**kw))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(len(Bridge.received), 1)
+            got = Bridge.received[0]
+            self.assertEqual((got["path"], got["body"]["to"]), ("/mesh/buddy-prime/deliver", "buddy-prime"))
+            self.assertIn(f"- For topo-pm, sent to buddy-prime {why}", got["body"]["text"])
+            self.assertTrue(got["body"]["notice"]["text"].startswith(f"- For topo-pm, sent to buddy-prime {why}"))
+            self.assertIn("merged #7", got["body"]["text"])
+            self.assertEqual(self.undelivered(), [])
+
+    def test_a_report_to_that_is_no_pod_is_sent_to_whatever_kubectl_says(self):
+        self.env["TOPO_JANITOR_REPORT_TO"] = "buddy-krista"
+        p, calls = self.run_pass(self.scripted(pm_down=True))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("kubectl", calls)
+        self.assertEqual(len(Bridge.received), 1)
+        got = Bridge.received[0]
+        self.assertEqual((got["path"], got["body"]["to"]), ("/mesh/daphne/deliver", "buddy-krista"))
+        self.assertNotIn("sent to buddy-prime", got["body"]["text"])
+
+    def test_with_topo_pm_down_queued_reports_and_a_new_one_go_to_buddy_prime_in_order(self):
+        seed = dict(self.seed, undelivered=[{"id": "old-1", "at": "2026-12-05T01:00Z", "lines": ["first queued"]},
+                                            {"id": "old-2", "at": "2026-12-05T01:15Z", "lines": ["second queued"]}])
+        with open(self.state, "w") as f:
+            json.dump(seed, f)
+        p, calls = self.run_pass(self.scripted(pm_down=True))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(calls.count("kubectl get pods"), 1, "read once a pass")
+        got = Bridge.received
+        self.assertEqual([m["path"] for m in got], ["/mesh/buddy-prime/deliver"] * 3)
+        self.assertEqual([m["body"]["to"] for m in got], ["buddy-prime"] * 3)
+        self.assertEqual([m["body"]["id"] for m in got][:2], ["old-1", "old-2"])
+        self.assertNotIn(got[2]["body"]["id"], ("old-1", "old-2"))
+        for m, line in zip(got, ("first queued", "second queued", "merged #7")):
+            text = m["body"]["text"].splitlines()
+            self.assertEqual(text[1], "- For topo-pm, sent to buddy-prime because topo-pm is not running.")
+            self.assertTrue(m["body"]["notice"]["text"].startswith("- For topo-pm, sent to buddy-prime because topo-pm is not running.\n"))
+            self.assertIn(line, m["body"]["text"])
+        self.assertIn("pass at 2026-12-05T01:00Z", got[0]["body"]["text"])
+        self.assertEqual(self.state_file()["undelivered"], [])
+
+    def test_a_pass_killed_mid_send_retries_the_envelope_it_saved(self):
+        Bridge.hold = threading.Event()
+        try:
+            with open(self.script, "w") as f:
+                json.dump(self.scripted(pm_down=True), f)
+            argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--no-triage"]
+            child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            deadline = time.time() + 30
+            while not Bridge.received and time.time() < deadline and child.poll() is None:
+                time.sleep(0.05)
+            child.kill()
+            child.communicate(timeout=30)
+        finally:
+            Bridge.hold.set()
+            Bridge.hold = None
+        first = Bridge.received[0]
+        self.assertEqual(first["body"]["to"], "buddy-prime")
+        queued = self.state_file()["undelivered"]
+        self.assertEqual(queued[0]["sent"]["body"], first["body"], "saved before it was posted")
+        # topo-pm is back: the retry is the body the killed pass posted, to where it posted it.
+        Bridge.received = []
+        p, _ = self.run_pass(self.scripted())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((Bridge.received[0]["path"], Bridge.received[0]["body"]), (first["path"], first["body"]))
+        self.assertEqual(self.state_file()["undelivered"], [])
+
+    def test_a_retry_posts_the_envelope_it_was_first_sent_in(self):
+        Bridge.status = 503
+        try:
+            p, _ = self.run_pass(self.scripted(pm_down=True))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            first = Bridge.received[-1]
+            self.assertEqual(first["body"]["to"], "buddy-prime")
+            queued = self.state_file()["undelivered"]
+            self.assertEqual([m["id"] for m in queued], [first["body"]["id"]])
+            self.assertEqual(queued[0]["sent"]["body"], first["body"])
+        finally:
+            Bridge.status = 200
+        # topo-pm is back: the kept message goes as it was, where it was going;
+        # this pass's new lines go to topo-pm.
+        Bridge.received = []
+        p, _ = self.run_pass(self.scripted())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(Bridge.received[0]["path"], first["path"])
+        self.assertEqual(Bridge.received[0]["body"], first["body"])
+        self.assertEqual(len(Bridge.received), 2, "the kept message, then this pass's own")
+        new = Bridge.received[1]
+        self.assertNotEqual(new["body"]["id"], first["body"]["id"])
+        self.assertEqual((new["path"], new["body"]["to"]), ("/mesh/daphne/deliver", "topo-pm"))
+        self.assertNotIn("sent to buddy-prime", new["body"]["text"])
+        self.assertIn("swept worktree topo-old", new["body"]["text"])
+        self.assertEqual(self.state_file()["undelivered"], [])
 
     def test_an_idle_signed_in_simulator_is_shut_and_one_in_use_is_left(self):
         u = janitor.SIGNED_IN_SIMULATOR
@@ -1579,6 +2417,23 @@ class WholePass(unittest.TestCase):
 
     def booted(self, **kw):
         return self.scripted(simulators=[{"udid": janitor.SIGNED_IN_SIMULATOR, "name": "iPhone 17", "state": "Booted"}], **kw)
+
+    def test_a_refused_shutdown_is_said_once_per_repeat(self):
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count(
+            f"simulator iPhone 17 ({janitor.SIGNED_IN_SIMULATOR}) would not shut down")
+        for _ in range(2):
+            self.idle_since(40)
+            p, calls = self.run_pass(self.booted(shutdown_refused=True))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("simctl shutdown", calls)
+        self.assertEqual(said(), 1, "not again inside REPEAT")
+        st = self.state_file()
+        st["fired"][f"simulator:{janitor.SIGNED_IN_SIMULATOR}"] = ago(janitor.REPEAT + timedelta(hours=1))
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.idle_since(40)
+        self.run_pass(self.booted(shutdown_refused=True))
+        self.assertEqual(said(), 2, "again once REPEAT is up")
 
     def test_a_simulator_held_by_its_lock_is_left(self):
         self.idle_since(40)
@@ -1617,6 +2472,229 @@ class WholePass(unittest.TestCase):
             self.assertNotIn("simctl shutdown", calls, stamp)
             os.remove(path)
 
+    def simulator_with_caches(self, udid, gib=2):
+        """A simulator's data folder whose Topo compile cache and its `.old` hold `gib` GiB each
+        (sparse), beside what the sweep must leave."""
+        data = os.path.join(self.work, "sims", udid, "data")
+        top = os.path.join(data, "Containers", "Data", "Application", "APP", "Library", "Caches", "zone.hexagon.topo")
+        for d in ("com.apple.e5rt.e5bundlecache/b1", "com.apple.e5rt.e5bundlecache.old", "com.apple.metal"):
+            os.makedirs(os.path.join(top, d))
+        for f in ("com.apple.e5rt.e5bundlecache/b1/model.e5", "com.apple.e5rt.e5bundlecache.old/model.e5"):
+            with open(os.path.join(top, f), "wb") as h:
+                h.truncate(gib * 1024 ** 3)
+        for f in ("com.apple.metal/shaders", "Cache.db"):
+            open(os.path.join(top, f), "w").close()
+        return data, top
+
+    def test_a_shut_down_simulators_compile_cache_is_emptied_and_said_and_a_booted_ones_is_left(self):
+        off, off_top = self.simulator_with_caches("OFF")
+        on, on_top = self.simulator_with_caches("ON")
+        sims = [{"udid": "OFF", "name": "iPhone 18 Pro", "state": "Shutdown", "dataPath": off},
+                {"udid": "ON", "name": "Topo Agent", "state": "Booted", "dataPath": on}]
+        p, calls = self.run_pass(self.scripted(simulators=sims))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for d in ("com.apple.e5rt.e5bundlecache", "com.apple.e5rt.e5bundlecache.old"):
+            self.assertEqual(os.listdir(os.path.join(off_top, d)), [], d)
+            self.assertTrue(os.listdir(os.path.join(on_top, d)), "a booted simulator's cache is left")
+        self.assertEqual(sorted(os.listdir(off_top)), ["Cache.db", "com.apple.e5rt.e5bundlecache", "com.apple.e5rt.e5bundlecache.old", "com.apple.metal"])
+        self.assertEqual(os.listdir(os.path.join(off_top, "com.apple.metal")), ["shaders"])
+        text = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("emptied the Topo app's CoreML compile cache (com.apple.e5rt.e5bundlecache) in 1 shut-down simulator: 4.0 GB freed (iPhone 18 Pro (OFF) 4.0 GB).", text)
+        self.assertNotIn("(ON)", text)
+
+    def test_a_compile_cache_under_the_minimum_or_with_a_validation_slot_held_is_left(self):
+        small, small_top = self.simulator_with_caches("SMALL", gib=1)
+        p, _ = self.run_pass(self.scripted(simulators=[{"udid": "SMALL", "name": "s", "state": "Shutdown", "dataPath": small}]))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.listdir(os.path.join(small_top, "com.apple.e5rt.e5bundlecache")))
+        big, big_top = self.simulator_with_caches("BIG")
+        slot = os.path.join(self.work, "Library", "Caches", "topo-validate", "slots", "1")
+        os.makedirs(slot)
+        import fcntl
+        with open(os.path.join(slot, "lock"), "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            p, _ = self.run_pass(self.scripted(simulators=[{"udid": "BIG", "name": "b", "state": "Shutdown", "dataPath": big}]))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.listdir(os.path.join(big_top, "com.apple.e5rt.e5bundlecache")), "a held slot leaves it")
+        self.assertIn("topo-validate/slots/1/lock is held", p.stdout + p.stderr)
+        # The slot let go, the next pass sweeps it.
+        p, _ = self.run_pass(self.scripted(simulators=[{"udid": "BIG", "name": "b", "state": "Shutdown", "dataPath": big}]))
+        self.assertEqual(os.listdir(os.path.join(big_top, "com.apple.e5rt.e5bundlecache")), [])
+
+    def test_a_link_inside_a_cache_is_removed_and_what_it_names_is_kept(self):
+        data, top = self.simulator_with_caches("OFF")
+        outside = os.path.join(self.work, "outside")
+        os.makedirs(outside)
+        open(os.path.join(outside, "keep"), "w").close()
+        os.symlink(outside, os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1", "dir-link"))
+        os.symlink(os.path.join(outside, "keep"), os.path.join(top, "com.apple.e5rt.e5bundlecache", "file-link"))
+        p, _ = self.run_pass(self.scripted(simulators=[{"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}]))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache")), [])
+        self.assertEqual(os.listdir(outside), ["keep"])
+
+    def test_a_simulator_booted_before_the_locks_were_taken_is_left(self):
+        data, top = self.simulator_with_caches("OFF")
+        off = {"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}
+        open(self.log, "w").close()   # the fake counts this pass's reads of the simulators alone
+        # Step 11 reads once and step 12 once before its locks; the read under them sees it booted.
+        p, _ = self.run_pass(self.scripted(simulators=[off], simulators_later=[dict(off, state="Booted")], simulators_from=3))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.calls().count("simctl list devices"), 3)
+        self.assertTrue(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache")))
+        self.assertNotIn("emptied", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_the_caches_are_measured_again_under_the_locks(self):
+        data, top = self.simulator_with_caches("OFF")
+        sims = [{"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}]
+        new = os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1", "model.e5")
+        # 4 GB at the first read; a run recompiled to 3 GB before the locks were taken: 3 GB is what goes.
+        open(self.log, "w").close()
+        self.run_pass(self.scripted(simulators=sims, shrink={new: 1024 ** 3}, simulators_from=3))
+        self.assertIn("3.0 GB freed", "".join(m["body"]["text"] for m in Bridge.received))
+        # Under the minimum by then: nothing goes.
+        data, top = self.simulator_with_caches("OFF2")
+        sims = [{"udid": "OFF2", "name": "o2", "state": "Shutdown", "dataPath": data}]
+        new = os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1", "model.e5")
+        open(self.log, "w").close()
+        n = len(Bridge.received)
+        self.run_pass(self.scripted(simulators=sims, shrink={new: 1}, simulators_from=3))
+        self.assertTrue(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1")))
+        self.assertNotIn("emptied", "".join(m["body"]["text"] for m in Bridge.received[n:]))
+
+    def test_the_simulator_mutex_or_the_line_held_leaves_the_caches_and_first_use_makes_the_mutex(self):
+        data, top = self.simulator_with_caches("OFF")
+        sims = [{"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}]
+        import fcntl
+        for path in (os.path.join(self.work, "Library", "Caches", "topo-sim", "mutex"),
+                     os.path.join(self.work, "Library", "Caches", "topo-validate", "queue.lock")):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                p, _ = self.run_pass(self.scripted(simulators=sims))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"{path} is held", p.stdout + p.stderr)
+            self.assertTrue(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache")), path)
+        subprocess.run(["rm", "-rf", os.path.join(self.work, "Library", "Caches")])
+        p, _ = self.run_pass(self.scripted(simulators=sims))
+        self.assertTrue(os.path.exists(os.path.join(self.work, "Library", "Caches", "topo-sim", "mutex")), "taken on first use")
+        self.assertEqual(os.listdir(os.path.join(top, "com.apple.e5rt.e5bundlecache")), [])
+
+    def test_a_cache_that_will_not_empty_is_said_once_per_repeat(self):
+        data, top = self.simulator_with_caches("OFF")
+        stuck = os.path.join(top, "com.apple.e5rt.e5bundlecache", "b1")
+        os.chmod(stuck, 0o500)
+        self.addCleanup(lambda: os.chmod(stuck, 0o700))
+        s = self.scripted(simulators=[{"udid": "OFF", "name": "o", "state": "Shutdown", "dataPath": data}])
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count("the compile cache of simulator o (OFF) would not empty")
+        self.run_pass(s)
+        self.assertEqual(said(), 1)
+        self.run_pass(s)
+        self.assertEqual(said(), 1, "not again inside REPEAT")
+        st = self.state_file()
+        st["fired"]["compile-cache:OFF"] = ago(janitor.REPEAT + timedelta(hours=1))
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(said(), 2, "again once REPEAT is up")
+
+    def test_a_clean_main_checkout_behind_origin_is_fast_forwarded(self):
+        p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("git -C /r/topo status --porcelain --untracked-files=no", calls)
+        self.assertIn("git -C /r/topo merge-base --is-ancestor 1111 3333", calls)
+        merge = calls.index("git -C /r/topo merge --ff-only --no-overwrite-ignore --quiet 3333")
+        before, after = calls[:merge], calls[merge:]
+        tail = before[before.index("--is-ancestor"):]
+        for read in ("git -C /r/topo symbolic-ref -q HEAD", "git -C /r/topo rev-parse HEAD",
+                     "git -C /r/topo status --porcelain --untracked-files=no"):
+            self.assertIn(read, tail, f"read again just before the merge: {read}")
+        self.assertIn("git -C /r/topo symbolic-ref -q HEAD", after)
+        self.assertIn("git -C /r/topo rev-parse HEAD", after, "and the result after it")
+        self.assertNotIn("main checkout", "".join(m["body"]["text"] for m in Bridge.received), "a fast-forward is not said")
+        p, calls = self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333"))
+        self.assertNotIn("--ff-only", calls, "at origin/main: nothing to do")
+        self.assertNotIn("--is-ancestor", calls)
+        # An untracked file is not judged; a staged one is.
+        p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333", status={"/r/topo": "?? notes.txt"}))
+        self.assertIn("--ff-only", calls, "an untracked file holds nothing")
+
+    def test_a_dry_run_fast_forwards_nothing(self):
+        p, calls = self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333"), extra=["--dry-run"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("--ff-only", calls)
+        self.assertIn("dry-run: git -C /r/topo merge --ff-only --no-overwrite-ignore --quiet 3333", p.stdout + p.stderr)
+
+    def test_a_fast_forward_refuses_to_overwrite_an_ignored_file(self):
+        """Real git: main comes to track a path the checkout holds as an ignored file."""
+        root = tempfile.mkdtemp(prefix="janitor-ff-")
+        self.addCleanup(shutil.rmtree, root, True)
+        git = lambda *a: subprocess.run(["git", "-C", root, *a], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "t@t"); git("config", "user.name", "t")
+        with open(os.path.join(root, ".gitignore"), "w") as f:
+            f.write("local.env\n")
+        git("add", ".gitignore"); git("commit", "-q", "-m", "one")
+        head = git("rev-parse", "HEAD")
+        git("checkout", "-q", "-b", "ahead")
+        with open(os.path.join(root, "local.env"), "w") as f:
+            f.write("tracked\n")
+        git("add", "-f", "local.env"); git("commit", "-q", "-m", "two")
+        to = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        with open(os.path.join(root, "local.env"), "w") as f:
+            f.write("mine\n")
+        with self.assertRaises(RuntimeError):
+            janitor.Shell(log=lambda s: None).fast_forward(root, head, to)
+        with open(os.path.join(root, "local.env")) as f:
+            self.assertEqual(f.read(), "mine\n", "the ignored file is left as it was")
+        self.assertEqual(git("rev-parse", "HEAD"), head)
+
+    def test_a_main_checkout_that_cannot_follow_is_said_once_per_repeat_and_left(self):
+        texts = lambda: "".join(m["body"]["text"] for m in Bridge.received)
+        cases = [(dict(checkout_branch="buddy/x"), "is on buddy/x, not main"),
+                 (dict(checkout_branch=""), "is on a detached HEAD"),
+                 (dict(status={"/r/topo": " M CLAUDE.md"}), "has changes to tracked files"),
+                 (dict(status={"/r/topo": "M  CLAUDE.md"}), "has changes to tracked files"),
+                 (dict(race={"checkout_branch": "buddy/z"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/buddy/z"),
+                 (dict(race={"checkout_head": "4444"}), "would not fast-forward from 1111 to 3333: it moved under the pass (now refs/heads/main at 4444)"),
+                 (dict(race={"status": {"/r/topo": " M CLAUDE.md"}}), "would not fast-forward from 1111 to 3333: a tracked file changed under the pass"),
+                 (dict(after_merge={"checkout_branch": "buddy/w"}),
+                  "would not fast-forward from 1111 to 3333: after the merge it is refs/heads/buddy/w at 3333, not main at 3333"),
+                 (dict(ff_stuck=True), "would not fast-forward from 1111 to 3333: after the merge it is refs/heads/main at 1111, not main at 3333"),
+                 (dict(checkout_ancestor=False), "is at 1111, which origin/main (3333) does not contain"),
+                 (dict(ff_refused=True), "would not fast-forward from 1111 to 3333")]
+        for kw, why in cases:
+            Bridge.received = []
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            s = self.scripted(checkout_head="1111", checkout_main="3333", **kw)
+            p, calls = self.run_pass(s)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"the main checkout /r/topo {why}", texts(), why)
+            if not {"ff_refused", "ff_stuck", "after_merge"} & set(kw):
+                self.assertNotIn("--ff-only", calls, why)
+            self.run_pass(s)
+            self.assertEqual(texts().count("the main checkout /r/topo"), 1, f"{why}: once per REPEAT")
+        # Past REPEAT it is said again.
+        st = self.state_file()
+        st["fired"]["checkout:behind"] = (datetime.now(timezone.utc) - janitor.REPEAT - timedelta(minutes=1)).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(texts().count("the main checkout /r/topo"), 2, "again after REPEAT")
+        # At origin/main's commit but off main, or with a tracked change, is not following.
+        for kw, why in ((dict(checkout_branch="buddy/x"), "is on buddy/x"), (dict(status={"/r/topo": "M  CLAUDE.md"}), "has changes")):
+            Bridge.received = []
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333", **kw))
+            self.assertIn(f"the main checkout /r/topo {why}", texts(), why)
+        # Once it follows again, the next time it cannot is said at once.
+        self.run_pass(self.scripted(checkout_head="3333", checkout_main="3333"))
+        self.run_pass(self.scripted(checkout_head="1111", checkout_main="3333", checkout_branch="buddy/y"))
+        self.assertIn("is on buddy/y", texts())
+
     def test_a_stalled_pool_is_said_once_and_again_after_it_clears(self):
         stalled = self.scripted(
             pool_runs={"queued": [{"id": 900, "name": "PR validate", "prs": [7]}]},
@@ -1629,6 +2707,24 @@ class WholePass(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(said(), expected, [r["body"]["text"] for r in Bridge.received])
         self.assertIn("select for #7 (run 900)", Bridge.received[-1]["body"]["text"])
+
+    def test_a_hold_past_its_limit_is_said_once_with_its_pid(self):
+        slot = os.path.join(self.work, "Library", "Caches", "topo-validate", "slots", "1")
+        os.makedirs(slot)
+        began = (datetime.now(timezone.utc) - timedelta(minutes=50)).strftime("%a %b %d %H:%M:%S %Y")
+        with open(os.path.join(slot, "suite"), "w") as f:
+            f.write(f"4242\n{began}\nhold\n1800\n")
+        said = lambda: [r["body"]["text"] for r in Bridge.received if "validation slot 1" in r["body"]["text"]]
+        for expected in (1, 1):
+            p, calls = self.run_pass(self.scripted(lstart={"4242": began}))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("ps -o lstart= -p 4242", calls)
+            self.assertEqual(len(said()), expected, [r["body"]["text"] for r in Bridge.received])
+        self.assertIn("a --hold command, pid 4242, has held it 50 min, past its 30 min limit; `kill -- -4242`", said()[0])
+        self.assertIn("`kill -9 -- -4242` if it still stands ten seconds on", said()[0])
+        p, _ = self.run_pass(self.scripted())   # its pid gone: nothing stands, and its key goes
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse([k for k in self.state_file()["fired"] if k.startswith("hold:")])
 
     def test_a_run_in_both_lists_is_counted_once(self):
         # It started between the two reads: listed queued, then in progress, with one job still queued.
@@ -1876,7 +2972,7 @@ class WholePass(unittest.TestCase):
             "gh issue close 44 --repo samdu/topo --reason completed --comment Closed by the janitor's triage as fixed on main by 75af080 (The badge stays green (#44)). main has the fix"])
         self.assertNotIn("gh issue view 46", calls, "a triaged issue is not read")
         self.assertNotIn("gh issue view 47", calls, "nor one with a comment")
-        self.assertIn("--model sonnet --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
+        self.assertIn("--model claude-sonnet-5-5 --effort medium --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
         self.assertIn("SECRET-MARKER", self.asked(), "the body reaches the model")
         text = Bridge.received[-1]["body"]["text"]
         self.assertNotIn("SECRET-MARKER", text, "and no report")
@@ -2756,6 +3852,110 @@ class WholePass(unittest.TestCase):
         self.assertIn("the pass stopped early: KeyError", text)
         self.assertEqual((self.state_file()["pending"], self.undelivered()), ([], []))
 
+    def spent(self, **kw):
+        """A PR whose reviewer never ran and whose one rerun is spent, with
+        the failed codex job's log as `kw` gives it."""
+        j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),
+                 post_feedback="skipped", reviewer_ran="failure", review_gate="failure")
+        st = dict(self.seed, rerun={f"7:{HEAD}": {"run": 99, "job": "codex", "at": ago(timedelta(minutes=50))}})
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        return self.scripted(runs={HEAD: [run("failure", since=timedelta(minutes=30))]}, jobs=j, **kw), j
+
+    def limit_log(self, back):
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
+        return (f"{stamp} ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit "
+                f"https://chatgpt.com/settings/usage to purchase more credits or try again at {back:%I:%M %p}.\n")
+
+    def age_allowance(self, by):
+        st = self.state_file()
+        st["allowance"][f"7:{HEAD}"] = (janitor.parse_time(st["allowance"][f"7:{HEAD}"]) - by).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+
+    def test_a_spent_reviewer_is_rerun_once_when_its_log_says_the_allowance_is_back(self):
+        back = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(second=0, microsecond=0)
+        s, j = self.spent(codex_log=self.limit_log(back))
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh api --allow-escape-sequences repos/samdu/topo/actions/jobs/{job_id(j, 'codex')}/logs", calls)
+        self.assertNotIn("run rerun", calls, "not before the time it gave")
+        self.assertEqual(janitor.parse_time(self.state_file()["allowance"][f"7:{HEAD}"]), back)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("/logs", calls, "read once per head")
+        self.assertNotIn("run rerun", calls)
+        self.age_allowance(timedelta(hours=2, minutes=1))
+        p, calls = self.run_pass(s)
+        self.assertIn(f"gh run rerun --repo samdu/topo --job {job_id(j, 'codex')}", calls)
+        self.assertIn(f"7:allowance:{HEAD}", self.state_file()["rerun"])
+        self.assertIn("the reviewer's allowance was back at", Bridge.received[-1]["body"]["text"])
+        p, calls = self.run_pass(s)
+        self.assertNotIn("run rerun", calls, "the allowance key persists: once per head")
+        self.assertIn("The janitor reruns it no more", Bridge.received[-1]["body"]["text"], "both reruns spent: handed on")
+        self.assertNotIn("/logs", calls)
+        # A new head: the head's keys are pruned with it.
+        self.run_pass(self.scripted(prs=[pr(headRefOid="f" * 40)], runs={}, jobs=j))
+        st = self.state_file()
+        self.assertFalse([k for k in list(st["rerun"]) + list(st["allowance"]) if k.endswith(HEAD)], "pruned with the head")
+
+    def test_the_hand_on_is_said_though_nothing_the_red_line_was_said_of_has_changed(self):
+        """Said red while the allowance rerun waited; the rerun made (a pass
+        that reports nothing), red again with the same jobs and the same
+        allowance time: the hand-on line is still said."""
+        back = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(second=0, microsecond=0)
+        s, _ = self.spent(codex_log=self.limit_log(back))
+        self.run_pass(s)
+        self.assertIn("it is rerun once more after", Bridge.received[-1]["body"]["text"])
+        before = len(Bridge.received)
+        st = self.state_file()
+        st["rerun"][f"7:allowance:{HEAD}"] = {"run": 99, "job": "codex", "at": ago(timedelta(minutes=20))}
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("run rerun", calls)
+        self.assertGreater(len(Bridge.received), before, "a report went")
+        self.assertIn("The janitor reruns it no more: hand it to an engineer", Bridge.received[-1]["body"]["text"])
+
+    def test_a_log_with_no_time_waits_the_fixed_delay(self):
+        s, j = self.spent(codex_log="::error::CODEX_AUTH_JSON secret is unset; the reviewer has no login.\n")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        kept = janitor.parse_time(self.state_file()["allowance"][f"7:{HEAD}"]) - janitor.ALLOWANCE_WAIT
+        self.assertLess(abs(kept - datetime.now(timezone.utc)), timedelta(minutes=2), "ALLOWANCE_WAIT after the pass")
+        self.assertNotIn("run rerun", calls)
+        self.age_allowance(janitor.ALLOWANCE_WAIT)
+        p, calls = self.run_pass(s)
+        self.assertIn(f"gh run rerun --repo samdu/topo --job {job_id(j, 'codex')}", calls)
+
+    def test_the_log_is_read_only_for_a_spent_reviewer_and_a_failed_read_reruns_nothing(self):
+        p, calls = self.run_pass(self.scripted(runs={HEAD: [run("failure")]}, jobs=jobs(test="success", codex="failure", reviewer_ran="failure")))
+        self.assertNotIn("/logs", calls, "a first rerun reads no log")
+        s, _ = self.spent(codex_log_error="HTTP 502")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("/logs", calls)
+        self.assertNotIn("run rerun", calls)
+        self.assertEqual(self.state_file().get("allowance"), {}, "nothing kept, so the next pass reads again")
+        said = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("with its one rerun spent", said)
+        self.assertNotIn("it is rerun once more after", said)
+        self.assertNotIn("reruns it no more", said, "the allowance rerun may yet come")
+        p, calls = self.run_pass(dict(s, codex_log_error=None, codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1))))
+        self.assertIn("/logs", calls)
+        self.assertIn(f"7:{HEAD}", self.state_file()["allowance"])
+        self.assertIn("it is rerun once more after", Bridge.received[-1]["body"]["text"], "the time read is said, though the PR was said red before")
+
+    def test_the_allowance_time_is_pruned_with_its_pr_and_head(self):
+        s, j = self.spent(codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1)))
+        self.run_pass(s)
+        st = self.state_file()
+        st["allowance"][f"9:{HEAD}"] = st["allowance"][f"7:{HEAD}"]   # another PR at the same head, since closed
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(list(self.state_file()["allowance"]), [f"7:{HEAD}"])
+
     def test_no_verdict_reruns_one_job_by_its_id_once_and_the_second_red_is_reported(self):
         j = jobs(select="success", test="success", review_cap="success", codex=("failure", "Run Codex"),
                  post_feedback="skipped", reviewer_ran="failure", review_gate="failure")
@@ -2860,6 +4060,47 @@ class WholePass(unittest.TestCase):
                           build_comments={"3": [result()]}, worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n")
         s.update(kw)
         return s
+
+    def test_a_silent_build_is_said_once_per_repeat(self):
+        s = self.device_pass(builds=[dict(build(), createdAt=ago(timedelta(hours=30)))], build_comments={"3": []})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("--json number,title,body,createdAt", calls)
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count("has had no device result")
+        self.assertEqual(said(), 1)
+        self.run_pass(s)
+        self.assertEqual(said(), 1, "once per REPEAT")
+        # Past REPEAT it is said again.
+        st = self.state_file()
+        key = f"7:build-silent:3:{HEAD}"
+        self.assertIn(key, st["fired"])
+        st["fired"][key] = (datetime.now(timezone.utc) - janitor.REPEAT - timedelta(minutes=1)).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        self.run_pass(s)
+        self.assertEqual(said(), 2, "again after REPEAT")
+
+    def test_two_prs_on_one_silent_build_are_said_and_held_apart(self):
+        other = "a second thing only a phone shows"
+        two = dict(build(checks=(("log", 7, HEAD[:7], BOX), ("other", 8, HEAD[:7], other))), createdAt=ago(timedelta(hours=30)))
+        prs = [boxed(), boxed(box=other, number=8, headRefName="buddy/y")]
+        s = self.device_pass(prs=prs, builds=[two], build_comments={"3": []})
+        self.run_pass(s)
+        texts = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("#7 (buddy/x): samdu/topo-link#3", texts)
+        self.assertIn("#8 (buddy/y): samdu/topo-link#3", texts)
+        st = self.state_file()
+        self.assertIn(f"7:build-silent:3:{HEAD}", st["fired"])
+        self.assertIn(f"8:build-silent:3:{HEAD}", st["fired"])
+        # #7's line comes due again and #8's does not: only #7 is said.
+        st["fired"][f"7:build-silent:3:{HEAD}"] = (datetime.now(timezone.utc) - janitor.REPEAT - timedelta(minutes=1)).isoformat()
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        Bridge.received = []
+        self.run_pass(s)
+        texts = "".join(m["body"]["text"] for m in Bridge.received)
+        self.assertIn("#7 (buddy/x): samdu/topo-link#3", texts)
+        self.assertNotIn("#8 (buddy/y): samdu/topo-link#3", texts)
 
     def written(self, verb):
         path = self.log + "." + verb
@@ -3129,6 +4370,79 @@ class WholePass(unittest.TestCase):
         s["gate"] = {"fedcba9876": 0}
         self.run_pass(s)
         self.assertIn("its head is fedcba9", self.texts(n))
+
+    def test_a_head_that_moved_from_its_build_in_tests_alone_keeps_its_build(self):
+        s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}],
+                          gate={HEAD: 0}, worktrees="", slot_diff=["Tests/Client/HarnessTests.swift", "Tests/ClientUI/ChatUITests.swift"])
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"git -C /r/topo diff -z --name-only --no-renames 2ebe731 {HEAD}", calls)
+        self.assertNotIn("dev build", self.texts())
+        self.assertIn("in Tests/ alone; the build stands", p.stdout + p.stderr)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("diff -z", calls, "settled at this head: not judged again")
+        # A path outside Tests/ beside them is a build behind.
+        s["prs"], s["gate"] = [pr(isDraft=True, headRefOid="fedcba9876")], {"fedcba9876": 0}
+        s["slot_diff"] = ["Tests/Client/HarnessTests.swift", "Apps/Client/ChatView.swift"]
+        self.run_pass(s)
+        self.assertIn("its dev build carries 2ebe731, but its head is fedcba9", self.texts())
+        # So is a diff git could not make.
+        s["prs"], s["gate"], s["slot_unknown"] = [pr(isDraft=True, headRefOid="0123456789")], {"0123456789": 0}, True
+        self.run_pass(s)
+        self.assertIn("its head is 0123456", self.texts())
+
+    def test_a_path_that_only_looks_like_tests_is_said(self):
+        s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}],
+                          gate={HEAD: 0}, worktrees="", slot_diff=["\nTests/example.swift"])
+        self.run_pass(s)
+        self.assertIn(f"its dev build carries 2ebe731, but its head is {HEAD[:7]}", self.texts())
+
+    def test_a_commit_the_checkout_lacks_is_fetched_with_the_head_before_the_compare(self):
+        for gone in ("2ebe731", HEAD):
+            Bridge.received = []
+            open(self.log, "w").close()
+            with open(self.state, "w") as f:
+                json.dump(self.seed, f)
+            s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}], gate={HEAD: 0},
+                              worktrees="", slot_diff=["Tests/Client/HarnessTests.swift"], missing=[gone], fetch_brings=[HEAD])
+            p, calls = self.run_pass(s)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"git -C /r/topo fetch --quiet origin {HEAD}", calls, gone)
+            self.assertLess(calls.index(f"fetch --quiet origin {HEAD}"), calls.index("diff -z"), gone)
+            self.assertNotIn("dev build", self.texts(), f"{gone}: compared after the fetch, Tests/ alone")
+        # A fetch that brings the wrong thing leaves the compare failing, and the line is said.
+        Bridge.received = []
+        with open(self.state, "w") as f:
+            json.dump(self.seed, f)
+        s.update(missing=["2ebe731"], fetch_brings=["something-else"])
+        self.run_pass(s)
+        self.assertIn("its dev build carries 2ebe731", self.texts())
+
+    def test_a_compare_keeps_every_byte_of_a_path(self):
+        repo = os.path.join(self.work, "bytes-repo")
+        git = lambda *a, **kw: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, **kw).stdout.strip()
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        blob = git("hash-object", "-w", "--stdin", input=b"x").decode()
+        names = [b"Tests/a\r", b"Tests/b\r\nc", b"Apps/\xff.swift", b"\nTests/d.swift"]
+        commits = []
+        for paths in ([b"keep"], [b"keep", *names]):
+            subprocess.run(["git", "-C", repo, "read-tree", "--empty"], check=True)
+            for n in paths:
+                subprocess.run([b"git", b"-C", os.fsencode(repo), b"update-index", b"--add", b"--cacheinfo", b"100644," + blob.encode() + b"," + n], check=True)
+            tree = git("write-tree").decode()
+            commits.append(git("commit-tree", tree, *(["-p", commits[-1]] if commits else []), "-m", "x", env=env).decode())
+        got = janitor.Shell().paths_between(repo, *commits)
+        self.assertEqual(sorted(os.fsencode(p) for p in got), sorted(names))
+        self.assertFalse(janitor.tests_only(got))
+        self.assertTrue(janitor.tests_only([p for p in got if p.startswith("Tests/")]))
+
+    def test_tests_only_is_every_path_under_tests(self):
+        self.assertTrue(janitor.tests_only(["Tests/Client/A.swift", "Tests/Fixtures/x.wav"]))
+        self.assertTrue(janitor.tests_only([]), "the same tree")
+        self.assertFalse(janitor.tests_only(["Tests/Client/A.swift", "Apps/Client/A.swift"]))
+        self.assertFalse(janitor.tests_only(["scripts/tests/janitor_test.py"]))
+        self.assertFalse(janitor.tests_only(["Packages/TopoCore/Tests/X.swift"]))
 
     def test_a_behind_build_whose_head_has_not_passed_or_is_being_cut_says_nothing(self):
         s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-7", "commit": "2ebe731"}],

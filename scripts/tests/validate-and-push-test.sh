@@ -15,8 +15,12 @@
 # moved past the commit), one that never lands and a status GitHub refuses post nothing more and
 # exit 2; --no-push refuses a commit origin's
 # branch is not at before any suite runs; a suite with two results is red; a description keeps
-# the logs' path; a head run again keeps the earlier run's logs, five runs a commit; and the
-# `test` job is re-run, by job, only when the commit's newest run has concluded with it red.
+# the logs' path; a head run again keeps the earlier run's logs, five runs a commit; the
+# `test` job is re-run, by job, only when the commit's newest run has concluded with it red;
+# and a head whose tree differs from the branch's green head only where no suite looks runs
+# nothing and carries that head's successes, while one with a suite's success missing, failed
+# or on the fast lane where the full one is wanted, one that changed code, one whose green
+# head's statuses could not be read, and one given --suites run the suites.
 #
 # And of two runs at once: each is in a checkout of its own and a third waits for one; a run
 # whose first suite a sibling is running goes on with its next; one suite of a name runs at a
@@ -49,7 +53,9 @@
 # keeps its place, and is out of the line while its suite runs there. And of --hold: the
 # command runs with the slot held and its own status, in any tree, a validation waiting
 # meanwhile; nothing is pushed or posted; what it leaves behind holds nothing; a signal ends
-# it; and one a SIGKILL left running is an orphan the next run starts nothing beside.
+# it; its slot's holder goes as it ends, by a signal too; its command is ended at its limit,
+# which is on the slot's record, and a limit that is no time is refused; and one a SIGKILL
+# left running is an orphan the next run starts nothing beside.
 #
 #   scripts/tests/validate-and-push-test.sh
 set -uo pipefail
@@ -89,6 +95,8 @@ case "$*" in
   "api repos/samdu/topo/actions/workflows/pr-validate.yaml/runs?head_sha="*) printf '%s\n' "${FAKE_RUN-}" ;;
   "api repos/samdu/topo/actions/runs/99/jobs?"*) printf '%s\n' "${FAKE_TEST_JOB-}" ;;
   "run rerun --repo samdu/topo --job 4242") ;;
+  # A commit's statuses as GitHub's combined status (FAKE_STATUSES), through the script's --jq.
+  "api repos/samdu/topo/commits/"*"/status?per_page=100 "*) [ "${FAKE_STATUS_READ-}" != fail ] || exit 1; none='{"statuses": []}'; jq -r "${@: -1}" <<<"${FAKE_STATUSES:-$none}" ;;
   # The branch's open PRs and a PR's comments as GitHub's JSON (FAKE_PRS, FAKE_COMMENTS), put
   # through the script's own --jq query, its last argument, as gh does.
   "pr list --repo samdu/topo --head topic --state open "*) [ "${FAKE_PR_LIST-}" != fail ] || exit 1; jq -r "${@: -1}" <<<"${FAKE_PRS:-[]}" ;;
@@ -232,6 +240,137 @@ is "docs: exits 0" "$status" 0
 is "docs: pushed" "$(origin_head)" "$sha"
 is "docs: no suite ran" "$(recorded head)" ""
 is "docs: no gh call but the PR's state and the look for a red test job" "$(grep -vcE 'actions/workflows|^pr list ' "$GH_CALLS")" 0
+
+# A head whose tree differs from the branch's green head only where no suite looks: main
+# moved on in documentation and the branch merged it. Nothing runs, and each success the green
+# head has is posted to the new one, carried; anything short of that runs the suites.
+st() { printf '{"context":"local/%s","state":"%s","description":"%s passed, %s lane, 3 min on h; logs x"}' "$1" "$2" "$1" "$3"; }
+statuses() { local IFS=,; printf '{"statuses":[%s]}' "$*"; }
+merge_docs() {  # main gains a documentation commit, which the branch merges; $sha is the merge
+  local main_wt="$work/$1/main"
+  [ -d "$main_wt" ] || git -C "$repo" worktree add -q "$main_wt" main
+  git -C "$main_wt" pull -q --ff-only origin main 2>/dev/null || true
+  mkdir -p "$main_wt/docs"; echo "$RANDOM" >> "$main_wt/docs/testing.md"
+  g -C "$main_wt" add -A && g -C "$main_wt" commit -qm docs && git -C "$main_wt" push -q origin main
+  g -C "$repo" merge -q --no-edit main
+  sha="$(git -C "$repo" rev-parse HEAD)"
+}
+scratch carry Apps/Client/SettingsView.swift
+validate
+is "carry: the branch's first head runs its suites and is pushed" "$status:$(origin_head)" "0:$sha"
+green="$sha"
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
+merge_docs carry
+# With the microphone not granted, which a carry never asks after, and no slot made beforehand.
+rm -rf "$TOPO_VALIDATE_CACHE/slots"
+FAKE_MIC=0 validate
+is "carry: exits 0" "$status" 0
+is "carry: no suite ran" "$(recorded head)" ""
+is "carry: pushed" "$(origin_head)" "$sha"
+is "carry: each success posted to the new head" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "carry: the green head's statuses were read" "$(grep -c "commits/$green/status" "$GH_CALLS")" 1
+is "carry: each status says what it carries, by its whole sha" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 3
+case "$out" in *"carry: ${sha:0:7} differs from ${green:0:7}"*) ok "carry: says so" ;; *) fail "carry: $out" ;; esac
+is "carry: no status names logs, which no run here made" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c " logs ")" 0
+[ ! -e "$TOPO_VALIDATE_CACHE/slots" ] && ok "carry: no slot is made" || fail "carry: a slot was made: $out"
+# A carry of a carry: the statuses the carry posted are the green head's.
+carried_statuses() {  # the statuses posted to $sha, as GitHub's combined status
+  sed -n "s|^api --silent -X POST repos/samdu/topo/statuses/$sha -f context=\([^ ]*\) -f state=\([^ ]*\) -f description=\(.*\)$|\1\t\2\t\3|p" "$GH_CALLS" \
+    | jq -R -s -c '{statuses: [split("\n")[] | select(length > 0) | split("\t") | {context: .[0], state: .[1], description: .[2]}]}'
+}
+export FAKE_STATUSES="$(carried_statuses)"
+green="$sha"
+merge_docs carry
+: > "$GH_CALLS"
+validate
+is "carry of a carry: no suite ran" "$status:$(recorded head)" "0:"
+is "carry of a carry: carried from the carry" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 3
+# Already pushed: the green head is the commit's first parent.
+: > "$GH_CALLS"
+validate
+is "carry, already pushed: no suite ran" "$status:$(recorded head)" "0:"
+is "carry, already pushed: the first parent's statuses were read" "$(grep -c "commits/$(git -C "$repo" rev-parse "$sha^1")/status" "$GH_CALLS")" 1
+# The same tree as the green head: carried.
+green="$sha"
+g -C "$repo" commit -q --allow-empty -m nothing; sha="$(git -C "$repo" rev-parse HEAD)"
+validate
+is "carry, the same tree: no suite ran" "$status:$(recorded head)" "0:"
+is "carry, the same tree: carried" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+# Full-lane successes serve the fast lane.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success full)" "$(st topo_ui success full)" "$(st others success full)")"
+merge_docs carry
+validate
+is "carry, full-lane successes on the fast lane: no suite ran" "$status:$(recorded head)" "0:"
+# --lane: the suites run.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
+merge_docs carry
+validate --lane fast
+is "carry, --lane named: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+green="$sha"
+# Origin's branch head unread at the carry, the second read of it: the suites run.
+mkdir -p "$work/lsfail"
+printf '#!/bin/sh\nif [ "$1" = ls-remote ]; then n=$(($(cat "%s/lsfail/n" 2>/dev/null || echo 0) + 1)); echo $n > "%s/lsfail/n"; [ "$n" != 2 ] || exit 128; fi\nexec %s "$@"\n' "$work" "$work" "$(command -v git)" > "$work/lsfail/git"
+chmod +x "$work/lsfail/git"
+merge_docs carry
+rm -f "$work/lsfail/n"
+PATH="$work/lsfail:$PATH" validate
+is "origin's branch head unread at the carry: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+green="$sha"
+# A suite red, or missing, on the green head: the suites run.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui failure fast)" "$(st others success fast)")"
+merge_docs carry
+validate
+is "a suite red on the green head: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+green="$sha"
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st others success fast)")"
+merge_docs carry
+validate
+is "a suite missing on the green head: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+# Its statuses unread: the suites run.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
+merge_docs carry
+FAKE_STATUS_READ=fail validate
+is "the green head's statuses unread: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+# --suites: they run.
+merge_docs carry
+validate --suites topo_unit
+is "carry, --suites named: they run" "$status:$(recorded suites)" "0:topo_unit"
+# A code change since the green head, beside the documentation: the suites run, and nothing
+# about the green head is asked.
+merge_docs carry
+echo y >> "$repo/Apps/Client/SettingsView.swift"; g -C "$repo" commit -qam code; sha="$(git -C "$repo" rev-parse HEAD)"
+: > "$GH_CALLS"
+validate
+is "code since the green head: the suites run" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+is "code since the green head: its statuses are not asked for" "$(grep -c '/status?' "$GH_CALLS")" 0
+# A green head that is not an ancestor: the suites run, though the trees are the same.
+export FAKE_STATUSES="$(statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
+green="$(origin_head)"
+sha="$(git -C "$repo" commit-tree "$green^{tree}" -p "$green^" -m beside)"
+g -C "$repo" reset -q --hard "$sha"
+validate
+is "a green head that is no ancestor: the suites run" "$(recorded suites)" "topo_unit topo_ui others"
+g -C "$repo" reset -q --hard "$green"; sha="$green"
+# The full lane: a green head on the fast lane serves it not, nor one with no real ear beside
+# topo_ui; one on the full lane with it does, and the real ear is carried with topo_ui.
+scratch carryvoice Apps/Client/Ear.swift
+validate
+is "carry, voice: the first head runs on the full lane" "$status:$(recorded lane)" "0:full"
+for case in fast "full no-ear" "full ear"; do
+  set -- $case
+  ear=""; [ "${2-}" != ear ] || ear=',{"context":"local/real_ear","state":"success","description":"Parakeet heard the fixture on h; logs x"}'
+  export FAKE_STATUSES="$(statuses "$(st topo_unit success "$1")" "$(st topo_ui success "$1")" "$(st others success "$1")")"
+  FAKE_STATUSES="${FAKE_STATUSES%]\}}$ear]}"
+  merge_docs carryvoice
+  validate
+  case "$case" in
+    "full ear")
+      is "carry, full lane with the real ear: no suite ran" "$status:$(recorded head)" "0:"
+      is "carry, full lane with the real ear: it is carried too" "$(posted)" "local/topo_unit=success local/topo_ui=success local/real_ear=success local/others=success " ;;
+    *) is "carry, full lane wanted, green head $case: the suites run" "$status:$(recorded lane)" "0:full" ;;
+  esac
+done
+unset FAKE_STATUSES
 
 # An app change off the voice path: every suite, the fast lane, at the commit and nothing else.
 scratch app Apps/Client/SettingsView.swift
@@ -551,7 +690,7 @@ is "no slots at all: exits 2" "$status" 2
 scratch edited Apps/Client/SettingsView.swift
 begin "$repo" "$work/edited/record" "$work/edited/hold" FAKE_HOLD_SUITE=topo_unit
 edited="$repo/scripts/validate-and-push.sh"
-past="$(awk '/^if \[ "\$\{#chosen\[@\]\}" -gt 0 \]; then$/ { inside = 1 } inside && /^fi$/ { print NR; exit }' "$edited")"
+past="$(awk '/^if \[ "\$\{#chosen\[@\]\}" -gt 0 \]/ { inside = 1 } inside && /^fi$/ { print NR; exit }' "$edited")"
 [ -n "$past" ] || fail "an edit mid-run: no end to the suites' block in the script"
 { head -n "$past" "$edited"; echo 'echo EDITED-MID-RUN >&2; exit 99'; tail -n +"$((past + 1))" "$edited"; } > "$work/edited/script"
 cat "$work/edited/script" > "$edited"
@@ -1587,13 +1726,15 @@ rm -f "$TOPO_VALIDATE_CACHE/slots/1/suite"
 # By hand: a command with the checkout held, in the line as a validation is. It asks nothing
 # of where it is run from, has the command's output and exit, starts no suite and posts and
 # pushes nothing; a validation meanwhile waits; what the command leaves running holds
-# nothing; a signal ends the command; and a command a SIGKILL of the script left running is
-# found by the next run, which starts nothing beside it.
+# nothing; a signal ends the command; the slot's holder goes as the hold ends; and a command
+# a SIGKILL of the script left running is found by the next run, which starts nothing beside
+# it.
 scratch hold Packages/TopoLink/Package.swift
 held_out="$(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo said; exit 7' 2>/dev/null)" && status=0 || status=$?
 is "a hold, from no worktree at all: the command's exit" "$status" 7
 is "a hold: the command's output" "$held_out" "said"
 is "a hold: nothing posted" "$(grep -c . "$GH_CALLS")" 0
+is "a hold ended: its slot's holder is gone with it" "$(cat "$TOPO_VALIDATE_CACHE"/slots/*/holder 2>/dev/null)" ""
 [ ! -e "$TOPO_VALIDATE_CACHE/slots/1/checkout" ] && ok "a hold: no checkout is made" || fail "a hold: a checkout was made"
 (cd "$repo" && PATH="$work/bin:$PATH" scripts/validate-and-push.sh --hold) > /dev/null 2>&1 && status=0 || status=$?
 is "a hold with no command: exits 2" "$status" 2
@@ -1608,6 +1749,7 @@ is "a hold standing: no suite ran" "$(recorded suites)" ""
 held_pid="$(cat "$work/hold/marker")"
 kill -TERM "$holding"; wait "$holding"; is "a signal to a hold: exits 143" "$?" 143
 until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a signal to a hold: its command is ended" || fail "a signal to a hold: its command is still running"
+is "a signal to a hold: its slot's holder is gone with it" "$(cat "$TOPO_VALIDATE_CACHE"/slots/*/holder 2>/dev/null)" ""
 LOCK_WAIT=0 validate
 is "a hold ended: the next validation waits for nothing" "$status" 0
 (cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold -- sh -c "sleep 30 & echo \$! > '$work/hold/left'") > /dev/null 2>&1
@@ -1632,6 +1774,141 @@ kill "$held_pid" 2>/dev/null
 until_true eval "! kill -0 $held_pid 2>/dev/null"
 LOCK_WAIT=5 validate
 is "the command left behind ended: the next validation runs" "$status" 0
+# A hold's limit: the command is ended at it and the hold exits 124, its slot let go; the
+# limit is on the slot's record, in seconds, while the command runs (30 minutes unless
+# --limit names another); and a limit that is no time is refused before anything waits.
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo \$\$ > '$work/hold/marker'; exec sleep 60") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold: its command never started: $(cat "$work/hold/out")"
+until_true test -s "$TOPO_VALIDATE_CACHE/slots/1/suite"
+is "a hold with no limit named: 30 minutes on the slot's record" "$(sed -n 3,4p "$TOPO_VALIDATE_CACHE/slots/1/suite" | tr '\n' ' ')" "hold 1800 "
+kill -TERM "$holding"; wait "$holding" 2>/dev/null
+: > "$work/hold/marker"
+started=$SECONDS
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold --limit 3s -- sh -c "echo \$\$ > '$work/hold/marker'; exec sleep 60") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a limited hold: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+until_true test -s "$TOPO_VALIDATE_CACHE/slots/1/suite"
+is "a limited hold: its limit on the slot's record" "$(sed -n 3,4p "$TOPO_VALIDATE_CACHE/slots/1/suite" | tr '\n' ' ')" "hold 3 "
+wait "$holding"; is "a hold past its limit: exits 124" "$?" 124
+took=$((SECONDS - started))
+[ "$took" -ge 3 ] && [ "$took" -lt 10 ] && ok "a hold past its limit: ended at it, not before and not at its command's end" || fail "a hold past its limit: took $took s for a limit of 3 s"
+kill -0 "$held_pid" 2>/dev/null && fail "a hold past its limit: its command is still running" || ok "a hold past its limit: its command is ended"
+case "$(cat "$work/hold/out")" in *"ran past its limit of 3s"*) ok "a hold past its limit: says so" ;; *) fail "a hold past its limit: $(cat "$work/hold/out")" ;; esac
+is "a hold past its limit: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+LOCK_WAIT=0 validate
+is "a hold past its limit: the next validation waits for nothing" "$status" 0
+# A command that ignores SIGTERM: killed HOLD_KILL_AFTER seconds on, and the hold exits 124.
+: > "$work/hold/marker"
+started=$SECONDS
+(cd "$work" && PATH="$work/bin:$PATH" HOLD_KILL_AFTER=2 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold ignoring SIGTERM: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+wait "$holding"; is "a hold whose command ignores SIGTERM: exits 124" "$?" 124
+took=$((SECONDS - started))
+[ "$took" -ge 4 ] && [ "$took" -lt 12 ] && ok "a hold whose command ignores SIGTERM: killed at its limit and two seconds" || fail "a hold whose command ignores SIGTERM: took $took s"
+kill -0 "$held_pid" 2>/dev/null && { fail "a hold whose command ignores SIGTERM: it is still running"; kill -KILL "$held_pid"; } || ok "a hold whose command ignores SIGTERM: it is killed"
+case "$(cat "$work/hold/out")" in *"did not end at SIGTERM in 2s; it is killed"*) ok "a hold whose command ignores SIGTERM: says so" ;; *) fail "a hold whose command ignores SIGTERM: $(cat "$work/hold/out")" ;; esac
+is "a hold whose command ignores SIGTERM: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+# The command's process group is ended, not its leader alone: what it started that ignores
+# SIGTERM too is killed with it, and so is what outlived a leader that SIGTERM ended.
+for case in "both ignore" "child ignores"; do
+  : > "$work/hold/marker"; : > "$work/hold/child"
+  if [ "$case" = "both ignore" ]; then
+    held="trap '' TERM; echo \$\$ > '$work/hold/marker'; sleep 600 & echo \$! > '$work/hold/child'; wait"
+  else
+    held="echo \$\$ > '$work/hold/marker'; (trap '' TERM; exec sleep 600) & echo \$! > '$work/hold/child'; wait"
+  fi
+  (cd "$work" && PATH="$work/bin:$PATH" HOLD_KILL_AFTER=2 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "$held") > "$work/hold/out" 2>&1 &
+  holding=$!
+  until_true reached "$work/hold/child" || fail "a hold, $case: its command never started: $(cat "$work/hold/out")"
+  held_pid="$(cat "$work/hold/marker")" child="$(cat "$work/hold/child")"
+  wait "$holding"; is "a hold, $case SIGTERM: exits 124" "$?" 124
+  until_true eval "! kill -0 $child 2>/dev/null" && ok "a hold, $case SIGTERM: what its command started is killed" || { fail "a hold, $case SIGTERM: pid $child still runs: $(cat "$work/hold/out")"; kill -KILL "$child"; }
+  kill -0 -- "-$held_pid" 2>/dev/null && { fail "a hold, $case SIGTERM: its group still has a member"; kill -KILL -- "-$held_pid"; } || ok "a hold, $case SIGTERM: its group is empty"
+done
+# The record gone by the limit (the command ending at it, here taking it away itself): the
+# hold still ends its command and exits 124.
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "echo \$\$ > '$work/hold/marker'; while [ ! -s '$TOPO_VALIDATE_CACHE/slots/1/suite' ]; do sleep 0.1; done; rm -f '$TOPO_VALIDATE_CACHE/slots/1/suite'; exec sleep 60") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold whose record is gone: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+wait "$holding"; is "a hold whose record is gone by its limit: exits 124" "$?" 124
+until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a hold whose record is gone by its limit: its command is ended" || { fail "a hold whose record is gone: its command still runs"; kill -KILL "$held_pid"; }
+# The leader's pid another process's by the SIGKILL (its start reads otherwise, by a fake ps
+# that turns once the hold has sent SIGTERM): nothing is killed, and the hold still exits 124.
+mkdir -p "$work/hold/turn"
+cat > "$work/hold/turn/ps" <<'PS'
+#!/bin/sh
+if [ "$1 $2 $3" = "-o lstart= -p" ] && [ -s "$HOLD_PS_FLAG" ] && [ "$4" = "$(cat "$HOLD_PS_FLAG")" ]; then
+  echo "Mon Jan  1 00:00:00 2001"; exit 0
+fi
+exec /bin/ps "$@"
+PS
+chmod +x "$work/hold/turn/ps"
+: > "$work/hold/marker"; : > "$work/hold/flag"
+(cd "$work" && PATH="$work/hold/turn:$work/bin:$PATH" HOLD_PS_FLAG="$work/hold/flag" HOLD_KILL_AFTER=3 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold whose pid turns: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+for _ in $(seq 100); do grep -q "ran past its limit" "$work/hold/out" && break; perl -e 'select(undef,undef,undef,0.1)'; done
+echo "$held_pid" > "$work/hold/flag"
+wait "$holding"; is "a hold whose pid reads another's by the SIGKILL: exits 124" "$?" 124
+kill -0 "$held_pid" 2>/dev/null && ok "a hold whose pid reads another's by the SIGKILL: it is not killed" || fail "a hold whose pid reads another's by the SIGKILL: it was killed: $(cat "$work/hold/out")"
+case "$(cat "$work/hold/out")" in *"pid $held_pid is another process's by now; nothing of it is killed"*) ok "a hold whose pid turns: says so" ;; *) fail "a hold whose pid turns: $(cat "$work/hold/out")" ;; esac
+kill -KILL -- "-$held_pid" 2>/dev/null
+# A command that is not there: 127, as a shell gives.
+(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold -- no-such-command-here) > "$work/hold/out" 2>&1 && status=0 || status=$?
+is "a hold of a command that is not there: exits 127" "$status" 127
+# The timer signals only the process that began when the hold did: one whose start reads
+# otherwise by then (its pid another's), or not at all (gone), is signalled nothing, and the
+# command runs to its own end. The start reads so from the moment the command has begun, well
+# inside the limit.
+mkdir -p "$work/hold/ps"
+cat > "$work/hold/ps/ps" <<'PS'
+#!/bin/sh
+if [ "$1 $2 $3" = "-o lstart= -p" ] && [ -s "$HOLD_PS_FLAG" ] && [ "$4" = "$(cut -d' ' -f1 "$HOLD_PS_FLAG")" ]; then
+  [ "$(cut -d' ' -f2 "$HOLD_PS_FLAG")" = missing ] || echo "Mon Jan  1 00:00:00 2001"
+  exit 0
+fi
+exec /bin/ps "$@"
+PS
+chmod +x "$work/hold/ps/ps"
+for mode in changed missing; do
+  : > "$work/hold/marker"; : > "$work/hold/flag"
+  (cd "$work" && PATH="$work/hold/ps:$work/bin:$PATH" HOLD_PS_FLAG="$work/hold/flag" exec "$repo/scripts/validate-and-push.sh" --hold --limit 5s -- sh -c "echo \$\$ > '$work/hold/marker'; sleep 8") > "$work/hold/out" 2>&1 &
+  holding=$!
+  until_true reached "$work/hold/marker" || fail "a hold's start $mode: its command never started: $(cat "$work/hold/out")"
+  echo "$holding $mode" > "$work/hold/flag"
+  wait "$holding"; is "a hold whose start reads $mode at its limit: its command runs to its end" "$?" 0
+  case "$(cat "$work/hold/out")" in *"past its limit"*) fail "a hold whose start reads $mode: signalled: $(cat "$work/hold/out")" ;; *) ok "a hold whose start reads $mode: not signalled" ;; esac
+done
+# A hold killed outright leaves its timer, which holds none of its output and no lock.
+rm -f "$work/hold/fifo"; mkfifo "$work/hold/fifo"
+cat "$work/hold/fifo" > "$work/hold/out" &
+reader=$!
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" exec "$repo/scripts/validate-and-push.sh" --hold --limit 1m -- sh -c "echo \$\$ > '$work/hold/marker'; exec sleep 60") > "$work/hold/fifo" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold killed outright with its timer: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+kill -KILL "$holding"; wait "$holding" 2>/dev/null
+kill "$held_pid" 2>/dev/null
+until_true eval "! kill -0 $reader 2>/dev/null" && ok "a hold killed outright: its timer holds none of its output" || { fail "a hold killed outright: its output is still held open"; kill "$reader"; }
+is "a hold killed outright: its timer holds no slot's lock" "$(lockf -k -s -t 0 "$TOPO_VALIDATE_CACHE/slots/1/lock" echo free 2>/dev/null || echo held)" free
+held_out="$(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold --limit 1h -- sh -c 'for _ in $(seq 100); do [ -z "$(sed -n 4p "$0" 2>/dev/null)" ] || break; sleep 0.1; done; sed -n 4p "$0"' "$TOPO_VALIDATE_CACHE/slots/1/suite" 2>/dev/null)" && status=0 || status=$?
+is "a hold limited in hours: in seconds on the record" "$status:$held_out" "0:3600"
+for limit in 0 0s 5d m -3 ""; do
+  (cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold --limit "$limit" -- sh -c "echo ran > '$work/hold/refused.ran'") > /dev/null 2>&1 && status=0 || status=$?
+  is "a hold limited by '$limit': refused" "$status" 2
+done
+(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold --limit) > /dev/null 2>&1 && status=0 || status=$?
+is "a hold with --limit and nothing after: refused" "$status" 2
+[ ! -e "$work/hold/refused.ran" ] && ok "a refused limit: the command never ran" || fail "a refused limit: the command ran"
 # From a worktree no validation would run in, detached and dirty: the command runs, and the
 # tree, origin and the commit's statuses are as they were.
 git -C "$repo" checkout -q --detach
