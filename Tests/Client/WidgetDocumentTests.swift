@@ -34,7 +34,7 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(mark.from, ISO8601DateFormatter().date(from: "2026-12-05T21:00:00Z"))
         XCTAssertEqual(mark.to, ISO8601DateFormatter().date(from: "2026-12-06T02:00:00Z"))
         // The kept copy reads back as the same document, with no notes.
-        let again = WidgetDocument.read(reading.document.text)
+        let again = WidgetDocument.read(reading.document.text, from: .store)
         XCTAssertEqual(again.notes, [])
         XCTAssertEqual(again.document.families, reading.document.families)
     }
