@@ -1,3 +1,5 @@
+// The phone's and the hub's: the watch and the television compile this folder too and link no tool service.
+#if canImport(TopoTools)
 import Foundation
 import os
 import TopoTools
@@ -157,3 +159,4 @@ final class Cancellation: Sendable {
         if cancelled.withLock({ $0 }) { throw CancellationError() }
     }
 }
+#endif
