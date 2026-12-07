@@ -214,6 +214,7 @@ class Decisions(unittest.TestCase):
         state = {"rerun": {f"7:{HEAD}": {"run": 99}}}
         w = janitor.decide_pr(pr(), run("failure"), j, state, NOW)
         self.assertEqual(kinds(w), ["report:red"])
+        self.assertNotIn("reruns it no more", w[0]["text"], "codex red with no time read: the allowance rerun may come")
         self.assertIn("no verdict", w[0]["text"])
         self.assertIn("(codex, reviewer_ran)", w[0]["text"], "the second red names its red jobs")
 
@@ -233,7 +234,12 @@ class Decisions(unittest.TestCase):
         self.assertEqual((w[0]["key"], w[0]["job"]), (f"7:allowance:{HEAD}", "codex"))
         self.assertIn("the reviewer's allowance was back at 2026-09-26 19:59Z", w[0]["text"])
         state["rerun"][f"7:allowance:{HEAD}"] = {"run": 99}
-        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, state, NOW)), ["report:red"], "once per head")
+        w = janitor.decide_pr(pr(), r, j, state, NOW)
+        self.assertEqual(kinds(w), ["report:spent"], "once per head, and handed on")
+        self.assertIn("The janitor reruns it no more", w[0]["text"])
+        said = janitor.pr_fingerprint(pr(), r, j, ["red"], state["allowance"][f"7:{HEAD}"])
+        self.assertNotEqual(janitor.pr_fingerprint(pr(), r, j, ["spent"], state["allowance"][f"7:{HEAD}"]), said,
+                            "the hand-on is said though the jobs and the allowance read as before")
         w = janitor.decide_pr(pr(), r, j, {"allowance": state["allowance"]}, NOW)
         self.assertEqual((kinds(w), w[0]["key"]), (["rerun"], f"7:{HEAD}"), "the first rerun is the ordinary one")
 
@@ -361,6 +367,7 @@ class Decisions(unittest.TestCase):
         w = janitor.decide_pr(pr(), run("cancelled"), [], done, NOW)
         self.assertEqual(kinds(w), ["report:cancelled"])
         self.assertIn("its one rerun is spent", w[0]["text"])
+        self.assertIn("The janitor reruns it no more: hand it to an engineer", w[0]["text"])
         self.assertEqual(janitor.decide_pr(pr(), run("cancelled", since=timedelta(minutes=12)), [], done, NOW), [])
 
     def test_a_new_head_has_its_cancelled_run_rerun_again(self):
@@ -988,7 +995,7 @@ class TickedFirst(unittest.TestCase):
 
     def test_every_hold_but_more_boxes_leads_and_only_with_a_ticked_box(self):
         ticked, unticked = pr(body=self.TICKED), pr(body="- [x] suite\n- [ ] device: the phone")
-        for cond in ("verdict", "cap", "red", "cancelled", "norun", "idle", "dirty", "label"):
+        for cond in ("verdict", "cap", "red", "spent", "cancelled", "norun", "idle", "dirty", "label"):
             self.assertTrue(janitor.leads(ticked, [cond]), cond)
             self.assertTrue(janitor.leads(ticked, ["boxes", cond]), cond)
             self.assertFalse(janitor.leads(unticked, [cond]), cond)
@@ -2965,7 +2972,7 @@ class WholePass(unittest.TestCase):
             "gh issue close 44 --repo samdu/topo --reason completed --comment Closed by the janitor's triage as fixed on main by 75af080 (The badge stays green (#44)). main has the fix"])
         self.assertNotIn("gh issue view 46", calls, "a triaged issue is not read")
         self.assertNotIn("gh issue view 47", calls, "nor one with a comment")
-        self.assertIn("--model sonnet --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
+        self.assertIn("--model claude-sonnet-5-5 --effort medium --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
         self.assertIn("SECRET-MARKER", self.asked(), "the body reaches the model")
         text = Bridge.received[-1]["body"]["text"]
         self.assertNotIn("SECRET-MARKER", text, "and no report")
@@ -3884,11 +3891,31 @@ class WholePass(unittest.TestCase):
         self.assertIn("the reviewer's allowance was back at", Bridge.received[-1]["body"]["text"])
         p, calls = self.run_pass(s)
         self.assertNotIn("run rerun", calls, "the allowance key persists: once per head")
+        self.assertIn("The janitor reruns it no more", Bridge.received[-1]["body"]["text"], "both reruns spent: handed on")
         self.assertNotIn("/logs", calls)
         # A new head: the head's keys are pruned with it.
         self.run_pass(self.scripted(prs=[pr(headRefOid="f" * 40)], runs={}, jobs=j))
         st = self.state_file()
         self.assertFalse([k for k in list(st["rerun"]) + list(st["allowance"]) if k.endswith(HEAD)], "pruned with the head")
+
+    def test_the_hand_on_is_said_though_nothing_the_red_line_was_said_of_has_changed(self):
+        """Said red while the allowance rerun waited; the rerun made (a pass
+        that reports nothing), red again with the same jobs and the same
+        allowance time: the hand-on line is still said."""
+        back = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(second=0, microsecond=0)
+        s, _ = self.spent(codex_log=self.limit_log(back))
+        self.run_pass(s)
+        self.assertIn("it is rerun once more after", Bridge.received[-1]["body"]["text"])
+        before = len(Bridge.received)
+        st = self.state_file()
+        st["rerun"][f"7:allowance:{HEAD}"] = {"run": 99, "job": "codex", "at": ago(timedelta(minutes=20))}
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("run rerun", calls)
+        self.assertGreater(len(Bridge.received), before, "a report went")
+        self.assertIn("The janitor reruns it no more: hand it to an engineer", Bridge.received[-1]["body"]["text"])
 
     def test_a_log_with_no_time_waits_the_fixed_delay(self):
         s, j = self.spent(codex_log="::error::CODEX_AUTH_JSON secret is unset; the reviewer has no login.\n")
@@ -3913,6 +3940,7 @@ class WholePass(unittest.TestCase):
         said = "".join(m["body"]["text"] for m in Bridge.received)
         self.assertIn("with its one rerun spent", said)
         self.assertNotIn("it is rerun once more after", said)
+        self.assertNotIn("reruns it no more", said, "the allowance rerun may yet come")
         p, calls = self.run_pass(dict(s, codex_log_error=None, codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1))))
         self.assertIn("/logs", calls)
         self.assertIn(f"7:{HEAD}", self.state_file()["allowance"])
