@@ -70,8 +70,9 @@ struct SurfaceProvider: AppIntentTimelineProvider {
 
     /// One entry now; while a progress bar's mark runs, one every `markStep` with the caret moved
     /// on, up to the last mark's end or `markHorizon`; and one at the slot's `until` when it has
-    /// one, after which the default is drawn. A document with neither is read again only when the
-    /// app reloads it.
+    /// one, after which the default is drawn. The provider is asked again at the earlier of the
+    /// caret's last entry and `until`, so a mark running past the horizon keeps moving under a
+    /// later `until`. A document with neither is read again only when the app reloads it.
     static func timeline(slot: String?, family: WidgetFamilyName, now: Date,
                          store: SurfaceStore? = SurfaceStore.shared()) -> Timeline<SurfaceEntry> {
         let current = SurfaceEntry(date: now, surface: surface(slot: slot, family: family, at: now, store: store))
@@ -91,7 +92,7 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         }
         if let until {
             entries.append(SurfaceEntry(date: until, surface: surface(slot: slot, family: family, at: until, store: store)))
-            return Timeline(entries: entries, policy: .after(until))
+            return Timeline(entries: entries, policy: .after(min(refresh ?? until, until)))
         }
         return Timeline(entries: entries, policy: refresh.map { .after($0) } ?? .never)
     }

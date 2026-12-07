@@ -347,6 +347,19 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(timeline.entries.count, Int(SurfaceProvider.markHorizon / SurfaceProvider.markStep))
     }
 
+    /// A long window under a later `until` is asked again at the horizon, not at `until`, so the
+    /// caret keeps moving past six hours; the `until` entry stands.
+    func testALongMarkUnderALaterUntilIsAskedAgainAtTheHorizon() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let dates = WidgetReader.dates
+        let until = now + 86_400
+        let text = #"{"until": "\#(dates.string(from: until))", "families": {"systemSmall": {"kind": "progress", "value": 0.6, "mark": {"from": "\#(dates.string(from: now - 86_400))", "to": "\#(dates.string(from: now + 3 * 86_400))"}}}}"#
+        try store.write(WidgetDocument.read(text).document, slot: "demo")
+        let timeline = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: now, store: store)
+        XCTAssertEqual(timeline.policy, .after(now + SurfaceProvider.markHorizon))
+        XCTAssertEqual(timeline.entries.last?.date, until)
+    }
+
     /// A control's runs land in the order its taps were handled, whichever call is quicker, and a
     /// run that fails holds up none after it.
     func testAControlsRunsLandInTheOrderItsTapsWere() async throws {
