@@ -205,9 +205,10 @@ struct TopoApp: App {
         ShortcutIntents.landed = { [weak harness] in harness?.said($0) ?? false }
         WidgetIntents.handler = WidgetTaps(cues: widgetCues, actions: WidgetActions(table: widgetTable))
         TimerIntents.control = { await TimerControls.act($0, $1) }
-        // Made now, so a sign-out before any slot is written still takes the records with it.
+        // Made now, so a sign-out before any slot is written still drops what the login owed.
         _ = SurfaceSync.shared
-        // The hub's slots the phone follows are forgotten at every sign-out, fetched or not.
+        // The feed's token is forgotten at every sign-out, fetched or not, so the next login reads
+        // the person's slots from the start.
         PhoneSurfaces.install()
         // Built now so its sign-out hook is registered in every process, scene or none.
         _ = ActivityKeeper.shared
@@ -393,11 +394,10 @@ struct TopoApp: App {
                 guard phase == .signedIn else { return }
                 Task { try? await NotePush.ensureSubscription() }
                 Task { await RemotePushes.ensureSubscriptions() }
-                // What the watch is owed of the slots: a sign-out's deletes, then any record
-                // behind its file.
+                // What the records are owed of the slots: any record behind its file.
                 Task { await SurfaceSync.shared.flush() }
-                // The hub's slots, read now and kept current behind Topo by the `Surface` push
-                // and a background refresh (`PhoneSurfaces`).
+                // The person's slots, whichever device wrote them, read now and kept current
+                // behind Topo by the `Surface` push and a background refresh (`PhoneSurfaces`).
                 Task { await PhoneSurfaces.fetches.opened() }
                 PhoneSurfaces.fetches.scheduleRefresh()
                 Task {
@@ -405,9 +405,7 @@ struct TopoApp: App {
                     try? await SurfacePush.ensureSubscription()
                 }
             }
-            // The primary, signed in, takes what other phones' records left on the watch.
             .onChange(of: roleSelector.role == .primary && signIn.phase == .signedIn, initial: true) { _, owner in
-                if owner { SurfaceSync.shared.sweep() }
                 // A screen share is taken only where the guest lives, and its stills go with
                 // the login or the role.
                 ScreenTool.follow(owner: owner, store: ScreenStore.shared(), home: GuestResident.homeDirectory)
@@ -428,7 +426,7 @@ struct TopoApp: App {
                     Task { await ActivityKeeper.shared.resume() }
                     // What was shared from another app while Topo was away becomes a turn now.
                     Task { await shares.drain() }
-                    // What the hub wrote of the widgets while Topo was away.
+                    // What any other device wrote of the widgets while Topo was away.
                     Task { await PhoneSurfaces.fetches.opened() }
                     // A copy of a still whose ten minutes ran out while Topo was suspended goes now.
                     Task.detached(priority: .utility) { ScreenTool.sweep(under: GuestResident.homeDirectory) }

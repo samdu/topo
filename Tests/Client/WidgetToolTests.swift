@@ -63,7 +63,7 @@ final class WidgetToolTests: XCTestCase {
         let home = home!
         let records = InMemoryRecordDatabase()
         self.records = records
-        let sync = SurfaceSync(records: { iCloud ? SurfaceRecords(database: records) : nil }, ensureZone: {}, mayOwn: { true }, demoted: { _ in true }, store: { store },
+        let sync = SurfaceSync(records: { iCloud ? SurfaceRecords(database: records) : nil }, ensureZone: {}, store: { store },
                                runner: "phone-test",
                                defaults: UserDefaults(suiteName: "widget-tool-\(UUID().uuidString)")!, login: LoginLife())
         self.sync = sync
@@ -250,21 +250,21 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertFalse(SurfaceRecords.Read(gone).holds, "the record outlived its slot")
     }
 
-    /// The last slot cleared while its record's delete cannot go: the list says the watch still
+    /// The last slot cleared while its record's delete cannot go: the list says the other devices still
     /// has it, rather than that there are no slots and nothing more.
     func testAClearedSlotsDeleteOwedIsReportedBehind() async throws {
         let offline = try await tool(loaded: true, iCloud: false)
         _ = await offline.run(["set", "demo", WidgetTool.example])
         _ = await offline.run(["clear", "demo"])
         await sync.flush()
-        XCTAssertEqual(sync.owed, ["demo": .delete])
+        XCTAssertEqual(sync.owed, ["demo": .clear])
         let listed = await offline.run([])
         XCTAssertTrue(listed.text.contains("no slots"), listed.text)
         XCTAssertTrue(listed.text.contains("slot: demo, cleared; record behind"), listed.text)
     }
 
     /// A clear of every slot that fails part-way owes a delete for each slot whose document went
-    /// before it failed, so the watch is not left with slots the phone no longer has.
+    /// before it failed, so no other device is left with slots the person cleared.
     func testAClearFailingPartWayOwesWhatWent() async throws {
         let offline = try await tool(loaded: true, iCloud: false)
         _ = await offline.run(["set", "alpha", WidgetTool.example])
@@ -279,7 +279,7 @@ final class WidgetToolTests: XCTestCase {
         let reply = await offline.run(["clear"])
         XCTAssertNotEqual(reply.status, ToolReply.ok, reply.text)
         await sync.flush()
-        XCTAssertEqual(sync.owed, ["alpha": .delete, "beta": .delete], "a slot removed before the failure owes nothing")
+        XCTAssertEqual(sync.owed, ["alpha": .clear, "beta": .clear], "a slot removed before the failure owes nothing")
     }
 
     /// The document is written and the notes are not: the record is still owed the document.
@@ -295,7 +295,7 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertNotEqual(reply.status, ToolReply.ok, reply.text)
         XCTAssertNotNil(store.read(slot: "demo"))
         await sync.flush()
-        XCTAssertEqual(sync.owed, ["demo": .save], "a written document owed its record nothing")
+        XCTAssertEqual(sync.owed, ["demo": .whole], "a written document owed its record nothing")
     }
 
     func testTapsSayTheStatusAndNoOutput() async throws {

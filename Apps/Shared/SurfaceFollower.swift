@@ -4,10 +4,11 @@ import Foundation
 import TopoCore
 import WidgetKit
 
-/// A copy of slots another device saved as `Surface` records, read into this device's group
-/// through the same `SurfaceStore` and reader its widgets use, so the extension draws from the
-/// group and fetches nothing. The watch follows every record (`WatchSurfaces`); the phone follows
-/// the hub's alone, its own slots being its own to write (`PhoneSurfaces`).
+/// A device's copy of the person's slots: every `Surface` record, whoever saved it, read into
+/// this device's group through the same `SurfaceStore` and reader its widgets use, so the
+/// extension draws from the group and fetches nothing. The watch follows the records alone
+/// (`WatchSurfaces`); the phone follows them beside its own writes (`PhoneSurfaces`), and a slot
+/// it owes a write the record does not have yet is left as the phone wrote it.
 ///
 /// The records are enumerated from the zone's change feed, from the token the last fetch left,
 /// and never from a query, whose index updates late and omits records that still exist. A slot
@@ -23,29 +24,19 @@ final class SurfaceCache {
     /// Where a token was kept with no environment beside it, read by nothing and removed at a fetch.
     static let unnamedTokenKey = "topo.surfaces.token"
     /// The slots whose record the feed listed and a read could not take whole, or whose record
-    /// waits on something this device cannot tell or must not overwrite just now.
+    /// waits on a write of this device's own not yet saved.
     static let recheckKey = "topo.surfaces.recheck"
-    /// The phone's: the slots it holds from a hub's record, which are the only ones it removes.
+    /// An earlier build's list of the slots the phone followed from a hub, removed at a sign-out.
     static let followedKey = "topo.surfaces.followed"
 
-    /// Whose records this device keeps.
-    enum Following {
-        /// The watch's: every record, whoever saved it, at the saver's revision; every slot in
-        /// the group is the record's.
-        case everyRunner
-        /// The phone's: the records a hub saved, the rest of the group being the phone's own.
-        case hubs(Hubs)
-    }
-
-    /// How the phone tells a hub's record and when it leaves one.
-    struct Hubs {
-        /// This phone's device id: a record of its own is a slot of its own.
+    /// How a device that writes slots too follows the records: the phone's. The watch writes none.
+    struct Writer {
+        /// This device's id: a record it saved whose document is its copy's is its own write come
+        /// back (`SurfaceStore.keep(record:me:counting:)`).
         var me: String
-        /// Whether `runner` is a hub, read now (`DeviceDirectory.isHub`); a throw is an answer
-        /// not had, and the record is asked for again at the next fetch.
-        var isHub: @MainActor (String) async throws -> Bool
-        /// Whether the phone owes the slot a write of its own its record does not have yet
-        /// (`SurfaceSync.pending`): that write is the newer, so a hub's record there waits.
+        /// Whether the device owes the slot a write its record does not have yet
+        /// (`SurfaceSync.pending`): the record is older than what the device holds, so the slot
+        /// is left as it is and asked for by name at the next fetch.
         var owes: @MainActor (String) -> Bool
         /// Taken as a fetch begins: whether the login it began under still stands, asked before
         /// each write to the group, so nothing read before a sign-out is written after it.
@@ -56,27 +47,25 @@ final class SurfaceCache {
     let store: SurfaceStore
     let defaults: UserDefaults
     let environment: CloudEnvironment?
-    let following: Following
+    /// Nil on the watch, which writes no slot.
+    let writer: Writer?
     /// What a change in the cache sets going: the timelines reloaded and, on a watch below
     /// watchOS 11, the relevance donated again.
     let changed: @MainActor () -> Void
 
     init(records: SurfaceRecords, store: SurfaceStore, defaults: UserDefaults = .standard,
-         environment: CloudEnvironment? = CloudEnvironment.current, following: Following = .everyRunner,
+         environment: CloudEnvironment? = CloudEnvironment.current, writer: Writer? = nil,
          changed: @escaping @MainActor () -> Void = SurfaceCache.reloadWidgets) {
         self.records = records
         self.store = store
         self.defaults = defaults
         self.environment = environment
-        self.following = following
+        self.writer = writer
         self.changed = changed
     }
 
-    /// The slots the phone holds from a hub's record.
-    var followed: Set<String> { Set(defaults.stringArray(forKey: Self.followedKey) ?? []) }
-
     /// A login ended: the group was emptied with it, so the next login reads the feed from the
-    /// start and follows nothing it followed before.
+    /// start.
     func forget() { Self.forget(defaults) }
 
     static func forget(_ defaults: UserDefaults) {
@@ -89,8 +78,7 @@ final class SurfaceCache {
     /// the cache as it was.
     @discardableResult
     func fetch() async -> Bool {
-        let standing: @MainActor () -> Bool
-        if case .hubs(let hubs) = following { standing = hubs.login() } else { standing = { true } }
+        let standing = writer?.login() ?? { true }
         guard standing() else { return false }
         defaults.removeObject(forKey: Self.unnamedTokenKey)
         let token = keptToken()
@@ -109,82 +97,51 @@ final class SurfaceCache {
         // Something the feed said that did not reach the group: the token stays where it was,
         // so the next read says it again, since a token past it never would.
         var unconfirmed = false
-        var followed = self.followed
-        // A record left for now (a runner not yet told, a slot the phone owes), asked for by name
-        // at the next fetch, since the token moves past it.
+        // A record left for now (a slot this device owes a write), asked for by name at the next
+        // fetch, since the token moves past it.
         var waiting: Set<String> = []
-        var hubAnswers: [String: Bool] = [:]
 
-        /// Whether the record is one this device keeps: nil when that cannot be told now.
-        func follows(_ runner: String) async -> Bool? {
-            guard case .hubs(let hubs) = following else { return true }
-            if runner == hubs.me { return false }
-            if let known = hubAnswers[runner] { return known }
-            guard let answer = try? await hubs.isHub(runner) else { return nil }
-            hubAnswers[runner] = answer
-            return answer
-        }
-        /// Takes `surface` into the group if it is this device's to keep.
-        func take(_ surface: SurfaceRecord) async -> Taken {
-            guard case .hubs(let hubs) = following else {
-                let outcome = apply(surface)
-                note(outcome)
-                return outcome == .failed ? .failed : .done
-            }
+        /// Whether the slot is left as this device holds it: it owes the slot a write the record
+        /// does not have yet, which is the newer.
+        func owes(_ slot: String) -> Bool { writer?.owes(slot) ?? false }
+        /// Takes `surface` into the group.
+        func take(_ surface: SurfaceRecord) -> Taken {
             guard WidgetDocument.isSlot(surface.slot) else { return .done }
-            switch await follows(surface.runner) {
-            case nil:
-                return .waits
-            case false?:
-                // The phone wrote the slot itself since: its own again. A third runner's record
-                // (an earlier phone's leftover, which the primary's sweep clears) changes nothing.
-                if surface.runner == hubs.me { followed.remove(surface.slot) }
-                return .done
-            case true?:
-                // A write of the phone's own not yet on the record is the newer one.
-                guard standing(), !hubs.owes(surface.slot) else { return .waits }
-                let outcome = apply(surface)
-                note(outcome)
-                guard outcome != .failed else { return .failed }
-                followed.insert(surface.slot)
-                return .done
-            }
-        }
-        func note(_ outcome: Applied) {
+            // Asked with nothing awaited between them and the write, so a write of this device's
+            // own, or a sign-out, made on the main actor lands either before or after.
+            guard !owes(surface.slot) else { return .waits }
+            guard standing() else { unconfirmed = true; return .done }
+            let outcome = store.keep(record: surface, me: writer?.me, counting: writer != nil)
             switch outcome {
             case .changed: moved = true
             case .failed: unconfirmed = true
             case .unchanged: break
             }
+            return outcome == .failed ? .failed : .done
         }
-        /// The slot's record is gone: the cached slot goes with it, when it is this device's.
-        func gone(_ slot: String) {
-            guard WidgetDocument.isSlot(slot) else { return }
-            switch following {
-            case .everyRunner:
-                // Judged by what is on disk, not by what reads: a cached document that cannot be
-                // read just now is still a slot the deletion has to take away, and one a removal
-                // left part of.
-                guard holds(slot) else { return }
-            case .hubs(let hubs):
-                guard followed.contains(slot) else { return }
-                guard standing() else { unconfirmed = true; return }
-                // The phone wrote the slot since: its write stands, and the slot is its own.
-                if hubs.owes(slot) { followed.remove(slot); return }
-            }
+        /// The slot's record is gone: the cached slot goes with it.
+        func gone(_ slot: String) -> Taken {
+            guard WidgetDocument.isSlot(slot) else { return .done }
+            // Judged by what is on disk, not by what reads: a cached document that cannot be
+            // read just now is still a slot the deletion has to take away, and one a removal
+            // left part of.
+            guard holds(slot) else { return .done }
+            guard !owes(slot) else { return .waits }
+            guard standing() else { unconfirmed = true; return .done }
             do {
                 try store.remove(slot: slot)
-                followed.remove(slot)
                 moved = true
+                return .done
             } catch {
                 unconfirmed = true
+                return .failed
             }
         }
 
         for surface in changes.saved {
-            if await take(surface) == .waits { waiting.insert(surface.slot) }
+            if take(surface) == .waits { waiting.insert(surface.slot) }
         }
-        for slot in changes.deleted { gone(slot) }
+        for slot in changes.deleted where gone(slot) == .waits { waiting.insert(slot) }
         // A record the feed listed that this read could not take whole (an asset that did not
         // load) is asked for by name at each fetch until it reads or is gone. The token moves on
         // without it: a record malformed for good would otherwise hold the token for good, and
@@ -196,10 +153,9 @@ final class SurfaceCache {
         for slot in recheck.sorted() {
             switch try? await records.fetch(slot: slot) {
             case .surface(let surface)?:
-                if await take(surface) == .done { recheck.remove(slot) }
+                if take(surface) == .done { recheck.remove(slot) }
             case .gone?:
-                gone(slot)
-                recheck.remove(slot)
+                if gone(slot) != .waits { recheck.remove(slot) }
             case .unreadable?, nil:
                 break
             }
@@ -209,17 +165,12 @@ final class SurfaceCache {
             // A feed read from the start lists what exists; a cached slot it does not list is
             // asked for by name, and goes only when the answer is that no record is there.
             let listed = Set(changes.saved.map(\.slot) + changes.unreadable)
-            let cached: [String]
-            switch following {
-            case .everyRunner: cached = store.slots()
-            case .hubs: cached = followed.sorted()
-            }
-            for slot in cached where !listed.contains(slot) {
+            for slot in store.slots() where !listed.contains(slot) {
                 switch try? await records.fetch(slot: slot) {
                 case .gone?:
-                    gone(slot)
+                    if gone(slot) == .waits { recheck.insert(slot) }
                 case .surface(let surface)?:
-                    if await take(surface) == .waits { recheck.insert(slot) }
+                    if take(surface) == .waits { recheck.insert(slot) }
                 case .unreadable?:
                     break
                 case nil:
@@ -234,9 +185,6 @@ final class SurfaceCache {
         // read before it is kept after.
         guard standing() else { return false }
         defaults.set(recheck.sorted(), forKey: Self.recheckKey)
-        if case .hubs = following {
-            if followed.isEmpty { defaults.removeObject(forKey: Self.followedKey) } else { defaults.set(followed.sorted(), forKey: Self.followedKey) }
-        }
         if !unconfirmed { keep(token: changes.token) }
         if moved { changed() }
         return true
@@ -266,52 +214,10 @@ final class SurfaceCache {
             .contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    enum Applied {
-        case changed, unchanged, failed
-    }
-
-    /// What became of a record offered to the group: kept or not this device's (`done`), a write
-    /// that failed, which holds the token back, or left for now and asked for by name next time.
+    /// What became of a record offered to the group: kept or left (`done`), a write that failed,
+    /// which holds the token back, or left for now and asked for by name next time.
     enum Taken {
         case done, failed, waits
-    }
-
-    /// Keeps `surface` as the reader keeps it: the saver's judgement is not trusted, this device's
-    /// reader judges every field again. A document the reader cannot take at all keeps the slot's
-    /// cached one. A write to the group that fails is `failed`, which keeps the feed's token back.
-    /// The images the new document names are written before it and the ones it no longer names
-    /// taken away after it, so a write failing part-way leaves the cached document with every
-    /// image it names; an image kept under the same name may be the newer one until the retry.
-    ///
-    /// The watch keeps the document at the saver's revision (`keep`), since it mints none and a
-    /// cue it records names the phone's. The phone keeps a hub's under a revision of its own
-    /// (`write`): the hub's counters are its own, a tap on the phone is judged by the revision
-    /// the phone gave, and no revision is given twice to a slot (one at or below the phone's
-    /// `_floor` would read as an earlier login's tap).
-    private func apply(_ surface: SurfaceRecord) -> Applied {
-        guard WidgetDocument.isSlot(surface.slot) else { return .unchanged }
-        let reading = WidgetDocument.read(surface.document, from: .store)
-        guard reading.readable else { return .unchanged }
-        var document = reading.document
-        let cached = store.read(slot: surface.slot)?.document
-        let mints: Bool
-        if case .hubs = following { mints = true } else { mints = false }
-        document.revision = mints ? cached?.revision ?? 0 : surface.revision
-        let images = surface.images.filter { WidgetDocument.isName($0.key) }
-        let sameImages = Set(store.imageNames(slot: surface.slot)) == Set(images.keys)
-            && images.allSatisfy { store.imageData(slot: surface.slot, name: $0.key) == $0.value }
-        if cached == document, sameImages { return .unchanged }
-        do {
-            for (name, png) in images.sorted(by: { $0.key < $1.key })
-            where store.imageData(slot: surface.slot, name: name) != png {
-                try store.writeImage(png, slot: surface.slot, name: name)
-            }
-            if mints { _ = try store.write(document, slot: surface.slot) } else { try store.keep(document, slot: surface.slot) }
-            try store.keepImages(images, slot: surface.slot)
-        } catch {
-            return .failed
-        }
-        return .changed
     }
 
     static func reloadWidgets() {

@@ -1,4 +1,5 @@
 import Foundation
+import TopoCore
 import TopoTools
 import WidgetKit
 
@@ -6,7 +7,9 @@ import WidgetKit
 /// app group, judged by `WidgetDocument.read` and, for each `run` action, by `WidgetRunJudge`;
 /// copies an image the mind made in its home into a slot; clears slots; and shows what was tapped.
 /// Every write asks `SurfaceReloader` for one reload of the widgets' timelines, and `SurfaceSync`
-/// for the slot's record, which is how the watch gets it.
+/// for the slot's record, which is how the watch and the hub get it. The slots are the person's,
+/// the group following every device's records (`PhoneSurfaces`), so the listing and the limit
+/// are the person's slots, whichever device wrote them.
 struct WidgetTool: Tool {
     let judge: WidgetRunJudge
     /// The app group's surfaces; nil where the process has no app group, which every call but
@@ -74,15 +77,15 @@ struct WidgetTool: Tool {
     private func list(_ store: SurfaceStore) async -> String {
         let slots = store.slots()
         let behind = await MainActor.run { sync().pending }
-        // A slot cleared whose record has not gone yet: the watch still draws it.
-        let clearing = behind.subtracting(slots).sorted().map { "slot: \($0), cleared; record behind: the watch still has it" }
+        // A slot cleared whose record has not gone yet: the other devices still draw it.
+        let clearing = behind.subtracting(slots).sorted().map { "slot: \($0), cleared; record behind: the other devices still have it" }
         guard !slots.isEmpty else {
             return (["no slots; placed widgets draw the default"] + clearing).joined(separator: "\n") + "\n"
         }
         let placed = await placed()
         var lines: [String] = []
         for slot in slots {
-            lines += WidgetSlotEdits.lines(slot: slot, store: store, behind: behind.contains(slot) ? "the watch has not got this yet" : nil)
+            lines += WidgetSlotEdits.lines(slot: slot, store: store, behind: behind.contains(slot) ? "the other devices have not got this yet" : nil)
             let shown = placed.filter { $0.slot == slot }.map(\.family)
             lines.append("  placed: " + (shown.isEmpty ? "on no widget" : shown.joined(separator: ", ")))
         }
@@ -102,7 +105,7 @@ struct WidgetTool: Tool {
     // MARK: Writing
 
     private func edits(_ store: SurfaceStore) -> WidgetSlotEdits {
-        WidgetSlotEdits(store: store, expect: { await expect($0) }, changed: { await changed($0, cleared: $1) })
+        WidgetSlotEdits(store: store, expect: { await expect($0, $1) }, changed: { await changed($0, $1) })
     }
 
     private func set(_ slot: String, _ text: String, _ store: SurfaceStore) async -> ToolReply {
@@ -113,16 +116,18 @@ struct WidgetTool: Tool {
         await edits(store).clear(slot)
     }
 
-    /// Each slot's record owed a save before its files are written (`SurfaceSync.expect`).
-    private func expect(_ slots: [String]) async {
-        await MainActor.run { for slot in slots { sync().expect(slot: slot) } }
+    /// Each slot's record owed what the write will owe, before its files are written
+    /// (`SurfaceSync.expect`).
+    private func expect(_ slots: [String], _ owed: SurfaceOwed) async {
+        await MainActor.run { for slot in slots { sync().expect(slot: slot, owed) } }
     }
 
-    /// One reload of the timelines, and each slot's record owed: a save, or a delete for a clear.
-    private func changed(_ slots: [String], cleared: Bool = false) async {
+    /// One reload of the timelines, and each slot's record owed what the write changed: the whole
+    /// slot, an image, or a clear.
+    private func changed(_ slots: [String], _ owed: SurfaceOwed) async {
         await MainActor.run {
             reloader().reload()
-            for slot in slots { cleared ? sync().cleared(slot: slot) : sync().changed(slot: slot) }
+            for slot in slots { owed == .clear ? sync().cleared(slot: slot) : sync().changed(slot: slot, owed) }
         }
     }
 

@@ -226,7 +226,7 @@ elif [[ "$errors" != *"'audio' background mode"* ]]; then
 fi
 
 # A product without the fetch background mode, or without the surfaces' refresh identifier: the
-# hub's widgets would be read behind Topo on the push alone.
+# widgets other devices write would be read behind Topo on the push alone.
 make_app "$work/no-fetch/Topo.app"
 plutil -replace UIBackgroundModes -json '["remote-notification","audio"]' "$work/no-fetch/Topo.app/Info.plist"
 if errors="$("$check" "$work/no-fetch/Topo.app" 2>&1 >/dev/null)"; then

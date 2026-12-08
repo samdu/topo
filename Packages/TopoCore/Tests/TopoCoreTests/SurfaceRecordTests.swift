@@ -4,7 +4,7 @@ import TopoCore
 import TopoCoreTesting
 
 /// A widget slot's record: one per slot, each write a compare-and-set on the tag of the read it
-/// acted on, the newer revision winning within one runner, a clear a tombstone and never a delete.
+/// acted on, whoever wrote what it replaces, a clear a tombstone and never a delete.
 @Suite struct SurfaceRecordTests {
     let db = InMemoryRecordDatabase()
     var records: SurfaceRecords { SurfaceRecords(database: db) }
@@ -16,7 +16,7 @@ import TopoCoreTesting
 
     /// A save over a fresh read of the slot.
     @discardableResult
-    func put(_ surface: SurfaceRecord) async throws -> SurfaceRecords.Saved {
+    func put(_ surface: SurfaceRecord) async throws -> Record {
         try await records.save(surface, over: records.read(slot: surface.slot))
     }
 
@@ -25,8 +25,8 @@ import TopoCoreTesting
     }
 
     @Test func aSlotIsReplacedUnderItsTagAndNeverDuplicated() async throws {
-        #expect(try await put(surface(revision: 1)) == .saved)
-        #expect(try await put(surface(revision: 2)) == .saved)
+        try await put(surface(revision: 1))
+        try await put(surface(revision: 2))
         let all = try await db.records(ofType: SurfaceRecord.type)
         #expect(all.map(\.id) == [SurfaceRecord.id(slot: "weather")])
         #expect(all.first?.int("revision") == 2)
@@ -35,20 +35,15 @@ import TopoCoreTesting
         #expect(writes[1].changeTag != writes[0].changeTag)
     }
 
-    @Test func anOlderRevisionNeverOverwritesANewer() async throws {
-        try await put(surface(revision: 5))
-        #expect(try await put(surface(revision: 4)) == .newerKept(revision: 5))
-        #expect(await db.current(SurfaceRecord.id(slot: "weather"))?.int("revision") == 5)
-        #expect(try await put(surface(revision: 5)) == .saved, "the same revision is a toggle's state, and replaces")
-    }
-
-    /// Revisions are each phone's own: another runner's record, at any revision, is replaced.
-    @Test func anotherRunnersRecordIsReplacedWhateverItsRevision() async throws {
-        try await put(surface(revision: 9, runner: "phone-0"))
-        #expect(try await put(surface(revision: 1)) == .saved)
+    /// No runner owns a slot: a save over a fresh read replaces whatever is there, whoever saved
+    /// it. The revision is the writer's to have put past the read's (`SurfaceWrites`).
+    @Test func anyRunnersRecordIsReplaced() async throws {
+        try await put(surface(revision: 9, runner: "mac-hub"))
+        #expect(try await records.read(slot: "weather").revision == 9)
+        try await put(surface(revision: 10))
         let kept = try await records.fetch(slot: "weather")
         guard case .surface(let surface) = kept else { Issue.record("\(kept)"); return }
-        #expect(surface.revision == 1)
+        #expect(surface.revision == 10)
         #expect(surface.runner == "phone-1")
     }
 
@@ -79,6 +74,8 @@ import TopoCoreTesting
         #expect(tombstone.string("document") == nil)
         #expect((tombstone.assets("images") ?? []).isEmpty)
         #expect(tombstone.int("cleared") == 1)
+        #expect(tombstone.int("revision") == 2, "a clear is the slot's next revision")
+        #expect(try await records.read(slot: "a").revision == 2)
         guard case .surface = try await records.fetch(slot: "b") else { Issue.record("b went too"); return }
         let all = try await records.all()
         #expect(all.filter(\.holds).compactMap(\.slot) == ["b"])
@@ -86,7 +83,7 @@ import TopoCoreTesting
         let writes = await db.writes.count
         try await clear("a")
         #expect(await db.writes.count == writes)
-        #expect(try await put(surface("a", revision: 2)) == .saved)
+        try await put(surface("a", revision: 3))
         guard case .surface = try await records.fetch(slot: "a") else { Issue.record("a not back"); return }
     }
 

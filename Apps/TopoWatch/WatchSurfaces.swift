@@ -4,7 +4,7 @@ import WatchKit
 import WidgetKit
 
 /// The watch's copy of the mind's slots: every `Surface` record, whoever saved it, kept by the
-/// follower the phone shares (`SurfaceCache`, `Apps/Shared/SurfaceFollower.swift`) at the saver's
+/// follower the phone shares (`SurfaceCache`, `Apps/Shared/SurfaceFollower.swift`) at the record's
 /// revision.
 typealias WatchSurfaceCache = SurfaceCache
 

@@ -1,70 +1,75 @@
 import TopoCore
 import TopoCoreTesting
+import TopoTools
 import XCTest
 
 @testable import Topo
 
-/// The phone following the hub's `Surface` records into its own group (`PhoneSurfaces`, the
-/// watch's `SurfaceCache` following `.hubs`): a hub's slot is kept under the phone's own revision,
-/// the phone's own slots are never touched by a record, a write the phone has not yet saved
-/// stands over the hub's record, and a sign-out keeps nothing a fetch read before it.
+/// The phone following every `Surface` record into its own group (`PhoneSurfaces`, the watch's
+/// `SurfaceCache` with the phone as a writer): any device's slot is kept at the record's revision,
+/// the phone's own write come back changes nothing, a write the phone has not yet saved is never
+/// overwritten by a fetch, and a sign-out keeps nothing a fetch read before it.
 @MainActor
 final class PhoneSurfacesTests: XCTestCase {
     private var folder: URL!
     private var store: SurfaceStore!
     private var database: InMemoryRecordDatabase!
-    /// The device directory the hub check reads.
-    private var directory: InMemoryRecordDatabase!
     private var defaults: UserDefaults!
     private var login: LoginLife!
     private var sync: SurfaceSync!
     private var signedIn = true
     private var reloads = 0
 
-    /// The hub: a `Device` record of kind `mac`, under a name that is not a hub's, so only the
-    /// directory can say so.
-    nonisolated static let hub = "studio"
+    nonisolated static let hub = "mac-hub"
 
-    static func document(_ words: String) -> String {
-        #"{"version": 1, "families": {"default": {"kind": "text", "text": "\#(words)"}}}"#
+    static func document(_ words: String, lamp: Bool? = nil) -> String {
+        guard let lamp else { return #"{"version": 1, "families": {"default": {"kind": "text", "text": "\#(words)"}}}"# }
+        return #"{"version": 1, "families": {"default": {"kind": "vstack", "children": [{"kind": "text", "text": "\#(words)"}, "#
+            + #"{"kind": "toggle", "id": "lamp", "on": \#(lamp), "label": "Lamp", "action": {"kind": "turn", "say": "lamp"}}]}}}"#
     }
 
     override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("phone-surfaces-\(UUID().uuidString)")
         store = SurfaceStore(folder: folder)
         database = InMemoryRecordDatabase()
-        directory = InMemoryRecordDatabase()
         defaults = UserDefaults(suiteName: "phone-surfaces-\(UUID().uuidString)")!
         login = LoginLife()
         signedIn = true
         reloads = 0
-        // Saves nothing: what it owes is all these suites ask of it.
-        let store = store!
-        sync = SurfaceSync(records: { nil }, ensureZone: {}, mayOwn: { true }, demoted: { _ in true }, isHub: { _ in false },
-                           store: { store }, runner: "phone-1", defaults: defaults, login: login)
-        _ = try await DeviceDirectory(database: directory).register(
-            Device(id: DeviceID(Self.hub), name: "Studio", kind: .mac, publicKey: "k", registeredAt: Date(), seenAt: Date()))
+        sync = online()
     }
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    private func cache(isHub: (@MainActor (String) async throws -> Bool)? = nil) -> SurfaceCache {
-        let directory = directory!
-        var hubs = PhoneSurfaces.hubs(me: "phone-1", records: { directory }, sync: sync, login: login,
-                                      signedIn: { [unowned self] in signedIn })
-        if let isHub { hubs.isHub = isHub }
-        return SurfaceCache(records: SurfaceRecords(database: database), store: store, defaults: defaults,
-                            environment: .development, following: .hubs(hubs), changed: { [unowned self] in reloads += 1 })
+    /// The phone's writes, reaching the records.
+    private func online() -> SurfaceSync {
+        let (store, database) = (store!, database!)
+        return SurfaceSync(records: { SurfaceRecords(database: database) }, ensureZone: {}, store: { store }, runner: "phone-1",
+                           defaults: defaults, login: login)
     }
 
-    private func saves(_ slot: String, _ words: String, runner: String = PhoneSurfacesTests.hub, revision: Int = 1,
+    /// The phone's writes with no records to reach: what they owe stays owed.
+    private func offline() -> SurfaceSync {
+        let store = store!
+        return SurfaceSync(records: { nil }, ensureZone: {}, store: { store }, runner: "phone-1", defaults: defaults, login: login)
+    }
+
+    private func cache(_ writer: SurfaceCache.Writer? = nil) -> SurfaceCache {
+        let writer = writer ?? PhoneSurfaces.writer(me: "phone-1", sync: sync, login: login, signedIn: { [unowned self] in signedIn })
+        return SurfaceCache(records: SurfaceRecords(database: database), store: store, defaults: defaults,
+                            environment: .development, writer: writer, changed: { [unowned self] in reloads += 1 })
+    }
+
+    /// Another device's save of the slot, over a fresh read, at the record's next revision.
+    private func saves(_ slot: String, _ words: String, lamp: Bool? = nil, runner: String = PhoneSurfacesTests.hub,
                        images: [String: Data] = [:]) async throws {
-        let surface = SurfaceRecord(slot: slot, document: Self.document(words), revision: revision, updated: Date(),
-                                    runner: runner, images: images)
         let records = SurfaceRecords(database: database)
-        try await records.save(surface, over: records.read(slot: slot))
+        let read = try await records.read(slot: slot)
+        let surface = SurfaceRecord(slot: slot, document: Self.document(words, lamp: lamp), revision: read.revision + 1,
+                                    updated: Date(), runner: runner, images: images)
+        try await records.save(surface, over: read)
     }
 
     private func clears(_ slot: String, runner: String = PhoneSurfacesTests.hub) async throws {
@@ -72,34 +77,43 @@ final class PhoneSurfacesTests: XCTestCase {
         try await records.clear(slot: slot, runner: runner, at: Date(), over: records.read(slot: slot))
     }
 
-    /// The phone's own write of a slot, as `topo widget set` makes it.
+    private func record(_ slot: String) async throws -> SurfaceRecord? {
+        guard case .live(let surface, _) = try await SurfaceRecords(database: database).read(slot: slot) else { return nil }
+        return surface
+    }
+
+    /// The phone's own `topo widget set`, as the tool makes it: owed, written, owed again.
     @discardableResult
-    private func phoneWrites(_ slot: String, _ words: String) throws -> Int {
-        try store.write(WidgetDocument.read(Self.document(words)).document, slot: slot)
+    private func phoneSets(_ slot: String, _ words: String, lamp: Bool? = nil) throws -> Int {
+        sync.expect(slot: slot)
+        let revision = try store.write(WidgetDocument.read(Self.document(words, lamp: lamp)).document, slot: slot)
+        sync.writes.owe(.whole, slot: slot)
+        return revision
     }
 
     /// Whether the slot's kept document says `words`, whatever its revision.
-    private func says(_ slot: String, _ words: String) -> Bool {
+    private func says(_ slot: String, _ words: String, lamp: Bool? = nil) -> Bool {
         guard let kept = store.read(slot: slot)?.document else { return false }
-        var expected = WidgetDocument.read(Self.document(words), from: .store).document
+        var expected = WidgetDocument.read(Self.document(words, lamp: lamp), from: .store).document
         expected.revision = kept.revision
         return kept == expected
     }
 
-    /// The hub's record is drawn, with its images; the phone's own record and an earlier phone's
-    /// leftover are not this follower's.
-    func testTheHubsSlotIsKeptAndNoOtherRunnersIs() async throws {
-        try phoneWrites("weather", "mine")
-        try await saves("weather", "mine", runner: "phone-1")
-        try await saves("tides", "left over", runner: "phone-0")
+    /// Every runner's record is the person's slot and is kept, with its images, at the record's
+    /// revision: the hub's, another phone's, and this phone's own from an earlier install.
+    func testEveryRunnersSlotIsKeptAtTheRecordsRevision() async throws {
         try await saves("agenda", "standup at ten", images: ["sky": Data([0x89, 1])])
+        try await saves("tides", "from the other phone", runner: "phone-0")
+        try await saves("tides", "again")
+        try await saves("weather", "mine before", runner: "phone-1")
         let read = await cache().fetch()
         XCTAssertTrue(read)
-        XCTAssertEqual(store.slots(), ["agenda", "weather"])
+        XCTAssertEqual(store.slots(), ["agenda", "tides", "weather"])
         XCTAssertTrue(says("agenda", "standup at ten"))
-        XCTAssertTrue(says("weather", "mine"), "the phone's own slot was rewritten from its record")
+        XCTAssertTrue(says("tides", "again"))
+        XCTAssertTrue(says("weather", "mine before"))
+        XCTAssertEqual(store.read(slot: "tides")?.document.revision, 2, "the record's revision was not the one kept")
         XCTAssertEqual(store.imageData(slot: "agenda", name: "sky"), Data([0x89, 1]))
-        XCTAssertEqual(cache().followed, ["agenda"])
         XCTAssertEqual(reloads, 1)
 
         // Nothing moved: no write, no reload.
@@ -107,136 +121,158 @@ final class PhoneSurfacesTests: XCTestCase {
         XCTAssertEqual(reloads, 1)
     }
 
-    /// The hub's counters are its own: its document is kept under a revision the phone gives,
-    /// above every revision the slot had, so no revision is given twice and a tap is judged by
-    /// the phone's.
-    func testTheHubsDocumentIsKeptUnderThePhonesOwnRevision() async throws {
-        let mine = try phoneWrites("agenda", "one")
-        try phoneWrites("agenda", "two")
-        try await saves("agenda", "from the hub", revision: 1)
+    /// A slot the phone wrote is rewritten by another device's later record, and the phone's next
+    /// write is the slot's next revision on the record.
+    func testAnotherDevicesLaterWriteReplacesThePhonesAndTheNextIsTheSlotsNext() async throws {
+        try phoneSets("agenda", "the phone's")
+        await sync.flush()
+        let first = try await record("agenda")
+        XCTAssertEqual(first?.revision, 1)
+        try await saves("agenda", "the hub's")
         await cache().fetch()
-        let kept = try XCTUnwrap(store.read(slot: "agenda")?.document)
-        XCTAssertTrue(says("agenda", "from the hub"))
-        XCTAssertGreaterThan(kept.revision, mine + 1, "the hub's revision was kept, or one the slot had")
-        XCTAssertEqual(kept.revision, store.revision(slot: "agenda"))
+        XCTAssertTrue(says("agenda", "the hub's"))
+        XCTAssertEqual(store.read(slot: "agenda")?.document.revision, 2)
 
-        // The hub's next save is a new revision on the phone too.
-        try await saves("agenda", "later", revision: 2)
-        await cache().fetch()
-        XCTAssertEqual(store.read(slot: "agenda")?.document.revision, kept.revision + 1)
+        let next = try phoneSets("agenda", "the phone's again")
+        XCTAssertEqual(next, 3)
+        await sync.flush()
+        let saved = try await record("agenda")
+        XCTAssertEqual(saved?.revision, 3)
+        XCTAssertEqual(saved?.runner, "phone-1")
     }
 
-    /// A slot the hub clears goes from the phone; a tombstone over a slot the phone holds as its
-    /// own leaves it, since the phone removes only what it follows.
-    func testAHubsClearRemovesOnlyAFollowedSlot() async throws {
-        try await saves("agenda", "standup")
-        try phoneWrites("weather", "mine")
-        try await saves("weather", "mine", runner: "phone-1")
+    /// A write the phone owes and has not yet saved is never overwritten by a fetch: the record is
+    /// older than what the phone holds. The slot is asked for again by name, and once the phone's
+    /// save has landed over the record (read again and made over it), the phone's write stands,
+    /// and its record, come back, changes nothing.
+    func testAFetchNeverClobbersAnOwedWrite() async throws {
+        try await saves("agenda", "the hub's")
         await cache().fetch()
+        sync = offline()
+        try phoneSets("agenda", "the phone's")
+        await sync.flush()
+        XCTAssertEqual(sync.pending, ["agenda"])
+        // The hub writes again meanwhile; the fetch leaves the phone's write and its revision.
+        try await saves("agenda", "the hub's again")
+        let held = store.read(slot: "agenda")?.document.revision
+        reloads = 0
+        await cache().fetch()
+        XCTAssertTrue(says("agenda", "the phone's"), "a fetch wrote the record over the phone's owed write")
+        XCTAssertEqual(store.read(slot: "agenda")?.document.revision, held)
+        XCTAssertEqual(reloads, 0)
+        XCTAssertEqual(defaults.stringArray(forKey: SurfaceCache.recheckKey), ["agenda"], "not asked for again")
+        // A clear on the record while the write is owed is left too.
         try await clears("agenda")
-        try await clears("weather")
         await cache().fetch()
-        XCTAssertEqual(store.slots(), ["weather"])
-        XCTAssertTrue(says("weather", "mine"))
-        XCTAssertEqual(cache().followed, [])
+        XCTAssertTrue(says("agenda", "the phone's"), "a fetch took away the phone's owed write")
+
+        // Online again: the save is read over the tombstone and lands; the next fetch keeps it.
+        sync = online()
+        await sync.flush()
+        XCTAssertEqual(sync.pending, [])
+        let saved = try await record("agenda")
+        XCTAssertEqual(saved?.runner, "phone-1")
+        reloads = 0
+        await cache().fetch()
+        XCTAssertTrue(says("agenda", "the phone's"))
+        XCTAssertEqual(reloads, 0, "the phone's own write come back was written again")
+        XCTAssertEqual(defaults.stringArray(forKey: SurfaceCache.recheckKey), [])
     }
 
-    /// The phone and the hub both write a slot: the newer write is the slot's. A write of the
-    /// phone's not yet on the record is the newer, and the hub's record waits for it; once the
-    /// phone's own record is there the slot is the phone's again and followed no more. A hub's
-    /// save after that is the newer, and the phone follows it again.
-    func testTheNewerWriteOfTheSlotWins() async throws {
-        try await saves("agenda", "hub one")
-        sync.expect(slot: "agenda")
-        try phoneWrites("agenda", "phone")
+    /// A toggle tapped on a slot the hub wrote: the phone's state is laid on the hub's document
+    /// as the record holds it, as the slot's next revision, and the hub's next `set` lands over it
+    /// and is followed.
+    func testAToggleOnTheHubsSlotIsSavedAndTheHubsNextSetLands() async throws {
+        try await saves("lamps", "the hub's", lamp: false)
         await cache().fetch()
-        XCTAssertTrue(says("agenda", "phone"), "a hub's record replaced a write the phone had not saved yet")
-        XCTAssertEqual(cache().followed, [])
+        let revision = try XCTUnwrap(store.read(slot: "lamps")?.document.revision)
+        XCTAssertEqual(revision, 1)
+        // What a tap does (`WidgetActions.run`): owed, then flipped.
+        sync.toggled(slot: "lamps", control: "lamp")
+        XCTAssertEqual(try store.flip(slot: "lamps", control: "lamp", revision: revision), false)
+        await sync.flush()
+        let tapped = try await record("lamps")
+        XCTAssertEqual(tapped?.revision, 2)
+        XCTAssertEqual(tapped?.runner, "phone-1")
+        XCTAssertEqual(tapped.map { WidgetDocument.read($0.document, from: .store).document.controls["lamp"]?.on }, true)
+        // The tap's own record come back leaves the copy, and a run in flight, at its revision.
+        await cache().fetch()
+        XCTAssertEqual(store.read(slot: "lamps")?.document.revision, revision)
+        XCTAssertTrue(says("lamps", "the hub's", lamp: true))
 
-        // The phone's save lands over the hub's record: its own again.
-        try await saves("agenda", "phone", runner: "phone-1")
-        defaults.removeObject(forKey: SurfaceSync.pendingKey)
+        try await saves("lamps", "the hub's next", lamp: true)
+        let set = try await record("lamps")
+        XCTAssertEqual(set?.revision, 3)
         await cache().fetch()
-        XCTAssertTrue(says("agenda", "phone"))
-        XCTAssertEqual(cache().followed, [])
-
-        // The hub writes it after: the hub's.
-        try await saves("agenda", "hub two")
-        await cache().fetch()
-        XCTAssertTrue(says("agenda", "hub two"))
-        XCTAssertEqual(cache().followed, ["agenda"])
-
-        // And the phone's own record over it hands it back, its file untouched by the record.
-        try phoneWrites("agenda", "phone again")
-        try await saves("agenda", "phone again", runner: "phone-1")
-        await cache().fetch()
-        XCTAssertEqual(cache().followed, [], "the phone's own record left the slot followed")
-        try await clears("agenda", runner: "phone-1")
-        try phoneWrites("agenda", "phone, after its clear")
-        await cache().fetch()
-        XCTAssertTrue(says("agenda", "phone, after its clear"), "the phone's own clear took a slot it holds")
+        XCTAssertTrue(says("lamps", "the hub's next", lamp: true))
+        XCTAssertEqual(store.read(slot: "lamps")?.document.revision, 3)
     }
 
-    /// A hub's record that waited on a write the phone owed, which the phone then dropped (a
-    /// demotion drops what it owed): asked for by name at the next fetch, and kept then.
-    func testARecordThatWaitedIsAskedForAgain() async throws {
-        sync.expect(slot: "agenda")
-        try await saves("agenda", "hub")
+    /// A toggle tapped on an older copy while another device's newer design is on the record: the
+    /// state goes on the newer design, which the fetch then brings.
+    func testATapOnAnOlderCopyKeepsTheRecordsNewerDesign() async throws {
+        try await saves("lamps", "old", lamp: false)
         await cache().fetch()
-        XCTAssertNil(store.read(slot: "agenda"))
-        defaults.removeObject(forKey: SurfaceSync.pendingKey)
+        try await saves("lamps", "new", lamp: false)
+        sync.toggled(slot: "lamps", control: "lamp")
+        _ = try store.flip(slot: "lamps", control: "lamp", revision: 1)
+        await sync.flush()
         await cache().fetch()
-        XCTAssertTrue(says("agenda", "hub"), "a record the feed had moved past was never taken")
+        XCTAssertTrue(says("lamps", "new", lamp: true))
+        XCTAssertEqual(store.read(slot: "lamps")?.document.revision, 3)
     }
 
-    /// A runner the directory cannot be asked about just now is neither kept nor dropped: asked
-    /// for by name at the next fetch.
-    func testAnUnansweredRunnerIsAskedForAgain() async throws {
-        try await saves("agenda", "hub")
-        var reachable = false
-        let directory = directory!
-        let follower = cache(isHub: { runner in
-            guard reachable else { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
-            return try await DeviceDirectory(database: directory).isHub(DeviceID(runner))
-        })
-        await follower.fetch()
-        XCTAssertEqual(store.slots(), [])
-        reachable = true
-        await follower.fetch()
-        XCTAssertTrue(says("agenda", "hub"))
+    /// A slot cleared on another device leaves the group, whoever wrote it; a whole read of the
+    /// feed takes away a slot no record holds, and leaves one the phone owes.
+    func testAClearAndAWholeReadTakeAnySlotTheRecordsDoNotHold() async throws {
+        try phoneSets("mine", "the phone's")
+        await sync.flush()
+        try await saves("agenda", "the hub's")
+        await cache().fetch()
+        try await clears("mine")
+        await cache().fetch()
+        XCTAssertEqual(store.slots(), ["agenda"], "a clear on another device left the phone's slot")
+
+        try store.write(WidgetDocument.read(Self.document("stray")).document, slot: "stray")
+        sync = offline()
+        try phoneSets("owed", "not yet saved")
+        SurfaceCache.forget(defaults)
+        await cache().fetch()
+        XCTAssertEqual(store.slots(), ["agenda", "owed"])
     }
 
-    /// A feed read from the start (no token, or one CloudKit expired) drops a followed slot whose
-    /// record a fetch by name finds gone, and never a slot of the phone's own it does not list.
-    func testAWholeReadDropsOnlyAFollowedSlotGone() async throws {
-        try await saves("agenda", "hub")
-        try phoneWrites("weather", "mine, never saved")
+    /// The slot limit is the person's: slots the hub wrote, followed here, count with the phone's.
+    func testTheSlotLimitCountsTheHubsSlots() async throws {
+        for index in 0..<WidgetDocument.slotLimit { try await saves("hub-\(index)", "slot \(index)") }
         await cache().fetch()
-        try await database.delete([SurfaceRecord.id(slot: "agenda")])
-        await database.expireChangeTokens()
-        await cache().fetch()
-        XCTAssertEqual(store.slots(), ["weather"])
-        XCTAssertEqual(cache().followed, [])
+        let reply = await Self.set(WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }), "one-more", "one more")
+        XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+        XCTAssertNil(store.read(slot: "one-more"))
     }
 
-    /// A sign-out while a fetch is out: the group was emptied and what is kept of it forgotten,
-    /// and nothing the fetch read is written after it; the next login reads from the start.
+    /// `topo widget set` of `slot`, as the tool makes it, off the main actor.
+    private nonisolated static func set(_ edits: WidgetSlotEdits, _ slot: String, _ words: String) async -> ToolReply {
+        await edits.set(slot, document(words)) { _ in .ok }
+    }
+
+    /// A sign-out while a fetch is out: the group was emptied and the token forgotten, and nothing
+    /// the fetch read is written after it; the next login reads from the start.
     func testASignOutDuringAFetchKeepsNothing() async throws {
         PhoneSurfaces.install(login: login, defaults: defaults)
-        try await saves("agenda", "hub")
+        try await saves("agenda", "the hub's")
         await cache().fetch()
         try await saves("lamp", "on")
-        let follower = cache(isHub: { [unowned self] runner in
+        var writer = PhoneSurfaces.writer(me: "phone-1", sync: sync, login: login, signedIn: { [unowned self] in signedIn })
+        writer.owes = { [unowned self] _ in
             login.end()
             signedIn = false
-            try store.removeEverything()
-            return runner == Self.hub
-        })
-        let read = await follower.fetch()
+            try? store.removeEverything()
+            return false
+        }
+        let read = await cache(writer).fetch()
         XCTAssertFalse(read)
         XCTAssertEqual(store.slots(), [], "a fetch wrote a slot after the sign-out")
         XCTAssertNil(defaults.object(forKey: SurfaceCache.feedKey), "the token outlived the sign-out")
-        XCTAssertEqual(cache().followed, [])
 
         // Signed out, nothing is fetched at all.
         await cache().fetch()

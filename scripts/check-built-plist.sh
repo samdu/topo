@@ -219,7 +219,7 @@ esac
 case "$permitted" in
     *'"zone.hexagon.topo.surfaces"'*) ;;
     *)
-        echo "$app/Info.plist does not permit zone.hexagon.topo.surfaces (BGTaskSchedulerPermittedIdentifiers: ${permitted:-absent}); the hub's widgets would be read only on the push and in front" >&2
+        echo "$app/Info.plist does not permit zone.hexagon.topo.surfaces (BGTaskSchedulerPermittedIdentifiers: ${permitted:-absent}); widgets written on another device would be read only on the push and in front" >&2
         status=1
         ;;
 esac

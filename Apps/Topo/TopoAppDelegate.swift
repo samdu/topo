@@ -44,7 +44,7 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
 
     /// A subscription of ours firing, matched by its id and handed to whoever owns it: `TurnPush`
     /// to the answering screen, which runs the loop's next pass now, `NotePush` to the memory,
-    /// which syncs the folder, and `SurfacePush` to the hub's slots (`PhoneSurfaces`). The first
+    /// which syncs the folder, and `SurfacePush` to the person's slots (`PhoneSurfaces`). The first
     /// two reach nothing when no screen has installed their handler; the last fetches only while
     /// signed in. None ever reaches another's.
     @MainActor
@@ -60,8 +60,8 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
             await handler()
             return .newData
         }
-        // A `Surface` record saved or cleared: the hub's slots read into the group, which wakes
-        // for the phone's own saves too and finds nothing of a hub's in them.
+        // A `Surface` record saved or cleared, by any device: the person's slots read into the
+        // group. It wakes for the phone's own saves too, which the group already holds.
         if SurfacePush.isOurs(userInfo) {
             await PhoneSurfaces.fetches.pushed()
             return .newData

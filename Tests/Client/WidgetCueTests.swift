@@ -33,7 +33,7 @@ final class WidgetCueTests: XCTestCase {
         let store = store
         return WidgetCues(harness: harness, store: { store },
                           reloader: SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, schedule: { _, _ in }),
-                          changed: { [unowned self] in owedSaves.append($0) })
+                          changed: { [unowned self] slot, control in owedSaves.append("\(slot)/\(control)") })
     }
 
     /// A cue on the slot's current revision.
@@ -223,7 +223,7 @@ final class WidgetCueTests: XCTestCase {
         try store.appendCue(SurfaceStore.Cue(nonce: "T", slot: "demo", id: "fan", revision: revision, turningOn: true, time: Date()))
         await cues(harness).drain()
         XCTAssertEqual(harness.owed.map(\.text), ["widget demo: fan on"])
-        XCTAssertEqual(owedSaves, ["demo"], "the toggle's new state owed its record nothing")
+        XCTAssertEqual(owedSaves, ["demo/fan"], "the toggle's new state owed its record nothing")
     }
 
     /// A turn toggle's words are the opposite of its stored state, flipped as each cue is drained:

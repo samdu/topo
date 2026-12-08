@@ -4,6 +4,7 @@
 #if canImport(TopoTools) && (os(iOS) || os(macOS))
 import Foundation
 import ImageIO
+import TopoCore
 import TopoTools
 import UniformTypeIdentifiers
 
@@ -14,14 +15,19 @@ enum WidgetRunVerdict: Equatable, Sendable {
     case refused(String)
 }
 
-/// `topo widget set`, `image` and `clear` over a `SurfaceStore`: the judgement, the write and
-/// what is said of it. `expect` is told the slots about to be written, before their files are, and
-/// `changed` the slots written (a clear's with `cleared` true) once they are, which is where each
-/// caller owes the slots' records.
+/// `topo widget set`, `image` and `clear` over a `SurfaceStore`, this device's copy of the
+/// person's slots: the judgement, the write and what is said of it. `expect` is told the slots
+/// about to be written and what their records will be owed, before their files are, and `changed`
+/// the slots written and what they owe once they are, which is where each caller owes the slots'
+/// records (`SurfaceWrites`): a `set` the slot as a whole, an `image` that image alone, laid on the
+/// record as it is, and a `clear` a clear.
+///
+/// The slots are the person's, whichever device wrote them, and the copy follows every record, so
+/// the limit of `WidgetDocument.slotLimit` is counted over the person's slots, not this device's.
 struct WidgetSlotEdits: Sendable {
     let store: SurfaceStore
-    let expect: @Sendable ([String]) async -> Void
-    let changed: @Sendable (_ slots: [String], _ cleared: Bool) async -> Void
+    let expect: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async -> Void
+    let changed: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async -> Void
 
     static let imageBytes = 512 * 1024
     static let imagePixels = 1024
@@ -36,10 +42,9 @@ struct WidgetSlotEdits: Sendable {
     // MARK: Set
 
     /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
-    /// control's `run` judged by `judge` (a refused one opens Topo instead). `above` is a revision
-    /// the slot's next must pass (`SurfaceStore.write`).
-    func set(_ slot: String, _ text: String, above: Int = 0,
-             judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
+    /// control's `run` judged by `judge` (a refused one opens Topo instead): the whole document,
+    /// replacing whatever the slot held, whoever wrote it.
+    func set(_ slot: String, _ text: String, judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
         if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
         if !store.slots().contains(slot), store.slots().count >= WidgetDocument.slotLimit {
             return .refused("topo: there are \(WidgetDocument.slotLimit) slots already; clear one first\n")
@@ -63,15 +68,15 @@ struct WidgetSlotEdits: Sendable {
                 document.setAction(.open, ofControl: control.id)
             }
         }
-        await expect([slot])
+        await expect([slot], .whole)
         let revision: Int
         do {
-            revision = try store.write(document, slot: slot, above: above)
+            revision = try store.write(document, slot: slot)
         } catch {
             return .failed("topo: the slot could not be written: \(error.localizedDescription)\n")
         }
         // The document is written, so its record is owed a save whatever happens to the notes.
-        await changed([slot], false)
+        await changed([slot], .whole)
         do {
             try store.writeNotes(notes + unchecked, slot: slot)
         } catch {
@@ -93,7 +98,7 @@ struct WidgetSlotEdits: Sendable {
             if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
             guard store.slots().contains(slot) else { return .failed("topo: there is no slot \(slot)\n") }
         }
-        await expect(slots)
+        await expect(slots, .whole)
         var failure: Error?
         for slot in slots {
             do {
@@ -106,7 +111,7 @@ struct WidgetSlotEdits: Sendable {
         // Every slot whose document is gone owes its record a clear, the ones removed before a
         // removal failed included, and one whose removal failed after its document went.
         let gone = slots.filter { !FileManager.default.fileExists(atPath: store.url(slot: $0).path) }
-        await changed(gone, true)
+        await changed(gone, .clear)
         if let failure {
             return .failed("topo: \(failure.localizedDescription)\n" + (gone.isEmpty ? "" : "cleared: " + gone.joined(separator: ", ") + "\n"))
         }
@@ -117,7 +122,8 @@ struct WidgetSlotEdits: Sendable {
 
     struct ImageRefusal: Error { let text: String; init(_ text: String) { self.text = text } }
 
-    /// Copies the image `png` makes into the slot under `name`.
+    /// Copies the image `png` makes into the slot under `name`: that image alone is owed, laid on
+    /// the slot's record as it is when it is saved.
     func image(slot: String, name: String, png make: () throws -> Data) async -> ToolReply {
         func refused(_ why: String) -> ToolReply { .refused("topo: \(why); nothing was copied\n") }
         if let refusal = Self.refusal(slot: slot) { return refused(refusal) }
@@ -134,13 +140,13 @@ struct WidgetSlotEdits: Sendable {
         } catch {
             return refused(error.localizedDescription)
         }
-        await expect([slot])
+        await expect([slot], .image(name))
         do {
             try store.writeImage(png, slot: slot, name: name)
         } catch {
             return .failed("topo: the image could not be written: \(error.localizedDescription)\n")
         }
-        await changed([slot], false)
+        await changed([slot], .image(name))
         return .ok("image: \(slot)/\(name)\n")
     }
 

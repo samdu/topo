@@ -165,17 +165,18 @@ final class LoginLifeTests: XCTestCase {
                                                stale: nil, relevance: nil))
         keeper.keep(id)
         XCTAssertEqual(keeper.tasks, 1)
-        // A slot's record this phone saved.
+        // A slot's record this phone saved, which is the person's and outlives the login.
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("login-life-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = SurfaceStore(folder: folder)
         try store.write(WidgetDocument.read(WidgetTool.example).document, slot: "demo")
         let records = InMemoryRecordDatabase()
-        let sync = SurfaceSync(records: { SurfaceRecords(database: records) }, ensureZone: {}, mayOwn: { true }, demoted: { _ in true },
+        let sync = SurfaceSync(records: { SurfaceRecords(database: records) }, ensureZone: {},
                                store: { store }, runner: "phone", defaults: UserDefaults(suiteName: "login-life-\(UUID().uuidString)")!,
                                login: login)
-        guard case .record(let demo) = sync.snapshot(slot: "demo", store) else { return XCTFail("demo is not readable") }
-        try await SurfaceRecords(database: records).save(demo, over: .none)
+        let kept = try XCTUnwrap(store.read(slot: "demo")?.document)
+        try await SurfaceRecords(database: records).save(SurfaceRecord(slot: "demo", document: kept.text, revision: kept.revision,
+                                                                       updated: Date(), runner: "phone"), over: .none)
         // A picture read for a bubble.
         TurnImages.clear()
         defer { TurnImages.clear() }
@@ -206,8 +207,11 @@ final class LoginLifeTests: XCTestCase {
         guard case .end(id, nil, .now) = host.ends[0] else { return XCTFail("\(host.ends)") }
         XCTAssertEqual(keeper.tasks, 0, "a task of the activity outlived the login")
         let surfaces = try await records.records(ofType: SurfaceRecord.type)
-        XCTAssertEqual(surfaces.filter { SurfaceRecords.Read($0).holds }.map(\.id), [], "a slot's record outlived the login")
-        XCTAssertFalse(sync.owesForget)
+        // The slot is the person's, not the login's: its record stays for the next login's
+        // follower, and nothing of this login is owed or sent after it.
+        XCTAssertEqual(surfaces.filter { SurfaceRecords.Read($0).holds }.map(\.id), [SurfaceRecord.id(slot: "demo")],
+                       "a sign-out cleared the person's slot")
+        XCTAssertTrue(sync.owed.isEmpty)
         XCTAssertNil(TurnImages.cached(image), "a picture outlived the login")
     }
 }

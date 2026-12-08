@@ -2,18 +2,19 @@ import BackgroundTasks
 import Foundation
 import TopoCore
 
-/// The phone's copy of the hub's slots: each `Surface` record a hub saved (its `runner` a device
-/// the directory says is a `mac`, `DeviceDirectory.isHub`), kept in the app group by the follower
-/// the watch uses (`SurfaceCache`, following `.hubs`), so a widget the hub's mind wrote is drawn
-/// with Topo closed and nothing asked of the phone. The phone's own slots stay its own: a record
-/// it saved is never taken back from the record, and a slot it owes a write (`SurfaceSync.pending`)
-/// keeps its own document over a hub's record until the phone's save replaces it.
+/// The phone's copy of the person's slots: every `Surface` record, whoever saved it — the hub's
+/// mind, another phone, this phone's own write come back, a toggle tapped anywhere — kept in the
+/// app group by the follower the watch uses (`SurfaceCache`), so a widget written on any device is
+/// drawn here with Topo closed and nothing asked of the phone. A record is kept at its revision,
+/// the slot's one revision on every device. A slot the phone owes a write its record does not
+/// have yet (`SurfaceSync.pending`) keeps what the phone wrote, which is newer than the record,
+/// until the phone's save replaces the record; it is asked for by name at the next fetch.
 ///
 /// Fetched when Topo comes to the front and at each sign-in, on the `Surface` push
 /// (`SurfacePush`), and on a background refresh asked for 30 minutes on (`refreshIdentifier`),
 /// one at a time (`SurfaceFetches`); only while signed in, since a signed-out phone's group is
-/// empty and stays so. A sign-out forgets the feed's token and the slots followed, so the next
-/// login reads the feed from the start.
+/// empty and stays so. A sign-out forgets the feed's token, so the next login reads the feed from
+/// the start and brings the person's slots back.
 @MainActor
 enum PhoneSurfaces {
     /// The background refresh's task, permitted in the Info.plist.
@@ -27,14 +28,11 @@ enum PhoneSurfaces {
         login.onEnd { SurfaceCache.forget(defaults) }
     }
 
-    /// How the phone follows: its own device id, the directory's word on a runner, what it owes,
-    /// and its login.
-    static func hubs(me: String = DeviceIdentity.current.rawValue, records: @escaping @MainActor () -> any RecordDatabase = { AppRecords.database() },
-                     sync: SurfaceSync = .shared, login: LoginLife = .shared,
-                     signedIn: @escaping @MainActor () -> Bool = { LoginCache.standard.isSignedIn }) -> SurfaceCache.Hubs {
-        SurfaceCache.Hubs(
+    /// How the phone follows: its own device id, what it owes, and its login.
+    static func writer(me: String = DeviceIdentity.current.rawValue, sync: SurfaceSync = .shared, login: LoginLife = .shared,
+                       signedIn: @escaping @MainActor () -> Bool = { LoginCache.standard.isSignedIn }) -> SurfaceCache.Writer {
+        SurfaceCache.Writer(
             me: me,
-            isHub: { try await DeviceDirectory(database: records()).isHub(DeviceID($0)) },
             owes: { sync.pending.contains($0) },
             login: {
                 let epoch = login.epoch
@@ -44,7 +42,7 @@ enum PhoneSurfaces {
 
     private static func fetch() async {
         guard LoginCache.standard.isSignedIn, let store = SurfaceStore.shared() else { return }
-        await SurfaceCache(records: SurfaceRecords(database: AppRecords.database()), store: store, following: .hubs(hubs())).fetch()
+        await SurfaceCache(records: SurfaceRecords(database: AppRecords.database()), store: store, writer: writer()).fetch()
     }
 
     /// Asks for the next background refresh. A refusal (the person turned Background App Refresh

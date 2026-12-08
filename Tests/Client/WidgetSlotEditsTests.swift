@@ -1,12 +1,14 @@
 import Foundation
+import TopoCore
 import TopoTools
 import XCTest
 
 @testable import Topo
 
 /// The writes the phone's `topo widget` and the hub's share (`WidgetSlotEdits`): each slot's record
-/// owed before its files are written and told after, a refused run opening Topo instead, and a
-/// slot's next revision past every one its writer has given, the one on its record included.
+/// owed before its files are written and told after (a set the whole slot, an image that image), a
+/// refused run opening Topo instead, a slot's next revision past the one the copy holds from its
+/// record, and the slot limit counted over the person's slots, whichever device wrote them.
 final class WidgetSlotEditsTests: XCTestCase {
     private var folder: URL!
 
@@ -30,10 +32,17 @@ final class WidgetSlotEditsTests: XCTestCase {
 
     private func edits(_ told: Told) -> WidgetSlotEdits {
         let store = store
-        return WidgetSlotEdits(store: store, expect: { slots in
-            for slot in slots { told.add("expect \(slot) \(FileManager.default.fileExists(atPath: store.url(slot: slot).path) ? "on disk" : "absent")") }
-        }, changed: { slots, cleared in
-            for slot in slots { told.add("\(cleared ? "cleared" : "changed") \(slot) \(FileManager.default.fileExists(atPath: store.url(slot: slot).path) ? "on disk" : "absent")") }
+        @Sendable func name(_ owed: SurfaceOwed) -> String {
+            switch owed {
+            case .whole: "whole"
+            case .clear: "clear"
+            case .parts(let toggles, let images): "parts " + (toggles.sorted() + images.sorted()).joined(separator: ",")
+            }
+        }
+        return WidgetSlotEdits(store: store, expect: { slots, owed in
+            for slot in slots { told.add("expect \(name(owed)) \(slot) \(FileManager.default.fileExists(atPath: store.url(slot: slot).path) ? "on disk" : "absent")") }
+        }, changed: { slots, owed in
+            for slot in slots { told.add("owe \(name(owed)) \(slot) \(FileManager.default.fileExists(atPath: store.url(slot: slot).path) ? "on disk" : "absent")") }
         })
     }
 
@@ -44,19 +53,40 @@ final class WidgetSlotEditsTests: XCTestCase {
         let reply = await edits(told).set("demo", document) { _ in .ok }
         XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
         XCTAssertEqual(reply.text, "set: demo, revision 1\n")
-        XCTAssertEqual(told.lines, ["expect demo absent", "changed demo on disk"])
+        XCTAssertEqual(told.lines, ["expect whole demo absent", "owe whole demo on disk"])
     }
 
-    /// The hub passes the revision its own record holds, so a folder younger than the record never
-    /// issues a revision the record has had.
-    func testTheNextRevisionPassesTheOneAbove() async {
+    /// A slot another device wrote is kept in the copy at the record's revision, and the next
+    /// write here is the slot's next: the revision is the slot's, not this device's.
+    func testTheNextRevisionPassesTheRecordsKeptHere() async {
         let told = Told()
-        let first = await edits(told).set("demo", document, above: 7) { _ in .ok }
+        let record = SurfaceRecord(slot: "demo", document: document, revision: 7, updated: Date(), runner: "mac-hub")
+        XCTAssertEqual(store.keep(record: record, me: "ios-phone", counting: true), .changed)
+        XCTAssertEqual(store.read(slot: "demo")?.document.revision, 7)
+        let first = await edits(told).set("demo", document) { _ in .ok }
         XCTAssertEqual(first.text, "set: demo, revision 8\n")
         let second = await edits(told).set("demo", document) { _ in .ok }
         XCTAssertEqual(second.text, "set: demo, revision 9\n")
-        let lower = await edits(told).set("demo", document, above: 2) { _ in .ok }
-        XCTAssertEqual(lower.text, "set: demo, revision 10\n")
+    }
+
+    /// Twelve slots are the person's, not a device's: slots another device wrote, followed into
+    /// the copy, count with this device's own, and a thirteenth is refused with nothing owed.
+    func testTheSlotLimitIsCountedOverThePersonsSlots() async {
+        let told = Told()
+        for index in 0..<(WidgetDocument.slotLimit - 1) {
+            let record = SurfaceRecord(slot: "hub-\(index)", document: document, revision: 1, updated: Date(), runner: "mac-hub")
+            XCTAssertEqual(store.keep(record: record, me: "ios-phone"), .changed)
+        }
+        let own = await edits(told).set("mine", document) { _ in .ok }
+        XCTAssertEqual(own.status, ToolReply.ok, own.text)
+        let refused = Told()
+        let over = await edits(refused).set("one-more", document) { _ in .ok }
+        XCTAssertEqual(over.status, ToolReply.refused)
+        XCTAssertEqual(over.text, "topo: there are \(WidgetDocument.slotLimit) slots already; clear one first\n")
+        XCTAssertEqual(refused.lines, [])
+        // A slot another device wrote is the person's to rewrite from here.
+        let rewrite = await edits(refused).set("hub-0", document) { _ in .ok }
+        XCTAssertEqual(rewrite.status, ToolReply.ok, rewrite.text)
     }
 
     func testARefusedRunOpensTopoInsteadAndAnUncheckedOneIsSaid() async throws {
@@ -96,7 +126,7 @@ final class WidgetSlotEditsTests: XCTestCase {
         let cleared = Told()
         let reply = await edits(cleared).clear(nil)
         XCTAssertEqual(reply.text, "cleared: alpha, beta\n")
-        XCTAssertEqual(cleared.lines, ["expect alpha on disk", "expect beta on disk", "cleared alpha absent", "cleared beta absent"])
+        XCTAssertEqual(cleared.lines, ["expect whole alpha on disk", "expect whole beta on disk", "owe clear alpha absent", "owe clear beta absent"])
     }
 
     func testARefusedImageOwesNothing() async {
@@ -105,5 +135,15 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(reply.status, ToolReply.refused)
         XCTAssertEqual(reply.text, "topo: /x.png is not a PNG, JPEG or HEIC; nothing was copied\n")
         XCTAssertEqual(told.lines, [])
+    }
+
+    /// An image owes that image alone, laid on the slot's record as it is when it is saved.
+    func testAnImageOwesThatImage() async {
+        let told = Told()
+        _ = await edits(told).set("demo", document) { _ in .ok }
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let reply = await edits(told).image(slot: "demo", name: "photo") { png }
+        XCTAssertEqual(reply.text, "image: demo/photo\n")
+        XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts photo demo on disk", "owe parts photo demo on disk"])
     }
 }
