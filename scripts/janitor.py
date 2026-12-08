@@ -266,7 +266,8 @@ NOT_RUN = re.compile(r"(could )?not run\b")
 LINE_ENDS = re.compile(r"\r\n|[\r\x0b\x0c\x85\u2028\u2029]")
 RESPONDENTS = ("OWNER", "MEMBER", "COLLABORATOR")   # whose comment on a build issue can be a result
 CLAUDE = os.environ.get("TOPO_JANITOR_CLAUDE", "claude")
-TRIAGE_MODEL = "sonnet"
+TRIAGE_MODEL = "claude-sonnet-5-5"
+TRIAGE_EFFORT = "medium"
 TRIAGE_MAX = 10                    # issues one pass asks the model about
 TRIAGE_TIMEOUT = 180               # seconds one answer may take
 TRIAGE_BODY = 8000                 # characters of an issue's body the model is given
@@ -601,7 +602,8 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
                                     f"with no run after it on {short}."})
         elif since > GRACE:
             report("cancelled", f"{title}: its validate run on {short} is cancelled, {minutes(since)} ago, and its "
-                                f"one rerun is spent; nothing is running on it, and a push starts one.")
+                                f"one rerun is spent; nothing is running on it, and a push starts one. The janitor reruns it no more: "
+                                f"hand it to an engineer, or card Sam if it needs him.")
         return out
 
     # The verdict first. The review cap is the one way review_gate is red beside a green
@@ -645,7 +647,14 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
                             "text": f"reran {first['name']} of {title} (run {run['id']}) and the jobs that wait on it: {why}."})
             return out
         detail = ", ".join(red_names) or conclusion
-        report("red", f"{title}: red on {short} with its one rerun spent ({detail}); {why}.")
+        # `spent`, not `red`, once no rerun is coming (none scheduled, and no
+        # allowance still to be read off a red codex): its own condition, so
+        # the fingerprint moves and the hand-on is said even where the jobs
+        # read as they did when the head was last said red.
+        coming = allowance_key not in state.get("rerun", {}) and bool(back or "codex" in red_names)
+        report("red" if coming else "spent",
+               f"{title}: red on {short} with its one rerun spent ({detail}); {why}."
+               + ("" if coming else " The janitor reruns it no more: hand it to an engineer, or card Sam if it needs him."))
         return out
 
     if age > IDLE and not revalidating:
@@ -1839,7 +1848,7 @@ class Shell:
     def ask(self, prompt):
         """One question to the model, which has no tools, no settings, no MCP
         server and no session kept: it reads the prompt and answers the schema."""
-        p = self.run([CLAUDE, "-p", "--model", TRIAGE_MODEL, "--tools", "", "--strict-mcp-config",
+        p = self.run([CLAUDE, "-p", "--model", TRIAGE_MODEL, "--effort", TRIAGE_EFFORT, "--tools", "", "--strict-mcp-config",
                          "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
                          "--output-format", "json", "--system-prompt", TRIAGE_SYSTEM,
                          "--json-schema", json.dumps(TRIAGE_SCHEMA)],

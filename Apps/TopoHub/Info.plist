@@ -28,8 +28,12 @@
 	<array>
 		<string>_topo._tcp</string>
 	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Topo reads your calendar and adds events when you ask it to, and tells you what is new on it when you have it watch.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Topo Hub finds your other devices on this network and answers when they check it is here.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Topo reads and adds your reminders when you ask it to, and tells you what is new when you have it watch.</string>
 	<key>SUAutomaticallyUpdate</key>
 	<true/>
 	<key>SUEnableAutomaticChecks</key>
