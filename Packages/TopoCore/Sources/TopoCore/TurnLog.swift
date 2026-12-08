@@ -7,6 +7,15 @@ public struct DeviceID: Hashable, Sendable, Codable, RawRepresentable, CustomStr
     public init(rawValue: String) { self.rawValue = rawValue }
     public init(_ rawValue: String) { self.rawValue = rawValue }
     public var description: String { rawValue }
+
+    /// Whether the name is a hub's: `mac-` and a whole UUID (`HubIdentity` in `Apps/TopoHub`),
+    /// which no phone, pad, watch or TV mints, those being their platform and eight characters
+    /// (`DeviceIdentity`). The one place the name is judged; where the device directory can be
+    /// read, its record's kind says it (`DeviceDirectory.isHub`).
+    public var namesHub: Bool {
+        guard rawValue.hasPrefix("mac-") else { return false }
+        return UUID(uuidString: String(rawValue.dropFirst(4))) != nil
+    }
 }
 
 /// Names one turn: the device that wrote it and its sequence number on that

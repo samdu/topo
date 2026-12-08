@@ -51,16 +51,10 @@ public struct HubLeaseProbe: LeaseProbe {
     /// Whether `lease` is a hub's that says it answers: the one lease a phone defers to.
     public static func answers(_ lease: Lease) -> Bool { isHub(lease.holder) && lease.answers }
 
-    /// Whether `device` is a hub: the one place this is decided. A hub names itself `mac-` and a
-    /// whole UUID (`HubIdentity` in `Apps/TopoHub`), which no phone, pad, watch or TV mints: those
-    /// are their platform and eight characters (`DeviceIdentity`). The hub's `Device` record says
-    /// `kind: mac` too, but reading it is a request inside the lease's gate, and its failure would
-    /// have to mean claim or defer; the name is in the lease record itself.
-    public static func isHub(_ device: DeviceID) -> Bool {
-        let name = device.rawValue
-        guard name.hasPrefix("mac-") else { return false }
-        return UUID(uuidString: String(name.dropFirst(4))) != nil
-    }
+    /// Whether `device` is a hub, by its name (`DeviceID.namesHub`). The hub's `Device` record
+    /// says `kind: mac` too, but reading it is a request inside the lease's gate, and its failure
+    /// would have to mean claim or defer; the name is in the lease record itself.
+    public static func isHub(_ device: DeviceID) -> Bool { device.namesHub }
 }
 
 /// The phone harness: one turn from the person's words to the assistant's reply, both in the log.

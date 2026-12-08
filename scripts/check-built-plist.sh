@@ -104,7 +104,7 @@ fi
 
 modes="$(plutil -extract UIBackgroundModes json -o - -- "$plist" 2>/dev/null || true)"
 status=0
-for mode in remote-notification audio; do
+for mode in remote-notification audio fetch; do
     case "$modes" in
         *"\"$mode\""*) ;;
         *)
@@ -213,6 +213,13 @@ case "$permitted" in
     *'"zone.hexagon.topo.turn.*"'*) ;;
     *)
         echo "$app/Info.plist does not permit zone.hexagon.topo.turn.* (BGTaskSchedulerPermittedIdentifiers: ${permitted:-absent}); a turn behind another app would have the grace alone" >&2
+        status=1
+        ;;
+esac
+case "$permitted" in
+    *'"zone.hexagon.topo.surfaces"'*) ;;
+    *)
+        echo "$app/Info.plist does not permit zone.hexagon.topo.surfaces (BGTaskSchedulerPermittedIdentifiers: ${permitted:-absent}); the hub's widgets would be read only on the push and in front" >&2
         status=1
         ;;
 esac
@@ -405,5 +412,5 @@ if [ -n "$build" ]; then
     fi
 fi
 
-[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' eight usage strings, the topo URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
+[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' eight usage strings, the topo URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task and the surfaces' refresh, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
 exit "$status"

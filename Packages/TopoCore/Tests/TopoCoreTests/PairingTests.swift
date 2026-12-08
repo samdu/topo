@@ -126,6 +126,19 @@ import TopoCoreTesting
         #expect(try await directory.device(hub)?.seenAt == tA + 5)
         await #expect(throws: PairingError.unknownDevice(watch)) { try await directory.touch(watch, at: tA) }
     }
+
+    /// A hub is what its record's kind says, whatever its name; a device with no record is judged
+    /// by its name, `mac-` and a whole UUID.
+    @Test func aHubIsWhatItsRecordsKindSays() async throws {
+        let named = DeviceID("mac-" + UUID().uuidString)
+        #expect(try await directory.isHub(named))
+        #expect(try await !directory.isHub(phone))
+        #expect(try await !directory.isHub(DeviceID("mac-1a2b3c4d")))
+        _ = try await directory.register(device(named, kind: .phone))
+        #expect(try await !directory.isHub(named), "the name outweighed the record's kind")
+        _ = try await directory.register(device(hub, kind: .mac))
+        #expect(try await directory.isHub(hub), "a record of kind mac was not a hub's")
+    }
 }
 
 actor Touched {

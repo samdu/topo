@@ -31,9 +31,11 @@ import TopoCore
 ///
 /// A sign-out clears this phone's own records and no other's; one it could not clear is cleared at
 /// the next sign-in, before anything else is saved. The primary sweeps the rest — at launch, at
-/// each sign-in and at a takeover it clears every record another runner saved, the leftovers of an
+/// each sign-in and at a takeover it clears every record another phone saved, the leftovers of an
 /// earlier primary or of an earlier install of this one; a save found there since its read is
-/// cleared only when its runner's role record says viewer.
+/// cleared only when its runner's role record says viewer. A hub's record (its runner a `mac` in
+/// the device directory) is the hub's own, written beside this phone's, and never swept; the
+/// phone follows it instead (`PhoneSurfaces`).
 @MainActor
 final class SurfaceSync {
     static let shared = SurfaceSync()
@@ -46,6 +48,8 @@ final class SurfaceSync {
     private let mayOwn: @Sendable () async throws -> Bool
     /// Whether the phone a runner names has a viewer's role record, read now.
     private let demoted: @Sendable (String) async throws -> Bool
+    /// Whether a runner is a hub, whose records the sweep leaves (`DeviceDirectory.isHub`).
+    private let isHub: @Sendable (String) async throws -> Bool
     /// A sweep asked for and not yet done.
     private var sweeping = false
     /// Counts sweeps asked for, so a sweep that was running when another was asked does not
@@ -87,6 +91,7 @@ final class SurfaceSync {
          roles: @escaping @Sendable () -> any RecordDatabase = { AppRecords.database() },
          mayOwn: (@Sendable () async throws -> Bool)? = nil,
          demoted: (@Sendable (String) async throws -> Bool)? = nil,
+         isHub: (@Sendable (String) async throws -> Bool)? = nil,
          store: @escaping @MainActor () -> SurfaceStore? = { SurfaceStore.shared() },
          runner: String = DeviceIdentity.current.rawValue, defaults: UserDefaults = .standard,
          login: LoginLife = .shared, now: @escaping @MainActor () -> Date = { Date() }) {
@@ -96,6 +101,8 @@ final class SurfaceSync {
         // under its runner, and another phone's under the runner its record names.
         self.mayOwn = mayOwn ?? { try await SurfaceSync.roleAllows(device: DeviceID(runner), database: roles()) }
         self.demoted = demoted ?? { try await !SurfaceSync.roleAllows(device: DeviceID($0), database: roles()) }
+        // And whether a runner is a hub from the device directory in the same records.
+        self.isHub = isHub ?? { try await DeviceDirectory(database: roles()).isHub(DeviceID($0)) }
         self.store = store
         self.runner = runner
         self.defaults = defaults
@@ -299,8 +306,11 @@ final class SurfaceSync {
         }
     }
 
-    /// The primary's sweep: every record another runner saved that still holds a slot is cleared
-    /// under the tag it was read with, once the role, read after them, allows it. A clear refused
+    /// The primary's sweep: every record another phone saved that still holds a slot is cleared
+    /// under the tag it was read with, once the role, read after them, allows it. A hub's record
+    /// is left, as listed and as read again: the hub writes its slots beside the phone's, and
+    /// they are the phone's to follow, not to clear. A runner the directory cannot be asked about
+    /// just now ends the sweep, which is asked again at the next pass. A clear refused
     /// because the record moved is read again: another runner's save there is cleared in turn
     /// only when that runner's role record says viewer (a demoted phone's save, landing as the
     /// sweep read), so a phone that still reads itself primary never clears a save made since
@@ -312,15 +322,23 @@ final class SurfaceSync {
     private func sweepOthers(_ records: SurfaceRecords, login: Int) async throws {
         let others = try await records.all().filter { $0.holds && $0.runner != runner }
         guard !others.isEmpty, try await mayOwn() else { return }
+        var hubs: [String: Bool] = [:]
+        func hub(_ runner: String?) async throws -> Bool {
+            guard let runner else { return false }
+            if let known = hubs[runner] { return known }
+            let answer = try await isHub(runner)
+            hubs[runner] = answer
+            return answer
+        }
         for listed in others {
-            guard let slot = listed.slot else { continue }
+            guard let slot = listed.slot, try await !hub(listed.runner) else { continue }
             for _ in 0..<3 {
                 let read = try await records.read(slot: slot)
                 guard read.holds, read.runner != runner else { break }
                 // Moved since the listing that the role was read after: judged again, by the role
                 // records of both phones; a save naming no phone is no phone's to keep.
                 if read.record?.changeTag != listed.record?.changeTag {
-                    guard try await mayOwn() else { break }
+                    guard try await mayOwn(), try await !hub(read.runner) else { break }
                     if let other = read.runner { guard try await demoted(other) else { break } }
                 }
                 guard signOuts == login else { return }

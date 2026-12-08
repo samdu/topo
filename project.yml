@@ -159,23 +159,27 @@ targets:
     # generates — an `INFOPLIST_KEY_UIBackgroundModes` setting reaches the project and no built
     # app — and a background mode the product does not declare is a process iOS suspends, so it
     # is declared here, where it lands in the bundle. A silent push wakes the primary when a limb
-    # writes a turn (see TurnPush); `audio` is the reply to a spoken turn, heard behind the lock,
+    # writes a turn (see TurnPush) and when a `Surface` record is saved (SurfacePush), which
+    # the phone follows for the hub's widgets; `fetch` is the background refresh that reads them
+    # too; `audio` is the reply to a spoken turn, heard behind the lock,
     # the process running while the play queue renders, which its keeper makes true from the
     # release of the press (Apps/Client/Speaker.swift). There is no `voip`: Topo places no
-    # CallKit call, and `scripts/check-built-plist.sh` refuses a product that declares it. The two
+    # CallKit call, and `scripts/check-built-plist.sh` refuses a product that declares it. The
     # modes and the push entitlement
-    # (`aps-environment`, in this target's own entitlements) are here for the answering loop and the
-    # voice: the watch and the TV never answer and never speak. The watch carries `aps-environment`
+    # (`aps-environment`, in this target's own entitlements) are here for the answering loop, the
+    # hub's widgets and the voice: the watch and the TV never answer and never speak. The watch carries `aps-environment`
     # alone for its own `Surface` push (below): watchOS delivers a background push with no mode declared.
     info:
       path: Apps/Topo/Info.plist
       properties:
-        UIBackgroundModes: [remote-notification, audio]
+        UIBackgroundModes: [remote-notification, audio, fetch]
         # A turn sent in front asks for a continued-processing task under this prefix, which
         # keeps the app running behind another app until the turn ends (GuestLifecycle,
-        # Apps/Topo/ContinuedTurn.swift). Not a key Xcode generates, so it is here, and
+        # Apps/Topo/ContinuedTurn.swift). `zone.hexagon.topo.surfaces` is the background refresh
+        # that reads the hub's widget slots behind Topo (Apps/Topo/PhoneSurfaces.swift), under the
+        # `fetch` mode above. Not a key Xcode generates, so it is here, and
         # `scripts/check-built-plist.sh` reads it off the product.
-        BGTaskSchedulerPermittedIdentifiers: [zone.hexagon.topo.turn.*]
+        BGTaskSchedulerPermittedIdentifiers: [zone.hexagon.topo.turn.*, zone.hexagon.topo.surfaces]
         # The memory is an Obsidian vault, and the folder it mirrors is `<Documents>/Vault` in
         # this container. These two keys are what put that folder in Files under On My iPhone ›
         # Topo and let an editor open it in place, which is how the person reads and writes the

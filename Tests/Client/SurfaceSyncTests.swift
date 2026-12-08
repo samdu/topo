@@ -64,10 +64,11 @@ final class SurfaceSyncTests: XCTestCase {
 
     private func makeSync(defaults: UserDefaults, runner: String = "phone-1", store: SurfaceStore? = nil,
                           mayOwn: @escaping @Sendable () async throws -> Bool = { true },
-                          demoted: @escaping @Sendable (String) async throws -> Bool = { _ in true }) -> SurfaceSync {
+                          demoted: @escaping @Sendable (String) async throws -> Bool = { _ in true },
+                          isHub: @escaping @Sendable (String) async throws -> Bool = { DeviceID($0).namesHub }) -> SurfaceSync {
         let database = database!, store = store ?? self.store!
         return SurfaceSync(records: { SurfaceRecords(database: database) }, ensureZone: { await database.makeZone() },
-                           mayOwn: mayOwn, demoted: demoted, store: { store }, runner: runner,
+                           mayOwn: mayOwn, demoted: demoted, isHub: isHub, store: { store }, runner: runner,
                            defaults: defaults, login: login, now: { Date(timeIntervalSince1970: 100) })
     }
 
@@ -731,7 +732,7 @@ final class SurfaceSyncTests: XCTestCase {
         }
         let store = store!
         let sync = SurfaceSync(records: { SurfaceRecords(database: cloud) }, ensureZone: {}, mayOwn: { true },
-                               demoted: { _ in true }, store: { store }, runner: "phone-1",
+                               demoted: { _ in true }, isHub: { _ in false }, store: { store }, runner: "phone-1",
                                defaults: UserDefaults(suiteName: "surface-sync-\(UUID().uuidString)")!, login: login,
                                now: { Date(timeIntervalSince1970: 100) })
         sync.sweep()
@@ -867,6 +868,80 @@ final class SurfaceSyncTests: XCTestCase {
         await last.flush()
         let fan = await stored("fan")
         XCTAssertNil(fan, "a demoted phone's save in the sweep's gap was left")
+    }
+
+    // MARK: The hub's records
+
+    nonisolated static let hub = "mac-" + UUID().uuidString
+
+    /// The hub writes its slots beside the phone's: the primary's sweep clears an earlier phone's
+    /// leftover and leaves every record a hub saved.
+    func testASweepLeavesTheHubsRecords() async throws {
+        try await save(SurfaceRecord(slot: "tides", document: "{}", revision: 3, updated: Date(), runner: "phone-0"))
+        try await save(SurfaceRecord(slot: "agenda", document: "{hub}", revision: 7, updated: Date(), runner: Self.hub))
+        sync.sweep()
+        await sync.flush()
+        let tides = await stored("tides")
+        XCTAssertNil(tides, "an earlier phone's leftover was left")
+        let agenda = await stored("agenda").flatMap(SurfaceRecord.init)
+        XCTAssertEqual(agenda?.runner, Self.hub, "the sweep cleared the hub's record")
+    }
+
+    /// A hub's save landing in the sweep's gap, over a leftover the sweep was about to clear: the
+    /// clear is refused for its tag, and the record read again is the hub's, which is left.
+    func testASweepLeavesAHubsSaveInItsGap() async throws {
+        try await save(SurfaceRecord(slot: "tides", document: "{}", revision: 3, updated: Date(), runner: "phone-0"))
+        await interleave(when: Self.tombstone) { records in
+            let hub = SurfaceRecord(slot: "tides", document: "{hub}", revision: 1, updated: Date(), runner: Self.hub)
+            _ = try? await records.save(hub, over: records.read(slot: "tides"))
+        }
+        sync.sweep()
+        await sync.flush()
+        let tides = await stored("tides").flatMap(SurfaceRecord.init)
+        XCTAssertEqual(tides?.runner, Self.hub, "the sweep cleared a hub's save made in its gap")
+    }
+
+    /// A directory that cannot be read just now clears nothing, a leftover included, and the
+    /// sweep is asked again at the next pass, which clears the leftover and leaves the hub's.
+    func testASweepThatCannotAskTheDirectoryWaits() async throws {
+        let answers = ScriptedRole([nil, false])
+        let sync = makeSync(defaults: UserDefaults(suiteName: "surface-sync-\(UUID().uuidString)")!,
+                            isHub: { runner in runner == Self.hub ? true : try answers.next() })
+        try await save(SurfaceRecord(slot: "tides", document: "{}", revision: 3, updated: Date(), runner: "phone-0"))
+        try await save(SurfaceRecord(slot: "agenda", document: "{hub}", revision: 7, updated: Date(), runner: Self.hub))
+        sync.sweep()
+        await sync.flush()
+        let kept = await stored("tides")
+        XCTAssertNotNil(kept, "a record whose runner the directory could not answer for was cleared")
+        await sync.flush()
+        let tides = await stored("tides"), agenda = await stored("agenda")
+        XCTAssertNil(tides, "the sweep was not asked again")
+        XCTAssertNotNil(agenda)
+    }
+
+    /// The app's own wiring asks the device directory in the role records: a runner whose
+    /// `Device` record says `mac` is a hub whatever its name, one whose record says `phone` is
+    /// not whatever its name, and one with no record is judged by its name.
+    func testTheDefaultHubCheckReadsTheDeviceDirectory() async throws {
+        let roles = InMemoryRecordDatabase()
+        let directory = DeviceDirectory(database: roles)
+        let studio = Device(id: DeviceID("studio"), name: "Studio", kind: .mac, publicKey: "k", registeredAt: Date(), seenAt: Date())
+        let posing = DeviceID("mac-" + UUID().uuidString)
+        _ = try await directory.register(studio)
+        _ = try await directory.register(Device(id: posing, name: "Phone", kind: .phone, publicKey: "k", registeredAt: Date(), seenAt: Date()))
+        try await save(SurfaceRecord(slot: "agenda", document: "{}", revision: 1, updated: Date(), runner: "studio"))
+        try await save(SurfaceRecord(slot: "tides", document: "{}", revision: 1, updated: Date(), runner: posing.rawValue))
+        try await save(SurfaceRecord(slot: "fan", document: "{}", revision: 1, updated: Date(), runner: Self.hub))
+        let database = database!, store = store!
+        let sync = SurfaceSync(records: { SurfaceRecords(database: database) }, ensureZone: {}, roles: { roles },
+                               store: { store }, runner: "phone-A",
+                               defaults: UserDefaults(suiteName: "surface-sync-\(UUID().uuidString)")!, login: login)
+        sync.sweep()
+        await sync.flush()
+        let agenda = await stored("agenda"), tides = await stored("tides"), fan = await stored("fan")
+        XCTAssertNotNil(agenda, "a runner the directory says is a mac was swept")
+        XCTAssertNil(tides, "a phone named like a hub was left")
+        XCTAssertNotNil(fan, "a hub with no record yet was swept")
     }
 
     /// A record that holds a slot and names no phone (written by nothing on this branch) is swept

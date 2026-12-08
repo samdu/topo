@@ -1,11 +1,12 @@
 import Foundation
 
 /// One of the mind's widget slots as a record, so a device with no app group in common with the
-/// phone — the watch — can draw it: the document as the phone kept it, its revision, and its
+/// one that wrote it can draw it: the document as the writer kept it, its revision, and its
 /// images. Record name `surface-<slot>`, type `Surface`, in the one zone.
 ///
-/// The phone saves it beside its own file write and clears it when the slot is cleared; the
-/// watch reads it from the zone's change feed and judges the document itself, since nothing in a
+/// The phone saves it beside its own file write and clears it when the slot is cleared, and a
+/// hub saves the slots its mind sets the same way; the watch reads every record from the zone's
+/// change feed, the phone a hub's, and each judges the document itself, since nothing in a
 /// record is trusted to have been read.
 ///
 /// A slot is never physically deleted by the phone. CloudKit's deletes take record ids alone —
@@ -23,7 +24,7 @@ public struct SurfaceRecord: Equatable, Sendable {
     /// When the phone saved it. Queryable, as `sequence` is for `Turn`, so a subscription can
     /// match every save.
     public var updated: Date
-    /// The device id of the phone that saved it: the one a tap on it is for.
+    /// The device id of the device that saved it, a phone or a hub: whose slot it is.
     public var runner: String
     /// The slot's images by name, each a PNG.
     public var images: [String: Data]

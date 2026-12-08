@@ -168,6 +168,14 @@ public struct DeviceDirectory: Sendable {
         try await database.fetch(Device.recordID(for: id)).flatMap(Device.init(record:))
     }
 
+    /// Whether `id` is a hub, as the directory says it: its record's kind is `mac`. A device with
+    /// no record is judged by its name (`DeviceID.namesHub`), so a hub whose record is not there
+    /// yet is still one; a failure to read throws, and the caller decides what an unknown means.
+    public func isHub(_ id: DeviceID) async throws -> Bool {
+        guard let device = try await device(id) else { return id.namesHub }
+        return device.kind == .mac
+    }
+
     /// Every device record, by name.
     public func all() async throws -> [Device] {
         try await database.records(ofType: Device.recordType)

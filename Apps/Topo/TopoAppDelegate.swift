@@ -43,9 +43,10 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     }
 
     /// A subscription of ours firing, matched by its id and handed to whoever owns it: `TurnPush`
-    /// to the answering screen, which runs the loop's next pass now, and `NotePush` to the
-    /// memory, which syncs the folder. Each reaches nothing when no screen has installed its
-    /// handler, and neither ever reaches the other's.
+    /// to the answering screen, which runs the loop's next pass now, `NotePush` to the memory,
+    /// which syncs the folder, and `SurfacePush` to the hub's slots (`PhoneSurfaces`). The first
+    /// two reach nothing when no screen has installed their handler; the last fetches only while
+    /// signed in. None ever reaches another's.
     @MainActor
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
@@ -57,6 +58,12 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         if NotePush.isOurs(userInfo) {
             guard let handler = MemoryWake.handler else { return .noData }
             await handler()
+            return .newData
+        }
+        // A `Surface` record saved or cleared: the hub's slots read into the group, which wakes
+        // for the phone's own saves too and finds nothing of a hub's in them.
+        if SurfacePush.isOurs(userInfo) {
+            await PhoneSurfaces.fetches.pushed()
             return .newData
         }
         // A hub's call for this phone, or its alert, which wakes the same read of the slot.
