@@ -207,6 +207,8 @@ struct TopoApp: App {
         TimerIntents.control = { await TimerControls.act($0, $1) }
         // Made now, so a sign-out before any slot is written still takes the records with it.
         _ = SurfaceSync.shared
+        // The hub's slots the phone follows are forgotten at every sign-out, fetched or not.
+        PhoneSurfaces.install()
         // Built now so its sign-out hook is registered in every process, scene or none.
         _ = ActivityKeeper.shared
         // The Live Activities are the login's: ended with the slots at a sign-out, a takeover or
@@ -353,6 +355,10 @@ struct TopoApp: App {
             chat
             #endif
         }
+        // The hub's slots, read behind Topo when iOS grants the refresh, and the next asked for.
+        .backgroundTask(.appRefresh(PhoneSurfaces.refreshIdentifier)) {
+            await PhoneSurfaces.fetches.refreshed()
+        }
     }
 
     /// The app: the chat and everything the scene's phases drive.
@@ -390,6 +396,14 @@ struct TopoApp: App {
                 // What the watch is owed of the slots: a sign-out's deletes, then any record
                 // behind its file.
                 Task { await SurfaceSync.shared.flush() }
+                // The hub's slots, read now and kept current behind Topo by the `Surface` push
+                // and a background refresh (`PhoneSurfaces`).
+                Task { await PhoneSurfaces.fetches.opened() }
+                PhoneSurfaces.fetches.scheduleRefresh()
+                Task {
+                    guard await AppRecords.isCloudKit() else { return }
+                    try? await SurfacePush.ensureSubscription()
+                }
             }
             // The primary, signed in, takes what other phones' records left on the watch.
             .onChange(of: roleSelector.role == .primary && signIn.phase == .signedIn, initial: true) { _, owner in
@@ -414,6 +428,8 @@ struct TopoApp: App {
                     Task { await ActivityKeeper.shared.resume() }
                     // What was shared from another app while Topo was away becomes a turn now.
                     Task { await shares.drain() }
+                    // What the hub wrote of the widgets while Topo was away.
+                    Task { await PhoneSurfaces.fetches.opened() }
                     // A copy of a still whose ten minutes ran out while Topo was suspended goes now.
                     Task.detached(priority: .utility) { ScreenTool.sweep(under: GuestResident.homeDirectory) }
                     LocalNetworkAccess.shared.becameActive()

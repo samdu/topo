@@ -1,10 +1,12 @@
-#if os(iOS) || os(watchOS)
+#if os(iOS) || os(watchOS) || os(macOS)
 import Foundation
 
 /// The mind's widgets on disk: the `Surfaces` folder in the app group `group.zone.hexagon.topo`,
 /// which the app writes and the widget extension reads. On the watch the same layout is kept in
 /// the watch's own group, `group.zone.hexagon.topo.watch`, by the watch app from the slots'
-/// records (`WatchSurfaces`), and read by the watch's extension.
+/// records (`WatchSurfaces`), and read by the watch's extension. The hub keeps the slots its own
+/// mind writes in the same layout, in `Surfaces` in its folder of Application Support, which only
+/// the hub reads (`HubWidgetTool`).
 ///
 /// - `<slot>.json`, one document per slot, as the app kept it (`WidgetDocument.text`), and
 ///   `_default.json`, the app's own (`DefaultSurface`);
@@ -27,7 +29,7 @@ import Foundation
 struct SurfaceStore: Sendable {
     #if os(watchOS)
     static let appGroup = "group.zone.hexagon.topo.watch"
-    #else
+    #elseif os(iOS)
     static let appGroup = "group.zone.hexagon.topo"
     #endif
     /// The placeable widget kind, `TopoSurface`, which `SurfaceReloader` reloads.
@@ -41,11 +43,13 @@ struct SurfaceStore: Sendable {
         self.folder = folder
     }
 
+    #if os(iOS) || os(watchOS)
     /// The app group's folder, or nil where the process has no app group (an unsigned build).
     static func shared() -> SurfaceStore? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
             .map { SurfaceStore(folder: $0.appendingPathComponent("Surfaces", isDirectory: true)) }
     }
+    #endif
 
     /// A slot's document. A slot is `_default` or a name `WidgetDocument.isSlot` takes, and the
     /// store's own files all start `_`, which no slot the mind names can: a slot is never one of
@@ -105,12 +109,14 @@ struct SurfaceStore: Sendable {
         return WidgetDocument.read(String(decoding: data, as: UTF8.self), from: .store)
     }
 
-    /// Keeps `document` as the slot's, under the next revision, and answers that revision.
+    /// Keeps `document` as the slot's, under the next revision, and answers that revision. The
+    /// next is past `above` too: a revision of this writer's own found on the slot's record, which
+    /// the hub's counter has to pass when its folder is younger than the record.
     @discardableResult
-    func write(_ document: WidgetDocument, slot: String) throws -> Int {
+    func write(_ document: WidgetDocument, slot: String, above: Int = 0) throws -> Int {
         guard WidgetDocument.isSlot(slot) else { throw CocoaError(.fileWriteInvalidFileName) }
         var kept = document
-        kept.revision = try nextRevision(slot: slot)
+        kept.revision = try nextRevision(slot: slot, above: above)
         try coordinatedWrite(url(slot: slot)) { _ in Data(kept.text.utf8) }
         return kept.revision
     }
@@ -305,13 +311,13 @@ struct SurfaceStore: Sendable {
         return revision <= revisions[Self.floor] ?? 0
     }
 
-    private func nextRevision(slot: String) throws -> Int {
+    private func nextRevision(slot: String, above: Int = 0) throws -> Int {
         var next = 0
         try coordinatedWrite(revisionsURL) { data in
             // A counter file that cannot be read is an error, never a fresh start: a counter
             // begun again issues a revision an old timeline already carries.
             var revisions = try data.map { try JSONDecoder().decode([String: Int].self, from: $0) } ?? [:]
-            next = max(revisions[slot] ?? 0, revisions[Self.floor] ?? 0) + 1
+            next = max(revisions[slot] ?? 0, revisions[Self.floor] ?? 0, above) + 1
             revisions[slot] = next
             return try JSONEncoder().encode(revisions)
         }

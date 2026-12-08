@@ -33,7 +33,7 @@ make_app() {
     local app="$1" usage
     mkdir -p "$app"
     plutil -create xml1 "$app/Info.plist"
-    plutil -insert UIBackgroundModes -json '["remote-notification","audio"]' "$app/Info.plist"
+    plutil -insert UIBackgroundModes -json '["remote-notification","audio","fetch"]' "$app/Info.plist"
     plutil -insert UIFileSharingEnabled -bool YES "$app/Info.plist"
     plutil -insert LSSupportsOpeningDocumentsInPlace -bool YES "$app/Info.plist"
     plutil -insert PHPhotoLibraryPreventAutomaticLimitedAccessAlert -bool YES "$app/Info.plist"
@@ -51,7 +51,7 @@ make_app() {
     done
     plutil -insert NSAppTransportSecurity -json '{"NSAllowsArbitraryLoads":true}' "$app/Info.plist"
     plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"zone.hexagon.topo","CFBundleURLSchemes":["topo"]}]' "$app/Info.plist"
-    plutil -insert BGTaskSchedulerPermittedIdentifiers -json '["zone.hexagon.topo.turn.*"]' "$app/Info.plist"
+    plutil -insert BGTaskSchedulerPermittedIdentifiers -json '["zone.hexagon.topo.turn.*","zone.hexagon.topo.surfaces"]' "$app/Info.plist"
     plutil -insert BAAppGroupID -string group.zone.hexagon.topo "$app/Info.plist"
     plutil -insert BAHasManagedAssetPacks -bool YES "$app/Info.plist"
     plutil -insert BAUsesAppleHosting -bool YES "$app/Info.plist"
@@ -209,7 +209,7 @@ done
 
 # A product declaring the voip background mode: Topo places no call.
 make_app "$work/voip/Topo.app"
-plutil -replace UIBackgroundModes -json '["remote-notification","audio","voip"]' "$work/voip/Topo.app/Info.plist"
+plutil -replace UIBackgroundModes -json '["remote-notification","audio","fetch","voip"]' "$work/voip/Topo.app/Info.plist"
 if errors="$("$check" "$work/voip/Topo.app" 2>&1 >/dev/null)"; then
     fail "a product declaring the voip background mode passed"
 elif [[ "$errors" != *"'voip' background mode"* ]]; then
@@ -218,11 +218,28 @@ fi
 
 # A product without the audio background mode: a reply behind the lock needs it.
 make_app "$work/no-audio/Topo.app"
-plutil -replace UIBackgroundModes -json '["remote-notification"]' "$work/no-audio/Topo.app/Info.plist"
+plutil -replace UIBackgroundModes -json '["remote-notification","fetch"]' "$work/no-audio/Topo.app/Info.plist"
 if errors="$("$check" "$work/no-audio/Topo.app" 2>&1 >/dev/null)"; then
     fail "a product without the audio background mode passed"
 elif [[ "$errors" != *"'audio' background mode"* ]]; then
     fail "the refusal of no-audio does not name the mode: $errors"
+fi
+
+# A product without the fetch background mode, or without the surfaces' refresh identifier: the
+# hub's widgets would be read behind Topo on the push alone.
+make_app "$work/no-fetch/Topo.app"
+plutil -replace UIBackgroundModes -json '["remote-notification","audio"]' "$work/no-fetch/Topo.app/Info.plist"
+if errors="$("$check" "$work/no-fetch/Topo.app" 2>&1 >/dev/null)"; then
+    fail "a product without the fetch background mode passed"
+elif [[ "$errors" != *"'fetch' background mode"* ]]; then
+    fail "the refusal of no-fetch does not name the mode: $errors"
+fi
+make_app "$work/no-refresh/Topo.app"
+plutil -replace BGTaskSchedulerPermittedIdentifiers -json '["zone.hexagon.topo.turn.*"]' "$work/no-refresh/Topo.app/Info.plist"
+if errors="$("$check" "$work/no-refresh/Topo.app" 2>&1 >/dev/null)"; then
+    fail "a product without the surfaces' refresh identifier passed"
+elif [[ "$errors" != *"zone.hexagon.topo.surfaces"* ]]; then
+    fail "the refusal of a product without the surfaces' refresh does not name it: $errors"
 fi
 
 make_app "$work/no-share/Topo.app"
@@ -420,4 +437,4 @@ if [ "$failures" -gt 0 ]; then
     exit 1
 fi
 
-echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio background mode or declaring the voip one, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex or TopoShare.appex fails, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"
+echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio or fetch background mode, without the surfaces' refresh identifier, or declaring the voip mode, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex or TopoShare.appex fails, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"
