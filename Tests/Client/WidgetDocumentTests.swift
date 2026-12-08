@@ -24,6 +24,24 @@ final class WidgetDocumentTests: XCTestCase {
         return stack.children
     }
 
+    // MARK: A clear background
+
+    /// `clear` is a tint, drawing the wallpaper through the widget's background (#282).
+    func testAClearTintIsRead() throws {
+        let reading = WidgetDocument.read(#"{"version": 1, "tint": "clear", "families": {"systemSmall": {"kind": "divider"}}}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(reading.document.tint, .token(.clear))
+        XCTAssertEqual(WidgetDocument.read(reading.document.text).document.tint, .token(.clear), "the kept copy keeps it")
+    }
+
+    /// A colour refused says every form a colour may take, the eight-digit hex among them.
+    func testARefusedColourNamesEveryForm() {
+        let reading = WidgetDocument.read(#"{"version": 1, "tint": "see-through", "families": {"systemSmall": {"kind": "divider"}}}"#)
+        let note = reading.notes.first { $0.contains("tint") } ?? ""
+        XCTAssertTrue(note.contains("#RRGGBBAA"), note)
+        XCTAssertTrue(note.contains("clear"), note)
+    }
+
     // MARK: A progress bar's caret
 
     func testAMarkIsReadAndKept() throws {
