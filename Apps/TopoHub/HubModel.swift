@@ -447,6 +447,9 @@ final class HubModel {
             // Making them asks for nothing: the first call of each raises macOS's prompt.
             let broker = PermissionBroker(mac: true)
             let eventKit = EventKitStore()
+            // The widgets this Mac's mind writes, saved as this Mac's `Surface` records and sent
+            // again now if a save was owed when the hub last ended.
+            let widgets = try hubWidgets()
             let service = try ToolService(tools: [
                 CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
@@ -456,12 +459,14 @@ final class HubModel {
                 AlertTool(hub: device, database: database),
                 DevicesTool(devices: everyDevice),
                 InboxTool(hear: { [weak self] text in await self?.hubMind?.hear(text) ?? false }),
+                widgets,
             ], token: token, bound: .seconds(190))
             let port = try await service.start()
             try HubTools.install(port: port, token: token, root: mindRoot,
                                  config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory)
             tools = service
             Self.log.notice("hub tools on \(port)")
+            Task { await widgets.sync.flush() }
             let watching = InboxService(
                 root: mindRoot, directory: mindConfiguration.workingDirectory,
                 environment: NativeBrain.environment(for: mindConfiguration),
@@ -484,6 +489,21 @@ final class HubModel {
             await surfaces.start()
             await pages.start()
         }
+    }
+
+    /// `topo widget` over the hub's own slots, `Surfaces` in the mind's root, each saved as this
+    /// Mac's `Surface` record (`docs/widgets.md`, *The record*). On the CloudKit store alone, as
+    /// every tool is.
+    private func hubWidgets() throws -> HubWidgetTool {
+        guard let zone = database as? CloudKitRecordDatabase else { throw CocoaError(.featureUnsupported) }
+        let folder = mindRoot.appending(path: "Surfaces", directoryHint: .isDirectory)
+        let store = SurfaceStore(folder: folder)
+        let runner = device.rawValue
+        let records = SurfaceRecords(database: zone)
+        let sync = HubSurfaceSync(records: records, runner: runner, owedFile: folder.appending(path: "_owed.json"),
+                                  ensureZone: { try await zone.ensureZone() },
+                                  snapshot: { slot in HubWidgetTool.snapshot(slot: slot, store, runner: runner) })
+        return HubWidgetTool(store: store, sync: sync, records: records, runner: runner)
     }
 
     /// Saves this launch's key for the nudge's channel until a save lands, with the same key each

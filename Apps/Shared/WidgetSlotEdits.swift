@@ -1,0 +1,300 @@
+// The phone's `topo widget` and the hub's: one set of writes, so a slot is written, refused and
+// said the same way on both (`WidgetTool`, `HubWidgetTool`). The watch and the television compile
+// this folder too and link no tool service.
+#if canImport(TopoTools) && (os(iOS) || os(macOS))
+import Foundation
+import ImageIO
+import TopoTools
+import UniformTypeIdentifiers
+
+/// What a control's `run` is judged to be when its slot is set: the tap judges it again in full.
+enum WidgetRunVerdict: Equatable, Sendable {
+    case ok
+    case unchecked(String)
+    case refused(String)
+}
+
+/// `topo widget set`, `image` and `clear` over a `SurfaceStore`: the judgement, the write and
+/// what is said of it. `expect` is told the slots about to be written, before their files are, and
+/// `changed` the slots written (a clear's with `cleared` true) once they are, which is where each
+/// caller owes the slots' records.
+struct WidgetSlotEdits: Sendable {
+    let store: SurfaceStore
+    let expect: @Sendable ([String]) async -> Void
+    let changed: @Sendable (_ slots: [String], _ cleared: Bool) async -> Void
+
+    static let imageBytes = 512 * 1024
+    static let imagePixels = 1024
+    static let imageTypes: Set<String> = [UTType.png.identifier, UTType.jpeg.identifier, UTType.heic.identifier]
+
+    /// Why the mind may not write `slot`: `_default` is the app's, and no other name outside the
+    /// pattern is one.
+    static func refusal(slot: String) -> String? {
+        WidgetDocument.isSlot(slot) ? nil : "\(slot) is not a slot: [a-z0-9-], at most 32 characters"
+    }
+
+    // MARK: Set
+
+    /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
+    /// control's `run` judged by `judge` (a refused one opens Topo instead). `above` is a revision
+    /// the slot's next must pass (`SurfaceStore.write`).
+    func set(_ slot: String, _ text: String, above: Int = 0,
+             judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
+        if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
+        if !store.slots().contains(slot), store.slots().count >= WidgetDocument.slotLimit {
+            return .refused("topo: there are \(WidgetDocument.slotLimit) slots already; clear one first\n")
+        }
+        let reading = WidgetDocument.read(text, from: .mind)
+        guard case .read = reading.state else {
+            if case .unreadable(let why) = reading.state { return .usage("topo: the document \(why); nothing was written\n") }
+            return .usage("topo: the document could not be read; nothing was written\n")
+        }
+        var document = reading.document
+        var notes = reading.notes
+        var unchecked: [String] = []
+        for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
+            switch await judge(control) {
+            case .ok:
+                break
+            case .unchecked(let why):
+                unchecked.append("unchecked: \(control.id): \(why)")
+            case .refused(let why):
+                notes.append("\(control.id): its run \(why); it opens Topo instead")
+                document.setAction(.open, ofControl: control.id)
+            }
+        }
+        await expect([slot])
+        let revision: Int
+        do {
+            revision = try store.write(document, slot: slot, above: above)
+        } catch {
+            return .failed("topo: the slot could not be written: \(error.localizedDescription)\n")
+        }
+        // The document is written, so its record is owed a save whatever happens to the notes.
+        await changed([slot], false)
+        do {
+            try store.writeNotes(notes + unchecked, slot: slot)
+        } catch {
+            return .failed("topo: the slot was written, its notes could not be: \(error.localizedDescription)\n")
+        }
+        var lines = ["set: \(slot), revision \(revision)"]
+        lines += notes.map { "refused: \($0)" }
+        lines += unchecked
+        let said = lines.joined(separator: "\n") + "\n"
+        return notes.isEmpty ? .ok(said) : .refused(said)
+    }
+
+    // MARK: Clear
+
+    /// Removes the slot, or every slot when nil.
+    func clear(_ slot: String?) async -> ToolReply {
+        let slots = slot.map { [$0] } ?? store.slots()
+        if let slot {
+            if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
+            guard store.slots().contains(slot) else { return .failed("topo: there is no slot \(slot)\n") }
+        }
+        await expect(slots)
+        var failure: Error?
+        for slot in slots {
+            do {
+                try store.remove(slot: slot)
+            } catch {
+                failure = error
+                break
+            }
+        }
+        // Every slot whose document is gone owes its record a clear, the ones removed before a
+        // removal failed included, and one whose removal failed after its document went.
+        let gone = slots.filter { !FileManager.default.fileExists(atPath: store.url(slot: $0).path) }
+        await changed(gone, true)
+        if let failure {
+            return .failed("topo: \(failure.localizedDescription)\n" + (gone.isEmpty ? "" : "cleared: " + gone.joined(separator: ", ") + "\n"))
+        }
+        return .ok(slots.isEmpty ? "no slots to clear\n" : "cleared: " + slots.joined(separator: ", ") + "\n")
+    }
+
+    // MARK: Images
+
+    struct ImageRefusal: Error { let text: String; init(_ text: String) { self.text = text } }
+
+    /// Copies the image `png` makes into the slot under `name`.
+    func image(slot: String, name: String, png make: () throws -> Data) async -> ToolReply {
+        func refused(_ why: String) -> ToolReply { .refused("topo: \(why); nothing was copied\n") }
+        if let refusal = Self.refusal(slot: slot) { return refused(refusal) }
+        guard WidgetDocument.isName(name) else { return refused("\(name) is not an image name: [a-z0-9-], at most 32 characters") }
+        let existing = store.imageNames(slot: slot)
+        guard existing.contains(name) || existing.count < WidgetDocument.imageLimit else {
+            return refused("\(slot) holds \(WidgetDocument.imageLimit) images already")
+        }
+        let png: Data
+        do {
+            png = try make()
+        } catch let refusal as ImageRefusal {
+            return refused(refusal.text)
+        } catch {
+            return refused(error.localizedDescription)
+        }
+        await expect([slot])
+        do {
+            try store.writeImage(png, slot: slot, name: name)
+        } catch {
+            return .failed("topo: the image could not be written: \(error.localizedDescription)\n")
+        }
+        await changed([slot], false)
+        return .ok("image: \(slot)/\(name)\n")
+    }
+
+    /// The image in the open file `file`, which `path` names, re-encoded as PNG: judged by its
+    /// bytes, its type and its size before it is decoded. Takes the descriptor and closes it.
+    static func png(file: Int32, path: String) throws -> Data {
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        var status = stat()
+        guard fstat(file, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { throw ImageRefusal("\(path) is not a file") }
+        guard status.st_size <= imageBytes else {
+            throw ImageRefusal("\(path) is \(status.st_size / 1024) KB, over the \(imageBytes / 1024) KB an image may be")
+        }
+        let data = try handle.read(upToCount: imageBytes + 1) ?? Data()
+        guard data.count <= imageBytes else { throw ImageRefusal("\(path) is over the \(imageBytes / 1024) KB an image may be") }
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let type = CGImageSourceGetType(source) as String?, imageTypes.contains(type) else {
+            throw ImageRefusal("\(path) is not a PNG, JPEG or HEIC")
+        }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        guard width > 0, height > 0 else { throw ImageRefusal("\(path) holds no picture") }
+        guard max(width, height) <= imagePixels else {
+            throw ImageRefusal("\(path) is \(width)×\(height), over the \(imagePixels) px an image may be on its long side")
+        }
+        // Drawn upright: a camera's JPEG or HEIC stores its pixels as the sensor saw them and says
+        // how to turn them (EXIF orientation), which a PNG has no field for, so the turn is made
+        // here, at the image's own size.
+        let upright: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+                                        kCGImageSourceShouldCacheImmediately: true]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, upright as CFDictionary) else {
+            throw ImageRefusal("\(path) holds no picture")
+        }
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
+            throw ImageRefusal("\(path) could not be re-encoded")
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw ImageRefusal("\(path) could not be re-encoded") }
+        return out as Data
+    }
+
+    // MARK: Reading
+
+    /// A slot's line as the listing gives it, `behind` saying how its record is behind when it is,
+    /// then what the reader said of it, one note a line.
+    static func lines(slot: String, store: SurfaceStore, behind: String?) -> [String] {
+        let document = store.read(slot: slot)?.document ?? WidgetDocument()
+        let families = WidgetFamilyName.allCases.filter { document.families[$0] != nil }.map(\.rawValue)
+        var head = ["slot: \(slot)", "revision \(document.revision)", "families: " + families.joined(separator: ", ")]
+        if let until = document.until { head.append("until \(ToolDates.write(until))") }
+        let images = store.imageNames(slot: slot)
+        if !images.isEmpty { head.append("images: " + images.joined(separator: ", ")) }
+        if let behind { head.append("record behind: \(behind)") }
+        return [PhoneTool.line(head)] + store.notes(slot: slot).map { "  " + $0 }
+    }
+
+    // MARK: Usage
+
+    /// What the usage says after its calls, the same on every device that writes slots.
+    static let guide = """
+    A SLOT is [a-z0-9-], at most 32 characters; at most \(WidgetDocument.slotLimit) slots. The person picks
+    which slot a placed widget shows; one with none picked shows the default.
+    Families: \(WidgetFamilyName.allCases.filter { $0 != .accessoryCorner }.map(\.rawValue).joined(separator: ", ")).
+    A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
+    Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them.
+    Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, topo, spacer, divider, button, toggle, link.
+    A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
+    that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say.
+    Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
+    text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
+    Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
+    {"kind": "run", "topo": [...]} runs one topo call with no turn, one of:
+    \(WidgetAction.allowed.map { "topo " + $0.joined(separator: " ") }.joined(separator: ", ")).
+    A toggle's run gets on or off appended. A home set on a lock's or a door's target is refused.
+    When a slot matters: "relevant": up to \(WidgetDocument.relevantLimit) of {"from": ISO 8601, "to": ISO 8601},
+    {"place": "home"|"work"|"school"|"commute"}, {"near": {"lat": …, "lon": …, "radius": 50–50000 metres}},
+    {"sleep": "bedtime"|"wakeup"}, {"headphones": true}. The watch's Smart Stack decides, and may bring the
+    slot up on the watch face then, placed or not, for whoever is looking at the wrist.
+    """
+
+    // MARK: Example
+
+    static let example = #"""
+    {
+      "version": 1,
+      "tint": "surface",
+      "families": {
+        "systemMedium": {
+          "kind": "vstack", "spacing": 6, "alignment": "leading",
+          "children": [
+            {"kind": "hstack", "spacing": 8, "children": [
+              {"kind": "topo", "pose": "writing"},
+              {"kind": "vstack", "alignment": "leading", "children": [
+                {"kind": "text", "text": "Good morning", "style": "headline", "colour": "primary"},
+                {"kind": "text", "text": "Updated", "date": "2030-06-15T12:00:00Z", "dateStyle": "relative", "style": "caption", "colour": "textMuted"}
+              ]},
+              {"kind": "spacer"},
+              {"kind": "image", "name": "photo", "fit": "fill", "corner": 8}
+            ]},
+            {"kind": "divider"},
+            {"kind": "hstack", "spacing": 8, "children": [
+              {"kind": "zstack", "children": [
+                {"kind": "glyph", "symbol": "circle.fill", "colour": "surface", "size": 24},
+                {"kind": "glyph", "symbol": "sun.max.fill", "colour": "highlight", "size": 18}
+              ]},
+              {"kind": "gauge", "value": 18, "min": 0, "max": 30, "label": "°C", "style": "circularCapacity"},
+              {"kind": "progress", "value": 0.4, "colour": "signal", "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
+            ]},
+            {"kind": "hstack", "spacing": 8, "children": [
+              {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}],
+               "action": {"kind": "turn", "say": "hi from the widget"}},
+              {"kind": "toggle", "id": "lamp", "on": false,
+               "label": [{"kind": "glyph", "symbol": "lightbulb"}, {"kind": "text", "text": "Lamp"}],
+               "action": {"kind": "run", "topo": ["home", "set", "ACCESSORY-ID", "power"]}},
+              {"kind": "link", "id": "open", "label": [{"kind": "text", "text": "Open"}], "action": {"kind": "open"}}
+            ]}
+          ]
+        },
+        "accessoryRectangular": {
+          "kind": "vstack", "alignment": "leading", "children": [
+            {"kind": "text", "text": "Topo", "style": "headline"},
+            {"kind": "text", "text": "Nothing private here", "style": "caption"}
+          ]
+        },
+        "accessoryInline": {"kind": "hstack", "children": [
+          {"kind": "glyph", "symbol": "sparkles"}, {"kind": "text", "text": "Topo"}
+        ]}
+      }
+    }
+    """#
+}
+
+extension WidgetDocument {
+    /// Sets the action of the control `id` wherever it is drawn.
+    mutating func setAction(_ action: WidgetAction, ofControl id: String) {
+        for (family, node) in families { families[family] = node.settingAction(action, ofControl: id) }
+    }
+}
+
+extension WidgetNode {
+    func settingAction(_ action: WidgetAction, ofControl id: String) -> WidgetNode {
+        switch self {
+        case .stack(var stack):
+            stack.children = stack.children.map { $0.settingAction(action, ofControl: id) }
+            return .stack(stack)
+        case .control(var control) where control.id == id:
+            control.action = action
+            return .control(control)
+        default:
+            return self
+        }
+    }
+}
+#endif
