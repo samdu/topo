@@ -69,16 +69,19 @@ cat > "$work/bin/SwitchAudioSource" <<FAKE
 case "\$1" in
   -c) cat "$work/\$3" ;;
   -a) printf 'BlackHole 2ch\n'; cat "$work/\$3.all" ;;
-  -t) printf '%s\n' "\$4" > "$work/\$2"; echo "\$2 audio device set to \"\$4\"" ;;
+  # A device the Mac does not list is refused, as the real one refuses it.
+  -t) { [ "\$4" = "BlackHole 2ch" ] || grep -qxF -- "\$4" "$work/\$2.all"; } || { echo "Could not find an audio device named \"\$4\" of type \$2" >&2; exit 1; }
+      printf '%s\n' "\$4" > "$work/\$2"; echo "\$2 audio device set to \"\$4\"" ;;
 esac
 FAKE
-# osascript, for the output's mute alone: $work/muted holds true or false.
+# osascript, for the output's mute alone: $work/muted holds true or false for the default
+# output, and each unmute is logged with the default output it was made on.
 echo false > "$work/muted"
 cat > "$work/bin/osascript" <<FAKE
 #!/bin/sh
 case "\$2" in
   "output muted of (get volume settings)") cat "$work/muted" ;;
-  "set volume without output muted") echo false > "$work/muted"; echo unmuted >> "$work/unmutes" ;;
+  "set volume without output muted") echo false > "$work/muted"; echo "unmuted \$(cat "$work/output")" >> "$work/unmutes" ;;
   *) echo "fake osascript: \$2 is not asked by the lane" >&2; exit 1 ;;
 esac
 FAKE
@@ -316,7 +319,7 @@ run stop > /dev/null 2>&1
 echo true > "$work/muted"
 run start "$work/fixture.wav" > "$work/muted-start.out" 2>&1; status=$?
 hold "a muted output: start exits 0 (got $status)" [ "$status" = 0 ]
-hold "a muted output: start unmutes it" [ "$(cat "$work/muted")" = false ]
+hold "a muted output: start unmutes it, BlackHole the default" [ "$(cat "$work/muted"):$(cat "$work/unmutes")" = "false:unmuted BlackHole 2ch" ]
 hold "a muted output: start says so" grep -q "output was muted; unmuting it" "$work/muted-start.out"
 record
 echo true > "$work/muted"
@@ -339,6 +342,16 @@ Fake Speakers" ]
 run stop > /dev/null 2>&1
 hold "BlackHole already the default: stop puts the Mac's own back" [ "$(cat "$work/input" "$work/output")" = "Fake Microphone
 Fake Speakers" ]
+# The last default on record, no longer listed: the first other device the Mac lists.
+printf 'BlackHole 2ch\n' > "$work/input"; printf 'BlackHole 2ch\n' > "$work/output"
+printf 'HDMI Display\nBuilt-in Speakers\n' > "$work/output.all"
+run start "$work/fixture.wav" > /dev/null 2>&1
+record
+hold "the last default gone from the list: its record stands" [ "$(cat "$state/real-output")" = "Fake Speakers" ]
+run stop > "$work/gone.out" 2>&1; status=$?
+hold "the last default gone from the list: stop exits 0 (got $status)" [ "$status" = 0 ]
+hold "the last default gone from the list: stop restores the first other output listed" [ "$(cat "$work/input" "$work/output")" = "Fake Microphone
+HDMI Display" ]
 rm -f "$state"/real-*
 printf 'BlackHole 2ch\n' > "$work/input"; printf 'BlackHole 2ch\n' > "$work/output"
 printf 'HDMI Display\nBuilt-in Speakers\n' > "$work/output.all"; : > "$work/input.all"

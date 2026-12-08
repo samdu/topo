@@ -242,7 +242,7 @@ COMPILE_CACHE_MIN = 3 * 1024 ** 3   # a shut-down simulator's caches are emptied
 VALIDATE_CACHE = "~/Library/Caches/topo-validate"   # validate-and-push.sh's slots (TOPO_VALIDATE_CACHE)
 VALIDATE_LOGS = "~/Library/Logs/topo-validate"     # validate-and-push.sh's logs, <sha>/<run>/ (TOPO_VALIDATE_LOGS)
 LANE_WINDOW = timedelta(hours=3)   # the validations read for one audio lane fault
-LANE_DEAD = re.compile(r"::error::audio lane dead (?:before|after) the microphone test: (.+)$")
+LANE_DEAD = re.compile(r"::error::audio lane dead (?:\S+(?: \S+)*?) the microphone test: (.+)$")   # ci-audio-lane.sh check <when>: started, before, after
 RUN_NAME = re.compile(r"^(\d{8}T\d{6}Z)-\d+$")
 PENDING_MAX = 200                  # report lines kept for a later delivery
 
