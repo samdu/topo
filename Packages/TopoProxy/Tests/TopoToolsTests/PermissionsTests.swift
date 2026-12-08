@@ -102,6 +102,26 @@ final class FakeAuthorizer: Authorizer, @unchecked Sendable {
     }
 }
 
+@Suite struct MacPermissionTests {
+    @Test func theMacsRefusalsNameTheMacsOwnSettings() async {
+        let broker = PermissionBroker(mac: true)
+        for (authorizer, word) in [(FakeAuthorizer(.denied, name: "Calendars"), "System Settings, under Privacy & Security › Calendars › Topo Hub"),
+                                   (FakeAuthorizer(.undetermined, answer: false), "Privacy & Security › Reminders › Topo Hub"),
+                                   (FakeAuthorizer(.restricted), "restricted on this Mac")] {
+            let reply = await broker.admit(authorizer)
+            #expect(reply?.status == ToolReply.denied)
+            #expect(reply?.text.contains(word) == true)
+            #expect(reply?.text.contains("phone") == false)
+        }
+        #expect(await broker.admit(FakeAuthorizer(.granted)) == nil)
+    }
+
+    @Test func thePhonesRefusalIsUnchanged() async {
+        let reply = await PermissionBroker().admit(FakeAuthorizer(.denied))
+        #expect(reply?.text.contains("on this phone") == true)
+    }
+}
+
 @Suite struct ArgumentsTests {
     @Test func wordsOptionsAndFlags() throws {
         let parsed = try Arguments(["add", "Buy milk", "--list", "Home", "--due=2026-09-27", "--done", "--", "--literal"],

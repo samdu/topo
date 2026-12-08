@@ -15,7 +15,7 @@ final class CountingEar: SpeechEngine, @unchecked Sendable {
     var decodes: Int { lock.withLock { count } }
 
     func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {}
-    func rebuild(terms: [String], version: Int) async throws {}
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String {
         lock.withLock { count += 1 }
         return hears

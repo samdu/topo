@@ -15,6 +15,11 @@
 	<array>
 		<string>CloudKit</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)zone.hexagon.topo</string>
+		<string>$(AppIdentifierPrefix)zone.hexagon.topo.connections</string>
+	</array>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.zone.hexagon.topo</string>

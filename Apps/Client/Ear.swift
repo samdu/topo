@@ -75,20 +75,14 @@ final class Ear {
     /// edit. Every edit rebuilds the spotter's session, so a word works from the next press.
     let vocabulary: Vocabulary
 
-    /// The rescorer's gate, constant whatever the list holds. No aliases and a similarity gate
-    /// of 0.65: the stt-tune sweep (160 configurations over Sam's own recordings) found that
-    /// multiword aliases and the default gate were the whole corruption engine ("get some" →
-    /// "jetsam"), and that dropping them costs one recall hit while zeroing every invented
-    /// word. The rescorer's other knobs stay stock because past this gate they measurably do
-    /// nothing, except the one FluidAudio added since the sweep and turned on by default: the
-    /// confident-word bias gate (`confidentWordBiasGate`), which takes the context bonus off a
-    /// term where Parakeet heard every word at 0.99 or better and the term is under 0.80
-    /// similar, so fewer replacements happen. It is off here (`VocabularyRescorer.Config` at
-    /// the session), because the sweep measured the rescorer without it and nothing has
-    /// measured it since. A term shorter than `minTermLength` is ignored by the rescorer, so
-    /// the store refuses one. The booster rescores on the spotter's own tokenizer, so it is the
-    /// same over Ultra as over v2.
-    nonisolated static let minSimilarity: Float = 0.65
+    /// The rescorer's gate. No aliases: the stt-tune sweep (160 configurations over Sam's own
+    /// recordings) found that multiword aliases and FluidAudio's default similarity were the
+    /// whole corruption engine ("get some" → "jetsam"). The similarity bar and FluidAudio's
+    /// confident-word bias gate are the person's (`NameMatch`, kept beside the list), and every
+    /// move of either rebuilds the session as an edit does. The rescorer's other knobs stay stock
+    /// because past these gates they measurably do nothing. A term shorter than `minTermLength`
+    /// is ignored by the rescorer, so the store refuses one. The booster rescores on the
+    /// spotter's own tokenizer, so it is the same over Ultra as over v2.
     nonisolated static let minTermLength = 3
 
     private let engine: any SpeechEngine
@@ -332,9 +326,10 @@ final class Ear {
         let version = vocabularyVersion
         guard state == .ready, spotterResident else { return }
         let terms = vocabulary.terms
+        let match = vocabulary.match
         Task {
             do {
-                try await engine.rebuild(terms: terms, version: version)
+                try await engine.rebuild(terms: terms, match: match, version: version)
                 if vocabularyVersion == version { trouble = nil }
             } catch {
                 if vocabularyVersion == version { trouble = error.localizedDescription }
@@ -375,9 +370,9 @@ protocol SpeechEngine: Sendable {
     /// The spotter from disk. Throws when it cannot be loaded, which leaves the ear ready
     /// without the vocabulary.
     func loadSpotter(_ ctc: URL, onProgress: @escaping @Sendable (String) -> Void) async throws
-    /// The boosting session around `terms`, or none for an empty list. Throws when the session
-    /// cannot be built, which leaves the ear ready without it.
-    func rebuild(terms: [String], version: Int) async throws
+    /// The boosting session around `terms`, matched through `match`, or none for an empty list.
+    /// Throws when the session cannot be built, which leaves the ear ready without it.
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String
 }
 
@@ -393,7 +388,7 @@ struct NoEngine: SpeechEngine {
     func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {
         throw EarError.unavailable(Self.why)
     }
-    func rebuild(terms: [String], version: Int) async throws { throw EarError.unavailable(Self.why) }
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws { throw EarError.unavailable(Self.why) }
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String { throw EarError.unavailable(Self.why) }
 }
 
@@ -520,9 +515,9 @@ actor EarEngine: SpeechEngine {
         }
     }
 
-    /// The session around a list: FluidAudio's, over the resident spotter, or nil for a list
-    /// with nothing in it the spotter could look for.
-    typealias Builder = @Sendable ([String]) async throws -> (any Boost)?
+    /// The session around a list and its gate: FluidAudio's, over the resident spotter, or nil
+    /// for a list with nothing in it the spotter could look for.
+    typealias Builder = @Sendable ([String], NameMatch) async throws -> (any Boost)?
 
     private var asr: AsrManager?
     private var boost: (any Boost)?
@@ -565,31 +560,36 @@ actor EarEngine: SpeechEngine {
         onProgress("compiling the CTC spotter")
         let ctcModels = try await CtcModels.loadDirect(from: ctc, variant: .ctc110m)
         let tokenizer = try await CtcTokenizer.load(from: ctc)
-        builder = { terms in
+        builder = { terms, match in
             let vterms = terms.compactMap { term -> CustomVocabularyTerm? in
                 let ids = tokenizer.encode(term)
                 guard !ids.isEmpty else { return nil }
                 return CustomVocabularyTerm(text: term, aliases: nil, ctcTokenIds: ids)
             }
             guard !vterms.isEmpty else { return nil }
-            let context = CustomVocabularyContext(terms: vterms, minSimilarity: Ear.minSimilarity,
+            let context = CustomVocabularyContext(terms: vterms, minSimilarity: Float(match.similarity),
                                                   minTermLength: Ear.minTermLength)
-            return try await VocabularyBoostingSession(vocabulary: context, ctcModels: ctcModels,
-                                                       config: .init(confidentWordBiasGate: false))
+            // The bar is handed to the session too: the session takes the stricter of its own and
+            // a size default (0.55 past 10 terms, 0.60 past 100), so without it a lower bar the
+            // person chose would not be the one applied.
+            return try await VocabularyBoostingSession(
+                vocabulary: context, ctcModels: ctcModels,
+                config: .init(confidentWordBiasGate: match.keepsHeard),
+                thresholds: .init(minSimilarity: Float(match.similarity)))
         }
     }
 
-    /// The session around a fresh list. Cheap against the loads above: tokenisation and a new
-    /// context. Nothing until the spotter is resident, and a list older than the one applied
+    /// The session around a fresh list or gate. Cheap against the loads above: tokenisation and
+    /// a new context. Nothing until the spotter is resident, and a list older than the one applied
     /// is dropped, so two edits in flight end on the later one. An empty list is no session at
     /// all, so removing the last term removes the boost: a rescorer over nothing is pure cost.
-    func rebuild(terms: [String], version: Int) async throws {
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {
         guard let builder, version > applied else { return }
         let session: (any Boost)?
         if terms.isEmpty {
             session = nil
         } else {
-            session = try await builder(terms)
+            session = try await builder(terms, match)
         }
         guard version > applied else { return }
         applied = version
