@@ -866,6 +866,24 @@ class Holds(unittest.TestCase):
         lines = ["4242", began, name] + ([str(limit)] if limit is not None else [])
         return {"1": (lines, began if now_began is None else now_began)}
 
+    def test_a_suite_is_judged_against_its_usual_time_and_a_hold_is_not_a_suite(self):
+        start = lambda m: (NOW - timedelta(minutes=m)).strftime("%a %b %d %H:%M:%S %Y")
+        rec = lambda name, m: {"1": ([ "77", start(m), name] + (["60"] if name == "hold" else []), start(m))}
+        self.assertEqual([s["name"] for s in janitor.decide_suites(rec("topo_ui", 101), NOW)], ["topo_ui"])
+        self.assertEqual(janitor.decide_suites(rec("topo_ui", 99), NOW), [], "four times 25 min")
+        self.assertEqual(janitor.decide_suites(rec("topo_ui:mic", 29), NOW), [], "30 min at least, though 4 x 5 is 20")
+        self.assertEqual(len(janitor.decide_suites(rec("topo_ui:mic", 31), NOW)), 1)
+        self.assertEqual(janitor.decide_suites(rec("hold", 500), NOW), [], "a hold is decide_holds's")
+        self.assertEqual(janitor.decide_suites({"1": (["77", start(500), "scripts"], start(400))}, NOW), [], "a pid reused")
+
+    def test_a_backlog_folds_its_repeats_naming_the_other_commits_and_not_numbers(self):
+        got = janitor.fold(["at abc1234 failed", "x", "at def5678 failed", "reran run 12345678", "reran run 87654321", "x"])
+        self.assertEqual(got, ["at def5678 failed (said 2 times while the report was undelivered; at abc1234)",
+                               "reran run 12345678", "reran run 87654321", "x (said 2 times while the report was undelivered)"])
+        again = janitor.fold(got + ["at 0a0b0c0 failed"])
+        self.assertIn("at 0a0b0c0 failed (said 3 times while the report was undelivered; at abc1234, def5678)", again)
+        self.assertEqual(janitor.DROPPED.fullmatch("12 older lines not delivered in time were dropped.").group(1), "12")
+
     def test_a_hold_past_its_limit_and_the_grace_is_said(self):
         out = janitor.decide_holds(self.record(timedelta(minutes=60)), NOW)
         self.assertEqual(out, [{"slot": "1", "pid": 4242, "held": timedelta(minutes=60), "limit": timedelta(minutes=30)}])
@@ -4637,7 +4655,7 @@ class WholePass(unittest.TestCase):
         self.run_pass(s)
         self.assertIn(f"its dev build carries 2ebe731, but its head is {HEAD[:7]}", self.texts())
 
-    def test_a_head_validated_on_github_and_never_here_is_said_once_a_day_on_drafts_too(self):
+    def test_a_head_validated_on_github_and_never_here_is_said_once_per_head_on_drafts_too(self):
         old = [run_at(timedelta(hours=26, minutes=5), "failure", id=98), run_at(timedelta(hours=1), "failure")]
         s = self.scripted(prs=[pr(isDraft=True)], runs={HEAD: old}, jobs=jobs(test="failure"))
         said = lambda: sum("and no local/* status, so no suite has run on it" in m["body"]["text"] for m in Bridge.received)
@@ -4666,9 +4684,16 @@ class WholePass(unittest.TestCase):
         self.assertEqual(said(), 1)
         self.assertIn("publish-topo.sh --dev 7", Bridge.received[0]["body"]["text"])
         # Green a moment ago, a draft, or not final: nothing.
+        os.makedirs(os.path.join(self.work, "github", "topo-ota-dev.pr", "pr-7.lock"))
+        os.remove(self.state)
+        Bridge.received = []
+        self.run_pass(s)
+        self.assertEqual(said(), 0, "a build being cut")
+        os.rmdir(os.path.join(self.work, "github", "topo-ota-dev.pr", "pr-7.lock"))
         for kw in (dict(runs={HEAD: [run_at(timedelta(minutes=30))]}), dict(prs=[pr(isDraft=True, body="- [ ] device: the phone")]),
-                   dict(final={"7": 1})):
-            os.remove(self.state)
+                   dict(final={"7": 1}), dict(slots=[{"slot": "pr-7", "commit": HEAD[:7]}])):
+            if os.path.exists(self.state):
+                os.remove(self.state)
             Bridge.received = []
             p, calls = self.run_pass(dict(s, **kw))
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -4724,6 +4749,7 @@ class WholePass(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
         queued = self.state_file()["undelivered"]
         self.assertEqual(len(queued), 2, "the posted message, and one for every pass since")
+        self.assertEqual(len(queued[0]["lines"]), 70, "a pass says its 70 lines and nothing else")
         Bridge.status = 200
         Bridge.received = []
         self.run_pass(self.scripted(prs=[], worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"))
@@ -4734,8 +4760,7 @@ class WholePass(unittest.TestCase):
         last = texts[1].splitlines()
         self.assertEqual(len(last) - 1, janitor.PENDING_MAX)
         dropped = int(re.match(r"- (\d+) older lines", last[-1]).group(1))
-        self.assertGreaterEqual(dropped, 3 * 70 - (janitor.PENDING_MAX - 1))
-        self.assertIn("#1369 (", texts[1], "the newest lines are kept")
+        self.assertEqual(dropped, 3 * 70 - (janitor.PENDING_MAX - 1), "every line that went is counted once")        self.assertIn("#1369 (", texts[1], "the newest lines are kept")
         self.assertNotIn("#1100 (", texts[1], "the oldest folded lines went")
         self.assertEqual(self.undelivered(), [])
 

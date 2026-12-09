@@ -2465,7 +2465,7 @@ def notice_text(lines):
 
 
 DROPPED = re.compile(r"(\d+) older lines? not delivered in time (?:was|were) dropped\.")   # a notice an older janitor kept as a line
-SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
+SHA = re.compile(r"\b(?=[0-9]*[a-f])[0-9a-f]{7,40}\b")   # a commit, and not a number (a run's id)
 
 
 SAID = re.compile(r" \(said (\d+) times while the report was undelivered(?:; at ([0-9a-f, ]+?)(?: and more)?)?\)$")
@@ -2536,7 +2536,6 @@ def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: Non
     sent_already = [m for m in queue if posted(m)]
     unsent = [m for m in queue if not posted(m)]
     pending = list(state.get("pending", []))
-    state["pending"] = []
     if pending:
         unsent.append({"id": str(uuid.uuid4()), "at": now.strftime("%Y-%m-%dT%H:%MZ"), "lines": pending})
     if unsent:
@@ -2557,15 +2556,16 @@ def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: Non
         if len(rest) > room:
             dropped += len(rest) - room
             rest = rest[-room:] if room else []
-        until = now.strftime("%Y-%m-%dT%H:%MZ")
+        until = now.strftime("%Y-%m-%dT%H:%MZ") if len(unsent) > 1 else unsent[0].get("until")
         m = {"id": unsent[0]["id"], "at": unsent[0]["at"], "lines": first + rest}
-        if len(unsent) > 1 and unsent[0]["at"] != until:
+        if until and until != m["at"]:
             m["until"] = until
         if dropped:
             m["dropped"] = dropped
         sent_already.append(m)
+    # Both at once, so a pass ended here keeps every line in one or the other.
     queue = sent_already
-    state["undelivered"] = queue
+    state["pending"], state["undelivered"] = [], queue
     if not queue:
         return
     token = None if dry else peer_token(MESH_ENV)
@@ -2898,8 +2898,10 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             return
         try:
             contexts = sh.statuses(head)
+            state["fired"].pop(f"{n}:statuses:{head}", None)
         except RuntimeError as ex:
-            quiet.append(f"#{n}: its statuses could not be read: {str(ex)[:160]}")
+            say(f"{n}:statuses:{head}", f"#{n}: the statuses of its head {head[:7]} could not be read, so whether a suite ran on it "
+                                        f"is not judged: {str(ex)[:160]}")
             return
         if any(c.startswith("local/") for c in contexts):
             return
@@ -3232,14 +3234,15 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             # The next publish-topo.sh --dev run removes it.
             listed, open_numbers = set(), {pr["number"] for pr in prs}
             for n, commit in sorted(served_by.items()):
-                key = f"devslot:{n}:{commit}"
-                listed.add(key)
+                key, unread = f"devslot:{n}:{commit}", f"devslot:{n}:{commit}:unread"
+                listed |= {key, unread}
                 if n in open_numbers or key in state["fired"]:
                     continue
                 try:
                     st, closed_at = sh.pr_end(n)
+                    state["fired"].pop(unread, None)
                 except RuntimeError as ex:
-                    quiet.append(f"pr-{n}'s PR could not be read: {str(ex)[:160]}")
+                    say(unread, f"the dev slot pr-{n} ({commit}) stands with #{n} not open, and #{n}'s state could not be read: {str(ex)[:160]}")
                     continue
                 if st == "OPEN" or not closed_at or now - closed_at < SLOT_WAIT:
                     continue
