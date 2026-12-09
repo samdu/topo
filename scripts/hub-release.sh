@@ -8,7 +8,7 @@
 #   BUILD=42 scripts/hub-release.sh           # a build number of your choosing
 #   FIRST=1 scripts/hub-release.sh            # the first release to an address, with no feed yet
 #   scripts/hub-release.sh --publish          # and publish it: what the janitor runs on a merge
-#   NOTARISE=0 URL=http://127.0.0.1:8000/ KEY_FILE=key scripts/hub-release.sh   # a trial
+#   NOTARISE=0 URL=http://127.0.0.1:8000/ KEY_FILE=key scripts/hub-release.sh   # a trial, into build/hub/trial
 #
 # The build number is the minutes since 2026, as scripts/archive-upload.sh numbers the phone's.
 # The hub is exported from its archive for Developer ID distribution, which signs it and what
@@ -23,7 +23,8 @@
 # The image is TopoHub-<build>.dmg: the app beside a link to /Applications, signed as the app is,
 # sent to Apple's notary with the App Store Connect key of the vault (op://Homelab/Topo App Store
 # Connect) and stapled. NOTARISE=0 leaves that out, for a trial: such an
-# image is refused by Gatekeeper on any Mac that downloaded it.
+# image is refused by Gatekeeper on any Mac that downloaded it, and it is cut into build/hub/trial,
+# never into build/hub/release, whose every image the feed names and --publish serves.
 #
 # The feed is appcast.xml, written by Sparkle's own generate_appcast (the pinned package's, from
 # the build's packages) over every image in the folder, each entry carrying the image's EdDSA
@@ -95,12 +96,14 @@ url="${URL:-https://topo.hexagon.zone/hub/}"
 [ "${NOTARISE:-1}" = 0 ] || [[ "$url" == https://* ]] || { echo "a release's URL is https: $url" >&2; exit 2; }
 work="$root/build/hub"
 out="$work/release"
+[ "${NOTARISE:-1}" != 0 ] || out="$work/trial"
 image="$out/TopoHub-$build.dmg"
 mkdir -p "$out"
 # A commit is cut once. Where this folder already holds the release cut at this commit, whole (its
 # version.json is the cut's last write), --publish publishes that one again and cuts nothing: a
 # publish that failed with the feed already up would otherwise put a second build of one commit
-# before every hub.
+# before every hub. Its image is published again only stapled, as only a notarised cut is: one
+# that is not is a trial's left in the folder, and is refused rather than served.
 if [ -n "$publish" ] && [ -f "$out/version.json" ]; then
   kept="$(/usr/bin/python3 -c '
 import json, sys
@@ -111,6 +114,8 @@ except (OSError, ValueError):
 if isinstance(d, dict) and d.get("commit") == sys.argv[2] and isinstance(d.get("build"), int): print(d["build"])
 ' "$out/version.json" "$(git rev-parse HEAD)")"
   if [ -n "$kept" ] && [ -f "$out/TopoHub-$kept.dmg" ] && [ -f "$out/appcast.xml" ]; then
+    xcrun stapler validate "$out/TopoHub-$kept.dmg" > /dev/null 2>&1 \
+      || { echo "build $kept in $out was cut at this commit, but TopoHub-$kept.dmg is not notarised and stapled (a trial's); nothing is published, and the folder is cleared by hand" >&2; exit 1; }
     echo "build $kept was cut at this commit; publishing it again, cutting nothing"
     exec bash "$publish" "$out"
   fi

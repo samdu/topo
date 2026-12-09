@@ -35,6 +35,17 @@ def ago(td):
     return (NOW - td).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def lately(td):
+    """A time td before the clock a whole pass runs on."""
+    return (datetime.now(timezone.utc) - td).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run_at(since, conclusion="success", id=99, number=7):
+    """A completed run created `since` ago by the real clock, last updated ten minutes after."""
+    return {"id": id, "status": "completed", "conclusion": conclusion, "created_at": lately(since),
+            "updated_at": lately(since - timedelta(minutes=10)), "pull_requests": [{"number": number}]}
+
+
 def pr(**kw):
     d = {"number": 7, "title": "x", "isDraft": False, "headRefName": "buddy/x", "headRefOid": HEAD,
          "updatedAt": ago(timedelta(hours=1)), "body": "- [x] suite", "baseRefName": "main", "labels": []}
@@ -745,26 +756,16 @@ class Decisions(unittest.TestCase):
             try:
                 state = {"pending": [f"line {i}" for i in range(janitor.PENDING_MAX + 30)]}
                 janitor.deliver(Sh(), state, NOW, log=lambda s: None, warn=lambda s: None)
-                self.assertEqual(len(sent), 2, "the newest PENDING_MAX lines, then a message saying what was dropped")
+                self.assertEqual(len(sent), 1, "the newest lines and the notice of what went, in one message")
                 lines = sent[0].splitlines()[1:]
-                self.assertTrue(all(janitor.NO_REPLY in t.splitlines()[0] for t in sent), "every message says no reply is read")
+                self.assertTrue(janitor.NO_REPLY in sent[0].splitlines()[0], "the message says no reply is read")
                 self.assertNotIn("SendMessage", "".join(sent))
-                self.assertEqual(len(lines), janitor.PENDING_MAX)
+                self.assertEqual(len(lines), janitor.PENDING_MAX, "the notice is inside the cap")
                 self.assertNotIn("line 0\n", sent[0])
-                self.assertIn(f"line {janitor.PENDING_MAX + 29}", lines[-1])
-                self.assertIn("30 older lines", sent[1])
+                self.assertIn(f"line {janitor.PENDING_MAX + 29}", lines[-2])
+                self.assertEqual(lines[-1], "- 31 older lines not delivered in time were dropped.")
                 self.assertEqual(state["pending"], [])
                 self.assertEqual(state["undelivered"], [])
-                # Older messages go whole, oldest first, before the newest is cut,
-                # and a message already sent is never re-sent with other text.
-                state = {"undelivered": [{"id": "a", "at": "t", "lines": ["old"] * 150}, {"id": "b", "at": "t", "lines": ["mid"] * 100}],
-                         "pending": ["new"] * 10}
-                sent.clear()
-                janitor.deliver(Sh(), state, NOW, log=lambda s: None, warn=lambda s: None)
-                self.assertEqual([t.count("- old") for t in sent], [0, 0, 0])
-                self.assertEqual([t.count("- mid") for t in sent], [100, 0, 0])
-                self.assertEqual(sent[0].splitlines()[1:], ["- mid"] * 100, "message b is sent as it was")
-                self.assertIn("150 older lines", sent[2])
             finally:
                 janitor.MESH_ENV = old
 
@@ -1153,7 +1154,7 @@ class TickedFirst(unittest.TestCase):
         text = "\n".join(sent)
         self.assertIn("#7 is a draft", text)
         self.assertNotIn("old 3", text)
-        self.assertIn("10 older lines", text)
+        self.assertIn("12 older lines", text)
 
     def test_a_ticked_device_box_is_told_apart_from_an_unticked_one(self):
         self.assertTrue(janitor.ticked_device(self.TICKED))
@@ -1637,6 +1638,8 @@ if tool == "gh":
         out(q.stdout.strip())
     if a[0] == "api" and "/jobs?" in a[1]: out(S["jobs"])
     if a[0] == "api" and a[1].endswith("/commits/main"): out(S["main"])
+    if a[0] == "api" and re.fullmatch(r"repos/samdu/topo/commits/[0-9a-f]+/status\?per_page=100", a[1]):
+        out(S.get("statuses", {}).get(a[1].split("/")[4], []))
     if a[0] == "api" and "/commits/" in a[1]:
         if S.get("parents_error"): print(S["parents_error"], file=sys.stderr); sys.exit(1)
         sha = a[1].rsplit("/", 1)[1]
@@ -1647,7 +1650,8 @@ if tool == "gh":
     if a[0] == "api" and re.fullmatch(r"repos/samdu/topo/pulls/\d+", a[1]):
         if S.get("pr_state_error"): print(S["pr_state_error"], file=sys.stderr); sys.exit(1)
         st = S.get("pr_states", {}).get(a[1].rsplit("/", 1)[1], "OPEN")
-        out({"merged": st == "MERGED", "state": "open" if st == "OPEN" else "closed"})
+        out({"merged": st == "MERGED", "state": "open" if st == "OPEN" else "closed",
+             "closed_at": S.get("pr_closed", {}).get(a[1].rsplit("/", 1)[1])})
     if a[:2] == ["pr", "merge"] and S.get("merge_refused"): print(S["merge_refused"], file=sys.stderr); sys.exit(1)
     if a[:2] == ["pr", "merge"] and a[2] in S.get("merge_fails", {}): print(S["merge_fails"][a[2]], file=sys.stderr); sys.exit(1)
     # GitHub's own check of --match-head-commit: a head pushed since the read refuses the merge.
@@ -2449,16 +2453,16 @@ class WholePass(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(calls.count("kubectl get pods"), 1, "read once a pass")
         got = Bridge.received
-        self.assertEqual([m["path"] for m in got], ["/mesh/buddy-prime/deliver"] * 3)
-        self.assertEqual([m["body"]["to"] for m in got], ["buddy-prime"] * 3)
-        self.assertEqual([m["body"]["id"] for m in got][:2], ["old-1", "old-2"])
-        self.assertNotIn(got[2]["body"]["id"], ("old-1", "old-2"))
-        for m, line in zip(got, ("first queued", "second queued", "merged #7")):
-            text = m["body"]["text"].splitlines()
-            self.assertEqual(text[1], "- For topo-pm, sent to buddy-prime because topo-pm is not running.")
-            self.assertTrue(m["body"]["notice"]["text"].startswith("- For topo-pm, sent to buddy-prime because topo-pm is not running.\n"))
-            self.assertIn(line, m["body"]["text"])
-        self.assertIn("pass at 2026-12-05T01:00Z", got[0]["body"]["text"])
+        # Never sent, the queued reports and this pass's are one message, in order, under the oldest's id.
+        self.assertEqual([m["path"] for m in got], ["/mesh/buddy-prime/deliver"])
+        self.assertEqual([m["body"]["to"] for m in got], ["buddy-prime"])
+        self.assertEqual(got[0]["body"]["id"], "old-1")
+        text = got[0]["body"]["text"]
+        self.assertTrue(text.startswith("[topo-janitor] passes from 2026-12-05T01:00Z to "), text.splitlines()[0])
+        self.assertEqual(text.splitlines()[1], "- For topo-pm, sent to buddy-prime because topo-pm is not running.")
+        self.assertTrue(got[0]["body"]["notice"]["text"].startswith("- For topo-pm, sent to buddy-prime because topo-pm is not running.\n"))
+        self.assertLess(text.index("first queued"), text.index("second queued"))
+        self.assertLess(text.index("second queued"), text.index("merged #7"))
         self.assertEqual(self.state_file()["undelivered"], [])
 
     def test_a_pass_killed_mid_send_retries_the_envelope_it_saved(self):
@@ -3772,7 +3776,11 @@ class WholePass(unittest.TestCase):
             self.assertIn("issues:read: waits for the undelivered reports", p.stderr)
         queued = self.undelivered()
         self.assertEqual(queued[0], "an earlier line", "nothing dropped")
-        self.assertEqual(sum("ready with no validate run" in l for l in queued), 4 * 49, "every PR line is queued")
+        # The first pass's message was posted and stands as it was; the three after it,
+        # never posted, are one, each PR's line at a new head said once with how often.
+        self.assertEqual(len(self.state_file()["undelivered"]), 2)
+        self.assertEqual(sum("ready with no validate run" in l for l in queued), 2 * 49, "every PR's line is queued")
+        self.assertEqual(sum("(said 3 times while the report was undelivered" in l for l in queued), 49)
         self.assertFalse([l for l in queued if "issue" in l or "dropped" in l], "no step-6 line is queued")
         self.assertNotIn("issues:read", self.state_file()["fired"])
         Bridge.status = 200
@@ -3827,7 +3835,8 @@ class WholePass(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(len(queued()), 2, "a standing queue gains no issue line")
         self.assertEqual(self.said("issue:"), {"issue:40", "issue:41"}, "and nothing is recorded of an issue not said")
-        self.assertEqual(sum("Proof box" in l for l in self.undelivered()), 4, "PR lines still join it")
+        self.assertEqual(sum("Proof box" in l for l in self.undelivered()), 2, "PR lines still join it: the posted message's, and the rest folded")
+        self.assertTrue(any("Proof box" in l and "said 3 times" in l for l in self.undelivered()))
         self.assertIn("issue line(s) wait for the undelivered reports", p.stderr)
         Bridge.status = 200
         n = len(Bridge.received)
@@ -4627,6 +4636,122 @@ class WholePass(unittest.TestCase):
                           gate={HEAD: 0}, worktrees="", slot_diff=["\nTests/example.swift"])
         self.run_pass(s)
         self.assertIn(f"its dev build carries 2ebe731, but its head is {HEAD[:7]}", self.texts())
+
+    def test_a_head_validated_on_github_and_never_here_is_said_once_a_day_on_drafts_too(self):
+        old = [run_at(timedelta(hours=26, minutes=5), "failure", id=98), run_at(timedelta(hours=1), "failure")]
+        s = self.scripted(prs=[pr(isDraft=True)], runs={HEAD: old}, jobs=jobs(test="failure"))
+        said = lambda: sum("and no local/* status, so no suite has run on it" in m["body"]["text"] for m in Bridge.received)
+        for _ in range(2):
+            p, calls = self.run_pass(s)
+            self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(said(), 1, "once a head, from the head's first run though a newer one stands")
+        self.assertIn(f"#7 (buddy/x, a draft): its head {HEAD[:7]} has had a validate run for 26 h", Bridge.received[0]["body"]["text"])
+        os.remove(self.state)
+        for kw in (dict(statuses={HEAD: ["local/topo_unit"]}), dict(jobs=jobs(test="success")),
+                   dict(runs={HEAD: [run_at(timedelta(hours=2), "failure")]})):
+            Bridge.received = []
+            p, calls = self.run_pass(dict(s, **kw))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(said(), 0, kw)
+            if os.path.exists(self.state):
+                os.remove(self.state)
+
+    def test_a_final_green_pr_with_a_device_box_and_no_dev_build_is_said_once(self):
+        s = self.scripted(prs=[pr(body="- [x] suite\n- [ ] device: the phone")], runs={HEAD: [run_at(timedelta(hours=3))]},
+                          slots=[], gate={HEAD: 0}, final={"7": 0})
+        said = lambda: sum("no dev build in its pr-7 slot" in m["body"]["text"] for m in Bridge.received)
+        for _ in range(2):
+            p, calls = self.run_pass(s)
+            self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(said(), 1)
+        self.assertIn("publish-topo.sh --dev 7", Bridge.received[0]["body"]["text"])
+        # Green a moment ago, a draft, or not final: nothing.
+        for kw in (dict(runs={HEAD: [run_at(timedelta(minutes=30))]}), dict(prs=[pr(isDraft=True, body="- [ ] device: the phone")]),
+                   dict(final={"7": 1})):
+            os.remove(self.state)
+            Bridge.received = []
+            p, calls = self.run_pass(dict(s, **kw))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(said(), 0, kw)
+
+    def test_a_slot_whose_pr_has_merged_is_said_once_and_forgotten_with_the_slot(self):
+        s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-858", "commit": "2653d87"}],
+                          pr_states={"858": "MERGED"}, pr_closed={"858": lately(timedelta(hours=3, minutes=1))})
+        said = lambda: sum("the dev slot pr-858 (2653d87) still stands" in m["body"]["text"] for m in Bridge.received)
+        for _ in range(2):
+            p, calls = self.run_pass(s)
+            self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(said(), 1)
+        self.assertIn("#858 merged 3 h ago", Bridge.received[0]["body"]["text"])
+        self.assertIn("devslot:858:2653d87", self.state_file()["fired"])
+        p, calls = self.run_pass(dict(s, slots=[]))
+        self.assertNotIn("devslot:858:2653d87", self.state_file()["fired"], "the slot gone, its line is forgotten")
+        Bridge.received = []
+        p, calls = self.run_pass(dict(s, pr_closed={"858": lately(timedelta(minutes=20))}))
+        self.assertEqual(said(), 0, "inside SLOT_WAIT of the merge")
+
+    def test_a_suite_past_its_usual_time_is_said_once_with_the_kill(self):
+        slot = os.path.join(self.work, "Library", "Caches", "topo-validate", "slots", "1")
+        os.makedirs(slot)
+        began = (datetime.now(timezone.utc) - timedelta(minutes=100)).strftime("%a %b %d %H:%M:%S %Y")
+        with open(os.path.join(slot, "suite"), "w") as f:
+            f.write(f"5151\n{began}\nscripts\n")
+        said = lambda: [m["body"]["text"] for m in Bridge.received if "suite scripts, pid 5151" in m["body"]["text"]]
+        for _ in range(2):
+            p, calls = self.run_pass(self.scripted(lstart={"5151": began}))
+            self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(said()), 1)
+        self.assertIn("has run 100 min, past the 40 min it is given (it usually takes about 10 min)", said()[0])
+        self.assertIn("`kill 5151` on buddybox", said()[0])
+        p, _ = self.run_pass(self.scripted())   # its pid gone: nothing stands, and its key goes
+        self.assertFalse([k for k in self.state_file()["fired"] if k.startswith("suite:")])
+        # Inside what it is given: nothing.
+        began = (datetime.now(timezone.utc) - timedelta(minutes=35)).strftime("%a %b %d %H:%M:%S %Y")
+        with open(os.path.join(slot, "suite"), "w") as f:
+            f.write(f"5151\n{began}\nscripts\n")
+        Bridge.received = []
+        self.run_pass(self.scripted(lstart={"5151": began}))
+        self.assertEqual(said(), [])
+
+    def test_an_outage_past_the_cap_drains_as_one_summed_drop_notice(self):
+        with open(self.state, "w") as f:
+            json.dump(self.seed, f)
+        Bridge.status = 503
+        for i in range(4):
+            # Each pass names PRs of its own, so no two lines fold.
+            prs = [pr(number=1000 + 100 * i + j, headRefOid=f"{i}{j:039d}") for j in range(70)]
+            p, _ = self.run_pass(self.scripted(prs=prs, worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"))
+            self.assertEqual(p.returncode, 0, p.stderr)
+        queued = self.state_file()["undelivered"]
+        self.assertEqual(len(queued), 2, "the posted message, and one for every pass since")
+        Bridge.status = 200
+        Bridge.received = []
+        self.run_pass(self.scripted(prs=[], worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"))
+        texts = [m["body"]["text"] for m in Bridge.received]
+        self.assertEqual(len(texts), 2, texts and texts[-1][:300])
+        notices = [l for t in texts for l in t.splitlines() if "not delivered in time" in l]
+        self.assertEqual(len(notices), 1, notices)
+        last = texts[1].splitlines()
+        self.assertEqual(len(last) - 1, janitor.PENDING_MAX)
+        dropped = int(re.match(r"- (\d+) older lines", last[-1]).group(1))
+        self.assertGreaterEqual(dropped, 3 * 70 - (janitor.PENDING_MAX - 1))
+        self.assertIn("#1369 (", texts[1], "the newest lines are kept")
+        self.assertNotIn("#1100 (", texts[1], "the oldest folded lines went")
+        self.assertEqual(self.undelivered(), [])
+
+    def test_main_the_checkout_lacks_is_fetched_before_the_hubs_paths_are_compared(self):
+        s = self.scripted(published=LONG_MAIN[:7], hub_published="abc1234", hub_changed="Apps/TopoHub/HubModel.swift\n",
+                          missing=[LONG_MAIN], fetch_brings=["main"])
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("git -C /r/topo fetch --quiet origin main", calls)
+        self.assertLess(calls.index("fetch --quiet origin main"), calls.index(f"diff -z --name-only --no-renames abc1234 {LONG_MAIN}"))
+        self.assertIn("hub-release.sh --publish", calls)
+        # A fetch that does not bring main leaves the compare failing: said, and nothing released.
+        os.remove(self.state)
+        p, calls = self.run_pass(dict(s, fetch_brings=[]))
+        self.assertNotIn("hub-release.sh --publish", calls)
+        self.assertIn("could not check or release the hub", Bridge.received[-1]["body"]["text"])
 
     def test_a_commit_the_checkout_lacks_is_fetched_with_the_head_before_the_compare(self):
         for gone in ("2ebe731", HEAD):

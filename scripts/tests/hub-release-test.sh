@@ -22,6 +22,9 @@ for tool in op security xcodebuild; do
   printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$tool" "$work/calls" > "$work/bin/$tool"
   chmod +x "$work/bin/$tool"
 done
+# xcrun's stapler, which validates an image whose words are "stapled" and no other.
+printf '#!/bin/sh\n[ "$1 $2" = "stapler validate" ] && grep -qx stapled "$3"\n' > "$work/bin/xcrun"
+chmod +x "$work/bin/xcrun"
 run() { ( cd "$1" && shift && PATH="$work/bin:$PATH" "$@" 2>&1 ); }
 
 repo "$here/../hub-release.sh" "$work/dirty"
@@ -93,6 +96,10 @@ out="$(run "$work/local" env NOTARISE=0 BUILD=7 URL=http://127.0.0.1:1 scripts/h
 is "a URL with no closing slash is refused" "$code" 2
 out="$(run "$work/local" scripts/hub-release.sh --frobnicate)"; code=$?
 is "an unknown argument is refused" "$code" 2
+# A trial is cut into a folder of its own, never into the release's that --publish serves.
+out="$(run "$work/local" env NOTARISE=0 BUILD=7 KEY_FILE="$work/no-key" scripts/hub-release.sh)"
+[ -d "$work/local/build/hub/trial" ] && [ ! -e "$work/local/build/hub/release" ] && ok "a trial is cut into build/hub/trial" \
+  || fail "a trial's folder: $(ls "$work/local/build/hub" 2>&1) ('$out')"
 [ ! -e "$work/calls" ] && ok "no refusal reached the vault, the keychain or a build" || fail "a refusal ran: $(cat "$work/calls")"
 
 # --publish in launchd's environment, over a pushed commit and a published feed: the vault's token
@@ -128,13 +135,20 @@ is "--publish of a trial is refused" "$code" 2
 rel="$work/pushed/build/hub/release"
 mkdir -p "$rel" && echo 'build/' >> "$work/pushed/.git/info/exclude"
 printf '{"build": 499, "commit": "%s"}\n' "$(git -C "$work/pushed" rev-parse HEAD)" > "$rel/version.json"
-: > "$rel/TopoHub-499.dmg"; : > "$rel/appcast.xml"
+echo stapled > "$rel/TopoHub-499.dmg"; : > "$rel/appcast.xml"
 printf '#!/bin/sh\necho "published $1 token=${OP_SERVICE_ACCOUNT_TOKEN-}" >> "%s/published"\n' "$work" > "$work/publish.sh"
 rm -f "$work/saw" "$work/calls" "$work/published"; : > "$work/feed"
 out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t scripts/hub-release.sh --publish)"; code=$?
 is "a commit cut already is published again" "$code" 0
 case "$(cat "$work/published" 2>/dev/null)" in "published "*"/pushed/build/hub/release token=t") ok "from its folder, with the token" ;; *) fail "the publish got '$(cat "$work/published" 2>/dev/null)'" ;; esac
 [ ! -e "$work/saw" ] && [ ! -e "$work/calls" ] && [ -z "$(ls "$rel" | grep -v -e 499 -e appcast -e version)" ] && ok "and nothing is cut" || fail "a commit cut already was cut again"
+# A trial's cut of this commit left in the folder, its image not stapled, is not published.
+echo trial > "$rel/TopoHub-499.dmg"; rm -f "$work/published"
+out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t scripts/hub-release.sh --publish)"; code=$?
+is "a cut whose image is not stapled is refused" "$code" 1
+case "$out" in *"not notarised and stapled"*) ok "and says so" ;; *) fail "an unstapled cut: said '$out'" ;; esac
+[ ! -e "$work/published" ] && [ ! -e "$work/saw" ] && [ ! -e "$work/calls" ] && ok "and nothing is published or cut" || fail "an unstapled cut was published or cut"
+echo stapled > "$rel/TopoHub-499.dmg"
 printf '{"build": 499, "commit": "0000000"}\n' > "$rel/version.json"; rm -f "$work/published"
 out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t scripts/hub-release.sh --publish)"; code=$?
 [ "$code" -ne 0 ] && [ ! -e "$work/published" ] && ok "a folder that holds another commit's release is not published for this one" || fail "another commit's release was published"

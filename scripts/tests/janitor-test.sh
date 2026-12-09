@@ -5,8 +5,10 @@
 # check has review_gate rerun once per head, a run with no verdict has one
 # reviewer job rerun once per head, the install page is republished from origin/main, a merged branch's worktree is
 # swept, an issue is triaged by one allowed gh call or none, a device box is
-# ticked on its build issue's results counted by respondent, and an
-# undelivered report is kept. No network, no repository, no session.
+# ticked on its build issue's results counted by respondent, a dev slot
+# missing or left behind, a suite past its time and a head no suite ran on are
+# said once, and an undelivered report is kept and a backlog drains as one
+# digest. No network, no repository, no session.
 #
 #   scripts/tests/janitor-test.sh
 set -euo pipefail
