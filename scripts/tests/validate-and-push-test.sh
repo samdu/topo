@@ -53,9 +53,13 @@
 # keeps its place, and is out of the line while its suite runs there. And of --hold: the
 # command runs with the slot held and its own status, in any tree, a validation waiting
 # meanwhile; nothing is pushed or posted; what it leaves behind holds nothing; a signal ends
-# it; its slot's holder goes as it ends, by a signal too; its command is ended at its limit,
-# which is on the slot's record, and a limit that is no time is refused; and one a SIGKILL
-# left running is an orphan the next run starts nothing beside.
+# it, one that ignores SIGTERM too; its slot's holder goes as it ends, by a signal too; its
+# command is ended at its limit, which is on the slot's record, by the process group its keeper
+# kept, with the record gone or naming the keeper; a limit that is no time is refused; one a
+# SIGKILL left running is an orphan the next run starts nothing beside, read so when ps cannot
+# answer for it; a keeper whose start cannot be read starts nothing and ends on time; and its
+# command has a simulator of its own, made from the pinned runtime and deleted as it ends, or
+# nothing runs.
 #
 #   scripts/tests/validate-and-push-test.sh
 set -uo pipefail
@@ -69,7 +73,9 @@ trap 'rm -rf "$work"' EXIT
 # names what it means. A wait no case bounds is a minute, so a lock left held fails a case
 # and does not hang the test.
 unset TOPO_VALIDATE_SLOTS TOPO_VALIDATE_HOSTS TOPO_VALIDATE_REPO TOPO_VALIDATE_CACHE TOPO_VALIDATE_LOGS POST_RETRY \
-  FAKE_MIC FAKE_DROP FAKE_CHECK_SEQ FAKE_CHECK_TIMES FAKE_SUITE_SLOW FAKE_LSTART FAKE_CHECK_SLOW FAKE_SUITES FAKE_HOLD FAKE_HOLD_SUITE FAKE_LEAVE FAKE_CHECK FAKE_CHECK_ONCE FAKE_LOST_IN FAKE_UNREACHABLE FAKE_POST FAKE_RUN FAKE_TEST_JOB
+  FAKE_MIC FAKE_DROP FAKE_CHECK_SEQ FAKE_CHECK_TIMES FAKE_SUITE_SLOW FAKE_LSTART FAKE_CHECK_SLOW FAKE_SUITES FAKE_HOLD FAKE_HOLD_SUITE FAKE_LEAVE FAKE_CHECK FAKE_CHECK_ONCE FAKE_LOST_IN FAKE_UNREACHABLE FAKE_POST FAKE_RUN FAKE_TEST_JOB \
+  FAKE_SIM_RUNTIME FAKE_SIM_CREATE HOLD_SIM_BOUND FAKE_PS_HOME FAKE_PS_SILENT_PID FAKE_PS_NO_LISTING FAKE_PS_LISTING_FIRST \
+  FAKE_PS_HIDE_ALL FAKE_PS_NO_START FAKE_PS_HIDE FAKE_PS_START_ONCE FAKE_PS_HIDE_HELD FAKE_PS_TURN
 export LOCK_WAIT=60 LOCK_POLL=1
 # A Mac with a way into its login session is not asked for it by a fake suite.
 export TOPO_VALIDATE_SESSION_RUN=
@@ -123,6 +129,94 @@ case "${FAKE_DROP-}:$*" in 1:"bash -s"*) HOME="$FAKE_HOSTS/$host" bash -c "$*"; 
 HOME="$FAKE_HOSTS/$host" exec bash -c "$*"
 SSH
 chmod +x "$work/bin/ssh"
+
+# xcrun simctl, as a hold asks it: each device a file under FAKE_SIMS/devices named for its udid,
+# holding its name, type and runtime, and every call noted in FAKE_SIMS/calls. The runtime the
+# Mac has is FAKE_SIM_RUNTIME (the pin unless a case says otherwise); a create prints simctl's
+# progress before the udid, and FAKE_SIM_CREATE fails it or hangs it.
+cat > "$work/bin/xcrun" <<'XCRUN'
+#!/usr/bin/env bash
+[ "$1" = simctl ] || { echo "unexpected xcrun call: $*" >&2; exit 64; }
+shift
+mkdir -p "$FAKE_SIMS/devices"
+echo "$*" >> "$FAKE_SIMS/calls"
+case "$*" in
+  "list devices available --json")
+    printf '{"devices":{"%s":[{"name":"iPhone 17 Pro","udid":"11111111-1111-1111-1111-111111111111","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"},{"name":"iPhone 17","udid":"22222222-2222-2222-2222-222222222222","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}],"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"name":"iPhone 16","udid":"33333333-3333-3333-3333-333333333333","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16"}]}}\n' "${FAKE_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-2}" ;;
+  "list devices --json")
+    cat "$FAKE_SIMS"/devices/* 2>/dev/null | jq -s '{devices: (group_by(.runtime) | map({key: .[0].runtime, value: map({name, udid, deviceTypeIdentifier: .type})}) | from_entries)}' ;;
+  create\ *)
+    case "${FAKE_SIM_CREATE-}" in fail) echo "An error was encountered processing the command" >&2; exit 1 ;; hang) exec /bin/sleep 600 ;; esac
+    udid="$(uuidgen)"
+    jq -n --arg n "$2" --arg u "$udid" --arg t "$3" --arg r "$4" '{name: $n, udid: $u, type: $t, runtime: $r}' > "$FAKE_SIMS/devices/$udid"
+    echo "Creating $2 ... 50%"; echo "Created."; echo "$udid" ;;
+  shutdown\ *) ;;
+  delete\ *) rm -f "$FAKE_SIMS/devices/$2" ;;
+  *) echo "unexpected simctl call: $*" >&2; exit 64 ;;
+esac
+XCRUN
+chmod +x "$work/bin/xcrun"
+export FAKE_SIMS="$work/sims"
+sims_left() { ls "$FAKE_SIMS/devices" 2>/dev/null | tr '\n' ' '; }
+# The devices a hold made, by the name it gives them: topo-validate-hold-<its script's pid>.
+sims_of() { grep -l "\"topo-validate-hold-$1\"" "$FAKE_SIMS"/devices/* 2>/dev/null | tr '\n' ' '; }
+
+# ps as a case asks it to answer, each by a variable the case sets; with none, /bin/ps. With
+# FAKE_PS_HOME set, only for a script whose HOME it is (a lent Mac's). Asked a process's start
+# (`-o lstart= -p <pid>`): nothing at all with FAKE_PS_HIDE_ALL, while the file FAKE_PS_NO_START
+# stands, for the pid in the file FAKE_PS_HIDE, for a held command (a process whose parent and
+# grandparent are a hold's script: its keeper and the script), or once for each pid with
+# FAKE_PS_START_ONCE (a directory); another's start for the pid in FAKE_PS_TURN (`<pid>`, or
+# `<pid> missing` for none); FAKE_LSTART for any live pid. Asked anything of FAKE_PS_SILENT_PID:
+# nothing. Asked for every process's arguments: nothing while the file FAKE_PS_NO_LISTING stands,
+# or FAKE_PS_LISTING_FIRST and then more than a pipe holds.
+mkdir -p "$work/psbin"
+cat > "$work/psbin/ps" <<'PS'
+#!/bin/sh
+[ -z "${FAKE_PS_HOME-}" ] || [ "$HOME" = "$FAKE_PS_HOME" ] || exec /bin/ps "$@"
+if [ -n "${FAKE_PS_SILENT_PID-}" ]; then case " $* " in *" -p $FAKE_PS_SILENT_PID "*) exit 1 ;; esac; fi
+if [ "$*" = "-axww -o args=" ]; then
+  [ -z "${FAKE_PS_NO_LISTING-}" ] || [ ! -e "$FAKE_PS_NO_LISTING" ] || exit 1
+  if [ -n "${FAKE_PS_LISTING_FIRST-}" ]; then
+    echo "$FAKE_PS_LISTING_FIRST"
+    perl -e 'print "filler process number $_ with arguments enough to fill a pipe\n" for 1..200000'
+    exit 0
+  fi
+fi
+case " $* " in
+  *" -o lstart= -p "*)
+    for pid in "$@"; do :; done
+    [ -z "${FAKE_PS_HIDE_ALL-}" ] || exit 1
+    [ -z "${FAKE_PS_NO_START-}" ] || [ ! -e "$FAKE_PS_NO_START" ] || exit 1
+    [ -z "${FAKE_PS_HIDE-}" ] || [ "$pid" != "$(cat "$FAKE_PS_HIDE" 2>/dev/null)" ] || exit 1
+    if [ -n "${FAKE_PS_START_ONCE-}" ] && [ ! -e "$FAKE_PS_START_ONCE/asked.$pid" ]; then : > "$FAKE_PS_START_ONCE/asked.$pid"; exit 1; fi
+    if [ -n "${FAKE_PS_HIDE_HELD-}" ]; then
+      parent="$(/bin/ps -o ppid= -p "$pid" | tr -d ' ')"
+      grand="$(/bin/ps -o ppid= -p "${parent:-0}" | tr -d ' ')"
+      case "$(/bin/ps -o args= -p "${parent:-0}")" in *"validate-and-push.sh --hold"*)
+        case "$(/bin/ps -o args= -p "${grand:-0}")" in *"validate-and-push.sh --hold"*) exit 1 ;; esac ;;
+      esac
+    fi
+    if [ -n "${FAKE_PS_TURN-}" ] && [ -s "$FAKE_PS_TURN" ] && [ "$pid" = "$(cut -d' ' -f1 "$FAKE_PS_TURN")" ]; then
+      [ "$(cut -s -d' ' -f2 "$FAKE_PS_TURN")" = missing ] || echo "Mon Jan  1 00:00:00 2001"
+      exit 0
+    fi
+    if [ -n "${FAKE_LSTART-}" ]; then kill -0 "$pid" 2>/dev/null && echo "$FAKE_LSTART"; exit 0; fi
+    ;;
+esac
+exec /bin/ps "$@"
+PS
+chmod +x "$work/psbin/ps"
+
+# bounded <seconds> <command…> — the command in a process group of its own, which is killed
+# whole past the bound: a keeper that hangs holding the output a case reads fails the case
+# rather than the whole test.
+bounded() {
+  perl -e 'my $t = shift; my $p = fork // die "fork: $!\n";
+    if (!$p) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill "KILL", -$p; exit 142 }; alarm $t;
+    waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+}
 
 # The fake suite: records where it ran, then writes FAKE_SUITES' lines (`topo_unit=failure …`;
 # a suite it does not name succeeded) unless FAKE_SUITES is `died`.
@@ -1448,18 +1542,7 @@ case "$second_out" in *"slot 2: a suite another Mac sent here (run ghost-$$) is 
 kill "$ghost" 2>/dev/null; wait "$ghost" 2>/dev/null
 # The listing read whole: the sent run first in a listing far longer than a pipe holds, which a
 # grep that stopped at the first match would end its writer partway through.
-mkdir -p "$work/bigps"
-cat > "$work/bigps/ps" <<FAKE
-#!/bin/sh
-if [ "\$*" = "-axww -o args=" ]; then
-  echo "perl -e sleep $there/logs/ghost-$$ left"
-  perl -e 'print "filler process number \$_ with arguments enough to fill a pipe\n" for 1..200000'
-  exit 0
-fi
-exec /bin/ps "\$@"
-FAKE
-chmod +x "$work/bigps/ps"
-second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bigps:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
+second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/psbin:$work/bin:$PATH" FAKE_PS_LISTING_FIRST="perl -e sleep $there/logs/ghost-$$ left" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
 is "a sent suite left going, a long listing: a second hold does not take its slot" "$status" 2
 rm -f "$there/slots/2/run"
 : > "$work/host-hold/first"; wait "$first_hold"; is "lent for two: the first hold exits as its command did" "$?" 0
@@ -1469,7 +1552,6 @@ rm -f "$there/slots.count"
 # hold there runs its command, and a validation's suite runs here. Bounded, so a keeper that
 # never starts what it keeps fails the case rather than the whole test.
 mkdir -p "$work/bash32"; ln -sf /bin/bash "$work/bash32/bash"
-bounded() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 out32="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bash32:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=5 bounded 60 "$repo/scripts/validate-and-push.sh" --hold --limit 30s -- sh -c 'echo "held under bash 3.2"' 2>&1)" && status=0 || status=$?
 is "under bash 3.2: a hold there runs its command" "$status:$(grep -c '^held under bash 3.2$' <<< "$out32")" "0:1"
 is "under bash 3.2: no record is left there" "$(cat "$there/slots/1/suite" 2>/dev/null)" ""
@@ -1479,15 +1561,7 @@ is "under bash 3.2: a validation's suite runs here" "$status:$(ran_in "$work/hos
 # ps answering nothing, once for each pid, when asked when it began: a hold still runs its
 # command, under a record naming it, and leaves none.
 mkdir -p "$work/nostart"
-cat > "$work/nostart/ps" <<FAKE
-#!/bin/sh
-case "\$*" in
-  *"-o lstart= -p "*) pid="\${*##* }"; if [ ! -e "$work/nostart/asked.\$pid" ]; then : > "$work/nostart/asked.\$pid"; exit 1; fi ;;
-esac
-exec /bin/ps "\$@"
-FAKE
-chmod +x "$work/nostart/ps"
-out_ns="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/nostart:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=5 bounded 60 "$repo/scripts/validate-and-push.sh" --hold --limit 30s -- sh -c 'echo "held, its start asked twice"' 2>&1)" && status=0 || status=$?
+out_ns="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/psbin:$work/bin:$PATH" FAKE_PS_START_ONCE="$work/nostart" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=5 bounded 60 "$repo/scripts/validate-and-push.sh" --hold --limit 30s -- sh -c 'echo "held, its start asked twice"' 2>&1)" && status=0 || status=$?
 is "ps answering nothing once: a hold there runs its command" "$status:$(grep -c '^held, its start asked twice$' <<< "$out_ns")" "0:1"
 is "ps answering nothing once: no record is left there" "$(cat "$there/slots/1/suite" 2>/dev/null)" ""
 # A keeper whose script was killed outright, its command ended while another holds the slot's
@@ -1510,21 +1584,12 @@ rm -f "$there/slots/1/suite"
 # The readers on a Mac where ps cannot answer: a hold's command left going by a SIGKILL of its
 # script is still read as holding the slot, and a sent suite left going as going.
 mkdir -p "$work/blindps"
-cat > "$work/blindps/ps" <<FAKE
-#!/bin/sh
-case "\$*" in
-  *"-o lstart= -p "*) [ -e "$work/blindps/lstart" ] && [ "\$HOME" = "$FAKE_HOSTS/laptop" ] && exit 1 ;;
-  "-axww -o args=") [ -e "$work/blindps/args" ] && [ "\$HOME" = "$FAKE_HOSTS/laptop" ] && exit 1 ;;
-esac
-exec /bin/ps "\$@"
-FAKE
-chmod +x "$work/blindps/ps"
 hold_there "$work/host-hold/marker"; started_there "$work/host-hold/marker"
 held_pid="$(cat "$work/host-hold/marker")"
 until_true eval "[ \"\$(sed -n 1p '$there/slots/1/suite')\" = '$held_pid' ]" || fail "ps blind: the record is $(cat "$there/slots/1/suite" 2>/dev/null)"
 kill -KILL "$holding"; wait "$holding" 2>/dev/null
 : > "$work/blindps/lstart"
-PATH="$work/blindps:$PATH" sent_there "ps blind, a hold left going there" here
+PATH="$work/psbin:$PATH" FAKE_PS_HOME="$FAKE_HOSTS/laptop" FAKE_PS_NO_START="$work/blindps/lstart" FAKE_PS_NO_LISTING="$work/blindps/args" sent_there "ps blind, a hold left going there" here
 rm -f "$work/blindps/lstart"
 : > "$work/host-hold/marker"
 until_true eval "! kill -0 $held_pid 2>/dev/null" || fail "ps blind: the command never ended"
@@ -1533,12 +1598,24 @@ echo 2 > "$there/slots.count"
 hold_there "$work/host-hold/first"; started_there "$work/host-hold/first"; first_hold=$holding
 mkdir -p "$there/slots/2"; printf 'ghost-%s\nothers\n' "$$" > "$there/slots/2/run"
 : > "$work/blindps/args"
-second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/blindps:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 bounded 60 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
+second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/psbin:$work/bin:$PATH" FAKE_PS_HOME="$FAKE_HOSTS/laptop" FAKE_PS_NO_LISTING="$work/blindps/args" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 bounded 60 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
 rm -f "$work/blindps/args"
 is "ps blind, a sent suite's record in slot 2: a second hold does not take it" "$status" 2
 rm -f "$there/slots/2/run"
 : > "$work/host-hold/first"; wait "$first_hold"
 rm -f "$there/slots.count"
+
+# And where ps cannot list the lent Mac's processes: a sent suite on its slot's record reads as
+# still going, so the suite runs here; and none of the logs past the five newest is removed,
+# since any of them may be a run's that is still going.
+: > "$work/blindps/args"
+mkdir -p "$there/slots/1"; printf 'ghost-%s\nothers\n' "$$" > "$there/slots/1/run"
+PATH="$work/psbin:$PATH" FAKE_PS_HOME="$FAKE_HOSTS/laptop" FAKE_PS_NO_LISTING="$work/blindps/args" sent_there "ps blind, a sent suite on record there" here
+rm -f "$there/slots/1/run"
+mkdir -p "$there/logs"; for n in 1 2 3 4 5 6 7; do mkdir -p "$there/logs/old-$n"; done
+PATH="$work/psbin:$PATH" FAKE_PS_HOME="$FAKE_HOSTS/laptop" FAKE_PS_NO_LISTING="$work/blindps/args" sent_there "ps blind, old logs there" there
+is "ps blind, old logs there: none is removed" "$(ls "$there/logs" | grep -c '^old-')" 7
+rm -f "$work/blindps/args"; rm -rf "$there/logs"/old-*
 
 # A Mac lent while a run waits here: its next look reads the hosts file again, and the suite
 # it waited for runs there, with the run here ahead of it still in its suite.
@@ -1698,17 +1775,10 @@ is "the process ahead ended: its ticket is removed" "$(tickets)" ""
 # matching, is a live run: the later run waits behind it, by name.
 # The ps on PATH says every live process began in the one second FAKE_LSTART names, this run
 # and the ticket's included, so the ticket is of this run's own second whatever the clock does.
-mkdir -p "$work/onesecond"
-cat > "$work/onesecond/ps" <<'PS'
-#!/bin/sh
-if [ "$1 $2 $3" = "-o lstart= -p" ]; then kill -0 "$4" 2>/dev/null && echo "$FAKE_LSTART"; exit 0; fi
-exec /bin/ps "$@"
-PS
-chmod +x "$work/onesecond/ps"
 export FAKE_LSTART="Mon Nov  9 08:00:00 2026"
 sleep 30 & fresh=$!
 printf '%s\n%s\n%s\n' "$fresh" "$FAKE_LSTART" "fresh 0000009" > "$q/0000000000000009-0000009"
-PATH="$work/onesecond:$PATH" LOCK_WAIT=2 validate
+PATH="$work/psbin:$PATH" LOCK_WAIT=2 validate
 unset FAKE_LSTART
 kill "$fresh"; wait "$fresh" 2>/dev/null
 is "a ticket of this second: exits 2" "$status" 2
@@ -1716,95 +1786,120 @@ case "$out" in *"Waiting for a checkout (1 ahead in the line, the first fresh 00
 rm -f "$q/0000000000000009-0000009"
 # The line's lock held past QUEUE_WAIT, and nothing else moving: each look that cannot have it
 # is charged QUEUE_WAIT and sleeps no LOCK_POLL of its own, so with LOCK_WAIT 10, QUEUE_WAIT 1
-# and LOCK_POLL 30 the run gives up after ten looks, about ten seconds on. Charged LOCK_POLL it
-# would give up at its second look, two seconds on; sleeping it, past thirty.
+# and LOCK_POLL 30 the run gives up at its eleventh try for the lock, the ten before it having
+# spent the allowance, and sleeps no look. Charged LOCK_POLL it would give up at its second try;
+# sleeping it, it would sleep. Counted by a `lockf` that notes each try for the line's lock and a
+# `sleep` that notes each look, not off the clock.
+mkdir -p "$work/lockbin"
+cat > "$work/lockbin/lockf" <<'LOCKF'
+#!/usr/bin/env bash
+[ "$*" != "-s -t $QUEUE_WAIT 5" ] || echo try >> "$TRIES"
+exec /usr/bin/lockf "$@"
+LOCKF
+cat > "$work/lockbin/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+[ "$*" != "$LOCK_POLL" ] || echo look >> "$TRIES.looks"
+exec /bin/sleep "$@"
+SLEEP
+chmod +x "$work/lockbin/lockf" "$work/lockbin/sleep"
+tries() { echo "$(grep -c . "$TRIES" 2>/dev/null) tries, $(grep -c . "$TRIES.looks" 2>/dev/null) looks"; }
 perl -MFcntl=:flock -e 'open(my $l, ">>", $ARGV[0]) or die; flock($l, LOCK_EX) or die; open(my $m, ">", $ARGV[1]); print $m "$$\n"; close $m; sleep 600' \
   "$TOPO_VALIDATE_CACHE/queue.lock" "$work/line/queue-held" & queue_lock=$!
 until_true reached "$work/line/queue-held" || fail "the line's lock held: never taken"
-began_at=$SECONDS
-LOCK_WAIT=10 QUEUE_WAIT=1 LOCK_POLL=30 validate
-took=$((SECONDS - began_at))
+export TRIES="$work/line/queue.tries"; : > "$TRIES"; : > "$TRIES.looks"
+PATH="$work/lockbin:$PATH" LOCK_WAIT=10 QUEUE_WAIT=1 LOCK_POLL=30 validate
 is "the line's lock held: exits 2" "$status" 2
 case "$out" in *"gave up after waiting 0 min, the last of it for a checkout (the line, being read by another run)"*) ok "the line's lock held: it gives up, saying the line is being read" ;; *) fail "the line's lock held: $out" ;; esac
-[ "$took" -ge 10 ] && [ "$took" -lt 25 ] && ok "the line's lock held: each look is charged QUEUE_WAIT" || fail "the line's lock held: gave up in $took s"
+is "the line's lock held: each look is charged QUEUE_WAIT" "$(tries)" "11 tries, 0 looks"
 is "the line's lock held: no suite ran" "$(recorded suites)" ""
-began_at=$SECONDS
-held_out="$(cd "$work" && PATH="$work/bin:$PATH" LOCK_WAIT=10 QUEUE_WAIT=1 LOCK_POLL=30 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
-took=$((SECONDS - began_at)); out="$held_out"
+: > "$TRIES"; : > "$TRIES.looks"
+held_out="$(cd "$work" && PATH="$work/lockbin:$work/bin:$PATH" LOCK_WAIT=10 QUEUE_WAIT=1 LOCK_POLL=30 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
+out="$held_out"
 is "a hold, the line's lock held: exits 2" "$status" 2
 case "$held_out" in *held) fail "a hold, the line's lock held: its command ran" ;; *"gave up after waiting 0 min, the last of it for a checkout (the line, being read by another run)"*) ok "a hold, the line's lock held: it gives up, saying the line is being read" ;; *) fail "a hold, the line's lock held: $held_out" ;; esac
-[ "$took" -ge 10 ] && [ "$took" -lt 25 ] && ok "a hold, the line's lock held: each look is charged QUEUE_WAIT" || fail "a hold, the line's lock held: gave up in $took s"
+is "a hold, the line's lock held: each look is charged QUEUE_WAIT" "$(tries)" "11 tries, 0 looks"
 kill "$queue_lock"; wait "$queue_lock" 2>/dev/null
 is "the line's lock held: no ticket is left" "$(tickets)" ""
-# A line that moves: two runs ahead, each served in a little over half the allowance, so the
-# whole wait is longer than the allowance and no part of it is. The run keeps its place and
-# has the checkout, where a run sent away at the allowance would come back behind every run
-# that began since. Its own end is what is timed, not the end of what served the line.
+# The line moving is counted in looks, as the allowance is, and not off the clock, which a
+# loaded Mac stretches: a `sleep` that notes each look's wait in POLLS and, at the look of a
+# step's number, runs that step (`step <n> <command>` after `steps <name>`), and ends the run at
+# the twentieth look so one that never moves fails here.
+mkdir -p "$work/stepbin"
+cat > "$work/stepbin/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+if [ "$*" = "$LOCK_POLL" ]; then
+  echo look >> "$POLLS"
+  n="$(wc -l < "$POLLS" | tr -d ' ')"
+  [ ! -x "$STEPS/$n" ] || "$STEPS/$n"
+  [ "$n" -lt 20 ] || { kill -TERM "$PPID"; exit 1; }
+fi
+exec /bin/sleep "$@"
+SLEEP
+chmod +x "$work/stepbin/sleep"
+steps() { STEPS="$work/steps/$1"; rm -rf "$STEPS"; mkdir -p "$STEPS"; POLLS="$STEPS.looks"; : > "$POLLS"; export STEPS POLLS; }
+step() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$STEPS/$1"; chmod +x "$STEPS/$1"; }
+looks() { wc -l < "$POLLS" 2>/dev/null | tr -d ' '; }
+# A line that moves: two runs ahead, each served after three of the four looks the allowance
+# holds, so the whole wait is six looks and no part of it four. The run keeps its place and has
+# the checkout, where a run sent away at the allowance would come back behind every run that
+# began since.
 two_ahead() {
   sleep 30 & first_ahead=$!
   sleep 30 & second_ahead=$!
   printf '%s\n%s\n%s\n' "$first_ahead" "$(began "$first_ahead")" "ahead 0000007" > "$q/0000000000000007-0000007"
   printf '%s\n%s\n%s\n' "$second_ahead" "$(began "$second_ahead")" "ahead 0000008" > "$q/0000000000000008-0000008"
-  (perl -e 'select(undef,undef,undef,2.5)'; kill "$first_ahead"; perl -e 'select(undef,undef,undef,2.5)'; kill "$second_ahead") 2>/dev/null &
-  server=$!
+  steps "$1"; step 3 "kill $first_ahead"; step 6 "kill $second_ahead"
 }
-two_ahead
-began_at=$SECONDS
-LOCK_WAIT=4 validate
-done_at=$SECONDS
-wait "$server" "$first_ahead" "$second_ahead" 2>/dev/null
+two_ahead moving
+PATH="$work/stepbin:$PATH" LOCK_WAIT=4 validate
+kill "$first_ahead" "$second_ahead" 2>/dev/null; wait "$first_ahead" "$second_ahead" 2>/dev/null
 is "a line that moves: the run waits it out and exits 0" "$status" 0
 case "$out" in *"Waiting for a checkout (2 ahead in the line, the first ahead 0000007, "*"Waiting for a checkout (1 ahead in the line, the first ahead 0000008, "*) ok "a line that moves: it waited behind each in turn" ;; *) fail "a line that moves: $out" ;; esac
-[ $((done_at - began_at)) -gt 4 ] && ok "a line that moves: it waited longer than the allowance" || fail "a line that moves: done in $((done_at - began_at)) s, within the allowance"
+is "a line that moves: six looks, past the allowance of four" "$(looks)" 6
 is "a line that moves: its suite ran" "$(recorded suites)" "topo_unit topo_ui others"
 # A hold through a line that moves keeps its place the same way.
-two_ahead
-began_at=$SECONDS
-held_out="$(cd "$work" && PATH="$work/bin:$PATH" LOCK_WAIT=4 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
-done_at=$SECONDS
-wait "$server" "$first_ahead" "$second_ahead" 2>/dev/null
+two_ahead moving-hold
+held_out="$(cd "$work" && PATH="$work/stepbin:$work/bin:$PATH" LOCK_WAIT=4 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
+kill "$first_ahead" "$second_ahead" 2>/dev/null; wait "$first_ahead" "$second_ahead" 2>/dev/null
 out="$held_out"
 is "a hold through a line that moves: exits 0" "$status" 0
 case "$held_out" in *held) ok "a hold through a line that moves: its command ran" ;; *) fail "a hold through a line that moves: $held_out" ;; esac
-[ $((done_at - began_at)) -gt 4 ] && ok "a hold through a line that moves: it waited longer than the allowance" || fail "a hold through a line that moves: done in $((done_at - began_at)) s"
-# The slot changing hands is the line moving, with nobody ahead in it: the slot is held for a
-# little over half the allowance, then by another, then let go.
+is "a hold through a line that moves: six looks, past the allowance of four" "$(looks)" 6
+# The slot changing hands is the line moving, with nobody ahead in it: the slot is held for
+# three looks of the four, then by another for three, then let go.
 mkdir -p "$TOPO_VALIDATE_CACHE/slots/1"
 lockf -k "$TOPO_VALIDATE_CACHE/slots/1/lock" sh -c "echo \$\$ > '$q/../slot-held'; exec sleep 60" &
 slot_lock=$!
 until_true reached "$q/../slot-held" || fail "the slot changing hands: the slot was never held"
 echo "one 0000009, pid 9, since 00:00" > "$TOPO_VALIDATE_CACHE/slots/1/holder"
-(perl -e 'select(undef,undef,undef,2.5)'; echo "another 0000010, pid 10, since 00:01" > "$TOPO_VALIDATE_CACHE/slots/1/holder"
- perl -e 'select(undef,undef,undef,2.5)'; rm -f "$TOPO_VALIDATE_CACHE/slots/1/holder"; kill "$(cat "$q/../slot-held")") 2>/dev/null &
-server=$!
-began_at=$SECONDS
-LOCK_WAIT=4 validate
-done_at=$SECONDS
-wait "$server" "$slot_lock" 2>/dev/null; rm -f "$q/../slot-held"
+steps slot-hands
+step 3 "echo 'another 0000010, pid 10, since 00:01' > '$TOPO_VALIDATE_CACHE/slots/1/holder'"
+step 6 "rm -f '$TOPO_VALIDATE_CACHE/slots/1/holder'; kill \"\$(cat '$q/../slot-held')\""
+PATH="$work/stepbin:$PATH" LOCK_WAIT=4 validate
+kill "$(cat "$q/../slot-held")" 2>/dev/null; wait "$slot_lock" 2>/dev/null; rm -f "$q/../slot-held"
 is "the slot changing hands: the run waits it out and exits 0" "$status" 0
 case "$out" in *"Waiting for a checkout (slot 1: one 0000009, "*) ok "the slot changing hands: it waited for the slot, nobody ahead" ;; *) fail "the slot changing hands: $out" ;; esac
-[ $((done_at - began_at)) -gt 4 ] && ok "the slot changing hands: it waited longer than the allowance" || fail "the slot changing hands: done in $((done_at - began_at)) s"
+is "the slot changing hands: six looks, past the allowance of four" "$(looks)" 6
 # A run whose one suite left is a sibling's waits for that suite's name, not a slot, and the
 # slot changing hands under the sibling is the line moving there too: topo_ui's name and the
-# slot are held by one run, then another, then a third, each for a little under the allowance
-# of looks, and then let go, so the whole wait is twice the allowance and more, and no part of
-# it is.
+# slot are held by one run, then another, then a third, each for two looks of the three the
+# allowance holds, and then let go, so the whole wait is seven looks, past twice the allowance,
+# and no part of it is the allowance.
 lockf -k "$TOPO_VALIDATE_CACHE/slots/1/lock" lockf -k "$TOPO_VALIDATE_CACHE/suite-topo_ui.lock" sh -c "echo \$\$ > '$q/../name-held'; exec sleep 60" &
 name_lock=$!
 until_true reached "$q/../name-held" || fail "a suite's name changing hands: the name was never held"
 echo "one 0000012, pid 12, since 00:00" > "$TOPO_VALIDATE_CACHE/slots/1/holder"
 echo "one 0000012, pid 12, slot 1, since 00:00" > "$TOPO_VALIDATE_CACHE/suite-topo_ui.holder"
-(perl -e 'select(undef,undef,undef,2.5)'; echo "another 0000013, pid 13, since 00:01" > "$TOPO_VALIDATE_CACHE/slots/1/holder"
- perl -e 'select(undef,undef,undef,2.5)'; echo "a third 0000014, pid 14, since 00:02" > "$TOPO_VALIDATE_CACHE/slots/1/holder"
- perl -e 'select(undef,undef,undef,2.5)'; rm -f "$TOPO_VALIDATE_CACHE/slots/1/holder"; kill "$(cat "$q/../name-held")") 2>/dev/null &
-server=$!
-began_at=$SECONDS
-LOCK_WAIT=3 validate --suites topo_ui
-done_at=$SECONDS
-wait "$server" "$name_lock" 2>/dev/null; rm -f "$q/../name-held"
+steps name-hands
+step 2 "echo 'another 0000013, pid 13, since 00:01' > '$TOPO_VALIDATE_CACHE/slots/1/holder'"
+step 4 "echo 'a third 0000014, pid 14, since 00:02' > '$TOPO_VALIDATE_CACHE/slots/1/holder'"
+step 6 "echo 'a fourth 0000015, pid 15, since 00:03' > '$TOPO_VALIDATE_CACHE/slots/1/holder'"
+step 7 "rm -f '$TOPO_VALIDATE_CACHE/slots/1/holder'; kill \"\$(cat '$q/../name-held')\""
+PATH="$work/stepbin:$PATH" LOCK_WAIT=3 validate --suites topo_ui
+kill "$(cat "$q/../name-held")" 2>/dev/null; wait "$name_lock" 2>/dev/null; rm -f "$q/../name-held"
 is "a suite's name changing hands: the run waits it out and exits 0" "$status" 0
 case "$out" in *"Waiting for a suite (topo_ui: one 0000012, "*) ok "a suite's name changing hands: it waited for the name" ;; *) fail "a suite's name changing hands: $out" ;; esac
-[ $((done_at - began_at)) -gt 6 ] && ok "a suite's name changing hands: it waited past twice the allowance" || fail "a suite's name changing hands: done in $((done_at - began_at)) s"
+is "a suite's name changing hands: seven looks, past twice the allowance of three" "$(looks)" 7
 is "a suite's name changing hands: its suite ran" "$(recorded suites)" "topo_ui"
 # The allowance is counted in looks, LOCK_POLL seconds each, so whether a run gave up on time
 # is counted the same way rather than read off the clock, which a loaded Mac's start-up alone
@@ -1820,7 +1915,6 @@ fi
 exec /bin/sleep "$@"
 SLEEP
 chmod +x "$work/pollbin/sleep"
-looks() { wc -l < "$POLLS" 2>/dev/null | tr -d ' '; }
 # And a suite's name held by one run that stands still runs the allowance out on time: its
 # three looks and no more. The holder outlasts any run here, and is ended by the test.
 lockf -k "$TOPO_VALIDATE_CACHE/slots/1/lock" lockf -k "$TOPO_VALIDATE_CACHE/suite-topo_ui.lock" sh -c "echo \$\$ > '$q/../name-held'; exec sleep 600" &
@@ -1857,15 +1951,8 @@ rm -f "$q/0000000000000011-0000011"
 # is that run's still, and the run behind waits for it rather than taking it for dead.
 sleep 600 & still=$!
 printf '%s\n%s\n%s\n' "$still" "$(began "$still")" "still 0000013" > "$q/0000000000000013-0000013"
-mkdir -p "$work/blankps"
-cat > "$work/blankps/ps" <<PS
-#!/usr/bin/env bash
-case " \$* " in *" -p $still "*) exit 1 ;; esac
-exec /bin/ps "\$@"
-PS
-chmod +x "$work/blankps/ps"
 export POLLS="$work/blankps.looks"; : > "$POLLS"
-PATH="$work/blankps:$work/pollbin:$PATH" LOCK_WAIT=3 validate
+PATH="$work/psbin:$work/pollbin:$PATH" FAKE_PS_SILENT_PID="$still" LOCK_WAIT=3 validate
 is "a ps that answers nothing: exits 2" "$status" 2
 case "$out" in *"still 0000013, pid $still"*) ok "a ps that answers nothing: it waited behind the run ahead" ;; *) fail "a ps that answers nothing: $out" ;; esac
 is "a ps that answers nothing: no suite ran" "$(recorded suites)" ""
@@ -1942,18 +2029,20 @@ wait "$b"; is "a suite on another Mac: the run behind exits 0" "$?" 0
 is "the line: empty when all are done" "$(tickets)" ""
 
 # A run's place is when it began, not when it reached the line: one that began first and was
-# slow to get there (its first `git` takes two seconds) is ahead of one that began after it
-# and was waiting already.
+# slow to get there (its first `git` waits on a gate the test holds until the later run is in
+# the line) is ahead of one that began after it and was waiting already.
 mkdir -p "$work/slowbin"
-printf '#!/usr/bin/env bash\n[ -e "%s" ] || { : > "%s"; perl -e "select(undef,undef,undef,2)"; }\nexec "%s" "$@"\n' "$work/line/slowed" "$work/line/slowed" "$(command -v git)" > "$work/slowbin/git"
+: > "$work/line/slow.gate"
+printf '#!/usr/bin/env bash\n[ -e "%s" ] || { : > "%s"; while [ -e "%s" ]; do perl -e "select(undef,undef,undef,0.1)"; done; }\nexec "%s" "$@"\n' "$work/line/slowed" "$work/line/slowed" "$work/line/slow.gate" "$(command -v git)" > "$work/slowbin/git"
 chmod +x "$work/slowbin/git"
 waiter "$repo" slow-first FAKE_HOLD_SUITE=topo_unit TOPO_VALIDATE_HOSTS=; first=$run
 until_true reached "$work/line/slow-first.hold" || fail "began first: the holder never started: $(cat "$work/line/slow-first.out")"
 waiter "$theirs" slow-a PATH="$work/slowbin:$work/bin:$PATH" LOCK_POLL=1 TOPO_VALIDATE_HOSTS=; a=$run
-perl -e 'select(undef,undef,undef,0.3)'
+until_true test -e "$work/line/slowed" || fail "began first: the slow run never reached its git: $(cat "$work/line/slow-a.out")"
 waiter "$later" slow-b LOCK_POLL=1 TOPO_VALIDATE_HOSTS=; b=$run
 until_true has_ticket "$b" || fail "began first: the later run took no place: $(cat "$work/line/slow-b.out")"
 [ -z "$(ticket_of "$a")" ] && ok "began first: the later run is in the line before it" || fail "began first: the slow run was in the line already"
+rm -f "$work/line/slow.gate"
 until_true has_ticket "$a" || fail "began first: the slow run took no place: $(cat "$work/line/slow-a.out")"
 is "began first, reached the line second: ahead" "$(tickets)" "$(ticket_of "$a") $(ticket_of "$b") "
 release "$work/line/slow-first.hold"; wait "$first" 2>/dev/null
@@ -2061,6 +2150,27 @@ is "a hold: the command's output" "$held_out" "said"
 is "a hold: nothing posted" "$(grep -c . "$GH_CALLS")" 0
 is "a hold ended: its slot's holder is gone with it" "$(cat "$TOPO_VALIDATE_CACHE"/slots/*/holder 2>/dev/null)" ""
 [ ! -e "$TOPO_VALIDATE_CACHE/slots/1/checkout" ] && ok "a hold: no checkout is made" || fail "a hold: a checkout was made"
+# The command's simulator: one iPhone of the pinned runtime (mac-suite.sh's), made once the
+# slot is held and named for the hold, its udid in the command's TOPO_HOLD_UDID, and deleted as
+# the hold ends; one that cannot be made, or not within its bound, starts nothing.
+is "the hold's runtime is the one mac-suite.sh pins" "$(sed -n 's/^HOLD_RUNTIME=//p' "$root/scripts/validate-and-push.sh")" "$(sed -n 's/^IOS_SIMULATOR_RUNTIME=//p' "$root/scripts/mac-suite.sh")"
+mkdir -p "$FAKE_SIMS/devices"; rm -f "$FAKE_SIMS"/devices/*; : > "$FAKE_SIMS/calls"
+held_out="$(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo "$TOPO_HOLD_UDID"; cat "$FAKE_SIMS/devices/$TOPO_HOLD_UDID"' 2>"$work/hold/sim.err")" && status=0 || status=$?
+udid="$(sed -n 1p <<< "$held_out")"
+is "a hold's simulator: the command ran" "$status" 0
+[[ "$udid" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$ ]] && ok "a hold's simulator: TOPO_HOLD_UDID is a udid" || fail "a hold's simulator: TOPO_HOLD_UDID is '$udid': $(cat "$work/hold/sim.err")"
+is "a hold's simulator: an iPhone of the pinned runtime, named for the hold" "$(sed 1d <<< "$held_out" | jq -r '"\(.type) \(.runtime) \(.name | sub("[0-9]+$"; "<pid>"))"' 2>/dev/null)" "com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-2 topo-validate-hold-<pid>"
+is "a hold's simulator: deleted as the hold ends" "$(sims_left)" ""
+grep -qx "delete $udid" "$FAKE_SIMS/calls" && ok "a hold's simulator: that device is the one deleted" || fail "a hold's simulator: $(cat "$FAKE_SIMS/calls")"
+for refusal in "FAKE_SIM_CREATE=fail:could not make the hold's simulator" "FAKE_SIM_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-0:no iPhone simulator of com.apple.CoreSimulator.SimRuntime.iOS-27-2" "FAKE_SIM_CREATE=hang:could not make the hold's simulator (com.apple.CoreSimulator.SimDeviceType.iPhone-17, com.apple.CoreSimulator.SimRuntime.iOS-27-2) within 2s"; do
+  : > "$work/hold/marker"
+  out="$(cd "$work" && bounded 60 env PATH="$work/bin:$PATH" HOLD_SIM_BOUND=2 "${refusal%%:*}" "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo ran > '$work/hold/marker'" 2>&1)" && status=0 || status=$?
+  is "a hold whose simulator is refused (${refusal%%:*}): exits 70" "$status" 70
+  case "$out" in *"${refusal#*:}"*"nothing was started"*) ok "a hold whose simulator is refused (${refusal%%:*}): says why" ;; *) fail "a hold whose simulator is refused (${refusal%%:*}): $out" ;; esac
+  is "a hold whose simulator is refused (${refusal%%:*}): its command never ran" "$(cat "$work/hold/marker")" ""
+  is "a hold whose simulator is refused (${refusal%%:*}): its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+  is "a hold whose simulator is refused (${refusal%%:*}): no simulator is left" "$(sims_left)" ""
+done
 (cd "$repo" && PATH="$work/bin:$PATH" scripts/validate-and-push.sh --hold) > /dev/null 2>&1 && status=0 || status=$?
 is "a hold with no command: exits 2" "$status" 2
 : > "$work/hold/marker"
@@ -2073,6 +2183,7 @@ case "$out" in *"Waiting for a checkout (slot 1: by hand sh, pid $holding,"*) ok
 is "a hold standing: no suite ran" "$(recorded suites)" ""
 held_pid="$(cat "$work/hold/marker")"
 kill -TERM "$holding"; wait "$holding"; is "a signal to a hold: exits 143" "$?" 143
+is "a signal to a hold: its simulator is gone" "$(sims_of "$holding")" ""
 until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a signal to a hold: its command is ended" || fail "a signal to a hold: its command is still running"
 is "a signal to a hold: its slot's holder is gone with it" "$(cat "$TOPO_VALIDATE_CACHE"/slots/*/holder 2>/dev/null)" ""
 LOCK_WAIT=0 validate
@@ -2119,10 +2230,13 @@ until_true test -s "$TOPO_VALIDATE_CACHE/slots/1/suite"
 is "a limited hold: its limit on the slot's record" "$(sed -n 3,4p "$TOPO_VALIDATE_CACHE/slots/1/suite" | tr '\n' ' ')" "hold 3 "
 wait "$holding"; is "a hold past its limit: exits 124" "$?" 124
 took=$((SECONDS - started))
-[ "$took" -ge 3 ] && [ "$took" -lt 10 ] && ok "a hold past its limit: ended at it, not before and not at its command's end" || fail "a hold past its limit: took $took s for a limit of 3 s"
+# Its own end is sixty seconds on: ended before that, and not before its limit, by a clock begun
+# before the hold was, which load can only lengthen.
+[ "$took" -ge 3 ] && [ "$took" -lt 60 ] && ok "a hold past its limit: ended at it, not before and not at its command's end" || fail "a hold past its limit: took $took s for a limit of 3 s"
 kill -0 "$held_pid" 2>/dev/null && fail "a hold past its limit: its command is still running" || ok "a hold past its limit: its command is ended"
 case "$(cat "$work/hold/out")" in *"ran past its limit of 3s"*) ok "a hold past its limit: says so" ;; *) fail "a hold past its limit: $(cat "$work/hold/out")" ;; esac
 is "a hold past its limit: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+is "a hold past its limit: its simulator is gone" "$(sims_of "$holding")" ""
 LOCK_WAIT=0 validate
 is "a hold past its limit: the next validation waits for nothing" "$status" 0
 # A command that ignores SIGTERM: killed HOLD_KILL_AFTER seconds on, and the hold exits 124.
@@ -2134,7 +2248,7 @@ until_true reached "$work/hold/marker" || fail "a hold ignoring SIGTERM: its com
 held_pid="$(cat "$work/hold/marker")"
 wait "$holding"; is "a hold whose command ignores SIGTERM: exits 124" "$?" 124
 took=$((SECONDS - started))
-[ "$took" -ge 4 ] && [ "$took" -lt 12 ] && ok "a hold whose command ignores SIGTERM: killed at its limit and two seconds" || fail "a hold whose command ignores SIGTERM: took $took s"
+[ "$took" -ge 4 ] && [ "$took" -lt 60 ] && ok "a hold whose command ignores SIGTERM: killed at its limit and two seconds, not before" || fail "a hold whose command ignores SIGTERM: took $took s"
 kill -0 "$held_pid" 2>/dev/null && { fail "a hold whose command ignores SIGTERM: it is still running"; kill -KILL "$held_pid"; } || ok "a hold whose command ignores SIGTERM: it is killed"
 case "$(cat "$work/hold/out")" in *"did not end at SIGTERM in 2s; it is killed"*) ok "a hold whose command ignores SIGTERM: says so" ;; *) fail "a hold whose command ignores SIGTERM: $(cat "$work/hold/out")" ;; esac
 is "a hold whose command ignores SIGTERM: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
@@ -2164,19 +2278,65 @@ until_true reached "$work/hold/marker" || fail "a hold whose record is gone: its
 held_pid="$(cat "$work/hold/marker")"
 wait "$holding"; is "a hold whose record is gone by its limit: exits 124" "$?" 124
 until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a hold whose record is gone by its limit: its command is ended" || { fail "a hold whose record is gone: its command still runs"; kill -KILL "$held_pid"; }
+# The record gone by the limit and the command ignoring SIGTERM: its group is the one its keeper
+# kept beside the record, so it is killed all the same, and nothing of it outlives the hold.
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" HOLD_KILL_AFTER=2 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while [ \"\$(sed -n 1p '$TOPO_VALIDATE_CACHE/slots/1/suite' 2>/dev/null)\" != \$\$ ]; do sleep 0.1; done; rm -f '$TOPO_VALIDATE_CACHE/slots/1/suite'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold ignoring SIGTERM, its record gone: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+wait "$holding"; is "a hold ignoring SIGTERM, its record gone by its limit: exits 124" "$?" 124
+until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a hold ignoring SIGTERM, its record gone by its limit: its command is dead after the hold" || { fail "a hold ignoring SIGTERM, its record gone: pid $held_pid still runs: $(cat "$work/hold/out")"; kill -KILL -- "-$held_pid"; }
+# The command's start never read (ps answers nothing for it), so the record names its keeper:
+# the limit still ends the command, by the group its keeper kept.
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/psbin:$work/bin:$PATH" FAKE_PS_HIDE_HELD=1 HOLD_KILL_AFTER=2 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold whose command's start is never read: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+is "a hold whose command's start is never read: the record names its keeper" "$(sed -n 1p "$TOPO_VALIDATE_CACHE/slots/1/suite" 2>/dev/null)" "$(ps -o ppid= -p "$held_pid" | tr -d ' ')"
+wait "$holding"; is "a hold whose command's start is never read: exits 124 at its limit" "$?" 124
+until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a hold whose command's start is never read: its command is dead after the hold" || { fail "a hold whose command's start is never read: pid $held_pid still runs: $(cat "$work/hold/out")"; kill -KILL -- "-$held_pid"; }
+# A signal to a hold whose command ignores SIGTERM: ended as at its limit, SIGKILL after
+# HOLD_KILL_AFTER, and the hold exits 143 with nothing of the command left.
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" HOLD_KILL_AFTER=2 exec "$repo/scripts/validate-and-push.sh" --hold -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a signal to a hold ignoring SIGTERM: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+until_true eval "[ \"\$(sed -n 1p '$TOPO_VALIDATE_CACHE/slots/1/suite' 2>/dev/null)\" = '$held_pid' ]"
+kill -TERM "$holding"
+for _ in $(seq 300); do kill -0 "$holding" 2>/dev/null || break; perl -e 'select(undef,undef,undef,0.1)'; done
+if kill -0 "$holding" 2>/dev/null; then fail "a signal to a hold ignoring SIGTERM: the hold never exits"; kill -KILL "$holding" 2>/dev/null; fi
+wait "$holding"; is "a signal to a hold ignoring SIGTERM: exits 143" "$?" 143
+until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a signal to a hold ignoring SIGTERM: its command is dead after the hold" || { fail "a signal to a hold ignoring SIGTERM: pid $held_pid still runs"; kill -KILL -- "-$held_pid"; }
+is "a signal to a hold ignoring SIGTERM: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+# Its keeper SIGKILLed while ps answers nothing for the command: the command still runs, and
+# its record is left for the next run to find rather than taken for that of a process gone.
+: > "$work/hold/marker"; : > "$work/hold/hidden"
+(cd "$work" && PATH="$work/psbin:$work/bin:$PATH" FAKE_PS_HIDE="$work/hold/hidden" exec "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo \$\$ > '$work/hold/marker'; exec sleep 60") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a keeper killed, ps blind: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+until_true eval "[ \"\$(sed -n 1p '$TOPO_VALIDATE_CACHE/slots/1/suite' 2>/dev/null)\" = '$held_pid' ]"
+echo "$held_pid" > "$work/hold/hidden"
+kill -KILL "$(ps -o ppid= -p "$held_pid" | tr -d ' ')"
+wait "$holding" 2>/dev/null
+is "a keeper killed, ps blind: the record of its live command stands" "$(sed -n 1p "$TOPO_VALIDATE_CACHE/slots/1/suite" 2>/dev/null)" "$held_pid"
+kill "$held_pid" 2>/dev/null; until_true eval "! kill -0 $held_pid 2>/dev/null"; rm -f "$TOPO_VALIDATE_CACHE/slots/1/suite"
+# A keeper whose start ps never answers: the hold ends within a bound, saying so, its command
+# never run and nothing of it left.
+: > "$work/hold/marker"; rm -f "$FAKE_SIMS"/devices/*
+out="$(cd "$work" && PATH="$work/psbin:$work/bin:$PATH" FAKE_PS_HIDE_ALL=1 bounded 60 "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo ran > '$work/hold/marker'" 2>&1)" && status=0 || status=$?
+is "a keeper whose start is never read: exits 70" "$status" 70
+case "$out" in *"could not put the keeper of hold on slot 1's record"*"nothing was started"*) ok "a keeper whose start is never read: says so" ;; *) fail "a keeper whose start is never read: $out" ;; esac
+is "a keeper whose start is never read: its command never ran" "$(cat "$work/hold/marker")" ""
+is "a keeper whose start is never read: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+is "a keeper whose start is never read: its simulator is gone" "$(sims_left)" ""
 # The leader's pid another process's by the SIGKILL (its start reads otherwise, by a fake ps
 # that turns once the hold has sent SIGTERM): nothing is killed, and the hold still exits 124.
-mkdir -p "$work/hold/turn"
-cat > "$work/hold/turn/ps" <<'PS'
-#!/bin/sh
-if [ "$1 $2 $3" = "-o lstart= -p" ] && [ -s "$HOLD_PS_FLAG" ] && [ "$4" = "$(cat "$HOLD_PS_FLAG")" ]; then
-  echo "Mon Jan  1 00:00:00 2001"; exit 0
-fi
-exec /bin/ps "$@"
-PS
-chmod +x "$work/hold/turn/ps"
 : > "$work/hold/marker"; : > "$work/hold/flag"
-(cd "$work" && PATH="$work/hold/turn:$work/bin:$PATH" HOLD_PS_FLAG="$work/hold/flag" HOLD_KILL_AFTER=3 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
+(cd "$work" && PATH="$work/psbin:$work/bin:$PATH" FAKE_PS_TURN="$work/hold/flag" HOLD_KILL_AFTER=3 exec "$repo/scripts/validate-and-push.sh" --hold --limit 2s -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
 holding=$!
 until_true reached "$work/hold/marker" || fail "a hold whose pid turns: its command never started: $(cat "$work/hold/out")"
 held_pid="$(cat "$work/hold/marker")"
@@ -2193,19 +2353,9 @@ is "a hold of a command that is not there: exits 127" "$status" 127
 # otherwise by then (its pid another's), or not at all (gone), is signalled nothing, and the
 # command runs to its own end. The start reads so from the moment the command has begun, well
 # inside the limit.
-mkdir -p "$work/hold/ps"
-cat > "$work/hold/ps/ps" <<'PS'
-#!/bin/sh
-if [ "$1 $2 $3" = "-o lstart= -p" ] && [ -s "$HOLD_PS_FLAG" ] && [ "$4" = "$(cut -d' ' -f1 "$HOLD_PS_FLAG")" ]; then
-  [ "$(cut -d' ' -f2 "$HOLD_PS_FLAG")" = missing ] || echo "Mon Jan  1 00:00:00 2001"
-  exit 0
-fi
-exec /bin/ps "$@"
-PS
-chmod +x "$work/hold/ps/ps"
 for mode in changed missing; do
   : > "$work/hold/marker"; : > "$work/hold/flag"
-  (cd "$work" && PATH="$work/hold/ps:$work/bin:$PATH" HOLD_PS_FLAG="$work/hold/flag" exec "$repo/scripts/validate-and-push.sh" --hold --limit 5s -- sh -c "echo \$\$ > '$work/hold/marker'; sleep 8") > "$work/hold/out" 2>&1 &
+  (cd "$work" && PATH="$work/psbin:$work/bin:$PATH" FAKE_PS_TURN="$work/hold/flag" exec "$repo/scripts/validate-and-push.sh" --hold --limit 5s -- sh -c "echo \$\$ > '$work/hold/marker'; sleep 8") > "$work/hold/out" 2>&1 &
   holding=$!
   until_true reached "$work/hold/marker" || fail "a hold's start $mode: its command never started: $(cat "$work/hold/out")"
   echo "$holding $mode" > "$work/hold/flag"

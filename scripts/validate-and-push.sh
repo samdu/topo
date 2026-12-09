@@ -109,13 +109,16 @@
 # simulator run by hand goes through it, so it is never beside a validation's suite here. Run on
 # a lent Mac, from a worktree there, it takes one of that Mac's slots (slots.count there), and
 # its record in the slot (slots/<n>/suite) keeps a validation's suite sent there off it, a
-# command a SIGKILL of this script left going included (on_host's held_in). Such a command runs
+# command a SIGKILL of this script left going included (on_host's record_live). Such a command runs
 # on to its own end there: the limit is this script's, and the janitor reads buddybox's slots.
 # The command has a time limit, HOLD_LIMIT unless --limit names one (`<n>` minutes, or `<n>s`,
 # `<n>m`, `<n>h`), counted from its start. The command runs in a process group of its own, and
 # at the limit that group is sent SIGTERM, then SIGKILL when it has not ended HOLD_KILL_AFTER
 # seconds on, and the hold exits 124. The limit is on the slot's record beside the command's pid,
-# where the janitor reads a hold that stands past it (docs/janitor.md).
+# where the janitor reads a hold that stands past it (docs/janitor.md). A signal to the hold ends
+# the command the same way. The group is kept beside the record (slots/<n>/group.<pid>), which the
+# command or a run can take away. The command has a simulator the hold makes once it has the slot
+# and deletes as it ends, its udid in TOPO_HOLD_UDID (docs/testing.md).
 # The whole script is one { … } block ending in `exit`, so bash parses it all before running
 # any of it. Bash otherwise reads a script as it goes, from the engineer's worktree, and an edit
 # to this file there while a suite runs would hand the rest of the run a different file.
@@ -132,6 +135,10 @@ HOST_RETRY="${HOST_RETRY:-60}"   # seconds before a Mac found busy is asked agai
 HOST_REFUSED_RETRY="${HOST_REFUSED_RETRY:-600}"   # seconds before a Mac that refused twice is asked again
 HOLD_LIMIT=30m   # what a --hold command has unless --limit names another
 HOLD_KILL_AFTER="${HOLD_KILL_AFTER:-10}"   # seconds a held command has to end at its limit before SIGKILL
+HOLD_SIM_BOUND="${HOLD_SIM_BOUND:-120}"   # seconds each simctl call a hold makes has
+# The runtime a hold's simulator is made from: mac-suite.sh's IOS_SIMULATOR_RUNTIME, which
+# scripts/tests/validate-and-push-test.sh holds this to.
+HOLD_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 # When this run began, in microseconds: its place in the line for a slot, whenever it gets
 # there. By the clock that counts from this Mac's start and is never set, so no correction of
 # the time of day puts a later run first; a ticket from before a restart is of a pid long gone.
@@ -191,14 +198,36 @@ die() { echo "error: $*" >&2; exit 2; }
 # libintl, with LANG and LC_ALL unset, asks CoreFoundation for the preferred languages to do
 # it, which inside a forked subshell (`$( … )`) on an account whose AppleLocale carries a
 # region override (`@rg=`) can segfault the subshell (a keeper that dies reads as a red suite).
+#
+# The readers of what is running, the same text here and on a lent Mac, where on_host is sent it
+# ahead of its own. A pid alone can be another process's by then, so a process is a pid and when
+# it began. A start ps does not answer for a pid that is running is read as that process: ps can
+# answer nothing for a live pid on a loaded Mac, and a process read as gone is a slot, a name or
+# logs taken from under it. `going` and `left_in` read a validation's run by its name in the
+# arguments of its processes (on_host), and a listing that cannot be read is a run still going.
+# The listing is read whole and counted, since a grep that left at its first match would end what
+# writes to it with SIGPIPE, which pipefail reads as no match.
+readers='
 began_of() { env LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null || true; }
-# A run's mark on its logs, its pid and when that began: true while that run is going. A pid
-# alone can be another process's by then.
-live_run() {
-  local pid began
-  pid="$(sed -n 1p "$1" 2>/dev/null)" began="$(sed -n 2p "$1" 2>/dev/null)"
-  [ -n "$pid" ] && [ -n "$began" ] && [ "$(began_of "$pid")" = "$began" ]
+is_process() {  # is_process <pid> <began>
+  local now
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  now="$(began_of "$1")"
+  [ "$now" = "$2" ] || { [ -z "$now" ] && kill -0 "$1" 2>/dev/null; }
 }
+record_live() {  # record_live <file whose first two lines are a pid and when it began>
+  local pid="" began=""
+  { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$1" || true
+  is_process "$pid" "$began"
+}
+going() {  # going <run>
+  local processes
+  processes="$(ps -axww -o args=)" && [ -n "$processes" ] || return 0
+  [ "$(grep -v grep <<< "$processes" | grep -c -e "$cache/logs/$1[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $1\$" || true)" -gt 0 ]
+}
+left_in() { [ -s "$1/run" ] && going "$(sed -n 1p "$1/run")"; }
+'
+eval "$readers"
 
 # A hold validates nothing, so it asks nothing of the tree: no commit, branch, fetch or suite.
 branch="by hand" sha="" short="${hold_command[0]-}" lane="" chosen=()
@@ -360,15 +389,10 @@ took=""      # `<suite>=<minutes>` lines
 minutes=0
 
 # The suite a slot has on record, as `<pid> <suite>`, while it is still running: one whose
-# script was killed outright. A pid alone can be recycled, so it is held to when it began; a
-# record with no start is of nothing live.
+# script was killed outright. A record with no start is of nothing live.
 orphan_in() {  # orphan_in <directory holding a `suite` record>
-  local pid began
-  [ -s "$1/suite" ] || return 1
-  pid="$(sed -n 1p "$1/suite")"
-  began="$(sed -n 2p "$1/suite")"
-  [ -n "$pid" ] && [ -n "$began" ] && [ "$(began_of "$pid")" = "$began" ] || return 1
-  echo "$pid $(sed -n 3p "$1/suite")"
+  [ -s "$1/suite" ] && record_live "$1/suite" || return 1
+  echo "$(sed -n 1p "$1/suite") $(sed -n 3p "$1/suite")"
 }
 # One look's wait at something held, against the LOCK_WAIT seconds the run has for all of them;
 # who holds it is said when the wait begins, when what is waited for changes (a suite's name,
@@ -455,38 +479,21 @@ ssh_to() { ssh $ssh_options "$@"; }
 # scratch repositories, and a laptop that signs its owner's commits would ask a key of them
 # for each. TOPO_VALIDATE_SESSION_RUN in that Mac's environment names another way into the
 # session, or none when it is empty.
-on_host='
+on_host="$readers"'
 sha="$1" lane="$2" suite="$3" run="$4"
 cache="$HOME/Library/Caches/topo-validate"
 results="$cache/logs/$run"
 refuse() { echo "error: $1 on $(hostname -s)." >&2; exit 76; }
 busy() { echo "busy: $1 on $(hostname -s)." >&2; exit 75; }
-# Whether anything of a run is still going: every process of a suite here has the run'"'"'s
-# results directory in its arguments, from the way into the session down to mac-suite.sh,
-# and this script has the run'"'"'s name as the last of its own, which a child it has forked
-# to start the suite still has until it is the suite. So a script killed as it starts its
-# suite leaves a run that is going from the fork on, with no moment between.
-# The listing is read whole and counted, since a grep that left at its first match would end
-# what writes to it with SIGPIPE, which pipefail reads as no match; a listing that cannot be
-# read is a run still going.
-going() {
-  local processes
-  processes="$(ps -axww -o args=)" && [ -n "$processes" ] || return 0
-  [ "$(grep -v grep <<< "$processes" | grep -c -e "$cache/logs/$1[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $1\$" || true)" -gt 0 ]
-}
-left_in() { [ -s "$1/run" ] && going "$(sed -n 1p "$1/run")"; }
-# A hold run on this Mac (validate-and-push.sh --hold) is on its slot'"'"'s record as a suite run
-# there is (slots/<n>/suite: a pid and when it began, written before its command starts), and
-# holds the slot while that pid is the process that began then, its script killed or not. A
-# start ps does not answer for a pid that is running is read as that process: ps can answer
-# nothing for a live pid on a loaded Mac.
-held_in() {
-  local pid="" began="" now=""
-  { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$1/suite" || true
-  [ -n "$pid" ] && [ -n "$began" ] || return 1
-  now="$(env LC_ALL=C TZ=UTC ps -o lstart= -p "$pid" 2>/dev/null)" || true
-  [ "$now" = "$began" ] || { [ -z "$now" ] && kill -0 "$pid" 2>/dev/null; }
-}
+# Whether anything of a run is still going (going, left_in, in the readers sent ahead of this):
+# every process of a suite here has the run'"'"'s results directory in its arguments, from the
+# way into the session down to mac-suite.sh, and this script has the run'"'"'s name as the last of
+# its own, which a child it has forked to start the suite still has until it is the suite. So a
+# script killed as it starts its suite leaves a run that is going from the fork on, with no
+# moment between. A hold run on this Mac (validate-and-push.sh --hold) is on its slot'"'"'s
+# record as a suite run there is (slots/<n>/suite: a pid and when it began, written before its
+# command starts), and holds the slot while that is a live process (record_live), its script
+# killed or not.
 # What the attempt leaves, whatever it ends in: the ref the commit was pushed to, and the
 # slot'"'"'s record of its run while it is still this run'"'"'s. A SIGKILL leaves the record, which is
 # what keeps a suite it left going in its checkout.
@@ -511,7 +518,7 @@ for n in $(seq "$slots"); do
 done
 for n in $(seq "$slots"); do
   exec 9>> "$cache/slots/$n/lock"
-  if lockf -s -t 0 9 && ! left_in "$cache/slots/$n" && ! held_in "$cache/slots/$n"; then slot="$n"; break; fi
+  if lockf -s -t 0 9 && ! left_in "$cache/slots/$n" && ! record_live "$cache/slots/$n/suite"; then slot="$n"; break; fi
   exec 9>&-
 done
 exec 5>&-
@@ -777,19 +784,8 @@ line_clear() {
 }
 # A validation's suite another Mac sent here, on a lent Mac, still running though the script
 # that took the slot for it (on_host, in validate-and-push.sh there) was killed: its slot's
-# record of the run (slots/<n>/run) and a process with that run's results in its arguments, as
-# on_host's own left_in reads it. Prints the run's name.
-sent_left_in() {  # sent_left_in <slot directory>
-  local run processes
-  run="$(sed -n 1p "$1/run" 2>/dev/null)"
-  [ -n "$run" ] || return 1
-  # Read whole, and counted rather than asked with -q: a grep that left early would end what
-  # writes to it with SIGPIPE, which pipefail reads as no match. A listing that cannot be read
-  # is the run still going.
-  if ! processes="$(ps -axww -o args=)" || [ -z "$processes" ]; then echo "$run"; return 0; fi
-  [ "$(grep -v grep <<< "$processes" | grep -c -e "$cache/logs/$run[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $run\$" || true)" -gt 0 ] || return 1
-  echo "$run"
-}
+# record of the run (slots/<n>/run) read as on_host reads it. Prints the run's name.
+sent_left_in() { left_in "$1" && sed -n 1p "$1/run"; }  # sent_left_in <slot directory>
 take_slot() {  # take_slot [--line-read: line_clear has said this run is first]
   local n orphan held="" orphans=""
   [ "${1-}" = --line-read ] || line_clear || return 0
@@ -905,8 +901,10 @@ keep() {
   # is not kept reading by a suite whose script is gone.
   # The trap before the keeper it ends, so no signal finds one started and nothing to end
   # it. `|| true`: under `set -e` the wait's own status, the signal's, would end the trap there.
+  # A hold ends its command at a signal as at its limit (end_held), since a command that ignores
+  # SIGTERM would keep its keeper, and so this script, waiting for ever.
   suite_pid=""
-  trap 'exec 8>&- 9<&-; [ -z "$suite_pid" ] || kill "$suite_pid" 2>/dev/null || true; [ -z "$suite_pid" ] || wait "$suite_pid" 2>/dev/null || true; drop_record; exit 143' TERM INT HUP
+  trap 'exec 8>&- 9<&-; [ "$hold" = no ] || end_held 143; [ -z "$suite_pid" ] || kill "$suite_pid" 2>/dev/null || true; [ -z "$suite_pid" ] || wait "$suite_pid" 2>/dev/null || true; drop_record; exit 143' TERM INT HUP
   gate="$slot_dir/gate.$$"
   rm -f "$gate"
   mkfifo "$gate"
@@ -942,9 +940,14 @@ keep() {
     done
     ("$starter" "$name") &
     child=$!
+    # A hold's command leads its own process group, whose id is the pid it was started with:
+    # kept for the hold's limit and signals beside the record, which a command or a run can
+    # take away (slots/<n>/group.<script's pid>), at once and again with its start once read.
+    if [ "$name" = hold ]; then printf '%s\n' "$child" > "$slot_dir/group.$$.new" && mv -f "$slot_dir/group.$$.new" "$slot_dir/group.$$" || true; fi
     # Then the command itself, whose pid the limit and the janitor act on. One whose start
     # cannot be read is still the keeper's to stand for.
     began="$(began_now "$child")"
+    if [ "$name" = hold ] && [ -n "$began" ]; then printf '%s\n%s\n' "$child" "$began" > "$slot_dir/group.$$.new" && mv -f "$slot_dir/group.$$.new" "$slot_dir/group.$$" || true; fi
     if [ -n "$began" ] && record_is "$me" "$me_began"; then write_record "$child" "$began" "$name" ${more:+"$more"}; child_began="$began"; fi
     wait "$child" || child_status=$?
     let_go
@@ -1002,9 +1005,10 @@ if [ "$hold" = yes ]; then
   mkdir -p "$cache/slots"
   # The slot's holder goes as the hold ends, however it ends, while its lock is still this
   # run's: the lock itself is the kernel's to drop at exit, and a holder left behind would name a
-  # finished hold to every run that waits. The limit's timer goes with it.
+  # finished hold to every run that waits. The limit's timer, the command's group and the
+  # hold's simulator go with it, the simulator once the command has ended.
   timer=""
-  trap '[ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "$timer" ] || kill "$timer" 2>/dev/null || true; [ -z "$slot" ] || release_slot' EXIT
+  trap '[ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "$timer" ] || kill "$timer" 2>/dev/null || true; [ -z "$slot" ] || { rm -f "$slot_dir/group.$$"; hold_simulator_gone; release_slot; }' EXIT
   trap 'exit 143' TERM INT HUP
   while [ -z "$slot" ]; do
     if queue_in; then
@@ -1015,13 +1019,40 @@ if [ "$hold" = yes ]; then
     fi
   done
   echo "Slot $slot is held for: ${hold_command[*]}, $hold_limit at most" >&2
+  # A group kept by a hold whose script was killed outright names nothing this hold ends.
+  rm -f "$slot_dir"/group.*
+  # The command's simulator: an iPhone of the pinned runtime, named for this script's pid
+  # (topo-validate-hold-<pid>, which mac-suite.sh's sweep deletes once that pid is gone), its
+  # udid in TOPO_HOLD_UDID. Found by its name once made, never read off simctl's output. Each
+  # simctl call is bounded, since the limit's timer and the janitor's view of the slot begin
+  # with the command.
+  sim() { perl -e 'alarm shift; exec @ARGV or exit 127' "$HOLD_SIM_BOUND" xcrun simctl "$@"; }
+  hold_devices() {
+    sim list devices --json 2>/dev/null | jq -r --arg n "topo-validate-hold-$$" '.devices[]? | .[]? | select(.name == $n) | .udid' 2>/dev/null || true
+  }
+  hold_simulator_gone() {
+    local u
+    for u in $(hold_devices); do sim shutdown "$u"; sim delete "$u"; done > /dev/null 2>&1 || true
+  }
+  type="$(sim list devices available --json 2>/dev/null | jq -r --arg rt "$HOLD_RUNTIME" '
+    [.devices[$rt] // [] | .[] | select(.name | startswith("iPhone"))]
+    | sort_by(.name) | .[0] | if . then .deviceTypeIdentifier else empty end' 2>/dev/null)" || type=""
+  [ -n "$type" ] || { echo "error: no iPhone simulator of $HOLD_RUNTIME on $(hostname -s) to make the hold's simulator from; nothing was started." >&2; exit 70; }
+  sim create "topo-validate-hold-$$" "$type" "$HOLD_RUNTIME" > /dev/null 2>&1 \
+    || { echo "error: could not make the hold's simulator ($type, $HOLD_RUNTIME) within ${HOLD_SIM_BOUND}s; nothing was started." >&2; exit 70; }
+  hold_udid="$(hold_devices)"
+  [[ "$hold_udid" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$ ]] \
+    || { echo "error: the hold's simulator is not one device named topo-validate-hold-$$ (found: $(echo $hold_udid)); nothing was started." >&2; exit 70; }
+  export TOPO_HOLD_UDID="$hold_udid"
+  echo "Simulator: $hold_udid ($type, $HOLD_RUNTIME) is TOPO_HOLD_UDID, deleted as the hold ends" >&2
   # The limit, by a timer that signals this script, and only while it is still the process
   # that began then: a timer a SIGKILL left behind finds another and signals nothing. At the
-  # signal the command's process group is sent SIGTERM, and its keeper too, which ends the
-  # command as a signal to the hold would. A group not ended HOLD_KILL_AFTER seconds on (a
-  # command that ignores SIGTERM, or what it started) is sent SIGKILL, then the keeper. The
-  # group is the record's pid's only while that pid is the process the record says or is gone:
-  # a pid is not given to another process while a group of its id has a member.
+  # limit, and at a signal to this script, the command's process group is sent SIGTERM, and its
+  # keeper too. A group not ended HOLD_KILL_AFTER seconds on (a command that ignores SIGTERM, or
+  # what it started) is sent SIGKILL, then the keeper. The group is the one the keeper started
+  # the command in (slots/<n>/group.<pid>), or the record's pid while that names a live process,
+  # and is the command's unless ps reads that pid's start as other than the one kept: a pid is
+  # not given to another process while a group of its id has a member.
   within() {  # within <seconds> <command…>: whether the command is true by then
     local n=0 t="$1"
     shift
@@ -1033,33 +1064,39 @@ if [ "$hold" = yes ]; then
   held_ended() {
     ! kill -0 "$suite_pid" 2>/dev/null && { [ -z "$group" ] || ! kill -0 -- "-$group" 2>/dev/null; }
   }
-  over_limit() {
-    local pid="" began="" now
-    group=""
-    # Read as written: ps pads the start with trailing spaces, which a plain `read` drops.
-    { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$slot_dir/suite" || true
-    if [ -n "$pid" ] && [ -n "$began" ] && [ "$(began_of "$pid")" = "$began" ]; then group="$pid"; fi
-    echo "error: the hold ran past its limit of $hold_limit; its command is ended." >&2
+  turned() { [ -n "$began" ] && [ -n "$1" ] && [ "$1" != "$began" ]; }  # turned <start read now>
+  end_held() {  # end_held <status>: the command's group and its keeper ended, then exit
+    local pid="" began="" group=""
+    trap '' TERM INT HUP USR1
+    { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$slot_dir/group.$$" || true
+    if [ -z "$pid" ]; then
+      { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$slot_dir/suite" || true
+      [ -n "$pid" ] && [ -n "$began" ] && [ "$(began_of "$pid")" = "$began" ] || pid=""
+    fi
+    [ -z "$pid" ] || turned "$(began_of "$pid")" || group="$pid"
     if [ -n "$suite_pid" ]; then
       [ -z "$group" ] || kill -TERM -- "-$group" 2>/dev/null || true
       kill "$suite_pid" 2>/dev/null || true
       if ! within "$HOLD_KILL_AFTER" held_ended; then
         echo "error: its process group did not end at SIGTERM in ${HOLD_KILL_AFTER}s; it is killed." >&2
         if [ -n "$group" ]; then
-          now="$(began_of "$group")"
-          if [ -z "$now" ] || [ "$now" = "$began" ]; then
-            kill -KILL -- "-$group" 2>/dev/null || true
-          else
+          if turned "$(began_of "$group")"; then
             echo "error: pid $group is another process's by now; nothing of it is killed." >&2
             group=""
+          else
+            kill -KILL -- "-$group" 2>/dev/null || true
           fi
         fi
         within "$HOLD_KILL_AFTER" held_ended || kill -KILL "$suite_pid" 2>/dev/null || true
       fi
       wait "$suite_pid" 2>/dev/null || true
     fi
-    rm -f "$slot_dir/suite"
-    exit 124
+    drop_record
+    exit "$1"
+  }
+  over_limit() {
+    echo "error: the hold ran past its limit of $hold_limit; its command is ended." >&2
+    end_held 124
   }
   trap over_limit USR1
   # Its start is read here, before the timer is, so what it compares with is this script's.
@@ -1082,7 +1119,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   mkdir -p "$commit_logs"
   ls -1 "$commit_logs" | { grep -E '^[0-9]{8}T[0-9]{6}Z-[0-9]+$' || true; } | sort -t- -k1,1r -k2,2nr | tail -n "+$KEEP_RUNS" | while IFS= read -r old; do
     # One a run is still writing, in another slot, is kept however many have begun since.
-    ! live_run "$commit_logs/$old/running" || continue
+    ! record_live "$commit_logs/$old/running" || continue
     rm -rf "${commit_logs:?}/$old"
   done
   logs="$commit_logs/$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -1225,7 +1262,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   ls -1t "$logs_root" | tail -n "+$((KEEP_LOGS + 1))" | while IFS= read -r old; do
     case "$old" in *[!0-9a-f]* | "") continue ;; esac
     for mark in "$logs_root/$old"/*/running; do
-      ! live_run "$mark" || continue 2
+      ! record_live "$mark" || continue 2
     done
     rm -rf "${logs_root:?}/$old"
   done
