@@ -46,7 +46,9 @@ public final class HubConnections {
     private var generation = 0
     /// A row saying a clear the keychain refused: its words stand until a retry gets through.
     private var githubClearRefused = false
-    private var onePasswordClearRefused = false
+    /// Whether 1Password's failure is one of reading the keychain, which `refresh` reads again;
+    /// a refused or uncheckable token's words, and a refused clear's, stand.
+    private var onePasswordUnread = false
     private var task: Task<Void, Never>?
 
     public init(store: any ConnectionStore = KeychainConnectionStore(), op: any OnePasswordRunning = MacOnePassword(),
@@ -66,7 +68,7 @@ public final class HubConnections {
     /// saying a clear the keychain refused, is left as it is.
     public func refresh() {
         if !githubClearRefused { github = Self.standing(store) }
-        if onePassword.settled, !onePasswordClearRefused { onePassword = Self.standingOnePassword(store) }
+        if onePassword.settled || onePasswordUnread { readOnePassword() }
     }
 
     /// What the keychain holds: connected, not, or unreadable — which is said, never taken for
@@ -77,6 +79,11 @@ public final class HubConnections {
         } catch {
             return .failed("The GitHub connection could not be read from this Mac's keychain: \(error)")
         }
+    }
+
+    private func readOnePassword() {
+        onePassword = Self.standingOnePassword(store)
+        if case .failed = onePassword { onePasswordUnread = true } else { onePasswordUnread = false }
     }
 
     private static func standingOnePassword(_ store: any ConnectionStore) -> OnePassword {
@@ -125,7 +132,7 @@ public final class HubConnections {
     /// Stops a check in flight; what was connected before stays.
     public func cancelOnePassword() {
         supersede()
-        onePassword = Self.standingOnePassword(store)
+        readOnePassword()
     }
 
     /// Forgets the service-account token on this Mac and on every device it synced to, ending
@@ -135,10 +142,8 @@ public final class HubConnections {
         secrets.clearing {
             do {
                 try store.clear(.onePassword)
-                onePasswordClearRefused = false
                 onePassword = .disconnected
             } catch {
-                onePasswordClearRefused = true
                 onePassword = .failed("The token could not be removed from this Mac's keychain: \(error)")
             }
         }
@@ -159,7 +164,7 @@ public final class HubConnections {
     @discardableResult
     private func supersede() -> Int {
         generation += 1
-        onePasswordClearRefused = false
+        onePasswordUnread = false
         task?.cancel()
         task = nil
         return generation
@@ -170,8 +175,8 @@ extension HubConnections.OnePassword {
     /// Not in the middle of a check: a row `refresh` may read again.
     var settled: Bool {
         switch self {
-        case .disconnected, .connected, .failed: true
-        case .verifying: false
+        case .disconnected, .connected: true
+        case .verifying, .failed: false
         }
     }
 }

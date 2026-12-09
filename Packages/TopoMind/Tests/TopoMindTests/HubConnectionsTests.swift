@@ -184,6 +184,19 @@ import TopoTools
         #expect(connections.onePassword == .connected(vaults: "Homelab"))
     }
 
+    /// A pasted token refused is said until the person acts: the pane's opening again does not
+    /// replace the reason with the keychain's standing.
+    @Test func aRefusedPasteIsKeptAcrossARefresh() async {
+        let op = HeldOp()
+        op.answer(OnePasswordExit(status: 1, output: "", errors: "[ERROR] invalid token\n"))
+        let connections = HubConnections(store: InMemoryConnectionStore(), op: op)
+        connections.connectOnePassword(pasted: Self.token)
+        await settled(connections)
+        guard case .failed = connections.onePassword else { return #expect(Bool(false), "\(connections.onePassword)") }
+        connections.refresh()
+        guard case .failed = connections.onePassword else { return #expect(Bool(false), "the refusal's words were dropped") }
+    }
+
     /// A clear the keychain refused is said until a retry gets through: the pane's opening does
     /// not paper over it with the token still standing.
     @Test func aRefusedClearIsKeptAcrossARefresh() {

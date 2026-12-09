@@ -13,9 +13,19 @@ import TopoTools
 private let fakeOp = #"""
 #!/usr/bin/python3
 import json, os, sys, time
+def _alive(n):
+    try:
+        os.fstat(n)
+        return True
+    except OSError:
+        return False
 what = sys.argv[1] if len(sys.argv) > 1 else ""
 if what == "env":
-    print(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd()}))
+    fds = sorted(int(n) for n in os.listdir("/dev/fd") if int(n) > 2)
+    open_fds = [n for n in fds if _alive(n)]
+    print(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd(),
+                      "stdin": os.read(0, 16).decode(), "mode": os.stat(os.environ["HOME"]).st_mode & 0o777,
+                      "fds": open_fds}))
 elif what == "daemon":
     if os.fork() == 0:
         os.setsid()
@@ -30,6 +40,16 @@ elif what == "daemon":
     print("started")
 elif what == "hang":
     time.sleep(600)
+elif what == "hangkid":
+    if os.fork() == 0:
+        time.sleep(600)
+        os._exit(0)
+    time.sleep(600)
+elif what == "flood":
+    chunk = b"x" * 1048576
+    for _ in range(40):
+        sys.stdout.buffer.write(chunk)
+    sys.stdout.flush()
 elif what == "fail":
     sys.stderr.write("[ERROR] bad token " + os.environ.get("OP_SERVICE_ACCOUNT_TOKEN", "") + "\n")
     sys.exit(3)
@@ -77,6 +97,11 @@ private struct Scratch {
         #expect(seen.env["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin")
         #expect(seen.env["TOPO_OP_TEST_SENTINEL"] == nil, "the hub's environment reached op")
         #expect(!FileManager.default.fileExists(atPath: folder), "the call's folder outlived it")
+        struct Held: Decodable { var stdin: String; var mode: Int; var fds: [Int] }
+        let held = try JSONDecoder().decode(Held.self, from: Data(exit.output.utf8))
+        #expect(held.stdin == "", "op's stdin was not /dev/null")
+        #expect(held.mode == 0o700, "the call's folder was not 0700")
+        #expect(held.fds.isEmpty, "op inherited descriptors: \(held.fds)")
     }
 
     @Test func whatOpPrintsComesBackAsItPrintedIt() async throws {
@@ -234,6 +259,51 @@ private struct Scratch {
             queued.cancel()
             await #expect(throws: CancellationError.self) { try await queued.value }
             #expect(ContinuousClock.now - started < .seconds(2), "a cancelled caller waited for the turn")
+        }
+    }
+
+    /// What `op` started in its group goes with it, at the bound and at a cancel.
+    @Test func whatOpStartedInItsGroupIsEndedWithIt() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        await #expect(throws: OnePasswordProcess.Failure.unfinished(.seconds(1))) {
+            try await OnePasswordProcess.run(scratch.op, ["hangkid"], token: token, bound: .seconds(1), runs: scratch.runs)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try Self.processes(mentioning: scratch.op.path).isEmpty, "a child of op outlived the bound")
+        let run = Task { try await OnePasswordProcess.run(scratch.op, ["hangkid"], token: token, runs: scratch.runs) }
+        for _ in 0..<200 where try Self.processes(mentioning: scratch.op.path).count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        run.cancel()
+        _ = try? await run.value
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try Self.processes(mentioning: scratch.op.path).isEmpty, "a child of op outlived the cancel")
+    }
+
+    /// An answer past the bound is refused, not kept.
+    @Test func anAnswerPastTheBoundIsRefused() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        await #expect(throws: OnePasswordProcess.Failure.tooLong(OnePasswordProcess.largest)) {
+            try await OnePasswordProcess.run(scratch.op, ["flood"], token: token, runs: scratch.runs)
+        }
+    }
+
+    /// A cancel that lands as the lock is let go — past the lock's own wait — still spawns
+    /// nothing: the check before the spawn, not the wait, is what stops it.
+    @Test func aCancelPastTheLockSpawnsNothing() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let missing = scratch.root.appending(path: "no-such-op")
+        for _ in 0..<10 {
+            let other = open(OnePasswordProcess.lockFile(for: scratch.runs), O_RDWR | O_CREAT, 0o600)
+            #expect(flock(other, LOCK_EX) == 0)
+            let run = Task { try await OnePasswordProcess.run(missing, ["env"], token: token, runs: scratch.runs) }
+            try await Task.sleep(for: .milliseconds(120))
+            close(other)
+            run.cancel()
+            await #expect(throws: CancellationError.self) { try await run.value }
         }
     }
 
