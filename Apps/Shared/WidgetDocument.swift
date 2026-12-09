@@ -1,8 +1,12 @@
-#if os(iOS) || os(watchOS)
+// The reader alone, with nothing drawn: the phone and the watch draw a document with
+// `WidgetNodeView`, and the hub, which draws none, judges what its mind writes with these same rules
+// before it saves the slot's record (`HubWidgetTool`).
+#if os(iOS) || os(watchOS) || os(macOS)
 import Foundation
-import SwiftUI
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 /// A widget as a document the mind writes: one slot's layout, a tree of stacks, text, glyphs,
@@ -22,7 +26,7 @@ import UIKit
 ///
 /// Nothing decoded here can trap in a view: every number is finite and in its range, every name
 /// is one of an enum's cases, every symbol is one the system has, and every colour is a `Theme`
-/// token or a hex pair `Theme.colour(light:dark:)` reads.
+/// token or a hex pair `Theme.Channels` reads, which `Theme.colour(light:dark:)` draws.
 struct WidgetDocument: Equatable, Sendable {
     static let version = 1
 
@@ -225,28 +229,6 @@ enum WidgetColour: Equatable, Sendable {
         case clear
     }
 
-    var color: Color {
-        switch self {
-        case .token(let token):
-            switch token {
-            case .primary: Theme.primary
-            case .secondary: Theme.secondary
-            case .highlight: Theme.highlight
-            case .signal: Theme.signal
-            case .onPrimary: Theme.onPrimary
-            case .onSecondary: Theme.onSecondary
-            case .background: Theme.background
-            case .surface: Theme.surface
-            case .border: Theme.border
-            case .text: Theme.text
-            case .textMuted: Theme.textMuted
-            case .clear: Color.clear
-            }
-        case .hex(let light, let dark):
-            Theme.colour(light: light, dark: dark) ?? Theme.text
-        }
-    }
-
     /// As a tool's option writes it: a token, a hex, or `LIGHT/DARK`.
     init?(option text: String) {
         let pair = text.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -271,13 +253,13 @@ enum WidgetColour: Equatable, Sendable {
     init?(_ value: Any) {
         if let text = value as? String {
             if let token = Token(rawValue: text) { self = .token(token); return }
-            guard Theme.colour(light: text, dark: text) != nil else { return nil }
+            guard Theme.Channels(text) != nil else { return nil }
             self = .hex(light: text, dark: text)
             return
         }
         guard let pair = value as? [Any], pair.count == 2,
               let light = pair[0] as? String, let dark = pair[1] as? String,
-              Theme.colour(light: light, dark: dark) != nil else { return nil }
+              Theme.Channels(light) != nil, Theme.Channels(dark) != nil else { return nil }
         self = .hex(light: light, dark: dark)
     }
 }
@@ -906,6 +888,8 @@ final class WidgetReader {
     static func isSymbol(_ name: String) -> Bool {
         #if canImport(UIKit)
         UIImage(systemName: name) != nil
+        #elseif canImport(AppKit)
+        NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
         #else
         false
         #endif

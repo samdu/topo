@@ -129,11 +129,13 @@ final class WidgetCues {
     let harness: Harness
     let store: @MainActor () -> SurfaceStore?
     let reloader: SurfaceReloader
-    /// The slot's record owed a save: a toggle's state is part of its document.
-    let changed: @MainActor (String) -> Void
+    /// The slot's record owed the toggle's state (slot, control), laid on the record as it is:
+    /// a toggle's state is part of its document, and the slot is the person's, whoever wrote it.
+    let changed: @MainActor (String, String) -> Void
 
     init(harness: Harness, store: @escaping @MainActor () -> SurfaceStore? = { SurfaceStore.shared() },
-         reloader: SurfaceReloader = .shared, changed: @escaping @MainActor (String) -> Void = { SurfaceSync.shared.changed(slot: $0) }) {
+         reloader: SurfaceReloader = .shared,
+         changed: @escaping @MainActor (String, String) -> Void = { SurfaceSync.shared.toggled(slot: $0, control: $1) }) {
         self.harness = harness
         self.store = store
         self.reloader = reloader
@@ -197,7 +199,7 @@ final class WidgetCues {
                 do {
                     if cue.resolved == nil { try store.resolveCue(nonce: cue.nonce, resolved) }
                     // Owed before the write, in this job, so no pass reads the slot between them.
-                    if ControlSlot.slot(stored: cue.slot) == nil { changed(cue.slot) }
+                    if ControlSlot.slot(stored: cue.slot) == nil { changed(cue.slot, cue.id) }
                     try store.setOn(resolved, slot: cue.slot, control: cue.id, revision: cue.revision)
                 } catch {
                     continue
@@ -232,8 +234,8 @@ final class WidgetActions {
     /// The slot's document as the tap finds it: the store's, read through the reader. A suite
     /// hands one the reader would not keep, to hold the tap's own allowlist check.
     let read: @MainActor (SurfaceStore, String) -> WidgetDocument?
-    /// The slot's record owed a save: a toggle's state is part of its document.
-    let changed: @MainActor (String) -> Void
+    /// The slot's record owed the toggle's state (slot, control), laid on the record as it is.
+    let changed: @MainActor (String, String) -> Void
     /// Each control's last run, which its next waits on, so a control's effects land in the
     /// order its taps were handled.
     private var chains: [String: Task<Void, Never>] = [:]
@@ -257,7 +259,7 @@ final class WidgetActions {
              await ControlRequest.perform($0, secrets: ControlSecrets())
          },
          read: @escaping @MainActor (SurfaceStore, String) -> WidgetDocument? = { $0.read(slot: $1)?.document },
-         changed: @escaping @MainActor (String) -> Void = { SurfaceSync.shared.changed(slot: $0) },
+         changed: @escaping @MainActor (String, String) -> Void = { SurfaceSync.shared.toggled(slot: $0, control: $1) },
          login: LoginLife = .shared) {
         self.table = table
         self.store = store
@@ -332,7 +334,7 @@ final class WidgetActions {
             let stored: Bool?
             // A widget slot's record is owed before the write, in this job, so no pass reads the
             // slot between them; a control's slot has no record.
-            if control == nil { changed(slot) }
+            if control == nil { changed(slot, id) }
             do {
                 if let control {
                     stored = try store.setControl(turningOn, slot: control, revision: revision)
@@ -388,7 +390,7 @@ final class WidgetActions {
                 if latest[key] == tap {
                     let own = current.revision == revision ? baseline[state] ?? was : nil
                     if let on = settled[key]?[current.target] ?? own {
-                        if ControlSlot.slot(stored: slot) == nil { changed(slot) }
+                        if ControlSlot.slot(stored: slot) == nil { changed(slot, id) }
                         try? store.setOn(on, slot: slot, control: id, revision: current.revision)
                     }
                 }

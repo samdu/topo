@@ -5,6 +5,30 @@ import SwiftUI
 import TopoMascot
 #endif
 
+extension WidgetColour {
+    var color: Color {
+        switch self {
+        case .token(let token):
+            switch token {
+            case .primary: Theme.primary
+            case .secondary: Theme.secondary
+            case .highlight: Theme.highlight
+            case .signal: Theme.signal
+            case .onPrimary: Theme.onPrimary
+            case .onSecondary: Theme.onSecondary
+            case .background: Theme.background
+            case .surface: Theme.surface
+            case .border: Theme.border
+            case .text: Theme.text
+            case .textMuted: Theme.textMuted
+            case .clear: Color.clear
+            }
+        case .hex(let light, let dark):
+            Theme.colour(light: light, dark: dark) ?? Theme.text
+        }
+    }
+}
+
 /// What a node is drawn in: the slot it belongs to and the revision its controls carry, the family
 /// it is drawn for, the slot's images, and whether its words are the person's conversation.
 struct WidgetContext: Sendable {

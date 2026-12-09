@@ -1,0 +1,351 @@
+#if os(iOS) || os(watchOS)
+@preconcurrency import CloudKit
+import Foundation
+import TopoCore
+import WidgetKit
+
+/// A device's copy of the person's slots: every `Surface` record, whoever saved it, read into
+/// this device's group through the same `SurfaceStore` and reader its widgets use, so the
+/// extension draws from the group and fetches nothing. The watch follows the records alone
+/// (`WatchSurfaces`); the phone follows them beside its own writes (`PhoneSurfaces`), and a slot
+/// it owes a write the record does not have yet is left as the phone wrote it.
+///
+/// The records are enumerated from the zone's change feed, from the token the last fetch left,
+/// and never from a query, whose index updates late and omits records that still exist. A slot
+/// leaves the cache only when its removal is confirmed: a deletion in the feed, or a direct fetch
+/// that finds no record. A fetch that fails any other way keeps what is cached, since a
+/// last-known slot beats a blank face.
+@MainActor
+final class SurfaceCache {
+    /// The feed's token and the CloudKit environment that issued it, kept together as one value:
+    /// a build signed for the other environment shares the app's defaults, and is offered no
+    /// token but one its own environment gave. With no environment, none is kept.
+    static let feedKey = "topo.surfaces.feed"
+    /// Where a token was kept with no environment beside it, read by nothing and removed at a fetch.
+    static let unnamedTokenKey = "topo.surfaces.token"
+    /// The slots whose record the feed listed and a read could not take whole, or whose record
+    /// waits on a write of this device's own not yet saved.
+    static let recheckKey = "topo.surfaces.recheck"
+    /// An earlier build's list of the slots the phone followed from a hub, removed at a sign-out.
+    static let followedKey = "topo.surfaces.followed"
+
+    /// How a device that writes slots too follows the records: the phone's. The watch writes none.
+    struct Writer {
+        /// This device's id: a record it saved whose document is its copy's is its own write come
+        /// back (`SurfaceStore.keep(record:me:counting:)`).
+        var me: String
+        /// Whether the device owes the slot a write its record does not have yet
+        /// (`SurfaceSync.pending`): the record is older than what the device holds, so the slot
+        /// is left as it is and asked for by name at the next fetch.
+        var owes: @MainActor (String) -> Bool
+        /// The slot's mark (`SurfaceWrites.mark`), sampled before each read: a record read before
+        /// the mark moved may be older than a write of this device's own, which a save that landed
+        /// since no longer shows as owed, so the slot is left as it is and asked for again.
+        var mark: @MainActor (String) -> Int
+        /// Every slot's mark, sampled before a read of the feed.
+        var marks: @MainActor () -> [String: Int]
+        /// Taken as a fetch begins: whether the login it began under still stands, asked before
+        /// each write to the group, so nothing read before a sign-out is written after it.
+        var login: @MainActor () -> (@MainActor () -> Bool)
+    }
+
+    let records: SurfaceRecords
+    let store: SurfaceStore
+    let defaults: UserDefaults
+    let environment: CloudEnvironment?
+    /// Nil on the watch, which writes no slot.
+    let writer: Writer?
+    /// What a change in the cache sets going: the timelines reloaded and, on a watch below
+    /// watchOS 11, the relevance donated again.
+    let changed: @MainActor () -> Void
+
+    init(records: SurfaceRecords, store: SurfaceStore, defaults: UserDefaults = .standard,
+         environment: CloudEnvironment? = CloudEnvironment.current, writer: Writer? = nil,
+         changed: @escaping @MainActor () -> Void = SurfaceCache.reloadWidgets) {
+        self.records = records
+        self.store = store
+        self.defaults = defaults
+        self.environment = environment
+        self.writer = writer
+        self.changed = changed
+    }
+
+    /// A login ended: the group was emptied with it, so the next login reads the feed from the
+    /// start.
+    func forget() { Self.forget(defaults) }
+
+    static func forget(_ defaults: UserDefaults) {
+        for key in [feedKey, unnamedTokenKey, recheckKey, followedKey] {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    /// One read of the feed into the group. Answers false when it could not be read, which keeps
+    /// the cache as it was.
+    @discardableResult
+    func fetch() async -> Bool {
+        let standing = writer?.login() ?? { true }
+        guard standing() else { return false }
+        defaults.removeObject(forKey: Self.unnamedTokenKey)
+        let token = keptToken()
+        // Sampled before the feed is read, so a write of this device's own made or landed while
+        // the read was out leaves its slot to the next fetch.
+        let before = writer?.marks() ?? [:]
+        let changes: SurfaceRecords.Changes
+        var whole = token == nil
+        do {
+            changes = try await records.changes(since: token)
+        } catch RecordChangesError.tokenExpired {
+            whole = true
+            guard let all = try? await records.changes(since: nil) else { return false }
+            changes = all
+        } catch {
+            return false
+        }
+        var moved = false
+        // Something the feed said that did not reach the group: the token stays where it was,
+        // so the next read says it again, since a token past it never would.
+        var unconfirmed = false
+        // A record left for now (a slot this device owes a write), asked for by name at the next
+        // fetch, since the token moves past it.
+        var waiting: Set<String> = []
+
+        /// Whether the slot is left as this device holds it: it owes the slot a write the record
+        /// does not have yet, or did something to the slot since `marks` were sampled, before the
+        /// read, so the read may be older than what the device holds.
+        func owes(_ slot: String, _ marks: [String: Int]) -> Bool {
+            guard let writer else { return false }
+            return writer.owes(slot) || writer.mark(slot) != marks[slot, default: 0]
+        }
+        /// The slot's mark now, sampled before a read of it by name.
+        func marked(_ slot: String) -> [String: Int] { writer.map { [slot: $0.mark(slot)] } ?? [:] }
+        /// Takes `surface` into the group.
+        func take(_ surface: SurfaceRecord, _ marks: [String: Int]) -> Taken {
+            guard WidgetDocument.isSlot(surface.slot) else { return .done }
+            // Asked with nothing awaited between them and the write, so a write of this device's
+            // own, or a sign-out, made on the main actor lands either before or after.
+            guard !owes(surface.slot, marks) else { return .waits }
+            guard standing() else { unconfirmed = true; return .done }
+            let outcome = store.keep(record: surface, me: writer?.me, counting: writer != nil)
+            switch outcome {
+            case .changed: moved = true
+            case .failed: unconfirmed = true
+            case .unchanged: break
+            }
+            return outcome == .failed ? .failed : .done
+        }
+        /// The slot's record is gone: the cached slot goes with it.
+        func gone(_ slot: String, _ marks: [String: Int]) -> Taken {
+            guard WidgetDocument.isSlot(slot) else { return .done }
+            // Judged by what is on disk, not by what reads: a cached document that cannot be
+            // read just now is still a slot the deletion has to take away, and one a removal
+            // left part of.
+            guard holds(slot) else { return .done }
+            guard !owes(slot, marks) else { return .waits }
+            guard standing() else { unconfirmed = true; return .done }
+            do {
+                try store.remove(slot: slot)
+                moved = true
+                return .done
+            } catch {
+                unconfirmed = true
+                return .failed
+            }
+        }
+
+        for surface in changes.saved {
+            if take(surface, before) == .waits { waiting.insert(surface.slot) }
+        }
+        for slot in changes.deleted where gone(slot, before) == .waits { waiting.insert(slot) }
+        // A record the feed listed that this read could not take whole (an asset that did not
+        // load) is asked for by name at each fetch until it reads or is gone. The token moves on
+        // without it: a record malformed for good would otherwise hold the token for good, and
+        // every other slot behind it.
+        var recheck = Set(defaults.stringArray(forKey: Self.recheckKey) ?? [])
+        recheck.formUnion(changes.unreadable.filter { WidgetDocument.isSlot($0) })
+        recheck.subtract(changes.saved.map(\.slot))
+        recheck.subtract(changes.deleted)
+        for slot in recheck.sorted() {
+            let marks = marked(slot)
+            switch try? await records.fetch(slot: slot) {
+            case .surface(let surface)?:
+                if take(surface, marks) == .done { recheck.remove(slot) }
+            case .gone?:
+                if gone(slot, marks) != .waits { recheck.remove(slot) }
+            case .unreadable?, nil:
+                break
+            }
+        }
+        recheck.formUnion(waiting)
+        if whole {
+            // A feed read from the start lists what exists; a cached slot it does not list is
+            // asked for by name, and goes only when the answer is that no record is there.
+            let listed = Set(changes.saved.map(\.slot) + changes.unreadable)
+            for slot in store.slots() where !listed.contains(slot) {
+                let marks = marked(slot)
+                switch try? await records.fetch(slot: slot) {
+                case .gone?:
+                    if gone(slot, marks) == .waits { recheck.insert(slot) }
+                case .surface(let surface)?:
+                    if take(surface, marks) == .waits { recheck.insert(slot) }
+                case .unreadable?:
+                    break
+                case nil:
+                    // Not asked and answered: kept, and the feed is read from the start again
+                    // next time, since a token saved now would never list this slot again and a
+                    // record deleted meanwhile would stay on the face.
+                    unconfirmed = true
+                }
+            }
+        }
+        // A sign-out while this read was out emptied the group and what is kept of it; nothing
+        // read before it is kept after.
+        guard standing() else { return false }
+        defaults.set(recheck.sorted(), forKey: Self.recheckKey)
+        if !unconfirmed { keep(token: changes.token) }
+        if moved { changed() }
+        return true
+    }
+
+    /// The token kept for this build's environment, or nil. One kept for another environment, or
+    /// kept while this build has none to name, is removed before the group is touched: this read
+    /// is from the start, and a token from before it would otherwise outlast it should this read
+    /// keep none, and be offered back over a group it no longer describes.
+    private func keptToken() -> Data? {
+        guard let kept = defaults.dictionary(forKey: Self.feedKey) else { return nil }
+        guard let environment, kept["environment"] as? String == environment.rawValue else {
+            defaults.removeObject(forKey: Self.feedKey)
+            return nil
+        }
+        return kept["token"] as? Data
+    }
+
+    private func keep(token: Data) {
+        guard let environment else { defaults.removeObject(forKey: Self.feedKey); return }
+        defaults.set(["environment": environment.rawValue, "token": token], forKey: Self.feedKey)
+    }
+
+    /// Whether any file of `slot` is in the group: its document, its notes or its images.
+    private func holds(_ slot: String) -> Bool {
+        [store.url(slot: slot), store.notesURL(slot: slot), store.images(slot: slot)]
+            .contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// What became of a record offered to the group: kept or left (`done`), a write that failed,
+    /// which holds the token back, or left for now and asked for by name next time.
+    enum Taken {
+        case done, failed, waits
+    }
+
+    static func reloadWidgets() {
+        #if os(watchOS)
+        WidgetCenter.shared.reloadAllTimelines()
+        if #available(watchOS 11, *) {
+            WidgetCenter.shared.invalidateRelevance(ofKind: SurfaceStore.kind)
+        } else {
+            Task { await WatchRelevance.donate() }
+        }
+        #else
+        WidgetCenter.shared.reloadTimelines(ofKind: SurfaceStore.kind)
+        #endif
+    }
+}
+
+/// When a follower fetches: when the app comes to the front, on the `Surface` push, and on a
+/// background refresh it asks for 30 minutes on — and at no other time, since a device that polls
+/// on its own is a battery flattened for a slot that changes a few times a day. Fetches are
+/// single-flight: a push landing while one runs asks for one more after it, not a second at once.
+@MainActor
+final class SurfaceFetches {
+    static let refreshInterval: TimeInterval = 30 * 60
+
+    private let fetchBody: @MainActor () async -> Void
+    private let schedule: @MainActor (Date) -> Void
+    private let now: @MainActor () -> Date
+    private var running: Task<Void, Never>?
+    private var again = false
+
+    init(fetch: @escaping @MainActor () async -> Void, schedule: @escaping @MainActor (Date) -> Void,
+         now: @escaping @MainActor () -> Date = { Date() }) {
+        self.fetchBody = fetch
+        self.schedule = schedule
+        self.now = now
+    }
+
+    /// The app open, on its refresh, or come to the front.
+    func opened() async { await fetch() }
+
+    /// The `Surface` subscription's push.
+    func pushed() async { await fetch() }
+
+    /// The background refresh the system granted: one fetch, and the next asked for.
+    func refreshed() async {
+        await fetch()
+        scheduleRefresh()
+    }
+
+    func scheduleRefresh() {
+        schedule(now().addingTimeInterval(Self.refreshInterval))
+    }
+
+    private func fetch() async {
+        if let running {
+            again = true
+            await running.value
+            return
+        }
+        // `running` is let go in the same turn as the loop's last look at `again`, so a fetch asked
+        // for after that look starts its own rather than waiting on one that has ended.
+        let task = Task { @MainActor in
+            repeat {
+                again = false
+                await fetchBody()
+            } while again
+            running = nil
+        }
+        running = task
+        await task.value
+    }
+}
+
+/// The push that says a `Surface` record was saved or deleted. Like `TurnPush` it carries
+/// nothing: the follower reads the feed as it does on any fetch, so a push dropped, doubled or
+/// forged costs a read and puts nothing on the face. The predicate is `updated` after 1970, which
+/// every surface satisfies, on a queryable field rather than the record name's index, which the
+/// development schema never builds. One subscription per Apple ID, whichever device saved it
+/// first; the watch and the phone both register it, and both are woken by it.
+enum SurfacePush {
+    static let subscriptionID = "surface-changes"
+
+    static func subscription() -> CKQuerySubscription {
+        let subscription = CKQuerySubscription(
+            recordType: SurfaceRecord.type,
+            predicate: NSPredicate(format: "updated > %@", Date(timeIntervalSince1970: 0) as NSDate),
+            subscriptionID: subscriptionID,
+            options: [.firesOnRecordCreation, .firesOnRecordUpdate, .firesOnRecordDeletion])
+        subscription.zoneID = TopoCloudKit.zoneID
+        let info = CKSubscription.NotificationInfo()
+        info.shouldSendContentAvailable = true
+        subscription.notificationInfo = info
+        return subscription
+    }
+
+    /// Registers the subscription unless this Apple ID already has it. A failure is the caller's
+    /// to swallow: without the push the follower still fetches when opened and on its refresh.
+    static func ensureSubscription() async throws {
+        let database = CKContainer(identifier: TopoCloudKit.containerIdentifier).privateCloudDatabase
+        do {
+            _ = try await database.subscription(for: subscriptionID)
+            return
+        } catch let error as CKError where error.code == .unknownItem {
+            // Not there yet, which is the only error worth continuing past.
+        }
+        _ = try await database.modifySubscriptions(saving: [subscription()], deleting: [])
+    }
+
+    static func isOurs(_ userInfo: [AnyHashable: Any]) -> Bool {
+        guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) else { return false }
+        return notification.subscriptionID == subscriptionID
+    }
+}
+#endif

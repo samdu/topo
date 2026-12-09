@@ -86,6 +86,28 @@ final class WatchSurfaceCacheTests: XCTestCase {
         try await records.clear(slot: slot, runner: "phone-1", at: Date(), over: records.read(slot: slot))
     }
 
+    /// The slots are the person's, not the phone's: the watch keeps whatever device wrote each
+    /// slot last, the hub's and a phone's alike, at the record's revision, and a tombstone any
+    /// device left takes the slot away.
+    func testEveryDevicesWriteIsKept() async throws {
+        try await phoneSets("weather", Self.document("rain"), revision: 1)
+        await cache.fetch()
+        let records = SurfaceRecords(database: database)
+        let hub = SurfaceRecord(slot: "weather", document: Self.document("sun"), revision: 2, updated: Date(), runner: "mac-hub")
+        try await records.save(hub, over: records.read(slot: "weather"))
+        await cache.fetch()
+        XCTAssertEqual(store.read(slot: "weather")?.document.revision, 2)
+        var expected = WidgetDocument.read(Self.document("sun"), from: .store).document
+        expected.revision = 2
+        XCTAssertEqual(store.read(slot: "weather")?.document, expected, "the hub's write was not kept")
+        try await phoneSets("weather", Self.document("snow"), revision: 3)
+        await cache.fetch()
+        XCTAssertEqual(store.read(slot: "weather")?.document.revision, 3)
+        try await records.clear(slot: "weather", runner: "mac-hub", at: Date(), over: records.read(slot: "weather"))
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), [])
+    }
+
     /// The cache over another zone, as a build signed for the other environment sees it: the same
     /// group and defaults, another server.
     private func cache(in environment: CloudEnvironment?, over zone: Zone) -> WatchSurfaceCache {

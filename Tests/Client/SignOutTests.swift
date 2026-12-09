@@ -91,21 +91,25 @@ final class SignOutTests: XCTestCase {
         let reloader = SurfaceReloader(reloadKind: { _ in kinds += 1 }, reloadEverything: { everything += 1 },
                                        reloadControlKind: { _ in kinds += 1 }, reloadEveryControl: { everyControl += 1 },
                                        schedule: { _, _ in })
-        // The slots' records, which the watch draws, go with the files.
+        // The slots' records, which the other devices draw, stay: the slots are the person's.
         let records = InMemoryRecordDatabase()
         let login = LoginLife()
-        let sync = SurfaceSync(records: { SurfaceRecords(database: records) }, ensureZone: {}, mayOwn: { true }, demoted: { _ in true }, store: { store }, runner: "phone",
+        let sync = SurfaceSync(records: { SurfaceRecords(database: records) }, ensureZone: {}, store: { store }, runner: "phone",
                                defaults: UserDefaults(suiteName: "signout-\(UUID().uuidString)")!, login: login)
-        guard case .record(let demo) = sync.snapshot(slot: "demo", store) else { return XCTFail("demo is not readable") }
-        try await SurfaceRecords(database: records).save(demo, over: .none)
+        let kept = try XCTUnwrap(store.read(slot: "demo")?.document)
+        try await SurfaceRecords(database: records).save(SurfaceRecord(slot: "demo", document: kept.text, revision: kept.revision,
+                                                                       updated: Date(), runner: "phone"), over: .none)
         let signOut = SignOut(moveEpoch: { login.moveEpoch() }, stopSpeaking: {}, forgetShares: {}, forgetHarness: {}, forgetMemory: {},
                               runTeardowns: { login.runTeardowns() }, forgetSurfaces: { reloader.forget(store) },
                               forgetConnections: {}, forgetLogin: {})
         await signOut.act()
         await sync.flush()
         let surfaces = try await records.records(ofType: SurfaceRecord.type)
-        XCTAssertEqual(surfaces.filter { SurfaceRecords.Read($0).holds }.map(\.id), [], "a slot's record outlived the login")
-        XCTAssertFalse(sync.owesForget)
+        // The slot is the person's, not the login's: its record stays for the next login's
+        // follower, and nothing of this login is owed or sent after it.
+        XCTAssertEqual(surfaces.filter { SurfaceRecords.Read($0).holds }.map(\.id), [SurfaceRecord.id(slot: "demo")],
+                       "a sign-out cleared the person's slot")
+        XCTAssertTrue(sync.owed.isEmpty)
         let left = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         XCTAssertEqual(left, ["_revisions.json"], "the app group kept \(left)")
         let counters = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: store.revisionsURL))

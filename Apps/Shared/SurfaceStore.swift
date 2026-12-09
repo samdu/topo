@@ -1,19 +1,23 @@
-#if os(iOS) || os(watchOS)
+#if os(iOS) || os(watchOS) || os(macOS)
 import Foundation
 
 /// The mind's widgets on disk: the `Surfaces` folder in the app group `group.zone.hexagon.topo`,
 /// which the app writes and the widget extension reads. On the watch the same layout is kept in
 /// the watch's own group, `group.zone.hexagon.topo.watch`, by the watch app from the slots'
-/// records (`WatchSurfaces`), and read by the watch's extension.
+/// records (`WatchSurfaces`), and read by the watch's extension. The hub keeps its copy of the
+/// slots in the same layout, in `Surfaces` in its folder of Application Support, which only the
+/// hub reads (`HubWidgetTool`). Each is a copy of the person's slots, kept in step with the slots'
+/// `Surface` records (`SurfaceRecordFiles.swift`).
 ///
 /// - `<slot>.json`, one document per slot, as the app kept it (`WidgetDocument.text`), and
 ///   `_default.json`, the app's own (`DefaultSurface`);
 /// - `<slot>/<name>.png`, a slot's images, re-encoded by `topo widget image`;
 /// - `_control-<slot>.json`, a control slot's document (`ControlDocument`), one for each of the
 ///   twelve while signed in;
-/// - `_revisions.json`, the last revision given each slot, which outlives a slot's clearing, and
-///   a sign-out as `_floor`, the highest given, so no revision is issued twice to any slot of any
-///   login and an old timeline's tap never matches a document written since;
+/// - `_revisions.json`, the last revision given or kept for each slot, which outlives a slot's
+///   clearing, and a sign-out as `_floor`, the highest, so no revision this device writes is
+///   issued twice to any slot of any login and an old timeline's tap never matches a document
+///   written since;
 /// - `_pending.jsonl`, the turn taps the cue intent recorded and the app has not yet put on the
 ///   line (`WidgetCues`);
 /// - `_outcomes.json`, the last run of each control of each slot, its revision and status, which
@@ -27,7 +31,7 @@ import Foundation
 struct SurfaceStore: Sendable {
     #if os(watchOS)
     static let appGroup = "group.zone.hexagon.topo.watch"
-    #else
+    #elseif os(iOS)
     static let appGroup = "group.zone.hexagon.topo"
     #endif
     /// The placeable widget kind, `TopoSurface`, which `SurfaceReloader` reloads.
@@ -41,11 +45,13 @@ struct SurfaceStore: Sendable {
         self.folder = folder
     }
 
+    #if os(iOS) || os(watchOS)
     /// The app group's folder, or nil where the process has no app group (an unsigned build).
     static func shared() -> SurfaceStore? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
             .map { SurfaceStore(folder: $0.appendingPathComponent("Surfaces", isDirectory: true)) }
     }
+    #endif
 
     /// A slot's document. A slot is `_default` or a name `WidgetDocument.isSlot` takes, and the
     /// store's own files all start `_`, which no slot the mind names can: a slot is never one of
@@ -105,18 +111,21 @@ struct SurfaceStore: Sendable {
         return WidgetDocument.read(String(decoding: data, as: UTF8.self), from: .store)
     }
 
-    /// Keeps `document` as the slot's, under the next revision, and answers that revision.
+    /// Keeps `document` as the slot's, under the next revision, and answers that revision. The
+    /// next is past the revision the slot holds now too, which may be a record's that this copy
+    /// follows (`keep(record:)`), so it is the slot's next on the record as well, unless another
+    /// device writes first (`SurfaceWrites`).
     @discardableResult
     func write(_ document: WidgetDocument, slot: String) throws -> Int {
         guard WidgetDocument.isSlot(slot) else { throw CocoaError(.fileWriteInvalidFileName) }
         var kept = document
-        kept.revision = try nextRevision(slot: slot)
+        kept.revision = try nextRevision(slot: slot, above: read(slot: slot)?.document.revision ?? 0)
         try coordinatedWrite(url(slot: slot)) { _ in Data(kept.text.utf8) }
         return kept.revision
     }
 
-    /// A document the phone kept, kept here at the phone's revision: the watch's copy of a slot,
-    /// which never mints a revision of its own, so a cue drawn from it names the phone's.
+    /// A document kept here at the revision it already carries: a slot's record, followed into
+    /// this copy at the record's revision (`keep(record:)`).
     func keep(_ document: WidgetDocument, slot: String) throws {
         guard WidgetDocument.isSlot(slot) else { throw CocoaError(.fileWriteInvalidFileName) }
         try coordinatedWrite(url(slot: slot)) { _ in Data(document.text.utf8) }
@@ -305,13 +314,24 @@ struct SurfaceStore: Sendable {
         return revision <= revisions[Self.floor] ?? 0
     }
 
-    private func nextRevision(slot: String) throws -> Int {
+    /// The slot's counter made at least `revision`: one a record took, so this copy's next write
+    /// is past it.
+    func noteRevision(_ revision: Int, slot: String) throws {
+        try coordinatedWrite(revisionsURL) { data in
+            var revisions = try data.map { try JSONDecoder().decode([String: Int].self, from: $0) } ?? [:]
+            guard revision > revisions[slot] ?? 0 else { return data }
+            revisions[slot] = revision
+            return try JSONEncoder().encode(revisions)
+        }
+    }
+
+    private func nextRevision(slot: String, above: Int = 0) throws -> Int {
         var next = 0
         try coordinatedWrite(revisionsURL) { data in
             // A counter file that cannot be read is an error, never a fresh start: a counter
             // begun again issues a revision an old timeline already carries.
             var revisions = try data.map { try JSONDecoder().decode([String: Int].self, from: $0) } ?? [:]
-            next = max(revisions[slot] ?? 0, revisions[Self.floor] ?? 0) + 1
+            next = max(revisions[slot] ?? 0, revisions[Self.floor] ?? 0, above) + 1
             revisions[slot] = next
             return try JSONEncoder().encode(revisions)
         }
