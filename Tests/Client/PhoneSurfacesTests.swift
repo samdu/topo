@@ -221,6 +221,12 @@ final class PhoneSurfacesTests: XCTestCase {
         XCTAssertTrue(says("tides", "mine"), "a record was kept over a slot the device owes")
         XCTAssertTrue(says("owed", "mine"), "a slot the device owes was taken away for having no record")
         XCTAssertFalse(store.slots().contains("gone"), "a slot no record holds was left")
+
+        // A record that cannot be read for a slot the copy lacks: the copy is not the person's
+        // slots whole.
+        let broken = SurfaceRecords.Read(Record(type: SurfaceRecord.type, id: SurfaceRecord.id(slot: "broken"), fields: [:]))
+        XCTAssertFalse(store.follow(all: reads + [broken], me: "phone-1", owes: { _ in false }))
+        XCTAssertFalse(store.slots().contains("broken"))
     }
 
     /// A toggle tapped on a slot the hub wrote: the phone's state is laid on the hub's document
