@@ -2283,8 +2283,12 @@ class Shell:
 
     def validation_waiting(self):
         """Whether a run waits for a slot on buddybox or holds one: a ticket in
-        the line, or a slot's suite record, whose pid is running. A label
-        (`holder`) a SIGKILL left behind is not read."""
+        the line, or a slot's suite record, whose pid is running and began when
+        the record says (its second line, `ps -o lstart=` in UTC), as
+        validate-and-push.sh reads them, so a pid reused since is no run. A pid
+        that is running and whose start `ps` does not answer is read as live,
+        as validate-and-push.sh does. A label (`holder`) a SIGKILL left behind
+        is not read."""
         cache = os.path.expanduser(os.environ.get("TOPO_VALIDATE_CACHE", VALIDATE_CACHE))
         queue, slots = os.path.join(cache, "queue"), os.path.join(cache, "slots")
         records = [os.path.join(queue, n) for n in (sorted(os.listdir(queue)) if os.path.isdir(queue) else [])]
@@ -2292,17 +2296,25 @@ class Shell:
         for path in records:
             try:
                 with open(path) as f:
-                    pid = f.readline().strip()
+                    lines = f.read().splitlines()
             except OSError:
                 continue
-            if pid.isdigit():
-                try:
-                    os.kill(int(pid), 0)
+            if len(lines) < 2 or not lines[0].isdigit():
+                continue
+            p = self.run(["ps", "-o", "lstart=", "-p", lines[0]], check=False,
+                         env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+            began = p.stdout.strip() if p.returncode == 0 else ""
+            if began:
+                if began.split() == lines[1].split():
                     return True
-                except PermissionError:
-                    return True
-                except OSError:
-                    continue
+                continue
+            try:
+                os.kill(int(lines[0]), 0)
+                return True
+            except PermissionError:
+                return True
+            except OSError:
+                continue
         return False
 
     def lent_status(self, checkout):

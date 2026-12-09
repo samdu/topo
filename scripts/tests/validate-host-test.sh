@@ -16,6 +16,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/../validate-host.sh"
 work="$(mktemp -d -t validate-host-test)"
 export FAKE_HOSTS="$work/hosts" TOPO_VALIDATE_CACHE="$work/cache" SSH_CALLS="$work/ssh.calls" STARTED="$work/started"
+# No way into a session here: the check runs as the user the connection reaches.
+export TOPO_VALIDATE_SESSION_RUN=""
 : > "$SSH_CALLS"; : > "$STARTED"
 # Every hold a case started, whatever became of its record: the fake `nohup` notes each.
 cleanup() {
@@ -123,21 +125,55 @@ case "$out" in $held_for"but $shut") ok "status: a held Mac whose lid is since c
 FAKE_LID=Yes FAKE_LOCKED=1 run status
 case "$out" in $held_for"but $shut; and $locked_encrypted") ok "status: a Mac both shut and locked names both" ;; *) fail "status, shut and locked: $out" ;; esac
 # What the Mac's own --check refuses, run from its validation checkout, is said after the rest,
-# less the lid and the session already said: here, its disk.
-checkout="$FAKE_HOSTS/laptop/Library/Caches/topo-validate/checkout"
+# less the lid and the session already said: here, its disk. The check is asked once, by a login
+# shell that enters the checkout itself, for the suites a lent Mac takes.
+hostcache="$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
+checkout="$hostcache/checkout"
 mkdir -p "$checkout/scripts"
-printf '#!/bin/sh\necho "error: 7 GB available under the cache, and a suite wants 10." >&2\necho "error: this Mac'"'"'s lid is closed." >&2\nexit 1\n' > "$checkout/scripts/mac-suite.sh"
+cat > "$checkout/scripts/mac-suite.sh" <<'CHECK'
+#!/bin/sh
+echo "$(pwd -P) $*" >> "$CHECKS"
+echo "error: 7 GB available under the cache, and a suite wants 10." >&2
+echo "error: this Mac's lid is closed." >&2
+exit 1
+CHECK
 chmod +x "$checkout/scripts/mac-suite.sh"
+export CHECKS="$work/checks"; : > "$CHECKS"
 run status
 case "$out" in $held_for"unlocked, its lid open; and its --check refuses: 7 GB available under the cache, and a suite wants 10") ok "status: what the Mac's own --check refuses is said" ;; *) fail "status, --check refuses: $out" ;; esac
-# A suite running there now: the Mac is taking suites, and its check is not run (its disk is the
-# suite's, mid-suite).
-bash -c 'sleep 30; :' "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/run-1" &
-suite=$!
+is "status: the check is asked once, in the checkout, for the suites a lent Mac takes" "$(cat "$CHECKS")" "$(cd "$checkout" && pwd -P) --check --cache $hostcache topo_unit others topo_ui:quiet"
+# A login profile that moves to the home does not move the check out of the checkout.
+echo 'cd "$HOME"' > "$FAKE_HOSTS/laptop/.bash_profile"
+: > "$CHECKS"; run status
+is "status: a profile that changes directory: the check still runs in the checkout" "$(cut -d' ' -f1 "$CHECKS")" "$(cd "$checkout" && pwd -P)"
+rm -f "$FAKE_HOSTS/laptop/.bash_profile"
+# A check that cannot run is said as that, not as a Mac with nothing refused.
+printf '#!/bin/sh\necho "scripts/mac-suite.sh: line 1: jq: command not found" >&2\nexit 127\n' > "$checkout/scripts/mac-suite.sh"
 run status
+case "$out" in $held_for"unlocked, its lid open; and its --check could not run (exit 127): scripts/mac-suite.sh: line 1: jq: command not found") ok "status: a check that cannot run is said" ;; *) fail "status, check cannot run: $out" ;; esac
+cat > "$checkout/scripts/mac-suite.sh" <<'CHECK'
+#!/bin/sh
+echo "$(pwd -P) $*" >> "$CHECKS"
+echo "error: 7 GB available under the cache, and a suite wants 10." >&2
+exit 1
+CHECK
+# A suite running there now, its slot's record naming a run with a process going: the Mac is
+# taking suites, and its check is not asked (its disk is the suite's, mid-suite).
+mkdir -p "$hostcache/slots/1"
+printf 'run-1\ntopo_unit\n' > "$hostcache/slots/1/run"
+bash -c 'sleep 30; :' "exec scripts/mac-suite.sh --lane fast --results \"$hostcache/logs/run-1\" topo_unit" &
+suite=$!
+: > "$CHECKS"; run status
 kill "$suite" 2>/dev/null; wait "$suite" 2>/dev/null
-case "$out" in $held_for"unlocked, its lid open; running a validation's suite now") ok "status: a Mac running a suite says so, and its check is not run" ;; *) fail "status, running a suite: $out" ;; esac
-rm -rf "$checkout"
+case "$out" in $held_for"unlocked, its lid open; running a validation's suite now") ok "status: a Mac running a suite says so" ;; *) fail "status, running a suite: $out" ;; esac
+is "status: a Mac running a suite is not asked its check" "$(wc -l < "$CHECKS" | tr -d ' ')" 0
+# A process that only reads an old run's log is no suite: the slot's record names no run going.
+bash -c 'sleep 30; :' "$hostcache/logs/old/mac-suite.log" &
+reader=$!
+: > "$CHECKS"; run status
+kill "$reader" 2>/dev/null; wait "$reader" 2>/dev/null
+case "$out" in $held_for"unlocked, its lid open; and its --check refuses: 7 GB available under the cache, and a suite wants 10") ok "status: a process reading an old run's log is no suite" ;; *) fail "status, old log read: $out" ;; esac
+rm -rf "$checkout" "$hostcache/slots/1/run"
 run on laptop 1
 second="$(awake laptop)"
 settled "$second"

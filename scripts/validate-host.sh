@@ -108,36 +108,58 @@ case "$what" in
     ;;
   off) release ;;
   status)
-    # What the Mac'"'"'s own scripts/mac-suite.sh --check refuses of the suites a lent Mac takes,
-    # run from its validation checkout as a run there runs it, less the lid and the session,
-    # said below: the disk, the toolchain, a runtime. A Mac no run has reached has no checkout.
-    # A suite running there now is the Mac taking suites, whatever its disk reads mid-suite:
-    # every process of one has its run'"'"'s results directory under $cache/logs in its arguments.
+    # A suite running there now is the Mac taking suites, whatever its disk reads mid-suite. It is
+    # read as a run there does (scripts/validate-and-push.sh, `going` and `left_in` in what it
+    # sends a host): a slot whose record names a run with a process going, every process of one
+    # having that run'"'"'s results directory, or its name as the last of its own arguments, in them.
+    # A listing that cannot be read is a run still going.
+    running=""
+    for record in "$cache"/slots/*/run; do
+      [ -s "$record" ] || continue
+      name="$(sed -n 1p "$record")"
+      processes="$(ps -axww -o args=)" && [ -n "$processes" ] || { running=yes; break; }
+      if [ "$(grep -v grep <<< "$processes" | grep -c -e "$cache/logs/$name[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $name\$" || true)" -gt 0 ]; then
+        running=yes; break
+      fi
+    done
+    # Each thing that stops a suite there, as --check judges it, held or not: a closed lid stops
+    # every suite; a locked session only topo_unit and topo_ui:quiet, and only on an encrypted disk.
+    state=""
+    ! lid_closed || state="its lid is closed, which sleeps it, so no suite runs there until it is opened"
+    if ! session_open; then
+      case "$(fdesetup status 2>/dev/null || true)" in
+        *"FileVault is On"*) lock="its disk is encrypted and the session of $(id -un) is locked, or is not the one on the screen, so topo_unit and topo_ui:quiet do not run there until it is unlocked" ;;
+        *) lock="the session of $(id -un) is locked, or is not the one on the screen, which stops no suite there, since its disk is not encrypted" ;;
+      esac
+      state="${state:+$state; and }$lock"
+    fi
+    # What else the Mac'"'"'s own scripts/mac-suite.sh --check refuses of the suites a lent Mac takes,
+    # run as a run there runs it (a login shell that enters the checkout itself, as the session'"'"'s
+    # user where the Mac has a way in), less the lid and the session said above: the disk, the
+    # toolchain, a runtime. A check that cannot run is said as that. A Mac no run has reached has
+    # no checkout, and one running a suite is not asked.
     refuses=""
-    if ps -axww -o args= 2>/dev/null | grep -v grep | grep -qF "$cache/logs/"; then
+    if [ -n "$running" ]; then
       refuses="; running a validation'"'"'s suite now"
-    elif [ -x "$cache/checkout/scripts/mac-suite.sh" ]; then
-      refuses="$(cd "$cache/checkout" && bash -lc "scripts/mac-suite.sh --check --cache \"$cache\" topo_unit others topo_ui:quiet" 2>&1 >/dev/null \
-        | sed -n "s/^error: //p" | grep -v -e "lid is closed" -e "the session of" | sed "s/\.$//" | paste -sd ";" - | sed "s/;/; /g" || true)"
-      refuses="${refuses:+; and its --check refuses: $refuses}"
+    elif [ -d "$cache/checkout" ]; then
+      session="${TOPO_VALIDATE_SESSION_RUN-/usr/local/libexec/gui-session-run}"
+      as_suite() { if [ -n "$session" ] && [ -x "$session" ]; then sudo -n "$session" "$@"; else "$@"; fi; }
+      code=0
+      said="$(as_suite /bin/bash -lc "cd \"$cache/checkout\" && exec scripts/mac-suite.sh --check --cache \"$cache\" topo_unit others topo_ui:quiet" 2>&1 >/dev/null)" || code=$?
+      refuses="$(sed -n "s/^error: //p" <<< "$said" | grep -v -e "lid is closed" -e "the session of" | sed "s/\.$//" | paste -sd ";" - | sed "s/;/; /g" || true)"
+      if [ "$code" != 0 ] && [ -z "$(sed -n "/^error: /p" <<< "$said")" ]; then
+        refuses="its --check could not run (exit $code): $(tail -n 1 <<< "$said")"
+        refuses="; and $refuses"
+      else
+        refuses="${refuses:+; and its --check refuses: $refuses}"
+      fi
     fi
     if held; then
       left=$((ends - $(date +%s)))
-      # Each thing that stops a suite there, as --check judges it: a closed lid stops every
-      # suite; a locked session only topo_unit and topo_ui:quiet, and only on an encrypted disk.
-      state=""
-      ! lid_closed || state="its lid is closed, which sleeps it, so no suite runs there until it is opened"
-      if ! session_open; then
-        case "$(fdesetup status 2>/dev/null || true)" in
-          *"FileVault is On"*) lock="its disk is encrypted and the session of $(id -un) is locked, or is not the one on the screen, so topo_unit and topo_ui:quiet do not run there until it is unlocked" ;;
-          *) lock="the session of $(id -un) is locked, or is not the one on the screen, which stops no suite there, since its disk is not encrypted" ;;
-        esac
-        state="${state:+$state; and }$lock"
-      fi
       state="${state:+but }${state:-unlocked, its lid open}"
       echo "held awake for $((left / 3600)) h $((left % 3600 / 60)) min more, $(cat "$cache/slots.count" 2>/dev/null || echo 1) at once; $state$refuses"
     else
-      echo "not held awake$refuses"
+      echo "not held awake${state:+, and }$state$refuses"
     fi
     ;;
 esac

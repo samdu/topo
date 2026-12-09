@@ -1994,7 +1994,12 @@ class WholePass(unittest.TestCase):
         refusing = "flat-boi: held awake for 4 h 3 min more, 1 at once; unlocked, its lid open; and its --check refuses: 7 GB available"
         with open(os.path.join(queue, "0000115566770913-0096103"), "w") as f:
             f.write(f"{os.getpid()}\nMon Dec  7 04:15:43 2026\nbuddy/x e71c753\ntopo_ui\n")
-        p, calls = self.run_pass(self.scripted(lent_status=refusing + "\nthicc-boi: not held awake"))
+        # The ticket's pid now belongs to a process begun at another time: a pid reused, no run.
+        p, calls = self.run_pass(self.scripted(lent_status=refusing, lstart={str(os.getpid()): "Tue Dec  8 10:00:00 2026"}))
+        self.assertNotIn("bash -s -- status", calls)
+        # Begun when the ticket says: a run waiting.
+        p, calls = self.run_pass(self.scripted(lent_status=refusing + "\nthicc-boi: not held awake",
+                                               lstart={str(os.getpid()): "Mon Dec  7 04:15:43 2026"}))
         self.assertIn("bash -s -- status", calls)
         said = "\n".join(m["body"]["text"] for m in Bridge.received) + "\n".join(self.undelivered())
         self.assertIn("flat-boi is lent to validation and takes no suite while runs wait on buddybox", said)

@@ -616,12 +616,16 @@ run_on() {
       why="$(tail -n "+$((logged + 1))" "$logs/mac-suite.log" | sed -n '/^error: /p' | tail -n 12)"
       case " $refused_once " in
         *" $at "*)
-          local again=yes
-          case " $refused_until " in *" $at="*) [ "$why" != "$(refusal_of "$at")" ] || again=no ;; esac
+          # Said at the second refusal, and after only as the reasons change; the reasons
+          # themselves only where they are not the ones said last.
+          local first=yes
+          case " $refused_until " in *" $at="*) first=no ;; esac
           refused_until="$refused_until $at=$((SECONDS + HOST_REFUSED_RETRY))"
-          if [ "$again" = yes ]; then
+          if [ "$why" != "$(refusal_of "$at")" ]; then
             echo "$suite: $at cannot run it again, and is asked again every $HOST_REFUSED_RETRY s:"
             echo "$why"
+          elif [ "$first" = yes ]; then
+            echo "$suite: $at cannot run it again, for the same reasons, and is asked again every $HOST_REFUSED_RETRY s."
           fi
           refusal_set "$at" "$why"
           return 3 ;;
