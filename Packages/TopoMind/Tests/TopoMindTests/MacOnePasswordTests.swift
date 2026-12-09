@@ -151,6 +151,53 @@ private struct Scratch {
         #expect(!ran.isSet)
     }
 
+    /// The sweep, on a real executable at the stand-in's path: a process running it that does not
+    /// lead its group is ended alone, and the group's leader, which is not `op`, is left.
+    @Test func theSweepEndsOpAndNotTheGroupItSharesWithAnotherProcess() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        // A real binary, so the system names it by this path (the python stand-in is named python):
+        // a copy of `sleep`, signed ad hoc, since a platform binary copied elsewhere is killed at launch.
+        try FileManager.default.removeItem(at: scratch.op)
+        try FileManager.default.copyItem(at: URL(filePath: "/bin/sleep"), to: scratch.op)
+        let sign = Process()
+        sign.executableURL = URL(filePath: "/usr/bin/codesign")
+        sign.arguments = ["-f", "-s", "-", scratch.op.path]
+        sign.standardError = FileHandle.nullDevice
+        try sign.run()
+        sign.waitUntilExit()
+        #expect(sign.terminationStatus == 0)
+        let binary = try #require(realpath(scratch.op.path, nil).map { defer { free($0) }; return String(cString: $0) })
+        let leader = Process()
+        leader.executableURL = URL(filePath: "/usr/bin/python3")
+        leader.arguments = ["-c", "import os, subprocess, time; os.setpgrp(); subprocess.Popen([\"\(scratch.op.path)\", \"60\"]); time.sleep(60)"]
+        try leader.run()
+        defer { kill(leader.processIdentifier, SIGKILL) }
+        var found: [pid_t] = []
+        for _ in 0..<300 where found.isEmpty {
+            found = OnePasswordProcess.running(binary)
+            if found.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        let op = try #require(found.first)
+        #expect(getpgid(op) == leader.processIdentifier, "the stand-in is not in the leader's group")
+        await OnePasswordProcess.sweep(binary)
+        #expect(OnePasswordProcess.running(binary).isEmpty, "the stand-in outlived the sweep")
+        #expect(kill(leader.processIdentifier, 0) == 0, "the sweep ended a process that is not op")
+    }
+
+    /// A call whose caller is cancelled by the time its turn comes goes no further: no folder is
+    /// made for it, so no `op` is handed the token.
+    @Test func aCallCancelledAsItsTurnComesSpawnsNothing() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let run = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await OnePasswordProcess.run(scratch.op, ["env"], token: token, runs: scratch.runs)
+        }
+        await #expect(throws: CancellationError.self) { try await run.value }
+        #expect(!FileManager.default.fileExists(atPath: scratch.runs.path), "the cancelled call made its folder")
+    }
+
     /// The processes whose command line names `text`, by `ps`.
     static func processes(mentioning text: String) throws -> [String] {
         let ps = Process()
