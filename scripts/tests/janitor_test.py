@@ -863,6 +863,12 @@ class Lane(unittest.TestCase):
         self.assertEqual(out[0]["since"], NOW - timedelta(minutes=50))
         self.assertEqual(out[0]["text"], self.SILENT % 143990)
 
+    def test_a_refused_start_across_commits_is_one_line(self):
+        other = self.REFUSED.replace("4242", "977")
+        out = janitor.decide_lane([("a" * 40, NOW - timedelta(minutes=50), self.REFUSED),
+                                   ("b" * 40, NOW - timedelta(minutes=20), other)], NOW)
+        self.assertEqual([(f["commits"], f["text"]) for f in out], [(["a" * 40, "b" * 40], other)])
+
     def test_one_commit_run_again_or_an_old_fault_is_not(self):
         self.assertEqual(janitor.decide_lane([("a" * 40, NOW - timedelta(minutes=50), self.MUTED),
                                               ("a" * 40, NOW - timedelta(minutes=5), self.MUTED)], NOW), [])
