@@ -22,7 +22,8 @@
 #      of main that brought documentation, runs nothing: each suite chosen has a success on
 #      that head on this lane, and those successes are posted to it, carried (step 5).
 #   2. Takes a slot for each suite it runs here, which is a checkout: one of
-#      TOPO_VALIDATE_SLOTS directories under ~/Library/Caches/topo-validate/slots, each with a
+#      TOPO_VALIDATE_SLOTS directories (or as many as slots.count in the cache says, which
+#      validate-host.sh writes on a lent Mac and buddybox has none of) under ~/Library/Caches/topo-validate/slots, each with a
 #      lock held for that suite alone and a validation worktree of this repository, detached
 #      at the commit. There is one unless more are asked for, so one suite is on this Mac at a
 #      time and another waits: buddybox shares its memory with the house's voice assistant,
@@ -107,7 +108,8 @@
 # simulator run by hand goes through it, so it is never beside a validation's suite here. Run on
 # a lent Mac, from a worktree there, it takes one of that Mac's slots (slots.count there), and
 # its record in the slot (slots/<n>/suite) keeps a validation's suite sent there off it, a
-# command a SIGKILL of this script left going included (on_host's held_in).
+# command a SIGKILL of this script left going included (on_host's held_in). Such a command runs
+# on to its own end there: the limit is this script's, and the janitor reads buddybox's slots.
 # The command has a time limit, HOLD_LIMIT unless --limit names one (`<n>` minutes, or `<n>s`,
 # `<n>m`, `<n>h`), counted from its start. The command runs in a process group of its own, and
 # at the limit that group is sent SIGTERM, then SIGKILL when it has not ended HOLD_KILL_AFTER
@@ -462,15 +464,26 @@ busy() { echo "busy: $1 on $(hostname -s)." >&2; exit 75; }
 # and this script has the run'"'"'s name as the last of its own, which a child it has forked
 # to start the suite still has until it is the suite. So a script killed as it starts its
 # suite leaves a run that is going from the fork on, with no moment between.
-going() { ps -axww -o args= | grep -v grep | grep -q -e "$cache/logs/$1[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $1\$"; }
+# The listing is read whole and counted, since a grep that left at its first match would end
+# what writes to it with SIGPIPE, which pipefail reads as no match; a listing that cannot be
+# read is a run still going.
+going() {
+  local processes
+  processes="$(ps -axww -o args=)" && [ -n "$processes" ] || return 0
+  [ "$(grep -v grep <<< "$processes" | grep -c -e "$cache/logs/$1[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $1\$" || true)" -gt 0 ]
+}
 left_in() { [ -s "$1/run" ] && going "$(sed -n 1p "$1/run")"; }
 # A hold run on this Mac (validate-and-push.sh --hold) is on its slot'"'"'s record as a suite run
 # there is (slots/<n>/suite: a pid and when it began, written before its command starts), and
-# holds the slot while that pid is the process that began then, its script killed or not.
+# holds the slot while that pid is the process that began then, its script killed or not. A
+# start ps does not answer for a pid that is running is read as that process: ps can answer
+# nothing for a live pid on a loaded Mac.
 held_in() {
-  local pid began
-  pid="$(sed -n 1p "$1/suite" 2>/dev/null)" began="$(sed -n 2p "$1/suite" 2>/dev/null)"
-  [ -n "$pid" ] && [ -n "$began" ] && [ "$(env LC_ALL=C TZ=UTC ps -o lstart= -p "$pid" 2>/dev/null)" = "$began" ]
+  local pid="" began="" now=""
+  { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$1/suite" || true
+  [ -n "$pid" ] && [ -n "$began" ] || return 1
+  now="$(env LC_ALL=C TZ=UTC ps -o lstart= -p "$pid" 2>/dev/null)" || true
+  [ "$now" = "$began" ] || { [ -z "$now" ] && kill -0 "$pid" 2>/dev/null; }
 }
 # What the attempt leaves, whatever it ends in: the ref the commit was pushed to, and the
 # slot'"'"'s record of its run while it is still this run'"'"'s. A SIGKILL leaves the record, which is
@@ -740,8 +753,9 @@ sent_left_in() {  # sent_left_in <slot directory>
   run="$(sed -n 1p "$1/run" 2>/dev/null)"
   [ -n "$run" ] || return 1
   # Read whole, and counted rather than asked with -q: a grep that left early would end what
-  # writes to it with SIGPIPE, which pipefail reads as no match.
-  processes="$(ps -axww -o args=)" || return 1
+  # writes to it with SIGPIPE, which pipefail reads as no match. A listing that cannot be read
+  # is the run still going.
+  if ! processes="$(ps -axww -o args=)" || [ -z "$processes" ]; then echo "$run"; return 0; fi
   [ "$(grep -v grep <<< "$processes" | grep -c -e "$cache/logs/$run[\" ]" -e " -s -- [0-9a-f]\{40\} [a-z]* [a-z_:]* $run\$" || true)" -gt 0 ] || return 1
   echo "$run"
 }
@@ -814,45 +828,81 @@ start_held() {
 # its exit status in $kept. A line given is the record's fourth.
 kept=0
 # The slot's record names the process standing for what runs in the slot (slots/<n>/suite: a
-# pid, when it began, the name, a hold's limit), and is a slot's own while those first two are
-# that process: written by whoever holds the slot's lock, or by the keeper over its own record,
-# and taken away by the keeper only while it is still its own. So a keeper left behind by a
-# script killed outright never writes over, or takes away, the record of a run that took the
-# slot after.
+# pid, when it began, the name, a hold's limit). It is written by whoever holds the slot's
+# lock, or by the keeper over a record that names the keeper, and it is taken away under the
+# slot's lock, while it names nothing running or names the remover's own: so a keeper left
+# behind by a script killed outright never takes away the record of a run that took the slot
+# after, and the end of a keeper killed outright never takes away the record of the command it
+# left running.
 record_is() {  # record_is <pid> <began>: whether the slot's record names that process
   local pid="" began=""
   { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$slot_dir/suite" || true
   [ -n "$1" ] && [ "$pid" = "$1" ] && [ "$began" = "$2" ]
 }
 write_record() {  # write_record <pid> <began> <name> [<line>]: whole, or not at all
-  printf '%s\n' "$@" > "$slot_dir/suite.new.$BASHPID" && mv -f "$slot_dir/suite.new.$BASHPID" "$slot_dir/suite"
+  printf '%s\n' "$@" > "$slot_dir/suite.new.$1" && mv -f "$slot_dir/suite.new.$1" "$slot_dir/suite"
+}
+# The record taken away by this script, which holds the slot's lock, unless it names a process
+# still running: one a keeper killed outright left going.
+drop_record() { orphan_in "$slot_dir" > /dev/null || rm -f "$slot_dir/suite"; }
+# A start ps did not answer at once is asked again: ps can answer nothing for a live pid on a
+# loaded Mac.
+began_now() {  # began_now <pid>
+  local n=0 began=""
+  while [ "$n" -lt 20 ]; do
+    began="$(began_of "$1")"
+    [ -z "$began" ] || break
+    kill -0 "$1" 2>/dev/null || break
+    perl -e 'select(undef,undef,undef,0.05)'; n=$((n + 1))
+  done
+  printf '%s' "$began"
 }
 keep() {
-  local starter="$1" name="$2" more="${3-}" keeper_began
+  local starter="$1" name="$2" more="${3-}" keeper_began="" gate
   kept=0
   # It is started by a keeper, which is what this script waits for and signals, and which
   # outlives this script. The suite has no descriptor at all: nothing it leaves running holds
-  # a lock. This script, holding the slot's lock, puts the keeper on the slot's record before
-  # anything starts, and the keeper starts nothing until the record names it: so no moment
-  # passes, from the lock to what the record names, with neither standing, and a script killed
-  # before it wrote the record leaves a keeper that starts nothing. The keeper then names the
-  # suite in its place, and takes the record away when the suite ends, each only over a record
-  # of its own; a signal to it ends the suite first. It has none of this script's output
-  # either, so whoever reads that is not kept reading by a suite whose script is gone.
+  # a lock. This script tells the keeper who it is, the pid and start the record will carry,
+  # over a pipe only this script writes, then, holding the slot's lock, puts the keeper on the
+  # slot's record; the keeper starts nothing until the record names it. So no moment passes,
+  # from the lock to what the record names, with neither standing; a script killed before it
+  # wrote the record leaves a keeper that starts nothing, and one killed after leaves the
+  # record standing for the keeper, which starts the suite under it. The keeper then names the
+  # suite in its place, and when the suite ends takes away a record of its own, under the
+  # slot's lock and only once this script, which takes it away itself, has gone; a signal to
+  # it ends the suite first. It has none of this script's output either, so whoever reads that
+  # is not kept reading by a suite whose script is gone.
   # The trap before the keeper it ends, so no signal finds one started and nothing to end
   # it. `|| true`: under `set -e` the wait's own status, the signal's, would end the trap there.
   suite_pid=""
-  trap '[ -z "$suite_pid" ] || kill "$suite_pid" 2>/dev/null || true; [ -z "$suite_pid" ] || wait "$suite_pid" 2>/dev/null || true; rm -f "$slot_dir/suite"; exit 143' TERM INT HUP
+  trap 'exec 8>&- 9<&-; [ -z "$suite_pid" ] || kill "$suite_pid" 2>/dev/null || true; [ -z "$suite_pid" ] || wait "$suite_pid" 2>/dev/null || true; drop_record; exit 143' TERM INT HUP
+  gate="$slot_dir/gate.$$"
+  rm -f "$gate"
+  mkfifo "$gate"
+  exec 8<> "$gate" 9< "$gate"
+  rm -f "$gate"
   (
-    child="" child_began="" child_status=0
-    me="$BASHPID" me_began="$(began_of "$BASHPID")"
+    exec 8>&-
+    child="" child_began="" child_status=0 me="" me_began=""
     mine() { record_is "$me" "$me_began" || { [ -n "$child_began" ] && record_is "$child" "$child_began"; }; }
-    trap '[ -z "$child" ] || kill "$child" 2>/dev/null || true; [ -z "$child" ] || wait "$child" 2>/dev/null || true; ! mine || rm -f "$slot_dir/suite"; exit 143' TERM INT HUP
-    # FAKE_KEEP_PAUSE is the test's: the keeper waits there, before it reads the record, while that file stands.
+    # Its own record taken away, under the slot's lock, once the script has gone; a lock held by
+    # another is a run that has the slot, whose record this is not to touch.
+    let_go() {
+      ! kill -0 $$ 2>/dev/null || return 0
+      lockf -k -s -t 0 "$slot_dir/lock" /bin/bash -c '{ IFS= read -r p; IFS= read -r b; } 2>/dev/null < "$1/suite" || exit 0
+        if { [ -n "$2" ] && [ "$p" = "$2" ] && [ "$b" = "$3" ]; } || { [ -n "$4" ] && [ -n "$5" ] && [ "$p" = "$4" ] && [ "$b" = "$5" ]; }; then rm -f "$1/suite"; fi' \
+        _ "$slot_dir" "$me" "$me_began" "$child" "$child_began" 2>/dev/null || true
+    }
+    trap '[ -z "$child" ] || kill "$child" 2>/dev/null || true; [ -z "$child" ] || wait "$child" 2>/dev/null || true; let_go; exit 143' TERM INT HUP
+    # FAKE_KEEP_PAUSE is the test's: the keeper waits there, before it reads who it is, while that file stands.
     if [ -n "${FAKE_KEEP_PAUSE-}" ]; then
       : > "$FAKE_KEEP_PAUSE.reached"
       while [ -e "$FAKE_KEEP_PAUSE" ]; do perl -e 'select(undef,undef,undef,0.1)'; done
     fi
+    # Who it is, from the script: nothing there is a script that put no keeper on the record.
+    { IFS= read -r me && IFS= read -r me_began; } <&9 || exit 143
+    exec 9<&-
+    [ -n "$me" ] && [ -n "$me_began" ] || exit 143
     # The record naming it, or this script gone: read again once it is gone, since it may
     # have written the record just before.
     until mine; do
@@ -863,23 +913,34 @@ keep() {
     child=$!
     # Then the command itself, whose pid the limit and the janitor act on. One whose start
     # cannot be read is still the keeper's to stand for.
-    began="$(began_of "$child")"
+    began="$(began_now "$child")"
     if [ -n "$began" ] && record_is "$me" "$me_began"; then write_record "$child" "$began" "$name" ${more:+"$more"}; child_began="$began"; fi
     wait "$child" || child_status=$?
-    ! mine || rm -f "$slot_dir/suite"
+    let_go
     exit "$child_status"
   ) > /dev/null 2>&1 6>&- 7>&- &
   suite_pid=$!
-  keeper_began="$(began_of "$suite_pid")"
+  exec 9<&-
+  keeper_began="$(began_now "$suite_pid")"
   # FAKE_RECORD_PAUSE is the test's: this script waits there, before it writes the record, while that file stands.
   if [ -n "${FAKE_RECORD_PAUSE-}" ]; then
     : > "$FAKE_RECORD_PAUSE.reached"
     while [ -e "$FAKE_RECORD_PAUSE" ]; do perl -e 'select(undef,undef,undef,0.1)'; done
   fi
-  [ -z "$keeper_began" ] || write_record "$suite_pid" "$keeper_began" "$name" ${more:+"$more"}
+  if [ -z "$keeper_began" ] || ! printf '%s\n%s\n' "$suite_pid" "$keeper_began" >&8 || ! write_record "$suite_pid" "$keeper_began" "$name" ${more:+"$more"}; then
+    echo "error: could not put the keeper of $name on slot $slot's record (pid $suite_pid${keeper_began:+, began $keeper_began}); nothing was started." >&2
+    exec 8>&-
+    kill "$suite_pid" 2>/dev/null || true
+    wait "$suite_pid" 2>/dev/null || true
+    trap 'exit 143' TERM INT HUP
+    drop_record
+    kept=70
+    return 0
+  fi
+  exec 8>&-
   wait "$suite_pid" || kept=$?
   trap 'exit 143' TERM INT HUP
-  rm -f "$slot_dir/suite"
+  drop_record
 }
 
 # run_here <suite> <name> — the suite in this run's checkout, the lock of its name already on

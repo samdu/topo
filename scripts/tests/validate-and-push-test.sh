@@ -1276,8 +1276,10 @@ release "$work/host-two/first.hold"; wait "$first" 2>/dev/null
 # validation sent there finds the Mac busy and runs its suite here, by the slot's lock while
 # the hold's script lives, and by the slot's record (slots/<n>/suite) once a SIGKILL has ended
 # the script with its command still going, the moment between the lock and the command
-# included: the record is written, naming the keeper, before the script is asked whether it is
-# still going, and a script gone by then starts nothing. With the command ended the record is
+# included: the script, holding the slot's lock, writes the record naming the keeper before
+# the keeper starts anything, so a script gone before that starts nothing and one gone after
+# leaves the record standing for the keeper, which starts the command. With the command ended
+# the record is
 # gone, by its end, a signal or its limit, and the suite runs there again. Lent for two
 # (slots.count there, TOPO_VALIDATE_SLOTS not set), the hold has a slot of the two.
 unset TOPO_VALIDATE_SLOTS
@@ -1315,7 +1317,7 @@ until_true eval "[ \"\$(sed -n 1p '$there/slots/1/suite')\" = '$held_pid' ]" && 
 sent_there "a hold on the lent Mac" here
 kill -KILL "$holding"; wait "$holding" 2>/dev/null
 kill -0 "$held_pid" 2>/dev/null && ok "a hold killed outright: its command is still running" || fail "a hold killed outright: its command ended"
-is "a hold killed outright: the slot's lock is free" "$(lockf -s -t 0 "$there/slots/1/lock" echo free 2>&1)" free
+is "a hold killed outright: the slot's lock is free" "$(lockf -k -s -t 0 "$there/slots/1/lock" echo free 2>&1)" free
 sent_there "a hold left going on the lent Mac" here
 : > "$work/host-hold/marker"
 until_true eval "! kill -0 $held_pid 2>/dev/null" || fail "a hold left going: its command never ended"
@@ -1334,7 +1336,7 @@ until_true test -e "$work/host-hold/pause.reached" || fail "the keeper's moment:
 keeper="$(sed -n 1p "$there/slots/1/suite" 2>/dev/null)"
 until_true eval "keeper=\$(sed -n 1p '$there/slots/1/suite' 2>/dev/null); [ -n \"\$keeper\" ]"
 kill -KILL "$holding"; wait "$holding" 2>/dev/null
-is "the keeper's moment, its script killed: the slot's lock is free" "$(lockf -s -t 0 "$there/slots/1/lock" echo free 2>&1)" free
+is "the keeper's moment, its script killed: the slot's lock is free" "$(lockf -k -s -t 0 "$there/slots/1/lock" echo free 2>&1)" free
 kill -0 "$keeper" 2>/dev/null && ok "the keeper's moment: the record names the keeper, which runs" || fail "the keeper's moment: the record is '$keeper'"
 sent_there "the keeper's moment, its script killed" here
 rm -f "$work/host-hold/pause" "$work/host-hold/pause.reached"
@@ -1421,6 +1423,81 @@ second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bigps:$work/bi
 is "a sent suite left going, a long listing: a second hold does not take its slot" "$status" 2
 rm -f "$there/slots/2/run"
 : > "$work/host-hold/first"; wait "$first_hold"; is "lent for two: the first hold exits as its command did" "$?" 0
+rm -f "$there/slots.count"
+
+# Under macOS's own bash 3.2, which the script is run by wherever `bash` finds it first: a
+# hold there runs its command, and a validation's suite runs here. Bounded, so a keeper that
+# never starts what it keeps fails the case rather than the whole test.
+mkdir -p "$work/bash32"; ln -sf /bin/bash "$work/bash32/bash"
+bounded() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+out32="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bash32:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=5 bounded 60 "$repo/scripts/validate-and-push.sh" --hold --limit 30s -- sh -c 'echo "held under $BASH_VERSION"' 2>&1)" && status=0 || status=$?
+is "under bash 3.2: a hold there runs its command" "$status:$(grep -c '^held under $' <<< "$out32")" "0:1"
+is "under bash 3.2: no record is left there" "$(cat "$there/slots/1/suite" 2>/dev/null)" ""
+git -C "$theirs" commit -q --allow-empty -m "bash 3.2"
+out32="$(cd "$theirs" && PATH="$work/bash32:$work/bin:$PATH" FAKE_RECORD="$work/host-hold/record32" TOPO_VALIDATE_HOSTS= LOCK_WAIT=5 bounded 120 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
+is "under bash 3.2: a validation's suite runs here" "$status:$(ran_in "$work/host-hold/record32")" "0:$(here_slot)"
+# ps answering nothing, once for each pid, when asked when it began: a hold still runs its
+# command, under a record naming it, and leaves none.
+mkdir -p "$work/nostart"
+cat > "$work/nostart/ps" <<FAKE
+#!/bin/sh
+case "\$*" in
+  *"-o lstart= -p "*) pid="\${*##* }"; if [ ! -e "$work/nostart/asked.\$pid" ]; then : > "$work/nostart/asked.\$pid"; exit 1; fi ;;
+esac
+exec /bin/ps "\$@"
+FAKE
+chmod +x "$work/nostart/ps"
+out_ns="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/nostart:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=5 bounded 60 "$repo/scripts/validate-and-push.sh" --hold --limit 30s -- sh -c 'echo "held, its start asked twice"' 2>&1)" && status=0 || status=$?
+is "ps answering nothing once: a hold there runs its command" "$status:$(grep -c '^held, its start asked twice$' <<< "$out_ns")" "0:1"
+is "ps answering nothing once: no record is left there" "$(cat "$there/slots/1/suite" 2>/dev/null)" ""
+# A keeper whose script was killed outright, its command ended while another holds the slot's
+# lock: the record is the other's to write over, and the keeper leaves it.
+hold_there "$work/host-hold/marker"; started_there "$work/host-hold/marker"
+held_pid="$(cat "$work/host-hold/marker")"
+until_true eval "[ \"\$(sed -n 1p '$there/slots/1/suite')\" = '$held_pid' ]" || fail "a stale keeper: the record is $(cat "$there/slots/1/suite" 2>/dev/null)"
+stale_keeper="$(ps -o ppid= -p "$held_pid" | tr -d ' ')"
+kill -KILL "$holding"; wait "$holding" 2>/dev/null
+: > "$work/host-hold/other"
+lockf -k -s -t 5 "$there/slots/1/lock" sh -c "echo taken > '$work/host-hold/other'; while [ -s '$work/host-hold/other' ]; do perl -e 'select(undef,undef,undef,0.1)'; done" & other_lock=$!
+until_true test -s "$work/host-hold/other" || fail "a stale keeper: the other never took the lock"
+: > "$work/host-hold/marker"
+until_true eval "! kill -0 $held_pid 2>/dev/null" || fail "a stale keeper: its command never ended"
+until_true eval "! kill -0 $stale_keeper 2>/dev/null" || fail "a stale keeper: it never ended"
+is "a stale keeper, the lock another's: the record stands for the other to write over" "$(sed -n 1p "$there/slots/1/suite" 2>/dev/null)" "$held_pid"
+: > "$work/host-hold/other"; wait "$other_lock" 2>/dev/null
+sent_there "a record naming a command that has ended" there
+rm -f "$there/slots/1/suite"
+# The readers on a Mac where ps cannot answer: a hold's command left going by a SIGKILL of its
+# script is still read as holding the slot, and a sent suite left going as going.
+mkdir -p "$work/blindps"
+cat > "$work/blindps/ps" <<FAKE
+#!/bin/sh
+case "\$*" in
+  *"-o lstart= -p "*) [ -e "$work/blindps/lstart" ] && [ "\$HOME" = "$FAKE_HOSTS/laptop" ] && exit 1 ;;
+  "-axww -o args=") [ -e "$work/blindps/args" ] && [ "\$HOME" = "$FAKE_HOSTS/laptop" ] && exit 1 ;;
+esac
+exec /bin/ps "\$@"
+FAKE
+chmod +x "$work/blindps/ps"
+hold_there "$work/host-hold/marker"; started_there "$work/host-hold/marker"
+held_pid="$(cat "$work/host-hold/marker")"
+until_true eval "[ \"\$(sed -n 1p '$there/slots/1/suite')\" = '$held_pid' ]" || fail "ps blind: the record is $(cat "$there/slots/1/suite" 2>/dev/null)"
+kill -KILL "$holding"; wait "$holding" 2>/dev/null
+: > "$work/blindps/lstart"
+PATH="$work/blindps:$PATH" sent_there "ps blind, a hold left going there" here
+rm -f "$work/blindps/lstart"
+: > "$work/host-hold/marker"
+until_true eval "! kill -0 $held_pid 2>/dev/null" || fail "ps blind: the command never ended"
+no_record "ps blind, the command ended"
+echo 2 > "$there/slots.count"
+hold_there "$work/host-hold/first"; started_there "$work/host-hold/first"; first_hold=$holding
+mkdir -p "$there/slots/2"; printf 'ghost-%s\nothers\n' "$$" > "$there/slots/2/run"
+: > "$work/blindps/args"
+second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/blindps:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 bounded 60 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
+rm -f "$work/blindps/args"
+is "ps blind, a sent suite's record in slot 2: a second hold does not take it" "$status" 2
+rm -f "$there/slots/2/run"
+: > "$work/host-hold/first"; wait "$first_hold"
 rm -f "$there/slots.count"
 
 # A Mac lent while a run waits here: its next look reads the hosts file again, and the suite
