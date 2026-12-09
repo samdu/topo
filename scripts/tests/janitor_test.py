@@ -851,6 +851,7 @@ class Lane(unittest.TestCase):
     LANE_WINDOW is one line, the lane's; one commit's alone, or an old one, is not."""
 
     MUTED = 'the default output "BlackHole 2ch" is muted, so the fixture plays as silence'
+    REFUSED = "supervisor 4242 is running (/tmp/audio-lane/supervisor.pid) with no run on record as its owner; run `scripts/ci-audio-lane.sh stop` first"
     SILENT = "BlackHole 2ch's input is silent over 3 s (auth=3 rate=48000 buffers=30 frames=%d rms=0.0000 peak=0.0000)"
 
     def test_one_fault_across_commits_is_one_line(self):
@@ -874,14 +875,22 @@ class Lane(unittest.TestCase):
                 os.makedirs(os.path.join(d, sha, run))
                 with open(os.path.join(d, sha, run, "mac-suite.log"), "w") as f:
                     f.write("audio lane: a line the feeder logged\n" + text)
+            # A check names the mute and the silence it causes: the first is the run's fault.
             log("a" * 40, (NOW - timedelta(minutes=30)).strftime("%Y%m%dT%H%M%SZ") + "-123",
-                f"::error::audio lane dead before the microphone test: {self.MUTED}\n")
+                f"::error::audio lane dead before the microphone test: {self.MUTED}\n"
+                f"::error::audio lane dead before the microphone test: {self.SILENT % 144000}\n")
             log("b" * 40, (NOW - timedelta(hours=5)).strftime("%Y%m%dT%H%M%SZ") + "-124",
                 f"::error::audio lane dead after the microphone test: {self.MUTED}\n")
             log("c" * 40, "not-a-run", f"::error::audio lane dead before the microphone test: {self.MUTED}\n")
             # What ci-audio-lane.sh start writes, its check's `when` being `started`.
             log("d" * 40, (NOW - timedelta(minutes=20)).strftime("%Y%m%dT%H%M%SZ") + "-125",
                 f"input audio device set to \"BlackHole 2ch\"\n::error::audio lane dead started the microphone test: {self.MUTED}\n")
+            # What start writes when it refuses a lane already running, as scripts/ci-audio-lane.sh words it.
+            log("e" * 40, (NOW - timedelta(minutes=10)).strftime("%Y%m%dT%H%M%SZ") + "-126",
+                f"::error::audio lane already started: {self.REFUSED}\n")
+            # A name of a run's shape that is no time, and a run with no log yet: neither stops the read.
+            log("f" * 40, "20261308T110000Z-4", f"::error::audio lane dead before the microphone test: {self.MUTED}\n")
+            os.makedirs(os.path.join(d, "f" * 40, (NOW - timedelta(minutes=5)).strftime("%Y%m%dT%H%M%SZ") + "-127"))
             old = os.environ.get("TOPO_VALIDATE_LOGS")
             os.environ["TOPO_VALIDATE_LOGS"] = d
             try:
@@ -892,7 +901,8 @@ class Lane(unittest.TestCase):
                 else:
                     os.environ["TOPO_VALIDATE_LOGS"] = old
         self.assertEqual(sorted(out), [("a" * 40, NOW - timedelta(minutes=30), self.MUTED),
-                                       ("d" * 40, NOW - timedelta(minutes=20), self.MUTED)])
+                                       ("d" * 40, NOW - timedelta(minutes=20), self.MUTED),
+                                       ("e" * 40, NOW - timedelta(minutes=10), self.REFUSED)])
 
 
 class Pool(unittest.TestCase):

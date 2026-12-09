@@ -334,7 +334,11 @@ run stop > /dev/null 2>&1
 # The defaults stop restores are the Mac's own, never BlackHole: a start that finds BlackHole
 # already the default (a lane left behind) saves the last other default a start found, and with
 # none on record or no longer listed, the first other device the Mac lists.
+hold "BlackHole already the default: the earlier start recorded the Mac's own" [ "$(cat "$state/real-input" "$state/real-output")" = "Fake Microphone
+Fake Speakers" ]
+# Each direction lists another device ahead of the one on record, so only the record names it.
 printf 'BlackHole 2ch\n' > "$work/input"; printf 'BlackHole 2ch\n' > "$work/output"
+printf 'USB Microphone\nFake Microphone\n' > "$work/input.all"; printf 'HDMI Display\nFake Speakers\n' > "$work/output.all"
 run start "$work/fixture.wav" > /dev/null 2>&1
 record
 hold "BlackHole already the default: start saves the last default it found" [ "$(cat "$state/previous-defaults")" = "Fake Microphone
@@ -359,7 +363,7 @@ run start "$work/fixture.wav" > /dev/null 2>&1
 record
 run stop > "$work/unrecorded.out" 2>&1
 hold "none on record: stop restores the first other output the Mac lists" [ "$(cat "$work/output")" = "HDMI Display" ]
-hold "none on record, no other input: BlackHole stays the input, said" grep -q "there was no default input before start" "$work/unrecorded.out"
+hold "none on record, no other input: BlackHole stays the input, said" grep -q "the Mac has no default input of its own" "$work/unrecorded.out"
 printf 'Fake Microphone\n' > "$work/input.all"; printf 'Fake Speakers\n' > "$work/output.all"
 printf 'Fake Microphone\n' > "$work/input"; printf 'Fake Speakers\n' > "$work/output"
 

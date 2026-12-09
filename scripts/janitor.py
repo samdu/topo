@@ -242,7 +242,7 @@ COMPILE_CACHE_MIN = 3 * 1024 ** 3   # a shut-down simulator's caches are emptied
 VALIDATE_CACHE = "~/Library/Caches/topo-validate"   # validate-and-push.sh's slots (TOPO_VALIDATE_CACHE)
 VALIDATE_LOGS = "~/Library/Logs/topo-validate"     # validate-and-push.sh's logs, <sha>/<run>/ (TOPO_VALIDATE_LOGS)
 LANE_WINDOW = timedelta(hours=3)   # the validations read for one audio lane fault
-LANE_DEAD = re.compile(r"::error::audio lane dead (?:\S+(?: \S+)*?) the microphone test: (.+)$")   # ci-audio-lane.sh check <when>: started, before, after
+LANE_DEAD = re.compile(r"::error::audio lane (?:dead \S+(?: \S+)*? the microphone test|already started): (.+)$")   # ci-audio-lane.sh: check <when> (started, before, after), and start refused
 RUN_NAME = re.compile(r"^(\d{8}T\d{6}Z)-\d+$")
 PENDING_MAX = 200                  # report lines kept for a later delivery
 
@@ -1594,7 +1594,7 @@ def decide_lane(faults, now):
     """The audio lane faults that more than one commit's validation met inside
     LANE_WINDOW, as [{cause, text, commits, since}], the newest text of each:
     a lane dead on buddybox reds topo_ui for every PR at once, and is the
-    lane's, not theirs. `faults` is [(sha, when, text)], one a lane error a
+    most likely the lane's, not theirs. `faults` is [(sha, when, text)], one a lane error a
     validation's log carries. Pure."""
     by = {}
     for sha, when, text in faults:
@@ -2219,21 +2219,29 @@ class Shell:
     def lane_faults(self, now):
         """Every audio lane error in a validation's log here begun inside
         LANE_WINDOW, as decide_lane reads them: (sha, when the run began, the
-        error). A run is <sha>/<YYYYmmddTHHMMSSZ>-<pid>/mac-suite.log."""
+        error, the first a run's log carries). A run is
+        <sha>/<YYYYmmddTHHMMSSZ>-<pid>/mac-suite.log."""
         root = os.path.expanduser(os.environ.get("TOPO_VALIDATE_LOGS", VALIDATE_LOGS))
         out = []
         for sha in os.listdir(root) if os.path.isdir(root) else []:
             runs = os.path.join(root, sha)
             for run in os.listdir(runs) if os.path.isdir(runs) else []:
                 m = RUN_NAME.match(run)
-                if not m:
+                try:
+                    when = m and datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+                except ValueError:
+                    when = None   # a name of the shape that is no time
+                if not when:
                     continue
-                when = datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
                 if now - when > LANE_WINDOW:
                     continue
                 try:
                     with open(os.path.join(runs, run, "mac-suite.log"), errors="replace") as f:
-                        out.extend((sha, when, d.group(1).strip()) for d in map(LANE_DEAD.search, f) if d)
+                        # A check names every failure it found, the mute and then the silence it
+                        # causes; the first is the run's fault, so one fault is one cause.
+                        first = next((d for d in map(LANE_DEAD.search, f) if d), None)
+                    if first:
+                        out.append((sha, when, first.group(1).strip()))
                 except OSError:
                     continue   # no log yet, or one pruned since the listing
         return out
@@ -3265,7 +3273,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             lanes.add(key)
             shas = ", ".join(c[:7] for c in f["commits"][:8]) + (f" and {len(f['commits']) - 8} more" if len(f["commits"]) > 8 else "")
             say(key, f"audio lane: {len(f['commits'])} commits' topo_ui met the same lane fault on buddybox since "
-                     f"{f['since']:%H:%MZ} ({shas}): {f['text']}. It is the lane's, not those PRs'; "
+                     f"{f['since']:%H:%MZ} ({shas}): {f['text']}. A fault several commits meet is most likely the lane's and not their PRs', "
+                     f"unless they change the lane's own scripts; "
                      f"`scripts/ci-audio-lane.sh check now` on buddybox says whether it still stands.")
         state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lane:") or k in lanes}
         state["fired"].pop("lane:read", None)
