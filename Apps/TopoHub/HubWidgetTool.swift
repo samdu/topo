@@ -31,6 +31,8 @@ struct HubWidgetTool: Tool {
         let writes = SurfaceWrites(
             records: { records }, runner: runner, ensureZone: ensureZone,
             compose: { slot, owed, read in store.target(slot: slot, owed: owed, over: read) },
+            // A journal there and unreadable owes nothing: its slots are followed from the records at
+            // the next call, and a write it held that never reached iCloud is lost with it.
             owed: SurfaceWrites.decode(try? Data(contentsOf: owedFile)),
             // A failure is SurfaceWrites': an `expect` refused, so nothing is written that is not
             // owed on disk, and anything else kept again at the next change or pass.
@@ -80,7 +82,7 @@ struct HubWidgetTool: Tool {
             return whole ? .ok(listing) : .failed("topo: \(Self.unread), so this is this Mac's copy as last read:\n" + listing)
         case ("set", 3):
             let whole = await follow()
-            guard !Task.isCancelled else { return WidgetSlotEdits.cancelled }
+            guard !Task.isCancelled else { return PhoneTool.late }
             // A new slot is judged against the limit, over the person's slots: not over a copy the
             // records could not be read into.
             if !whole, !store.slots().contains(arguments[1]) { return .failed("topo: \(Self.unread), so the limit cannot be judged; nothing was written\n") }
@@ -88,16 +90,19 @@ struct HubWidgetTool: Tool {
             return await sent(reply, slots: [arguments[1]])
         case ("image", 4):
             await follow()
-            guard !Task.isCancelled else { return WidgetSlotEdits.cancelled }
+            guard !Task.isCancelled else { return PhoneTool.late }
             let (slot, name, path) = (arguments[1], arguments[2], arguments[3])
             let reply = await edits.image(slot: slot, name: name) { try Self.png(atMacPath: path) }
             return await sent(reply, slots: [slot])
         case ("clear", 1), ("clear", 2):
             let whole = await follow()
-            guard !Task.isCancelled else { return WidgetSlotEdits.cancelled }
+            guard !Task.isCancelled else { return PhoneTool.late }
             let slot = arguments.count == 2 ? arguments[1] : nil
             // Every slot is the person's every slot: not a copy the records could not be read into.
             if !whole, slot == nil { return .failed("topo: \(Self.unread), so not every slot can be named; nothing was cleared\n") }
+            if !whole, let slot, !store.slots().contains(slot) {
+                return .failed("topo: \(Self.unread), and this Mac's copy has no slot \(slot); nothing was cleared\n")
+            }
             let slots = slot.map { [$0] } ?? store.slots()
             let reply = await edits.clear(slot)
             return await sent(reply, slots: slots)

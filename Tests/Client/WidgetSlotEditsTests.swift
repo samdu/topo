@@ -73,7 +73,7 @@ final class WidgetSlotEditsTests: XCTestCase {
                                         unexpect: { slots in for slot in slots { told.add("unexpect \(slot)") } })
         let document = document
         let late = await Task { await cancelled.set("late", document) { _ in .ok } }.value
-        XCTAssertEqual(late.text, WidgetSlotEdits.cancelled.text)
+        XCTAssertEqual(late.text, PhoneTool.late.text)
         XCTAssertFalse(store.slots().contains("late"), "written after the call was given up on")
         XCTAssertEqual(told.lines, ["unexpect demo", "unexpect late"])
     }

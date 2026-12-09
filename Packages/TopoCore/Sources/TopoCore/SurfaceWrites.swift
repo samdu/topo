@@ -240,7 +240,7 @@ public final class SurfaceWrites {
     }
 
     private func scheduleRetry() {
-        guard let retry, !owed.isEmpty, retrying == nil else { return }
+        guard let retry, !owed.isEmpty || unkept, retrying == nil else { return }
         retrying = Task { @MainActor [weak self] in
             try? await Task.sleep(for: retry)
             guard let self, !Task.isCancelled else { return }

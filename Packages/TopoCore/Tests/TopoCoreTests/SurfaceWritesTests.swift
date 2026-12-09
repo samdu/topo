@@ -634,6 +634,20 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
         phone.keepFails = false
         await phone.writes.flush()
         #expect(phone.kept == ["lamps": .whole], "kept again at the next pass")
+
+        // A keep that fails once a save has landed is made again by the retry, though nothing is
+        // owed any more: a relaunch must not find the landed write still owed.
+        let hub = Device("mac-hub", db: db)
+        hub.writes = hub.make(owed: [:], retry: .milliseconds(20))
+        hub.set("desk", name: "hub's")
+        #expect(hub.kept == ["desk": .whole])
+        hub.keepFails = true
+        await hub.writes.flush()
+        #expect(hub.writes.owed.isEmpty)
+        #expect(hub.kept == ["desk": .whole], "the landing's keep failed")
+        hub.keepFails = false
+        for _ in 0..<100 where !hub.kept.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(hub.kept.isEmpty, "the retry kept what is owed again")
     }
 
     /// Parts gather; a whole slot or a clear stands for what came before; parts over a clear

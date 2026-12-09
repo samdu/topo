@@ -243,6 +243,28 @@ final class SurfaceSyncTests: XCTestCase {
         XCTAssertEqual(sync.pending, [])
     }
 
+    /// A phone a takeover demoted writes nothing more, though its login has not ended: its role
+    /// record, read after the slot's, says viewer. The new primary's record stands, and what the
+    /// phone owes waits for its login's end.
+    func testADemotedPhoneWritesNothingOverTheNewPrimarys() async throws {
+        let defaults = UserDefaults(suiteName: "surface-sync-\(UUID().uuidString)")!
+        let sync = makeSync(defaults: defaults)
+        let records = SurfaceRecords(database: database.inner)
+        try await records.save(SurfaceRecord(slot: "weather", document: "{}", revision: 4, updated: Date(), runner: "phone-2"),
+                               over: records.read(slot: "weather"))
+        _ = try await database.inner.save([DeviceRole(device: DeviceID("phone-1"), role: .viewer, setBy: DeviceID("phone-2"),
+                                                      at: Date()).record(over: database.inner)])
+        try sync.expect(slot: "weather")
+        _ = try write("weather")
+        sync.writes.owe(.whole, slot: "weather")
+        await sync.flush()
+        let stood = await stored("weather")
+        XCTAssertEqual(stood?.string("runner"), "phone-2", "a demoted phone wrote over the new primary's slot")
+        XCTAssertEqual(sync.pending, ["weather"])
+        login.end()
+        XCTAssertEqual(sync.pending, [], "its login's end drops what it owed")
+    }
+
     /// A save owed before the write, and a process ended before `changed`: the relaunch still
     /// sends what the file holds.
     func testASaveOwedBeforeTheWriteOutlivesTheProcess() async throws {

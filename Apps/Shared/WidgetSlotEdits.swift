@@ -32,10 +32,6 @@ struct WidgetSlotEdits: Sendable {
     /// so the copy the write would have replaced is never sent.
     var unexpect: @Sendable (_ slots: [String]) async -> Void = { _ in }
 
-    /// The answer to a call the tool service gave up on before its write: nothing is written after
-    /// the mind was told there was no answer.
-    static let cancelled = ToolReply.failed("topo: the call ran past its time; nothing was written\n")
-
     static let imageBytes = 512 * 1024
     static let imagePixels = 1024
     static let imageTypes: Set<String> = [UTType.png.identifier, UTType.jpeg.identifier, UTType.heic.identifier]
@@ -110,7 +106,7 @@ struct WidgetSlotEdits: Sendable {
         // Checked after the hop, with nothing awaited between it and the write.
         guard !Task.isCancelled else {
             await unexpect(slots)
-            return Self.cancelled
+            return PhoneTool.late
         }
         return nil
     }
