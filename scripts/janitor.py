@@ -23,7 +23,10 @@ judgement:
      --no-push in a tmux session of its own, from the worktree that holds its
      branch. It merges on a later pass once that head's run is green. Nothing
      else merges unattended, because main's ruleset lets only an admin move it,
-     and no workflow's token is an admin's (docs/janitor.md);
+     and no workflow's token is an admin's (docs/janitor.md). A merge GitHub
+     refuses for a required check it calls cancelled has that run's
+     review_gate job rerun alone, once per PR and head, and merges on a later pass;
+     refused again, it is said;
   2. reruns the reviewer once per head when a red validate run has no
      verdict: `reviewer_ran` red and nothing red outside the reviewer chain.
      It reruns one job, the first red one in the chain, and with
@@ -106,7 +109,15 @@ judgement:
  14. reports a validation slot a `validate-and-push.sh --hold` command still
      holds `HOLD_GRACE` past the limit on the slot's record: the hold ends
      its command at that limit, by SIGKILL if it must, so one still standing
-     is a command whose hold was killed outright.
+     is a command whose hold was killed outright;
+ 15. reports one audio lane fault that more than one commit's validation met
+     inside `LANE_WINDOW`, read off the validations' logs here: a lane dead
+     on buddybox reds every PR's topo_ui at once;
+ 16. reports a Mac lent to validation that takes no suite while a run waits
+     on buddybox: one whose own `mac-suite.sh --check` refuses (its disk,
+     say) or cannot run, whose lid is closed or whose lock stops its suites, or that is not
+     reached at two passes running, as origin/main's `validate-host.sh
+     status` says it; one running a suite now is taking them.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, a reviewer still red after its
@@ -237,12 +248,19 @@ SIGNED_IN_SIMULATOR = "B2A3C283-54BE-4AB2-825F-2E507EFF8739"   # the iCloud-sign
 COMPILE_CACHE = re.compile(r"com\.apple\.e5rt\.e5bundlecache(\.old)?")   # exactly these names, in `zone.hexagon.topo`
 COMPILE_CACHE_MIN = 3 * 1024 ** 3   # a shut-down simulator's caches are emptied once they hold this much
 VALIDATE_CACHE = "~/Library/Caches/topo-validate"   # validate-and-push.sh's slots (TOPO_VALIDATE_CACHE)
+VALIDATE_LOGS = "~/Library/Logs/topo-validate"     # validate-and-push.sh's logs, <sha>/<run>/ (TOPO_VALIDATE_LOGS)
+LANE_WINDOW = timedelta(hours=3)   # the validations read for one audio lane fault
+LANE_DEAD = re.compile(r"::error::audio lane (?:dead \S+(?: \S+)*? the microphone test|already started): (.+)$")   # ci-audio-lane.sh: check <when> (started, before, after), and start refused
+RUN_NAME = re.compile(r"^(\d{8}T\d{6}Z)-\d+$")
 PENDING_MAX = 200                  # report lines kept for a later delivery
 
 UNCHECKED = re.compile(r"^\s*[-*] \[ \]", re.M)
 # The reviewer's jobs, in the order they run: each waits on the ones before it.
 REVIEW_CHAIN = ("review_cap", "codex", "post_feedback", "reviewer_ran", "review_gate")
 NOT_GREEN = ("failure", "cancelled", "timed_out")
+# GitHub's refusal of a merge for a required check it judges cancelled (#805):
+# "Required status check "review_gate" is cancelled", or several "are cancelled".
+CANCELLED_CHECK = re.compile(r"required status checks?\b.*\b(is|are) cancelled", re.I)
 ISSUES_PAGE = 100                  # issues read per GraphQL page
 ISSUES_PAGES = 5                   # pages read before the list is taken as unwhole
 ISSUE_LINES = 60                   # issue lines one pass says, so a report is mostly PR lines
@@ -579,7 +597,11 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
                         "text": f"brought {title} up to date with main: {short} was green but lacked {lacks}; "
                                 f"the new head is validated again and merges on a later pass."})
             return out
+        # review_gate's job in this run, which merge_one reruns once per head on a
+        # refusal naming a required check cancelled (#811).
+        gate = next((j for j in jobs if j.get("name") == "review_gate"), None)
         out.append({"kind": "merge", "key": f"{n}:merge:{head}", "head": head, "number": n,
+                    "run_id": run["id"], "gate_job": gate and gate.get("id"),
                     "text": f"merged {title}: validate green {minutes(since)} ago at a head that contains main, no unchecked box."})
         return out
 
@@ -1577,6 +1599,53 @@ def decide_holds(records, now):
     return out
 
 
+def lane_cause(text):
+    """An audio lane failure with what varies between runs taken out: the
+    meter's figures in brackets, and every number."""
+    return re.sub(r"\s+", " ", re.sub(r"\d+", "#", re.sub(r"\([^)]*\)", "", text))).strip()
+
+
+def decide_lane(faults, now):
+    """The audio lane faults that more than one commit's validation met inside
+    LANE_WINDOW, as [{cause, text, commits, since}], the newest text of each:
+    a lane dead on buddybox reds topo_ui for every PR at once, and is the
+    most likely the lane's, not theirs. `faults` is [(sha, when, text)], one a lane error a
+    validation's log carries. Pure."""
+    by = {}
+    for sha, when, text in faults:
+        if now - when > LANE_WINDOW:
+            continue
+        by.setdefault(lane_cause(text), []).append((when, sha, text))
+    out = []
+    for cause, seen in sorted(by.items()):
+        commits = sorted({sha for _, sha, _ in seen})
+        if len(commits) < 2:
+            continue
+        seen.sort()
+        out.append({"cause": cause, "text": seen[-1][2], "commits": commits, "since": seen[0][0]})
+    return out
+
+
+def decide_lent(statuses, waiting, unreached_before=frozenset()):
+    """The lent Macs that take no suite while a run waits on buddybox, as
+    ([(host, status)], the hosts not reached now). `statuses` maps each Mac
+    `scripts/validate-host.sh status` names to what it says of it. A Mac its
+    own --check refuses or cannot run on, whose lid is closed, or whose locked session stops the
+    suites on its encrypted disk is sent no suite by any run; one not reached
+    is said only when it was not reached at the pass before too
+    (`unreached_before`), since a moment's ssh failure is not a Mac gone. A Mac
+    running a suite now is taking them, whatever its disk reads mid-suite, and
+    one only not held awake still takes them. Nothing while nobody waits. Pure."""
+    unreached = {host for host, text in statuses.items() if text == "not reached"}
+    if not waiting:
+        return [], unreached
+    stops = ("--check refuses", "--check could not run", "until it is unlocked", "until it is opened")
+    out = [(host, text) for host, text in sorted(statuses.items())
+           if "running a validation's suite now" not in text
+           and (any(s in text for s in stops) or (host in unreached and host in unreached_before))]
+    return out, unreached
+
+
 def due(state, key, now):
     """A report key is due when it has not fired inside REPEAT."""
     last = parse_time(state.get("fired", {}).get(key))
@@ -2182,6 +2251,79 @@ class Shell:
                 out[n] = (lines, p.stdout.strip() if p.returncode == 0 else "")
         return out
 
+    def lane_faults(self, now):
+        """Every audio lane error in a validation's log here begun inside
+        LANE_WINDOW, as decide_lane reads them: (sha, when the run began, the
+        error, the first a run's log carries). A run is
+        <sha>/<YYYYmmddTHHMMSSZ>-<pid>/mac-suite.log."""
+        root = os.path.expanduser(os.environ.get("TOPO_VALIDATE_LOGS", VALIDATE_LOGS))
+        out = []
+        for sha in os.listdir(root) if os.path.isdir(root) else []:
+            runs = os.path.join(root, sha)
+            for run in os.listdir(runs) if os.path.isdir(runs) else []:
+                m = RUN_NAME.match(run)
+                try:
+                    when = m and datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+                except ValueError:
+                    when = None   # a name of the shape that is no time
+                if not when:
+                    continue
+                if now - when > LANE_WINDOW:
+                    continue
+                try:
+                    with open(os.path.join(runs, run, "mac-suite.log"), errors="replace") as f:
+                        # A check names every failure it found, the mute and then the silence it
+                        # causes; the first is the run's fault, so one fault is one cause.
+                        first = next((d for d in map(LANE_DEAD.search, f) if d), None)
+                    if first:
+                        out.append((sha, when, first.group(1).strip()))
+                except OSError:
+                    continue   # no log yet, or one pruned since the listing
+        return out
+
+    def validation_waiting(self):
+        """Whether a run waits for a slot on buddybox or holds one: a ticket in
+        the line, or a slot's suite record, whose pid is running and began when
+        the record says (its second line, `ps -o lstart=` in UTC), as
+        validate-and-push.sh reads them, so a pid reused since is no run. A pid
+        that is running and whose start `ps` does not answer is read as live,
+        as validate-and-push.sh does. A label (`holder`) a SIGKILL left behind
+        is not read."""
+        cache = os.path.expanduser(os.environ.get("TOPO_VALIDATE_CACHE", VALIDATE_CACHE))
+        queue, slots = os.path.join(cache, "queue"), os.path.join(cache, "slots")
+        records = [os.path.join(queue, n) for n in (sorted(os.listdir(queue)) if os.path.isdir(queue) else [])]
+        records += [os.path.join(slots, n, "suite") for n in (sorted(os.listdir(slots)) if os.path.isdir(slots) else [])]
+        for path in records:
+            try:
+                with open(path) as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                continue
+            if len(lines) < 2 or not lines[0].isdigit():
+                continue
+            p = self.run(["ps", "-o", "lstart=", "-p", lines[0]], check=False,
+                         env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+            began = p.stdout.strip() if p.returncode == 0 else ""
+            if began:
+                if began.split() == lines[1].split():
+                    return True
+                continue
+            try:
+                os.kill(int(lines[0]), 0)
+                return True
+            except PermissionError:
+                return True
+            except OSError:
+                continue
+        return False
+
+    def lent_status(self, checkout):
+        """What origin/main's scripts/validate-host.sh status says of each Mac
+        named, by host: the copy on origin/main, as this janitor is."""
+        script = self.run(["git", "-C", checkout, "show", "origin/main:scripts/validate-host.sh"]).stdout
+        out = self.run(["bash", "-s", "--", "status"], input=script, timeout=300).stdout
+        return {host: text for host, _, text in (line.partition(": ") for line in out.splitlines()) if text}
+
     def shutdown_simulator(self, udid):
         self.run(["xcrun", "simctl", "shutdown", udid], timeout=120, mutating=True)
 
@@ -2649,12 +2791,36 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                     lines.append(w["text"])
                     persist()
                     return n
-                text = f"#{n}: merge refused: {ex}"
-                if ticked_device(w["pr"].get("body")) and due(state, f"{n}:merge-refused:{head}", now):
-                    lead([text])
-                    state["fired"][f"{n}:merge-refused:{head}"] = now.isoformat()
+                # GitHub refusing a green newest run for a required check it calls
+                # cancelled (#805) is cleared by running that run's review_gate
+                # alone again, which posts no verdict. Once per head, spent
+                # before it is asked, like every rerun; refused again after it,
+                # the refusal is said with the rerun spent.
+                gate_key = f"{n}:gate:{head}"
+                if CANCELLED_CHECK.search(str(ex)) and w.get("gate_job") is not None:
+                    if gate_key not in state["rerun"]:
+                        state["rerun"][gate_key] = {"run": w.get("run_id"), "job": "review_gate", "at": now.isoformat()}
+                        persist()
+                        try:
+                            sh.rerun(w["gate_job"])
+                            lines.append(f"#{n}: merge refused on a required check GitHub calls cancelled, though its newest "
+                                         f"validate run {w.get('run_id')} is green: reran that run's review_gate alone, once at "
+                                         f"{head[:7]}; it merges on a later pass once the run reads green again. ({ex})")
+                        except RuntimeError as rex:
+                            say(f"{n}:gate-refused:{head}", f"#{n}: merge refused on a cancelled required check, and the "
+                                                             f"rerun of review_gate was refused, not asked again at this head: {rex}")
+                        continue
+                    # Its own key, so the merge-refused line said before the rerun
+                    # does not hold this one back for REPEAT.
+                    key, text = f"{n}:gate-spent:{head}", (f"#{n}: merge refused: {ex}; review_gate's one rerun at "
+                                                      f"{head[:7]} is spent (asked, or refused), so a person clears it.")
                 else:
-                    say(f"{n}:merge-refused:{head}", text)
+                    key, text = f"{n}:merge-refused:{head}", f"#{n}: merge refused: {ex}"
+                if ticked_device(w["pr"].get("body")) and due(state, key, now):
+                    lead([text])
+                    state["fired"][key] = now.isoformat()
+                else:
+                    say(key, text)
         return None
     try:
         for pr in prs:
@@ -3199,6 +3365,44 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         state["fired"].pop("holds:read", None)
     except (RuntimeError, OSError) as ex:
         say("holds:read", f"could not read the validation slots: {ex}")
+    # 15: one audio lane fault that more than one commit's validation met, said
+    # once a REPEAT while it stands: the lane is buddybox's, and each PR's red
+    # topo_ui is that one fault.
+    try:
+        lanes = set()
+        for f in decide_lane(sh.lane_faults(now), now):
+            key = f"lane:{f['cause']}"
+            lanes.add(key)
+            shas = ", ".join(c[:7] for c in f["commits"][:8]) + (f" and {len(f['commits']) - 8} more" if len(f["commits"]) > 8 else "")
+            say(key, f"audio lane: {len(f['commits'])} commits' topo_ui met the same lane fault on buddybox since "
+                     f"{f['since']:%H:%MZ} ({shas}): {f['text']}. A fault several commits meet is most likely the lane's and not their PRs', "
+                     f"unless they change the lane's own scripts; "
+                     f"`scripts/ci-audio-lane.sh check now` on buddybox says whether it still stands.")
+        state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lane:") or k in lanes}
+        state["fired"].pop("lane:read", None)
+    except (RuntimeError, OSError) as ex:
+        say("lane:read", f"could not read the validations' logs for the audio lane: {ex}")
+
+    # 16: a lent Mac that takes no suite while a run waits on buddybox: its own
+    # --check refuses (its disk, say) or it is not reached, so every run sends
+    # its suites to buddybox's one slot. Said once a REPEAT while it stands.
+    try:
+        lent = set()
+        if sh.validation_waiting():
+            before = {k[len("lent:unreached:"):] for k in state["fired"] if k.startswith("lent:unreached:")}
+            said_of, unreached = decide_lent(sh.lent_status(checkout), True, before)
+            lent |= {f"lent:unreached:{h}" for h in unreached}
+            for h in unreached:
+                state["fired"].setdefault(f"lent:unreached:{h}", now.isoformat())
+            for host, text in said_of:
+                key = f"lent:{host}"
+                lent.add(key)
+                say(key, f"{host} is lent to validation and takes no suite while runs wait on buddybox: {text}. "
+                         f"`scripts/validate-host.sh status` on buddybox says it again once that is mended.")
+        state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lent:") or k in lent}
+        state["fired"].pop("lent:read", None)
+    except (RuntimeError, OSError) as ex:
+        say("lent:read", f"could not read the lent Macs: {ex}")
 
     # 6: the open issues nobody has triaged.
     # Issue lines are the first cut: the pass's PR lines come first, a pass
@@ -3319,7 +3523,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         live = {pr["headRefOid"] for pr in prs}
         opened = {f"pr:{pr['number']}" for pr in prs}
         state["fired"] = {k: v for k, v in state["fired"].items()
-                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:", "hold:"))
+                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:", "hold:", "lane:", "lent:"))
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}
