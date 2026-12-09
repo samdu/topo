@@ -40,22 +40,22 @@ Topo is a public repository (`samdu/topo`, GPL-3.0) built by agent sessions unde
 
 Sam: "we'd need to run our own validation of 'external' PRs, our own tests, our own adversarial review pass, it could get quite costly in itself."
 
-**Today's spend per PR.** From the 36 PRs merged 1 to 9 December 2026, read from GitHub (each PR's Codex verdict comments, `<!-- agent-review: codex -->`, and the `local/*` statuses on its commits, whose descriptions give each suite's minutes):
+**Today's spend per PR.** From the 36 PRs merged 1 to 9 December 2026, read from GitHub (each PR's Codex verdict comments, `<!-- agent-review: codex -->`, and the `local/*` statuses on its commits, whose descriptions give each suite's minutes). A commit carried by more than one PR (19 of the 125 validated) is counted once: the means are the distinct commits' runs over the PRs, and a median gives each commit to the lowest-numbered PR carrying it:
 
 | | Every PR (36) | The 14 with a `topo_unit`, `topo_ui` or `others` status |
 |---|---|---|
 | Codex verdicts | 2.25 mean, 2 median | 2.43 mean, 2 median |
-| Commits validated | 4.0 mean | 6.0 mean |
-| Suite minutes on the Macs | 124 mean, 26 median | 278 mean (about 4.6 hours), 196 median |
+| Commits validated | 3.5 mean | 4.7 mean |
+| Suite minutes on the Macs | 102 mean, 26 median | 224 mean (about 3.7 hours), 194 median |
 
 One validation of a product change is about 50 to 57 suite-minutes split across buddybox and a lent Mac (`topo_unit` 14, `topo_ui` 20 to 25, `others` 17 to 18, on #858's and #885's merged heads). A red run on a head not yet pushed posts no status (`scripts/validate-and-push.sh`), so the minutes are a floor; a red run on a head already pushed posts its failures, and those are counted. Codex's verdicts come out of a weekly allowance (`docs/process.md`, *Why this shape*), and the suites stay off hosted runners because a macOS runner bills at ten times a Linux one (`docs/testing.md`).
 
-The engineer's session, from the Claude Code transcripts of five engineers this sprint on buddybox (the main session and its sub-agents, deduplicated by message): 137k to 435k output tokens and 20M to 80M cache-read tokens a PR (#886 the least, #885 the most, its figure including the TestFlight build its session cut after the merge; #858, #878 and #877 between), on Opus with Haiku for buildbot. No dollar figure is given: the sessions run on a subscription, and what they spend is a share of its allowance, which nothing in the repo records per PR.
+The engineer's session, from the Claude Code transcripts of five engineers this sprint on buddybox (the main session's transcript and its sub-agents', each assistant message counted once by its message id, summing its usage's `output_tokens` and `cache_read_input_tokens`): 137k to 435k output tokens and 20M to 80M cache-read tokens a PR (#886 the least, #885 the most, its figure including the TestFlight build its session cut after the merge; #858, #878 and #877 between), on Opus with Haiku for buildbot. No dollar figure is given: the sessions run on a subscription, and what they spend is a share of its allowance, which nothing in the repo records per PR.
 
 **An outside PR, estimated.** The author does the engineering, so the engineer's session is not the house's cost. What the house adds, each an estimate:
 
 - A steward session that reads the head whole before anything runs (*Contributed Macs*), runs the one adversarial pass Sam names, copies the head across and relays the verdicts: estimated at a third to a half of an engineer's tokens, since it reads and judges but does not build.
-- Validation at the heads it copies, not at every push: one to three full runs, about one to three hours of Mac time, against today's 4.6 for a product PR.
+- Validation at the heads it copies, not at every push: one to three full runs, about one to three hours of Mac time, against today's 3.7 for a product PR.
 - Codex at today's rate, two to three verdicts, from the same weekly allowance as the house's own PRs.
 - An approval from Sam or the PM, which is attention rather than tokens.
 
