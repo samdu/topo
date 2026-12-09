@@ -2885,6 +2885,93 @@ class WholePass(unittest.TestCase):
         self.assertIn("#7: merge refused: ", text)
         self.assertNotIn("#8: merge refused", text)
 
+    # What gh printed for #805: GitHub's refusal over several lines.
+    GATE_CANCELLED = 'GraphQL: Repository rule violations found\n\nRequired status check "review_gate" is cancelled.\n\n (mergePullRequest)'
+
+    def gated(self, **kw):
+        """#7 green at a head that contains main, review_gate its run's third job (id 3)."""
+        return self.scripted(jobs=jobs(test="success", reviewer_ran="success", review_gate="success"), **kw)
+
+    def test_a_merge_refused_on_a_cancelled_check_reruns_review_gate_once_per_head(self):
+        s = self.gated(merge_refused=self.GATE_CANCELLED, state_at_rerun=self.state)
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh pr merge 7 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {HEAD}", calls)
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls, "review_gate's own job, found by name")
+        self.assertEqual(calls.count("gh run rerun"), 1)
+        with open(self.state + ".at-rerun") as f:
+            self.assertIn(f"7:gate:{HEAD}", json.load(f).get("rerun", {}), "spent before it is asked")
+        self.assertIn("reran that run's review_gate alone, once at abc1234", self.texts())
+        # Refused again at the same head: no second rerun, and it is said at once.
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("gh run rerun", calls, "one review_gate rerun a head")
+        self.assertIn("review_gate's one rerun at abc1234 is spent (asked, or refused), so a person clears it",
+                      self.texts(since))
+        # Said once per REPEAT, not every pass.
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("is spent (asked, or refused)", self.texts(since))
+
+    def test_the_spent_line_is_not_held_back_by_an_earlier_refusal_at_the_head(self):
+        # A refusal of another kind at this head first, then the cancelled one twice:
+        # the last is said, though merge-refused fired within REPEAT.
+        p, calls = self.run_pass(self.gated(merge_refused="GraphQL: 2 of 2 required status checks are expected. (mergePullRequest)"))
+        self.assertIn("#7: merge refused: ", self.texts())
+        s = self.gated(merge_refused=self.GATE_CANCELLED)
+        p, calls = self.run_pass(s)
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertIn("is spent (asked, or refused)", self.texts(since))
+
+    def test_several_checks_cancelled_rerun_review_gate_too(self):
+        p, calls = self.run_pass(self.gated(merge_refused="GraphQL: Required status checks \"review_gate\" and \"test\" are cancelled. (mergePullRequest)"))
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+
+    def test_a_new_head_refused_on_a_cancelled_check_has_its_own_rerun(self):
+        state = dict(self.seed, rerun={f"7:gate:{'e' * 40}": {"run": 99, "job": "review_gate", "at": ago(timedelta(hours=1))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        p, calls = self.run_pass(self.gated(merge_refused=self.GATE_CANCELLED))
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+
+    def test_a_merge_refused_for_anything_else_reruns_nothing(self):
+        for refusal in ("GraphQL: Required status check \"review_gate\" is failing (mergePullRequest)",
+                        "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)",
+                        "GraphQL: 2 of 2 required status checks are expected. (mergePullRequest)"):
+            self.setUp()
+            p, calls = self.run_pass(self.gated(merge_refused=refusal))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn("gh run rerun", calls, refusal)
+            self.assertIn("#7: merge refused: ", self.texts())
+
+    def test_a_refused_review_gate_rerun_is_said_and_spends_the_head(self):
+        s = self.gated(merge_refused=self.GATE_CANCELLED, rerun_refused="HTTP 403: Resource not accessible")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+        self.assertIn("the rerun of review_gate was refused, not asked again at this head", self.texts())
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh run rerun", calls)
+        self.assertIn("is spent (asked, or refused)", self.texts(since))
+
+    def test_a_cancelled_check_refusal_still_gives_the_next_pr_its_turn(self):
+        head8, s = self.sequenced(merge_fails={"7": self.GATE_CANCELLED},
+                                  jobs=jobs(test="success", reviewer_ran="success", review_gate="success"))
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+        self.assertIn(f"gh pr merge 8 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {head8}", calls)
+
+    def test_a_cancelled_check_refusal_with_no_review_gate_job_is_only_said(self):
+        p, calls = self.run_pass(self.scripted(merge_refused=self.GATE_CANCELLED))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("gh run rerun", calls)
+        self.assertIn("#7: merge refused: ", self.texts())
+
     def test_another_prs_green_run_on_the_same_head_merges_nothing(self):
         s = self.scripted(prs=[pr(), pr(number=8, headRefName="buddy/y")], runs={HEAD: [run(number=8)]})
         p, calls = self.run_pass(s)
