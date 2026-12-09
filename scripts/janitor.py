@@ -23,7 +23,10 @@ judgement:
      --no-push in a tmux session of its own, from the worktree that holds its
      branch. It merges on a later pass once that head's run is green. Nothing
      else merges unattended, because main's ruleset lets only an admin move it,
-     and no workflow's token is an admin's (docs/janitor.md);
+     and no workflow's token is an admin's (docs/janitor.md). A merge GitHub
+     refuses for a required check it calls cancelled has that run's
+     review_gate job rerun alone, once per head, and merges on a later pass;
+     refused again, it is said;
   2. reruns the reviewer once per head when a red validate run has no
      verdict: `reviewer_ran` red and nothing red outside the reviewer chain.
      It reruns one job, the first red one in the chain, and with
