@@ -38,6 +38,12 @@ final class SurfaceCache {
         /// (`SurfaceSync.pending`): the record is older than what the device holds, so the slot
         /// is left as it is and asked for by name at the next fetch.
         var owes: @MainActor (String) -> Bool
+        /// The slot's mark (`SurfaceWrites.mark`), sampled before each read: a record read before
+        /// the mark moved may be older than a write of this device's own, which a save that landed
+        /// since no longer shows as owed, so the slot is left as it is and asked for again.
+        var mark: @MainActor (String) -> Int
+        /// Every slot's mark, sampled before a read of the feed.
+        var marks: @MainActor () -> [String: Int]
         /// Taken as a fetch begins: whether the login it began under still stands, asked before
         /// each write to the group, so nothing read before a sign-out is written after it.
         var login: @MainActor () -> (@MainActor () -> Bool)
@@ -82,6 +88,9 @@ final class SurfaceCache {
         guard standing() else { return false }
         defaults.removeObject(forKey: Self.unnamedTokenKey)
         let token = keptToken()
+        // Sampled before the feed is read, so a write of this device's own made or landed while
+        // the read was out leaves its slot to the next fetch.
+        let before = writer?.marks() ?? [:]
         let changes: SurfaceRecords.Changes
         var whole = token == nil
         do {
@@ -102,14 +111,20 @@ final class SurfaceCache {
         var waiting: Set<String> = []
 
         /// Whether the slot is left as this device holds it: it owes the slot a write the record
-        /// does not have yet, which is the newer.
-        func owes(_ slot: String) -> Bool { writer?.owes(slot) ?? false }
+        /// does not have yet, or did something to the slot since `marks` were sampled, before the
+        /// read, so the read may be older than what the device holds.
+        func owes(_ slot: String, _ marks: [String: Int]) -> Bool {
+            guard let writer else { return false }
+            return writer.owes(slot) || writer.mark(slot) != marks[slot, default: 0]
+        }
+        /// The slot's mark now, sampled before a read of it by name.
+        func marked(_ slot: String) -> [String: Int] { writer.map { [slot: $0.mark(slot)] } ?? [:] }
         /// Takes `surface` into the group.
-        func take(_ surface: SurfaceRecord) -> Taken {
+        func take(_ surface: SurfaceRecord, _ marks: [String: Int]) -> Taken {
             guard WidgetDocument.isSlot(surface.slot) else { return .done }
             // Asked with nothing awaited between them and the write, so a write of this device's
             // own, or a sign-out, made on the main actor lands either before or after.
-            guard !owes(surface.slot) else { return .waits }
+            guard !owes(surface.slot, marks) else { return .waits }
             guard standing() else { unconfirmed = true; return .done }
             let outcome = store.keep(record: surface, me: writer?.me, counting: writer != nil)
             switch outcome {
@@ -120,13 +135,13 @@ final class SurfaceCache {
             return outcome == .failed ? .failed : .done
         }
         /// The slot's record is gone: the cached slot goes with it.
-        func gone(_ slot: String) -> Taken {
+        func gone(_ slot: String, _ marks: [String: Int]) -> Taken {
             guard WidgetDocument.isSlot(slot) else { return .done }
             // Judged by what is on disk, not by what reads: a cached document that cannot be
             // read just now is still a slot the deletion has to take away, and one a removal
             // left part of.
             guard holds(slot) else { return .done }
-            guard !owes(slot) else { return .waits }
+            guard !owes(slot, marks) else { return .waits }
             guard standing() else { unconfirmed = true; return .done }
             do {
                 try store.remove(slot: slot)
@@ -139,9 +154,9 @@ final class SurfaceCache {
         }
 
         for surface in changes.saved {
-            if take(surface) == .waits { waiting.insert(surface.slot) }
+            if take(surface, before) == .waits { waiting.insert(surface.slot) }
         }
-        for slot in changes.deleted where gone(slot) == .waits { waiting.insert(slot) }
+        for slot in changes.deleted where gone(slot, before) == .waits { waiting.insert(slot) }
         // A record the feed listed that this read could not take whole (an asset that did not
         // load) is asked for by name at each fetch until it reads or is gone. The token moves on
         // without it: a record malformed for good would otherwise hold the token for good, and
@@ -151,11 +166,12 @@ final class SurfaceCache {
         recheck.subtract(changes.saved.map(\.slot))
         recheck.subtract(changes.deleted)
         for slot in recheck.sorted() {
+            let marks = marked(slot)
             switch try? await records.fetch(slot: slot) {
             case .surface(let surface)?:
-                if take(surface) == .done { recheck.remove(slot) }
+                if take(surface, marks) == .done { recheck.remove(slot) }
             case .gone?:
-                if gone(slot) != .waits { recheck.remove(slot) }
+                if gone(slot, marks) != .waits { recheck.remove(slot) }
             case .unreadable?, nil:
                 break
             }
@@ -166,11 +182,12 @@ final class SurfaceCache {
             // asked for by name, and goes only when the answer is that no record is there.
             let listed = Set(changes.saved.map(\.slot) + changes.unreadable)
             for slot in store.slots() where !listed.contains(slot) {
+                let marks = marked(slot)
                 switch try? await records.fetch(slot: slot) {
                 case .gone?:
-                    if gone(slot) == .waits { recheck.insert(slot) }
+                    if gone(slot, marks) == .waits { recheck.insert(slot) }
                 case .surface(let surface)?:
-                    if take(surface) == .waits { recheck.insert(slot) }
+                    if take(surface, marks) == .waits { recheck.insert(slot) }
                 case .unreadable?:
                     break
                 case nil:

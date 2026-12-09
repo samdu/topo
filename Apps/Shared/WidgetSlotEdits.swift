@@ -28,6 +28,9 @@ struct WidgetSlotEdits: Sendable {
     let store: SurfaceStore
     let expect: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async -> Void
     let changed: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async -> Void
+    /// Told the slots `expect` was told of whose write was not made: each owes what it owed before,
+    /// so the copy the write would have replaced is never sent.
+    var unexpect: @Sendable (_ slots: [String]) async -> Void = { _ in }
 
     static let imageBytes = 512 * 1024
     static let imagePixels = 1024
@@ -73,6 +76,7 @@ struct WidgetSlotEdits: Sendable {
         do {
             revision = try store.write(document, slot: slot)
         } catch {
+            await unexpect([slot])
             return .failed("topo: the slot could not be written: \(error.localizedDescription)\n")
         }
         // The document is written, so its record is owed a save whatever happens to the notes.
@@ -111,6 +115,7 @@ struct WidgetSlotEdits: Sendable {
         // Every slot whose document is gone owes its record a clear, the ones removed before a
         // removal failed included, and one whose removal failed after its document went.
         let gone = slots.filter { !FileManager.default.fileExists(atPath: store.url(slot: $0).path) }
+        await unexpect(slots.filter { !gone.contains($0) })
         await changed(gone, .clear)
         if let failure {
             return .failed("topo: \(failure.localizedDescription)\n" + (gone.isEmpty ? "" : "cleared: " + gone.joined(separator: ", ") + "\n"))
@@ -144,6 +149,7 @@ struct WidgetSlotEdits: Sendable {
         do {
             try store.writeImage(png, slot: slot, name: name)
         } catch {
+            await unexpect([slot])
             return .failed("topo: the image could not be written: \(error.localizedDescription)\n")
         }
         await changed([slot], .image(name))

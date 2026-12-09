@@ -105,7 +105,8 @@ struct WidgetTool: Tool {
     // MARK: Writing
 
     private func edits(_ store: SurfaceStore) -> WidgetSlotEdits {
-        WidgetSlotEdits(store: store, expect: { await expect($0, $1) }, changed: { await changed($0, $1) })
+        WidgetSlotEdits(store: store, expect: { await expect($0, $1) }, changed: { await changed($0, $1) },
+                        unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
     }
 
     private func set(_ slot: String, _ text: String, _ store: SurfaceStore) async -> ToolReply {

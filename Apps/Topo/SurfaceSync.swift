@@ -33,8 +33,8 @@ final class SurfaceSync {
 
     /// What is owed, as `SurfaceWrites.encode` keeps it.
     static let owedKey = "topo.surfaces.owed"
-    /// The earlier forms: a slot's `save` or `delete` (read once, into `owedKey`), and a sign-out's
-    /// clears of this phone's records, which no longer exist.
+    /// What an earlier build kept: a slot's `save` or `delete` (read once, into `owedKey`), and a
+    /// list of clears, which is removed unread.
     static let pendingKey = "topo.surfaces.pending"
     static let forgetKey = "topo.surfaces.forget"
 
@@ -85,7 +85,12 @@ final class SurfaceSync {
     /// The slot is about to be written: its record is owed `what` before the write, so a process
     /// ended between the write and `changed` still owes it. Sends nothing now.
     func expect(slot: String, _ what: SurfaceOwed = .whole) {
-        writes.owe(what, slot: slot)
+        writes.expect(what, slot: slot)
+    }
+
+    /// The write `expect` was told of was not made: the slot owes what it owed before.
+    func unexpect(slot: String) {
+        writes.unexpect(slot: slot)
     }
 
     /// The slot was set (`.whole`) or given an image, so its record is owed it. Answers at once;

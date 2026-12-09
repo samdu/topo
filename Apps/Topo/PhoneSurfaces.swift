@@ -21,7 +21,11 @@ enum PhoneSurfaces {
     /// The background refresh's task, permitted in the Info.plist.
     nonisolated static let refreshIdentifier = "zone.hexagon.topo.surfaces"
 
-    static let fetches = SurfaceFetches(fetch: { await fetch() }, schedule: { schedule(at: $0) })
+    static let fetches = SurfaceFetches(fetch: { await fetch() }, schedule: { date in
+        // A signed-out phone's group is empty and stays so: no refresh is asked for it.
+        guard LoginCache.standard.isSignedIn else { return }
+        schedule(at: date)
+    })
 
     /// Registers the sign-out's forgetting. Called once at launch, so a sign-out in a process
     /// that never fetched still forgets.
@@ -35,6 +39,8 @@ enum PhoneSurfaces {
         SurfaceCache.Writer(
             me: me,
             owes: { sync.pending.contains($0) },
+            mark: { sync.writes.mark($0) },
+            marks: { sync.writes.allMarks },
             login: {
                 let epoch = login.epoch
                 return { epoch.isCurrent && signedIn() }
@@ -49,13 +55,18 @@ enum PhoneSurfaces {
     /// Asks for the next background refresh. A refusal (the person turned Background App Refresh
     /// off, or a simulator) leaves the push and the front.
     private static func schedule(at date: Date) {
-        let request = BGAppRefreshTaskRequest(identifier: refreshIdentifier)
-        request.earliestBeginDate = date
-        // On iOS 27 the throwing submit is deprecated (`ContinuedTurns.Scheduler`); nothing waits
-        // on the answer either way.
+        // On iOS 27 the throwing submit is deprecated, and the completion-handler form is not
+        // called from the main thread (`BGTaskScheduler.h`, `ContinuedTurns.Scheduler`); nothing
+        // waits on the answer either way.
         if #available(iOS 27, *) {
-            BGTaskScheduler.shared.submitTaskRequest(request) { _ in }
+            DispatchQueue.global(qos: .utility).async {
+                let request = BGAppRefreshTaskRequest(identifier: refreshIdentifier)
+                request.earliestBeginDate = date
+                BGTaskScheduler.shared.submitTaskRequest(request) { _ in }
+            }
         } else {
+            let request = BGAppRefreshTaskRequest(identifier: refreshIdentifier)
+            request.earliestBeginDate = date
             try? BGTaskScheduler.shared.submit(request)
         }
     }

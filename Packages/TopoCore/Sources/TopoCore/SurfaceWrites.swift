@@ -47,10 +47,11 @@ public enum SurfaceOwed: Codable, Equatable, Sendable {
 /// - `runner` says who wrote last, and decides nothing.
 ///
 /// A device's own write reaches its own copy first and the record after, so what the device draws
-/// never waits on iCloud: what is owed is kept (`keep`) before the copy is written, so a process
-/// ended between the two still owes it, and is sent by passes run one at a time. A write owed
-/// while a pass runs is seen by it, so the pass settles nothing it read before that write and goes
-/// round again. A pass that leaves anything owed is followed by another after `retry`, where one
+/// never waits on iCloud: what is owed is kept (`keep`, `expect`) before the copy is written, so a
+/// process ended between the two still owes it, and is sent by passes run one at a time, nothing
+/// sent for a slot between `expect` and the write. A save carries everything owed when it is
+/// composed, so once it lands the slot owes only what was owed it after that; a write owed while
+/// a pass runs makes the pass go round again. A pass that leaves anything owed is followed by another after `retry`, where one
 /// is given; otherwise the device's next write, launch or sign-in sends it.
 ///
 /// `forget` ends a login: what it owed is dropped, and a pass in flight sends nothing after it,
@@ -94,6 +95,17 @@ public final class SurfaceWrites {
     private var running: Task<Void, Never>?
     private var again = false
     private var retrying: Task<Void, Never>?
+    /// Each slot's mark: moved by every write this device owes it and every save of the slot that
+    /// lands, so a follower that samples it before a read knows whether its read is older than
+    /// something this device did to the slot (`mark(_:)`).
+    private var marks: [String: Int] = [:]
+    /// The slots whose save is on its way, each with what was owed it since that save was made:
+    /// once the save lands, that alone is still owed, since the save carried everything before it.
+    private var since: [String: SurfaceOwed?] = [:]
+    /// The slots about to be written (`expect`) and not yet (`owe`): what each owed before, which
+    /// `unexpect` puts back, and its mark then. Nothing is sent for such a slot, since its copy
+    /// still holds what the write will replace.
+    private var expected: [String: (mark: Int, owed: SurfaceOwed?, since: SurfaceOwed??)] = [:]
     /// Run at the end of each pass, before the loop decides whether to go round again: a suite's
     /// way into the moment a write can land between the last pass and the loop's end.
     public var afterPass: (@MainActor () -> Void)?
@@ -118,19 +130,52 @@ public final class SurfaceWrites {
     /// The slots whose record is behind this device's copy.
     public var pending: Set<String> { Set(owed.keys) }
 
+    /// The slot's mark now: a follower samples it before a read that may be applied to this
+    /// device's copy, and leaves the slot as it is when the mark has moved by the time it applies
+    /// it, since its read may be older than a write of this device's own.
+    public func mark(_ slot: String) -> Int { marks[slot, default: 0] }
+
+    /// Every slot's mark now, sampled before a read of every record (`mark(_:)`).
+    public var allMarks: [String: Int] { marks }
+
+    private func touch(_ slot: String) { marks[slot, default: 0] += 1 }
+
     /// Owes `slot` its record `what`, over anything it owed already. Sends nothing: `flush` does.
     public func owe(_ what: SurfaceOwed, slot: String) {
         owed[slot] = owed[slot].map { $0.then(what) } ?? what
+        if let after = since[slot] { since[slot] = .some(after.map { $0.then(what) } ?? what) }
+        expected[slot] = nil
+        touch(slot)
         keep(owed)
-        // Seen by a pass in flight in this same job, so it settles nothing it read before this
-        // write and goes round again.
+        // Seen by a pass in flight in this same job, so it goes round again for this write.
         if running != nil { again = true }
+    }
+
+    /// The slot is about to be written: owes it `what` now, so a process ended before the write
+    /// still owes it, and sends nothing for the slot until `owe` says the write was made or
+    /// `unexpect` that it was not.
+    public func expect(_ what: SurfaceOwed, slot: String) {
+        let before = (owed: owed[slot], since: since[slot])
+        owe(what, slot: slot)
+        expected[slot] = (mark: mark(slot), owed: before.owed, since: before.since)
+    }
+
+    /// The write `expect` was told of was not made: the slot owes what it owed before, unless
+    /// something else was owed it since.
+    public func unexpect(slot: String) {
+        guard let before = expected.removeValue(forKey: slot), before.mark == mark(slot) else { return }
+        owed[slot] = before.owed
+        if let after = before.since, since[slot] != nil { since[slot] = after }
+        touch(slot)
+        keep(owed)
     }
 
     /// A login ended: nothing it owed is sent, and a pass in flight sends nothing more.
     public func forget() {
         logins += 1
         owed = [:]
+        expected = [:]
+        for slot in since.keys { since[slot] = .some(nil) }
         keep(owed)
         if running != nil { again = true }
     }
@@ -176,54 +221,51 @@ public final class SurfaceWrites {
         } catch {
             return
         }
-        for (slot, what) in owed.sorted(by: { $0.key < $1.key }) {
+        for slot in owed.keys.sorted() {
             guard logins == login else { return }
-            do {
-                if try await write(slot, what, records, login: login) { settle(slot, what) }
-            } catch {
-                continue
-            }
+            try? await write(slot, records, login: login)
         }
     }
 
-    /// The slot's record made what `what` asks over a fresh read, one compare-and-set at a time.
-    /// Answers whether the slot owes nothing more.
-    private func write(_ slot: String, _ what: SurfaceOwed, _ records: SurfaceRecords, login: Int) async throws -> Bool {
+    /// The slot's record made what it owes over a fresh read, one compare-and-set at a time. What
+    /// is sent is composed from what the slot owes as the save is made, not as the pass began, and
+    /// once it lands the slot owes only what was owed it after that (`since`), so a save that
+    /// landed is never sent again over what another device wrote after it.
+    private func write(_ slot: String, _ records: SurfaceRecords, login: Int) async throws {
         for _ in 0..<3 {
             let read = try await records.read(slot: slot)
             // Made from the read and sent with nothing awaited between: the login is checked, and
             // the device's copy read, as the last steps before the write leaves.
-            guard logins == login else { return true }
+            guard logins == login, let what = owed[slot], expected[slot] == nil else { return }
+            since[slot] = .some(nil)
+            defer { since[slot] = nil }
             do {
                 switch compose(slot, what, read) {
                 case .later:
-                    return false
+                    return
                 case .settled:
-                    return true
+                    break
                 case .clear:
                     try await records.clear(slot: slot, runner: runner, at: now(), over: read)
-                    return true
                 case .save(let document, let images, let own):
                     let revision = max(read.revision + 1, own)
                     try await records.save(SurfaceRecord(slot: slot, document: document, revision: revision, updated: now(),
                                                          runner: runner, images: images), over: read)
+                    guard logins == login else { return }
                     saved(slot, revision)
-                    return true
                 }
             } catch RecordDatabaseError.serverRecordChanged {
                 // Another device wrote the slot since the read: read again, and made again over
-                // what it wrote.
+                // what it wrote, with everything owed meanwhile.
                 continue
             }
+            // Landed, or nothing to send: what was owed since is all that is still owed.
+            guard logins == login else { return }
+            owed[slot] = since[slot] ?? nil
+            touch(slot)
+            keep(owed)
+            return
         }
-        return false
-    }
-
-    /// Takes `slot` off the waiting list, unless something owed it anew while this was on its way.
-    private func settle(_ slot: String, _ what: SurfaceOwed) {
-        guard !again, owed[slot] == what else { return }
-        owed[slot] = nil
-        keep(owed)
     }
 
     // MARK: Keeping what is owed

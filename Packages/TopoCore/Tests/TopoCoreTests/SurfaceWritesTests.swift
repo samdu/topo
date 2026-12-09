@@ -442,6 +442,115 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
         #expect(phone.writes.owed.isEmpty)
     }
 
+
+    /// A save that landed is never sent again. The phone's set of `lamps` lands while something
+    /// else is owed (a set of `desk`, owed as the save is made), and the hub sets `lamps` before
+    /// the phone's next pass: that pass sends `desk` alone, and the hub's later write stands.
+    @Test func aSaveThatLandedIsNotSentAgainOverALaterWrite() async throws {
+        let phone = Device("ios-phone", db: db)
+        let hub = Device("mac-hub", db: db)
+        let saves = Counter()
+        await db.setBeforeSave { saved in
+            guard saved.first?.string("runner") == "ios-phone" else { return }
+            switch saves.next() {
+            case 1: await MainActor.run { phone.set("desk", name: "desk") }
+            case 2:
+                await MainActor.run { hub.set("lamps", name: "hub's") }
+                await hub.writes.flush()
+            default: break
+            }
+        }
+        phone.set("lamps", name: "phone's")
+        await phone.writes.flush()
+        await db.setBeforeSave(nil)
+
+        let lamps = try #require(try await live(db))
+        #expect(Device.copy(lamps.document, revision: 0)?.name == "hub's", "the hub's later set stands")
+        #expect(lamps.runner == "mac-hub")
+        #expect(lamps.revision == 2)
+        #expect(try await live(db, "desk")?.runner == "ios-phone")
+        #expect(phone.writes.owed.isEmpty)
+        let phones = await db.writes.filter { $0.string("runner") == "ios-phone" }.count
+        #expect(phones == 2, "lamps once and desk once")
+    }
+
+    /// What is owed while a save is on its way is all that is owed once it lands: a tap made while
+    /// the phone's set was out is laid on the record as the hub left it after, not sent as the
+    /// whole slot over the hub's set.
+    @Test func aTapOwedWhileASaveWasOutIsLaidOnTheLaterWrite() async throws {
+        let phone = Device("ios-phone", db: db)
+        let hub = Device("mac-hub", db: db)
+        let saves = Counter()
+        await db.setBeforeSave { saved in
+            guard saved.first?.string("runner") == "ios-phone" else { return }
+            switch saves.next() {
+            case 1:
+                await MainActor.run {
+                    phone.tap("lamps", "desk")
+                    phone.set("hall", name: "hall")
+                }
+            case 2:
+                await MainActor.run { hub.set("lamps", name: "hub's", toggles: ["desk": false, "porch": true]) }
+                await hub.writes.flush()
+            default: break
+            }
+        }
+        phone.set("lamps", name: "phone's", toggles: ["desk": false])
+        await phone.writes.flush()
+        await db.setBeforeSave(nil)
+
+        let lamps = try #require(try await live(db))
+        #expect(Device.copy(lamps.document, revision: 0)?.name == "hub's", "the hub's design stands")
+        #expect(toggles(lamps) == ["desk": true, "porch": true], "the tap is laid on it")
+        #expect(lamps.runner == "ios-phone")
+        #expect(lamps.revision == 3)
+        #expect(phone.writes.owed.isEmpty)
+    }
+
+    /// A slot about to be written sends nothing until the write is made, and a write that was not
+    /// made owes what the slot owed before it: the copy it would have replaced is never sent as
+    /// the whole slot.
+    @Test func aWriteExpectedSendsNothingAndOneNotMadeIsTakenBack() async throws {
+        let phone = Device("ios-phone", db: db)
+        let hub = Device("mac-hub", db: db)
+        phone.copies["lamps"] = .init(name: "phone's old", toggles: [:], revision: 1)
+        hub.set("lamps", name: "hub's")
+        await hub.writes.flush()
+
+        phone.writes.expect(.whole, slot: "lamps")
+        #expect(phone.kept == ["lamps": .whole], "owed before the write, so a process ended between them still owes it")
+        await phone.writes.flush()
+        #expect(try await live(db)?.runner == "mac-hub", "nothing is sent while the write is expected")
+        phone.writes.unexpect(slot: "lamps")
+        #expect(phone.writes.owed.isEmpty)
+        #expect(phone.kept.isEmpty)
+        await phone.writes.flush()
+        #expect(try await live(db)?.runner == "mac-hub", "the old copy is never sent")
+
+        // Expected and then made: sent.
+        phone.writes.expect(.whole, slot: "lamps")
+        phone.copies["lamps"] = .init(name: "phone's new", toggles: [:], revision: 0)
+        phone.writes.owe(.whole, slot: "lamps")
+        phone.writes.unexpect(slot: "lamps")
+        #expect(phone.writes.owed == ["lamps": .whole], "a write made is not taken back")
+        await phone.writes.flush()
+        #expect(Device.copy(try #require(try await live(db)).document, revision: 0)?.name == "phone's new")
+    }
+
+    /// A slot's mark moves with every write this device owes it and every save of it that lands,
+    /// which is how a follower knows its read may be older than this device's own write.
+    @Test func aSlotsMarkMovesAtEachWriteAndEachLanding() async throws {
+        let phone = Device("ios-phone", db: db)
+        #expect(phone.writes.mark("lamps") == 0)
+        phone.set("lamps", name: "one")
+        let owed = phone.writes.mark("lamps")
+        #expect(owed > 0)
+        await phone.writes.flush()
+        #expect(phone.writes.mark("lamps") > owed, "the landing moves it")
+        #expect(phone.writes.allMarks["lamps"] == phone.writes.mark("lamps"))
+        #expect(phone.writes.mark("desk") == 0)
+    }
+
     /// Parts gather; a whole slot or a clear stands for what came before; parts over a clear
     /// not yet sent are the whole slot. The earlier form of the owed list is read.
     @Test func whatIsOwedGathers() {
@@ -457,6 +566,13 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
         let owed: [String: SurfaceOwed] = ["a": desk, "b": .clear]
         #expect(SurfaceWrites.decode(SurfaceWrites.encode(owed)) == owed)
     }
+}
+
+/// Counts from 1, from any task.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
 }
 
 /// True the first time only, from any task.

@@ -81,15 +81,18 @@ struct HubWidgetTool: Tool {
             return .ok(await list())
         case ("set", 3):
             await follow()
+            guard !Task.isCancelled else { return Self.cancelled }
             let reply = await edits.set(arguments[1], arguments[2]) { Self.judge($0) }
             return await sent(reply, slots: [arguments[1]])
         case ("image", 4):
             await follow()
+            guard !Task.isCancelled else { return Self.cancelled }
             let (slot, name, path) = (arguments[1], arguments[2], arguments[3])
             let reply = await edits.image(slot: slot, name: name) { try Self.png(atMacPath: path) }
             return await sent(reply, slots: [slot])
         case ("clear", 1), ("clear", 2):
             await follow()
+            guard !Task.isCancelled else { return Self.cancelled }
             let slot = arguments.count == 2 ? arguments[1] : nil
             let slots = slot.map { [$0] } ?? store.slots()
             let reply = await edits.clear(slot)
@@ -102,21 +105,28 @@ struct HubWidgetTool: Tool {
     private var edits: WidgetSlotEdits {
         let writes = writes
         return WidgetSlotEdits(store: store,
-                               expect: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
-                               changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } })
+                               expect: { slots, owed in await MainActor.run { for slot in slots { writes.expect(owed, slot: slot) } } },
+                               changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
+                               unexpect: { slots in await MainActor.run { for slot in slots { writes.unexpect(slot: slot) } } })
     }
 
     /// The copy made the records' before a call reads or writes it: what was owed is sent first,
-    /// then every record read and kept, the slots still owed left as this Mac holds them. A read
-    /// that fails leaves the copy as the last one made it.
+    /// then every record read and kept, the slots still owed left as this Mac holds them, and so is
+    /// any slot this Mac wrote or saved while the read was out (its mark moved), since the read
+    /// may be older than that write. A read that fails leaves the copy as the last one made it.
     private func follow() async {
         await writes.flush()
+        let before = await MainActor.run { writes.allMarks }
         guard let reads = try? await records.all() else { return }
         await MainActor.run {
             let owed = writes.pending
-            store.follow(all: reads, me: runner, owes: { owed.contains($0) })
+            store.follow(all: reads, me: runner, owes: { owed.contains($0) || writes.mark($0) != before[$0, default: 0] })
         }
     }
+
+    /// The call's answer when the tool service gave up on it while it followed the records: it
+    /// writes nothing after the mind was told there was no answer.
+    private static let cancelled = ToolReply.failed("topo: the call ran past its time; nothing was written\n")
 
     // MARK: Reading
 

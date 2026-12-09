@@ -179,6 +179,50 @@ final class PhoneSurfacesTests: XCTestCase {
         XCTAssertEqual(defaults.stringArray(forKey: SurfaceCache.recheckKey), [])
     }
 
+    /// A record read before the phone's own save of the slot landed is older than what the phone
+    /// holds, though nothing is owed by the time it is applied: the fetch leaves the slot as the
+    /// phone wrote it and asks for it again, and the next read keeps the phone's write.
+    func testARecordReadBeforeThePhonesOwnSaveLandedIsLeft() async throws {
+        let earlier = InMemoryRecordDatabase()
+        let records = SurfaceRecords(database: earlier)
+        try await records.save(SurfaceRecord(slot: "agenda", document: Self.document("the hub's"), revision: 1, updated: Date(),
+                                             runner: Self.hub), over: records.read(slot: "agenda"))
+        var writer = PhoneSurfaces.writer(me: "phone-1", sync: sync, login: login, signedIn: { true })
+        // The marks as the read sampled them, before the phone wrote and saved the slot.
+        let sampled = sync.writes.allMarks
+        writer.marks = { sampled }
+        try phoneSets("agenda", "the phone's")
+        await sync.flush()
+        XCTAssertEqual(sync.pending, [])
+        let stale = SurfaceCache(records: records, store: store, defaults: defaults, environment: .development, writer: writer,
+                                 changed: {})
+        await stale.fetch()
+        XCTAssertTrue(says("agenda", "the phone's"), "a read older than the phone's own save was kept")
+        XCTAssertEqual(defaults.stringArray(forKey: SurfaceCache.recheckKey), ["agenda"], "not asked for again")
+
+        await cache().fetch()
+        XCTAssertTrue(says("agenda", "the phone's"))
+        XCTAssertEqual(defaults.stringArray(forKey: SurfaceCache.recheckKey), [])
+    }
+
+    /// The hub's way of following, every record read whole (`SurfaceStore.follow(all:)`): a slot a
+    /// record holds is kept, one no record holds is taken away, and a slot the device owes, or
+    /// wrote since the read, is left as it is either way.
+    func testFollowingEveryRecordLeavesWhatTheDeviceOwes() async throws {
+        try await saves("agenda", "the hub's")
+        try await saves("tides", "the hub's")
+        for (slot, words) in [("tides", "mine"), ("owed", "mine"), ("gone", "stale")] {
+            try store.write(WidgetDocument.read(Self.document(words)).document, slot: slot)
+        }
+        let reads = try await SurfaceRecords(database: database).all()
+        let whole = store.follow(all: reads, me: "phone-1", owes: { ["tides", "owed"].contains($0) })
+        XCTAssertTrue(whole)
+        XCTAssertTrue(says("agenda", "the hub's"))
+        XCTAssertTrue(says("tides", "mine"), "a record was kept over a slot the device owes")
+        XCTAssertTrue(says("owed", "mine"), "a slot the device owes was taken away for having no record")
+        XCTAssertFalse(store.slots().contains("gone"), "a slot no record holds was left")
+    }
+
     /// A toggle tapped on a slot the hub wrote: the phone's state is laid on the hub's document
     /// as the record holds it, as the slot's next revision, and the hub's next `set` lands over it
     /// and is followed.
