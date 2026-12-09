@@ -130,6 +130,13 @@ printf '#!/bin/sh\necho "error: 7 GB available under the cache, and a suite want
 chmod +x "$checkout/scripts/mac-suite.sh"
 run status
 case "$out" in $held_for"unlocked, its lid open; and its --check refuses: 7 GB available under the cache, and a suite wants 10") ok "status: what the Mac's own --check refuses is said" ;; *) fail "status, --check refuses: $out" ;; esac
+# A suite running there now: the Mac is taking suites, and its check is not run (its disk is the
+# suite's, mid-suite).
+bash -c 'sleep 30; :' "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/run-1" &
+suite=$!
+run status
+kill "$suite" 2>/dev/null; wait "$suite" 2>/dev/null
+case "$out" in $held_for"unlocked, its lid open; running a validation's suite now") ok "status: a Mac running a suite says so, and its check is not run" ;; *) fail "status, running a suite: $out" ;; esac
 rm -rf "$checkout"
 run on laptop 1
 second="$(awake laptop)"

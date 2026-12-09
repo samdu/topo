@@ -820,20 +820,37 @@ class Sequence(unittest.TestCase):
 
 
 class Lent(unittest.TestCase):
-    """A lent Mac whose own --check refuses, or that is not reached, is said
-    while a run waits; one only not held awake, or with nobody waiting, is not."""
+    """A lent Mac that takes no suite is said while a run waits: one its own
+    --check refuses, whose lid is closed or whose locked session stops the
+    suites, or one not reached at two passes running. One running a suite, one
+    only not held awake, or a lock that stops nothing is not."""
 
-    REFUSING = "held awake for 4 h 3 min more, 1 at once; unlocked, its lid open; and its --check refuses: 7 GB available"
+    HELD = "held awake for 4 h 3 min more, 1 at once; "
+    REFUSING = HELD + "unlocked, its lid open; and its --check refuses: 7 GB available"
+    LOCKED = HELD + ("but its disk is encrypted and the session of sam is locked, or is not the one on the screen, "
+                     "so topo_unit and topo_ui:quiet do not run there until it is unlocked")
+    SHUT = HELD + "but its lid is closed, which sleeps it, so no suite runs there until it is opened"
+    HARMLESS_LOCK = HELD + ("but the session of sam is locked, or is not the one on the screen, which stops no suite "
+                            "there, since its disk is not encrypted")
+    RUNNING = HELD + "unlocked, its lid open; running a validation's suite now"
 
-    def test_a_refusing_or_unreached_mac_is_said_while_a_run_waits(self):
-        statuses = {"flat-boi": self.REFUSING, "thicc-boi": "not reached", "other": "held awake for 1 h 0 min more, 1 at once; unlocked, its lid open"}
-        self.assertEqual(janitor.decide_lent(statuses, True), [("flat-boi", self.REFUSING), ("thicc-boi", "not reached")])
+    def test_a_mac_that_takes_no_suite_is_said_while_a_run_waits(self):
+        statuses = {"a": self.REFUSING, "b": self.LOCKED, "c": self.SHUT}
+        self.assertEqual(janitor.decide_lent(statuses, True)[0], sorted(statuses.items()))
 
-    def test_a_mac_only_not_held_awake_is_not(self):
-        self.assertEqual(janitor.decide_lent({"thicc-boi": "not held awake"}, True), [])
+    def test_a_mac_taking_suites_or_held_harmlessly_is_not(self):
+        statuses = {"a": self.RUNNING, "b": self.HARMLESS_LOCK, "c": "not held awake",
+                    "d": self.HELD + "unlocked, its lid open"}
+        self.assertEqual(janitor.decide_lent(statuses, True)[0], [])
+
+    def test_not_reached_is_said_only_at_the_second_pass_running(self):
+        said, unreached = janitor.decide_lent({"flat-boi": "not reached"}, True)
+        self.assertEqual((said, unreached), ([], {"flat-boi"}))
+        said, _ = janitor.decide_lent({"flat-boi": "not reached"}, True, unreached)
+        self.assertEqual(said, [("flat-boi", "not reached")])
 
     def test_nothing_is_said_while_nobody_waits(self):
-        self.assertEqual(janitor.decide_lent({"flat-boi": self.REFUSING}, False), [])
+        self.assertEqual(janitor.decide_lent({"flat-boi": self.REFUSING}, False)[0], [])
 
 
 class Holds(unittest.TestCase):

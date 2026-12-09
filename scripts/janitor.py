@@ -115,8 +115,9 @@ judgement:
      on buddybox reds every PR's topo_ui at once;
  16. reports a Mac lent to validation that takes no suite while a run waits
      on buddybox: one whose own `mac-suite.sh --check` refuses (its disk,
-     say), or that is not reached, as origin/main's `validate-host.sh
-     status` says it.
+     say), whose lid is closed or whose lock stops its suites, or that is not
+     reached at two passes running, as origin/main's `validate-host.sh
+     status` says it; one running a suite now is taking them.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, a reviewer still red after its
@@ -1625,16 +1626,24 @@ def decide_lane(faults, now):
     return out
 
 
-def decide_lent(statuses, waiting):
+def decide_lent(statuses, waiting, unreached_before=frozenset()):
     """The lent Macs that take no suite while a run waits on buddybox, as
-    [(host, status)]. `statuses` maps each Mac `scripts/validate-host.sh status`
-    names to what it says of it; one its own --check refuses, or one not
-    reached, is sent no suite by any run. A Mac only not held awake still takes
-    suites, and is not one. Nothing while nobody waits. Pure."""
+    ([(host, status)], the hosts not reached now). `statuses` maps each Mac
+    `scripts/validate-host.sh status` names to what it says of it. A Mac its
+    own --check refuses, whose lid is closed, or whose locked session stops the
+    suites on its encrypted disk is sent no suite by any run; one not reached
+    is said only when it was not reached at the pass before too
+    (`unreached_before`), since a moment's ssh failure is not a Mac gone. A Mac
+    running a suite now is taking them, whatever its disk reads mid-suite, and
+    one only not held awake still takes them. Nothing while nobody waits. Pure."""
+    unreached = {host for host, text in statuses.items() if text == "not reached"}
     if not waiting:
-        return []
-    return [(host, text) for host, text in sorted(statuses.items())
-            if "--check refuses" in text or text == "not reached"]
+        return [], unreached
+    stops = ("--check refuses", "until it is unlocked", "until it is opened")
+    out = [(host, text) for host, text in sorted(statuses.items())
+           if "running a validation's suite now" not in text
+           and (any(s in text for s in stops) or (host in unreached and host in unreached_before))]
+    return out, unreached
 
 
 def due(state, key, now):
@@ -3368,7 +3377,12 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     try:
         lent = set()
         if sh.validation_waiting():
-            for host, text in decide_lent(sh.lent_status(checkout), True):
+            before = {k[len("lent:unreached:"):] for k in state["fired"] if k.startswith("lent:unreached:")}
+            said_of, unreached = decide_lent(sh.lent_status(checkout), True, before)
+            lent |= {f"lent:unreached:{h}" for h in unreached}
+            for h in unreached:
+                state["fired"].setdefault(f"lent:unreached:{h}", now.isoformat())
+            for host, text in said_of:
                 key = f"lent:{host}"
                 lent.add(key)
                 say(key, f"{host} is lent to validation and takes no suite while runs wait on buddybox: {text}. "

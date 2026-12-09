@@ -111,12 +111,16 @@ case "$what" in
     # What the Mac'"'"'s own scripts/mac-suite.sh --check refuses of the suites a lent Mac takes,
     # run from its validation checkout as a run there runs it, less the lid and the session,
     # said below: the disk, the toolchain, a runtime. A Mac no run has reached has no checkout.
+    # A suite running there now is the Mac taking suites, whatever its disk reads mid-suite:
+    # every process of one has its run'"'"'s results directory under $cache/logs in its arguments.
     refuses=""
-    if [ -x "$cache/checkout/scripts/mac-suite.sh" ]; then
+    if ps -axww -o args= 2>/dev/null | grep -v grep | grep -qF "$cache/logs/"; then
+      refuses="; running a validation'"'"'s suite now"
+    elif [ -x "$cache/checkout/scripts/mac-suite.sh" ]; then
       refuses="$(cd "$cache/checkout" && bash -lc "scripts/mac-suite.sh --check --cache \"$cache\" topo_unit others topo_ui:quiet" 2>&1 >/dev/null \
         | sed -n "s/^error: //p" | grep -v -e "lid is closed" -e "the session of" | sed "s/\.$//" | paste -sd ";" - | sed "s/;/; /g" || true)"
+      refuses="${refuses:+; and its --check refuses: $refuses}"
     fi
-    refuses="${refuses:+; and its --check refuses: $refuses}"
     if held; then
       left=$((ends - $(date +%s)))
       # Each thing that stops a suite there, as --check judges it: a closed lid stops every

@@ -68,9 +68,10 @@
 #      quiet one (`topo_ui:quiet`, every UI class but the microphone's) there as any suite,
 #      and the microphone's (`topo_ui:mic`) here whatever is named, the audio lane being
 #      buddybox's, and last. With the Mac
-#      busy, unusable or losing the quiet part, `topo_ui` runs here whole in one call. A Mac that is not reached, lacks something or loses the suite partway
-#      is said, runs nothing more of this validation, and is never a red suite: the suite
-#      runs here. A pass counts only when the connection outlived it. A red result the Mac
+#      busy, unusable or losing the quiet part, `topo_ui` runs here whole in one call. A Mac that lacks something is said
+#      and asked again (a minute on, then every ten), its suites running here meanwhile; one
+#      that is not reached or loses the suite partway is said and runs nothing more of this
+#      validation. Neither is ever a red suite: the suite runs here. A pass counts only when the connection outlived it. A red result the Mac
 #      wrote is red, as this Mac's would be, whatever there made it so.
 #   4. Pushes the commit to its branch on origin, without force, only when every suite passed.
 #      A red suite pushes nothing. --no-push never pushes. A push to a PR that is ready and whose
