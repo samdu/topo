@@ -1430,8 +1430,8 @@ rm -f "$there/slots.count"
 # never starts what it keeps fails the case rather than the whole test.
 mkdir -p "$work/bash32"; ln -sf /bin/bash "$work/bash32/bash"
 bounded() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
-out32="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bash32:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=5 bounded 60 "$repo/scripts/validate-and-push.sh" --hold --limit 30s -- sh -c 'echo "held under $BASH_VERSION"' 2>&1)" && status=0 || status=$?
-is "under bash 3.2: a hold there runs its command" "$status:$(grep -c '^held under $' <<< "$out32")" "0:1"
+out32="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bash32:$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=5 bounded 60 "$repo/scripts/validate-and-push.sh" --hold --limit 30s -- sh -c 'echo "held under bash 3.2"' 2>&1)" && status=0 || status=$?
+is "under bash 3.2: a hold there runs its command" "$status:$(grep -c '^held under bash 3.2$' <<< "$out32")" "0:1"
 is "under bash 3.2: no record is left there" "$(cat "$there/slots/1/suite" 2>/dev/null)" ""
 git -C "$theirs" commit -q --allow-empty -m "bash 3.2"
 out32="$(cd "$theirs" && PATH="$work/bash32:$work/bin:$PATH" FAKE_RECORD="$work/host-hold/record32" TOPO_VALIDATE_HOSTS= LOCK_WAIT=5 bounded 120 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
