@@ -285,7 +285,8 @@ final class PhoneSurfacesTests: XCTestCase {
         try store.writeImage(Data([9]), slot: "agenda", name: "sky")
         sync.changed(slot: "agenda", .image("sky"))
         await sync.flush()
-        let saved = try XCTUnwrap(try await record("agenda"))
+        let found = try await record("agenda")
+        let saved = try XCTUnwrap(found)
         XCTAssertEqual(saved.images, ["sky": Data([9]), "sea": Data([2]), "moon": Data([3])])
         var expected = WidgetDocument.read(Self.document("the hub's next"), from: .store).document
         let laid = WidgetDocument.read(saved.document, from: .store).document
