@@ -806,6 +806,40 @@ class Decisions(unittest.TestCase):
             finally:
                 janitor.MESH_ENV = old
 
+    def test_a_posted_message_not_taken_in_posted_keep_goes_again_in_the_digest_by_the_route_of_the_day(self):
+        posts = []
+        class Sh(PmRunning):
+            def post(self, url, body, token):
+                posts.append((url, body["id"], body["text"]))
+                if url == "http://dead/deliver":
+                    raise RuntimeError("No route to host")
+                return 200, "ok"
+        dead = {"id": "dead", "at": "2026-09-26T19:00Z", "lines": ["at abc1234 failed"],
+                "sent": {"url": "http://dead/deliver", "body": {"id": "dead", "to": "topo-pm", "text": "old"}},
+                "sent_at": (NOW - timedelta(minutes=30)).isoformat()}
+        with tempfile.TemporaryDirectory() as d:
+            env = os.path.join(d, "env")
+            with open(env, "w") as f:
+                f.write("export BRIDGE_PEER_TOKEN=t\n")
+            old, janitor.MESH_ENV = janitor.MESH_ENV, env
+            try:
+                # Repeats fold, so the digest never reaches the cap; inside POSTED_KEEP the post waits.
+                state = {"undelivered": [dict(dead)], "pending": ["at def5678 failed"]}
+                janitor.deliver(Sh(), state, NOW, log=lambda s: None, warn=lambda s: None)
+                self.assertEqual([u for u, _, _ in posts], ["http://dead/deliver"])
+                posts.clear()
+                later = NOW + janitor.POSTED_KEEP
+                state["pending"] = ["at 0a0b0c0 failed"]
+                janitor.deliver(Sh(), state, later, log=lambda s: None, warn=lambda s: None)
+                self.assertEqual(len(posts), 1, posts)
+                url, mid, text = posts[0]
+                self.assertEqual(url, janitor.MESH_DELIVER_URL)
+                self.assertNotEqual(mid, "dead", "its lines go under the digest's id")
+                self.assertIn("at 0a0b0c0 failed (said 3 times while the report was undelivered; at abc1234, def5678)", text)
+                self.assertEqual(state["undelivered"], [])
+            finally:
+                janitor.MESH_ENV = old
+
     def test_the_peer_token_is_read_off_the_bridges_env_file(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "env")
@@ -917,6 +951,8 @@ class Holds(unittest.TestCase):
         got = janitor.fold(["at abc1234 failed", "x", "at def5678 failed", "reran run 12345678", "reran run 87654321", "x"])
         self.assertEqual(got, ["at def5678 failed (said 2 times while the report was undelivered; at abc1234)",
                                "reran run 12345678", "reran run 87654321", "x (said 2 times while the report was undelivered)"])
+        self.assertEqual(janitor.fold(["at 1234567 failed", "at 7654321 failed"]),
+                         ["at 7654321 failed (said 2 times while the report was undelivered; at 1234567)"], "a short hash of digits")
         again = janitor.fold(got + ["at 0a0b0c0 failed"])
         self.assertIn("at 0a0b0c0 failed (said 3 times while the report was undelivered; at abc1234, def5678)", again)
         self.assertEqual(janitor.DROPPED.fullmatch("12 older lines not delivered in time were dropped.").group(1), "12")
@@ -1694,7 +1730,8 @@ if tool == "gh":
     if a[0] == "api" and "/jobs?" in a[1]: out(S["jobs"])
     if a[0] == "api" and a[1].endswith("/commits/main"): out(S["main"])
     if a[0] == "api" and re.fullmatch(r"repos/samdu/topo/commits/[0-9a-f]+/status\?per_page=100", a[1]):
-        out(S.get("statuses", {}).get(a[1].split("/")[4], []))
+        got = S.get("statuses", {}).get(a[1].split("/")[4], [])
+        out({"n": S.get("statuses_total", {}).get(a[1].split("/")[4], len(got)), "c": got})
     if a[0] == "api" and "/commits/" in a[1]:
         if S.get("parents_error"): print(S["parents_error"], file=sys.stderr); sys.exit(1)
         sha = a[1].rsplit("/", 1)[1]
@@ -4701,9 +4738,14 @@ class WholePass(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(said(), 1, "once a head, from the head's first run though a newer one stands")
         self.assertIn(f"#7 (buddy/x, a draft): its head {HEAD[:7]} has had a validate run for 26 h", Bridge.received[0]["body"]["text"])
+        other = "fedcba9" + "1" * 33
+        self.run_pass(dict(s, prs=[pr(isDraft=True, headRefOid=other)], runs={other: old}))
+        self.assertEqual(said(), 2, "a new head is said again")
         os.remove(self.state)
+        many = old + [run_at(timedelta(hours=1), "failure", id=200 + i) for i in range(98)]
         for kw in (dict(statuses={HEAD: ["local/topo_unit"]}), dict(jobs=jobs(test="success")),
-                   dict(runs={HEAD: [run_at(timedelta(hours=2), "failure")]})):
+                   dict(runs={HEAD: [run_at(timedelta(hours=2), "failure")]}),
+                   dict(statuses={HEAD: ["ci/a"]}, statuses_total={HEAD: 101}), dict(runs={HEAD: many})):
             Bridge.received = []
             p, calls = self.run_pass(dict(s, **kw))
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -4720,6 +4762,15 @@ class WholePass(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(said(), 1)
         self.assertIn("publish-topo.sh --dev 7", Bridge.received[0]["body"]["text"])
+        other = "fedcba9" + "1" * 33
+        self.run_pass(dict(s, prs=[pr(headRefOid=other, body="- [ ] device: the phone")], runs={other: [run_at(timedelta(hours=3))]},
+                           gate={other: 0}))
+        self.assertEqual(said(), 2, "a new head is said again")
+        # A run red only at the review cap is final-at-cap when the gate says so: said too.
+        os.remove(self.state)
+        Bridge.received = []
+        self.run_pass(dict(s, runs={HEAD: [run_at(timedelta(hours=3), "failure")]}))
+        self.assertEqual(said(), 1, "final-at-cap")
         # Green a moment ago, a draft, or not final: nothing.
         os.makedirs(os.path.join(self.work, "github", "topo-ota-dev.pr", "pr-7.lock"))
         os.remove(self.state)

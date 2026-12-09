@@ -268,6 +268,7 @@ LANE_WINDOW = timedelta(hours=3)   # the validations read for one audio lane fau
 LANE_DEAD = re.compile(r"::error::audio lane (?:dead \S+(?: \S+)*? the microphone test|already started): (.+)$")   # ci-audio-lane.sh: check <when> (started, before, after), and start refused
 RUN_NAME = re.compile(r"^(\d{8}T\d{6}Z)-\d+$")
 PENDING_MAX = 200                  # report lines kept for a later delivery
+POSTED_KEEP = timedelta(hours=2)   # a posted message not taken this long goes again in the digest, by the route of the day
 
 UNCHECKED = re.compile(r"^\s*[-*] \[ \]", re.M)
 # The reviewer's jobs, in the order they run: each waits on the ones before it.
@@ -1598,6 +1599,18 @@ def gb(n):
     return f"{n / 1024 ** 3:.1f} GB"
 
 
+def live_record(lines, began_now):
+    """When a validation slot's record began, if it names a process that is
+    still the one that began then (`began_now`, ps's start for its pid now),
+    else None. Pure."""
+    if len(lines) < 3 or not lines[0].isdigit() or not began_now or began_now.split() != lines[1].split():
+        return None
+    try:
+        return datetime.strptime(" ".join(lines[1].split()), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
 def decide_holds(records, now):
     """The --hold commands standing past their limit and HOLD_GRACE, as
     [{slot, pid, held, limit}]. `records` maps a slot to the lines of its
@@ -1606,13 +1619,8 @@ def decide_holds(records, now):
     pid now, so a record of a pid gone or reused stands for nothing. Pure."""
     out = []
     for slot, (lines, began_now) in sorted(records.items()):
-        if len(lines) < 4 or lines[2] != "hold" or not lines[0].isdigit() or not lines[3].isdigit():
-            continue
-        if not began_now or began_now.split() != lines[1].split():
-            continue
-        try:
-            start = datetime.strptime(" ".join(lines[1].split()), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
-        except ValueError:
+        start = live_record(lines, began_now)
+        if start is None or len(lines) < 4 or lines[2] != "hold" or not lines[3].isdigit():
             continue
         held, limit = now - start, timedelta(seconds=int(lines[3]))
         if held >= limit + HOLD_GRACE:
@@ -1628,13 +1636,8 @@ def decide_suites(records, now):
     pid gone or reused stands for nothing. Pure."""
     out = []
     for slot, (lines, began_now) in sorted(records.items()):
-        if len(lines) < 3 or lines[2] == "hold" or not lines[0].isdigit():
-            continue
-        if not began_now or began_now.split() != lines[1].split():
-            continue
-        try:
-            start = datetime.strptime(" ".join(lines[1].split()), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
-        except ValueError:
+        start = live_record(lines, began_now)
+        if start is None or lines[2] == "hold":
             continue
         typical = timedelta(minutes=SUITE_TYPICAL.get(lines[2], SUITE_TYPICAL_DEFAULT))
         limit = max(SUITE_OVER * typical, SUITE_FLOOR)
@@ -1788,17 +1791,21 @@ class Shell:
         runs = self.gh_api(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?head_sha={head}&event=pull_request&per_page=100",
                            "[.workflow_runs[] | {id, status, conclusion, created_at, updated_at, prs: [.pull_requests[].number]}]") or []
         pick = pick_run(runs, number)
-        if pick:
-            # When the head was first validated for this PR: a ready toggle starts a newer run.
+        if pick and len(runs) < 100:
+            # When the head was first validated for this PR: a ready toggle starts a newer run. A
+            # full page may have left the first off, and then no first is known.
             pick = dict(pick, first_at=min(r["created_at"] for r in runs if number in (r.get("prs") or [])))
         return pick
 
     def statuses(self, head):
         """The contexts of the commit statuses on a head (the newest of each)."""
-        got = self.gh_api(f"repos/{REPO}/commits/{head}/status?per_page=100", "[.statuses[].context]")
-        if not isinstance(got, list) or not all(isinstance(c, str) for c in got):
+        got = self.gh_api(f"repos/{REPO}/commits/{head}/status?per_page=100", "{n: .total_count, c: [.statuses[].context]}")
+        if not (isinstance(got, dict) and isinstance(got.get("n"), int) and isinstance(got.get("c"), list)
+                and all(isinstance(c, str) for c in got["c"])):
             raise RuntimeError(f"the statuses of {head[:7]} answered {got!r}"[:200])
-        return got
+        if got["n"] > len(got["c"]):
+            raise RuntimeError(f"the statuses of {head[:7]} came back {len(got['c'])} of {got['n']}, not whole")
+        return got["c"]
 
     def job_log(self, job_id):
         """A job's whole log, as GitHub keeps it, escape sequences and all."""
@@ -1869,10 +1876,7 @@ class Shell:
 
     def pr_state(self, number):
         """The PR's state, OPEN, MERGED or CLOSED, read again."""
-        got = self.gh_api(f"repos/{REPO}/pulls/{number}", "{merged, state}")
-        if not isinstance(got, dict) or got.get("merged") not in (True, False) or got.get("state") not in ("open", "closed"):
-            raise RuntimeError(f"#{number}'s state answered {got!r}")
-        return "MERGED" if got["merged"] else got["state"].upper()
+        return self.pr_end(number)[0]
 
     def pr_end(self, number):
         """The PR's state, OPEN, MERGED or CLOSED, and when it closed (None while open)."""
@@ -2472,7 +2476,9 @@ def notice_text(lines):
 
 
 DROPPED = re.compile(r"(\d+) older lines? not delivered in time (?:was|were) dropped\.")   # a notice an older janitor kept as a line
-SHA = re.compile(r"\b(?=[0-9]*[a-f])[0-9a-f]{7,40}\b")   # a commit, and not a number (a run's id)
+# A commit as a line names one: hex with a letter, or seven or forty digits (a short or a
+# whole hash), and not another number (a run's id is eleven digits).
+SHA = re.compile(r"\b(?:(?=[0-9]*[a-f])[0-9a-f]{7,40}|[0-9]{7}|[0-9]{40})\b")
 
 
 SAID = re.compile(r" \(said (\d+) times while the report was undelivered(?:; at ([0-9a-f, ]+?)(?: and more)?)?\)$")
@@ -2544,6 +2550,21 @@ def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: Non
     queue = list(state.get("undelivered", []))
     sent_already = [m for m in queue if posted(m)]
     unsent = [m for m in queue if not posted(m)]
+
+    def aged(m):
+        try:
+            t = parse_time(m.get("sent_at") or m.get("at"))
+        except (ValueError, TypeError, AttributeError):
+            return False
+        return t is not None and now - t >= POSTED_KEEP
+
+    # A posted message the bridge has not taken in POSTED_KEEP goes back into the
+    # digest, under the digest's id and by the route of the day: one posting to a
+    # route that no longer answers holds nothing for ever, whatever the digest folds
+    # to. A bridge that took it and answered badly may see its lines twice.
+    unsent = [{k: v for k, v in m.items() if k in ("at", "until", "lines", "dropped")} | {"id": str(uuid.uuid4())}
+              for m in sent_already if aged(m)] + unsent
+    sent_already = [m for m in sent_already if not aged(m)]
     pending = list(state.get("pending", []))
     if pending:
         unsent.append({"id": str(uuid.uuid4()), "at": now.strftime("%Y-%m-%dT%H:%MZ"), "lines": pending})
@@ -2620,6 +2641,7 @@ def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: Non
             continue
         if m.get("sent") is not sent:
             m["sent"] = sent
+            m.setdefault("sent_at", now.isoformat())
             persist()
         url, body, to = sent["url"], sent["body"], sent["body"].get("to")
         try:
@@ -3230,8 +3252,9 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 n, head, run = pr["number"], pr["headRefOid"], runs_by.get(pr["number"])
                 if n in served_by or pr.get("isDraft") or not device_boxes(pr.get("body")):
                     continue
+                # The gates judge it; a run red only at the review cap (final-at-cap) is final too.
                 green_at = parse_time((run or {}).get("updated_at"))
-                if not run or run.get("conclusion") != "success" or not green_at or now - green_at < SLOT_WAIT:
+                if not run or run.get("status") != "completed" or not green_at or now - green_at < SLOT_WAIT:
                     continue
                 key = f"{n}:noslot:{head}"
                 if key in state["fired"]:
@@ -3242,7 +3265,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                     continue
                 if not judged(n, head, None):
                     continue
-                lines.append(f"#{n} ({pr['headRefName']}): final and green at {head[:7]} for {minutes(now - green_at)}, with a device box "
+                lines.append(f"#{n} ({pr['headRefName']}): final at {head[:7]}, its suites passed and its run over {minutes(now - green_at)} ago, with a device box "
                              f"unticked and no dev build in its pr-{n} slot; the build was never cut (publish-topo.sh --dev {n}, "
                              f"and its Build issue: docs/process.md, Device checks).")
                 state["fired"][key] = now.isoformat()
