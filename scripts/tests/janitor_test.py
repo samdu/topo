@@ -846,6 +846,71 @@ class Holds(unittest.TestCase):
         self.assertEqual(janitor.decide_holds({"1": (["4242", "yesterday", "hold", "60"], "yesterday")}, NOW), [])
 
 
+class Lane(unittest.TestCase):
+    """An audio lane fault more than one commit's validation met inside
+    LANE_WINDOW is one line, the lane's; one commit's alone, or an old one, is not."""
+
+    MUTED = 'the default output "BlackHole 2ch" is muted, so the fixture plays as silence'
+    REFUSED = "supervisor 4242 is running (/tmp/audio-lane/supervisor.pid) with no run on record as its owner; run `scripts/ci-audio-lane.sh stop` first"
+    SILENT = "BlackHole 2ch's input is silent over 3 s (auth=3 rate=48000 buffers=30 frames=%d rms=0.0000 peak=0.0000)"
+
+    def test_one_fault_across_commits_is_one_line(self):
+        out = janitor.decide_lane([("a" * 40, NOW - timedelta(minutes=50), self.SILENT % 144000),
+                                   ("b" * 40, NOW - timedelta(minutes=20), self.SILENT % 143990),
+                                   ("c" * 40, NOW - timedelta(minutes=10), self.MUTED)], NOW)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["commits"], ["a" * 40, "b" * 40])
+        self.assertEqual(out[0]["since"], NOW - timedelta(minutes=50))
+        self.assertEqual(out[0]["text"], self.SILENT % 143990)
+
+    def test_a_refused_start_across_commits_is_one_line(self):
+        other = self.REFUSED.replace("4242", "977")
+        out = janitor.decide_lane([("a" * 40, NOW - timedelta(minutes=50), self.REFUSED),
+                                   ("b" * 40, NOW - timedelta(minutes=20), other)], NOW)
+        self.assertEqual([(f["commits"], f["text"]) for f in out], [(["a" * 40, "b" * 40], other)])
+
+    def test_one_commit_run_again_or_an_old_fault_is_not(self):
+        self.assertEqual(janitor.decide_lane([("a" * 40, NOW - timedelta(minutes=50), self.MUTED),
+                                              ("a" * 40, NOW - timedelta(minutes=5), self.MUTED)], NOW), [])
+        self.assertEqual(janitor.decide_lane([("a" * 40, NOW - timedelta(hours=4), self.MUTED),
+                                              ("b" * 40, NOW - timedelta(minutes=5), self.MUTED)], NOW), [])
+
+    def test_the_faults_are_read_off_the_validations_logs(self):
+        with tempfile.TemporaryDirectory() as d:
+            def log(sha, run, text):
+                os.makedirs(os.path.join(d, sha, run))
+                with open(os.path.join(d, sha, run, "mac-suite.log"), "w") as f:
+                    f.write("audio lane: a line the feeder logged\n" + text)
+            # A check names the mute and the silence it causes: the first is the run's fault.
+            log("a" * 40, (NOW - timedelta(minutes=30)).strftime("%Y%m%dT%H%M%SZ") + "-123",
+                f"::error::audio lane dead before the microphone test: {self.MUTED}\n"
+                f"::error::audio lane dead before the microphone test: {self.SILENT % 144000}\n")
+            log("b" * 40, (NOW - timedelta(hours=5)).strftime("%Y%m%dT%H%M%SZ") + "-124",
+                f"::error::audio lane dead after the microphone test: {self.MUTED}\n")
+            log("c" * 40, "not-a-run", f"::error::audio lane dead before the microphone test: {self.MUTED}\n")
+            # What ci-audio-lane.sh start writes, its check's `when` being `started`.
+            log("d" * 40, (NOW - timedelta(minutes=20)).strftime("%Y%m%dT%H%M%SZ") + "-125",
+                f"input audio device set to \"BlackHole 2ch\"\n::error::audio lane dead started the microphone test: {self.MUTED}\n")
+            # What start writes when it refuses a lane already running, as scripts/ci-audio-lane.sh words it.
+            log("e" * 40, (NOW - timedelta(minutes=10)).strftime("%Y%m%dT%H%M%SZ") + "-126",
+                f"::error::audio lane already started: {self.REFUSED}\n")
+            # A name of a run's shape that is no time, and a run with no log yet: neither stops the read.
+            log("f" * 40, "20261308T110000Z-4", f"::error::audio lane dead before the microphone test: {self.MUTED}\n")
+            os.makedirs(os.path.join(d, "f" * 40, (NOW - timedelta(minutes=5)).strftime("%Y%m%dT%H%M%SZ") + "-127"))
+            old = os.environ.get("TOPO_VALIDATE_LOGS")
+            os.environ["TOPO_VALIDATE_LOGS"] = d
+            try:
+                out = janitor.Shell.lane_faults(None, NOW)
+            finally:
+                if old is None:
+                    os.environ.pop("TOPO_VALIDATE_LOGS")
+                else:
+                    os.environ["TOPO_VALIDATE_LOGS"] = old
+        self.assertEqual(sorted(out), [("a" * 40, NOW - timedelta(minutes=30), self.MUTED),
+                                       ("d" * 40, NOW - timedelta(minutes=20), self.MUTED),
+                                       ("e" * 40, NOW - timedelta(minutes=10), self.REFUSED)])
+
+
 class Pool(unittest.TestCase):
     """A vm-linux job runnable and unserved past POOL_WAIT is said; one blocked
     on `needs`, held by a concurrency group, or beside a job in progress is not."""
@@ -2408,6 +2473,20 @@ class WholePass(unittest.TestCase):
         self.assertNotIn("simctl shutdown AGENT", calls)
         self.assertTrue(os.path.exists(os.path.join(self.work, "Library", "Caches", "topo-sim", "mutex")))
         self.assertTrue(any(f"shut down simulator iPhone 17 ({u})" in m["body"]["text"] for m in Bridge.received))
+
+    def test_an_audio_lane_fault_across_commits_is_said_once(self):
+        for sha, back, when in (("a" * 40, 40, "started"), ("b" * 40, 10, "before")):
+            run = os.path.join(self.work, "Library", "Logs", "topo-validate", sha,
+                               (datetime.now(timezone.utc) - timedelta(minutes=back)).strftime("%Y%m%dT%H%M%SZ") + "-1")
+            os.makedirs(run)
+            with open(os.path.join(run, "mac-suite.log"), "w") as f:
+                f.write(f'::error::audio lane dead {when} the microphone test: the default output "BlackHole 2ch" is muted, so the fixture plays as silence\n')
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count("audio lane: 2 commits' topo_ui met the same lane fault")
+        for _ in range(2):
+            p, _ = self.run_pass(self.scripted())
+            self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(said(), 1, "once, not again inside REPEAT")
+        self.assertIn("(aaaaaaa, bbbbbbb)", "".join(m["body"]["text"] for m in Bridge.received))
 
     def idle_since(self, minutes):
         st = self.state_file()
