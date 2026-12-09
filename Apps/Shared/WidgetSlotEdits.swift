@@ -26,11 +26,15 @@ enum WidgetRunVerdict: Equatable, Sendable {
 /// the limit of `WidgetDocument.slotLimit` is counted over the person's slots, not this device's.
 struct WidgetSlotEdits: Sendable {
     let store: SurfaceStore
-    let expect: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async -> Void
+    let expect: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async throws -> Void
     let changed: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async -> Void
     /// Told the slots `expect` was told of whose write was not made: each owes what it owed before,
     /// so the copy the write would have replaced is never sent.
     var unexpect: @Sendable (_ slots: [String]) async -> Void = { _ in }
+
+    /// The answer to a call the tool service gave up on before its write: nothing is written after
+    /// the mind was told there was no answer.
+    static let cancelled = ToolReply.failed("topo: the call ran past its time; nothing was written\n")
 
     static let imageBytes = 512 * 1024
     static let imagePixels = 1024
@@ -71,7 +75,7 @@ struct WidgetSlotEdits: Sendable {
                 document.setAction(.open, ofControl: control.id)
             }
         }
-        await expect([slot], .whole)
+        if let refused = await expecting([slot], .whole) { return refused }
         let revision: Int
         do {
             revision = try store.write(document, slot: slot)
@@ -93,6 +97,24 @@ struct WidgetSlotEdits: Sendable {
         return notes.isEmpty ? .ok(said) : .refused(said)
     }
 
+    /// Tells `expect` of the write about to be made, and answers why it is not to be made: what the
+    /// slots owe could not be kept, so a write made now could be lost to a relaunch, or the call
+    /// was given up on meanwhile. Either way nothing is owed for it.
+    private func expecting(_ slots: [String], _ owed: SurfaceOwed) async -> ToolReply? {
+        do {
+            try await expect(slots, owed)
+        } catch {
+            await unexpect(slots)
+            return .failed("topo: what the slot owes iCloud could not be kept: \(error.localizedDescription); nothing was written\n")
+        }
+        // Checked after the hop, with nothing awaited between it and the write.
+        guard !Task.isCancelled else {
+            await unexpect(slots)
+            return Self.cancelled
+        }
+        return nil
+    }
+
     // MARK: Clear
 
     /// Removes the slot, or every slot when nil.
@@ -102,7 +124,7 @@ struct WidgetSlotEdits: Sendable {
             if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
             guard store.slots().contains(slot) else { return .failed("topo: there is no slot \(slot)\n") }
         }
-        await expect(slots, .whole)
+        if let refused = await expecting(slots, .whole) { return refused }
         var failure: Error?
         for slot in slots {
             do {
@@ -145,7 +167,7 @@ struct WidgetSlotEdits: Sendable {
         } catch {
             return refused(error.localizedDescription)
         }
-        await expect([slot], .image(name))
+        if let refused = await expecting([slot], .image(name)) { return refused }
         do {
             try store.writeImage(png, slot: slot, name: name)
         } catch {

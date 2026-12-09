@@ -56,6 +56,28 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(told.lines, ["expect whole demo absent", "owe whole demo on disk"])
     }
 
+    /// What the slot owes that cannot be kept refuses the write: nothing is written and the expect
+    /// is taken back. A call given up on before its write writes nothing either.
+    func testAWriteWhoseDebtCannotBeKeptOrWhoseCallWasGivenUpOnIsNotMade() async {
+        let told = Told()
+        let refusing = WidgetSlotEdits(store: store, expect: { _, _ in throw CocoaError(.fileWriteUnknown) },
+                                       changed: { slots, _ in for slot in slots { told.add("owe \(slot)") } },
+                                       unexpect: { slots in for slot in slots { told.add("unexpect \(slot)") } })
+        let reply = await refusing.set("demo", document) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.failed, reply.text)
+        XCTAssertFalse(store.slots().contains("demo"), "written though what it owes was not kept")
+        XCTAssertEqual(told.lines, ["unexpect demo"])
+
+        // The tool service gives up on the call while its expect hops to the main actor.
+        let cancelled = WidgetSlotEdits(store: store, expect: { _, _ in withUnsafeCurrentTask { $0?.cancel() } }, changed: { slots, _ in for slot in slots { told.add("owe \(slot)") } },
+                                        unexpect: { slots in for slot in slots { told.add("unexpect \(slot)") } })
+        let document = document
+        let late = await Task { await cancelled.set("late", document) { _ in .ok } }.value
+        XCTAssertEqual(late.text, WidgetSlotEdits.cancelled.text)
+        XCTAssertFalse(store.slots().contains("late"), "written after the call was given up on")
+        XCTAssertEqual(told.lines, ["unexpect demo", "unexpect late"])
+    }
+
     /// A slot another device wrote is kept in the copy at the record's revision, and the next
     /// write here is the slot's next: the revision is the slot's, not this device's.
     func testTheNextRevisionPassesTheRecordsKeptHere() async {

@@ -6,7 +6,8 @@ import TopoCore
 /// The phone's copy of the person's slots: every `Surface` record, whoever saved it — the hub's
 /// mind, another phone, this phone's own write come back, a toggle tapped anywhere — kept in the
 /// app group by the follower the watch uses (`SurfaceCache`), so a widget written on any device is
-/// drawn here with Topo closed and nothing asked of the phone. A record is kept at its revision,
+/// drawn here with Topo not open and nothing asked of the phone (a Topo force-quit from the app
+/// switcher is given no silent push or background refresh by iOS, and follows at its next launch). A record is kept at its revision,
 /// the slot's one revision on every device. A slot the phone owes a write its record does not
 /// have yet (`SurfaceSync.pending`) keeps what the phone wrote, which is newer than the record,
 /// until the phone's save replaces the record; it is asked for by name at the next fetch.

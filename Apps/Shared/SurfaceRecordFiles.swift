@@ -18,8 +18,9 @@ extension SurfaceStore {
     /// - Parts are laid on the record's document as it is: each toggle named takes the state this
     ///   copy holds, and each image named this copy's file, the rest of the record kept, so a
     ///   write another device made meanwhile stands. Parts with nothing to go on (no record, a
-    ///   tombstone, a document this reader cannot take, a toggle that is no longer there, or
-    ///   nothing that would change) write nothing.
+    ///   tombstone, a record's document this reader cannot take, a toggle that is no longer there,
+    ///   or nothing that would change) write nothing; a copy here that cannot be read just now
+    ///   leaves them owed (`later`).
     func target(slot: String, owed: SurfaceOwed, over read: SurfaceRecords.Read) -> SurfaceWrites.Target {
         switch owed {
         case .clear:
@@ -38,7 +39,15 @@ extension SurfaceStore {
             let base = WidgetDocument.read(surface.document, from: .store)
             guard base.readable else { return .settled }
             var document = base.document
-            let mine = self.read(slot: slot)?.document.controls ?? [:]
+            // A copy that is there and cannot be read just now is not a copy with no toggles: the
+            // parts wait for it, owed, rather than being settled with nothing laid on.
+            let mine: [String: WidgetControl]
+            if FileManager.default.fileExists(atPath: url(slot: slot).path) {
+                guard let reading = self.read(slot: slot), reading.readable else { return .later }
+                mine = reading.document.controls
+            } else {
+                mine = [:]
+            }
             for toggle in toggles.sorted() {
                 guard let own = mine[toggle], own.kind == .toggle, document.controls[toggle]?.kind == .toggle else { continue }
                 document.families = document.families.mapValues { $0.settingOn(own.on, ofControl: toggle) }

@@ -23,6 +23,8 @@ private final class Device {
     var unreadable: Set<String> = []
     var reachable = true
     var kept: [String: SurfaceOwed] = [:]
+    /// Keeping what is owed fails while this is set.
+    var keepFails = false
     var savedRevisions: [String: Int] = [:]
     lazy var writes = make(owed: [:])
 
@@ -38,8 +40,13 @@ private final class Device {
                               throw RecordDatabaseError.unavailable(underlying: CocoaError(.featureUnsupported))
                           }
                       },
+                      // The device's role record, as the phone reads it after each read of a slot.
+                      mayWrite: { [db, name] in try await DeviceRole.read(DeviceID(name), from: db)?.role != .viewer },
                       compose: { [self] slot, owed, read in compose(slot, owed, read) },
-                      owed: owed, keep: { [self] in kept = $0 },
+                      owed: owed, keep: { [self] in
+                          if keepFails { throw CocoaError(.fileWriteUnknown) }
+                          kept = $0
+                      },
                       now: { Date(timeIntervalSince1970: 1_800_000_000) }, retry: retry,
                       saved: { [self] slot, revision in savedRevisions[slot] = revision })
     }
@@ -517,7 +524,7 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
         hub.set("lamps", name: "hub's")
         await hub.writes.flush()
 
-        phone.writes.expect(.whole, slot: "lamps")
+        try phone.writes.expect(.whole, slot: "lamps")
         #expect(phone.kept == ["lamps": .whole], "owed before the write, so a process ended between them still owes it")
         await phone.writes.flush()
         #expect(try await live(db)?.runner == "mac-hub", "nothing is sent while the write is expected")
@@ -528,7 +535,7 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
         #expect(try await live(db)?.runner == "mac-hub", "the old copy is never sent")
 
         // Expected and then made: sent.
-        phone.writes.expect(.whole, slot: "lamps")
+        try phone.writes.expect(.whole, slot: "lamps")
         phone.copies["lamps"] = .init(name: "phone's new", toggles: [:], revision: 0)
         phone.writes.owe(.whole, slot: "lamps")
         phone.writes.unexpect(slot: "lamps")
@@ -549,6 +556,84 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
         #expect(phone.writes.mark("lamps") > owed, "the landing moves it")
         #expect(phone.writes.allMarks["lamps"] == phone.writes.mark("lamps"))
         #expect(phone.writes.mark("desk") == 0)
+    }
+
+
+    /// A phone a takeover demoted, whose login has not ended yet, writes nothing over what the new
+    /// primary wrote: its role record, read after the slot's record, says viewer. Its write stays
+    /// owed until the login ends and drops it.
+    @Test func aDemotedPhoneWritesNothingOverTheNewPrimarys() async throws {
+        let old = Device("ios-old", db: db)
+        let new = Device("ios-new", db: db)
+        old.reachable = false
+        old.set("lamps", name: "old's")
+        await old.writes.flush()
+        // The takeover: the old phone's role record first, then the new primary's write.
+        _ = try await db.save([DeviceRole(device: DeviceID("ios-old"), role: .viewer, setBy: DeviceID("ios-new"),
+                                          at: Date()).record(over: db)])
+        new.set("lamps", name: "new's")
+        await new.writes.flush()
+        old.reachable = true
+        await old.writes.flush()
+        #expect(Device.copy(try #require(try await live(db)).document, revision: 0)?.name == "new's")
+        #expect(old.writes.owed == ["lamps": .whole], "kept until its login ends")
+
+        // A takeover landing between the old phone's read and its save: refused for its tag, and
+        // read again with the role.
+        let older = Device("ios-older", db: db)
+        older.set("lamps", name: "older's")
+        let once = Once()
+        await db.setBeforeSave { saved in
+            guard saved.first?.string("runner") == "ios-older", once.first() else { return }
+            _ = try? await db.save([DeviceRole(device: DeviceID("ios-older"), role: .viewer, setBy: DeviceID("ios-new"),
+                                               at: Date()).record(over: db)])
+            await MainActor.run { new.set("lamps", name: "new's again") }
+            await new.writes.flush()
+        }
+        await older.writes.flush()
+        await db.setBeforeSave(nil)
+        #expect(Device.copy(try #require(try await live(db)).document, revision: 0)?.name == "new's again")
+    }
+
+    /// A write expected while an earlier save was out, and then not made, owes what was owed after
+    /// that save was made, though the landing moved the slot's mark: nothing of the old copy is
+    /// sent over another device's later write.
+    @Test func aWriteNotMadeIsTakenBackAcrossALanding() async throws {
+        let phone = Device("ios-phone", db: db)
+        let hub = Device("mac-hub", db: db)
+        phone.set("lamps", name: "phone's")
+        let once = Once()
+        await db.setBeforeSave { saved in
+            guard saved.first?.string("runner") == "ios-phone", once.first() else { return }
+            try? await MainActor.run { try phone.writes.expect(.whole, slot: "lamps") }
+        }
+        await phone.writes.flush()
+        await db.setBeforeSave(nil)
+        #expect(phone.writes.owed == ["lamps": .whole], "the expected write is owed")
+        phone.writes.unexpect(slot: "lamps")
+        #expect(phone.writes.owed.isEmpty, "the write not made is still owed")
+        hub.set("lamps", name: "hub's")
+        await hub.writes.flush()
+        await phone.writes.flush()
+        #expect(Device.copy(try #require(try await live(db)).document, revision: 0)?.name == "hub's")
+    }
+
+    /// What is owed that cannot be kept: an expected write is refused and owes nothing more, and
+    /// anything else is kept again at the next pass.
+    @Test func whatCannotBeKeptRefusesTheWriteOrIsKeptAgain() async throws {
+        let phone = Device("ios-phone", db: db)
+        phone.keepFails = true
+        #expect(throws: (any Error).self) { try phone.writes.expect(.whole, slot: "lamps") }
+        #expect(phone.writes.owed.isEmpty)
+        #expect(phone.kept.isEmpty)
+
+        phone.reachable = false
+        phone.set("lamps", name: "phone's")
+        #expect(phone.writes.owed == ["lamps": .whole])
+        #expect(phone.kept.isEmpty, "the keep failed")
+        phone.keepFails = false
+        await phone.writes.flush()
+        #expect(phone.kept == ["lamps": .whole], "kept again at the next pass")
     }
 
     /// Parts gather; a whole slot or a clear stands for what came before; parts over a clear

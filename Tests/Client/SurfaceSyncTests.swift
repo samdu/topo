@@ -247,7 +247,7 @@ final class SurfaceSyncTests: XCTestCase {
     /// sends what the file holds.
     func testASaveOwedBeforeTheWriteOutlivesTheProcess() async throws {
         let defaults = UserDefaults(suiteName: "surface-sync-\(UUID().uuidString)")!
-        makeSync(defaults: defaults).expect(slot: "weather")
+        try makeSync(defaults: defaults).expect(slot: "weather")
         let revision = try write("weather")
         let relaunched = makeSync(defaults: defaults)
         XCTAssertEqual(relaunched.owed, ["weather": .whole])

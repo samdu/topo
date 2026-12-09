@@ -105,7 +105,7 @@ struct WidgetTool: Tool {
     // MARK: Writing
 
     private func edits(_ store: SurfaceStore) -> WidgetSlotEdits {
-        WidgetSlotEdits(store: store, expect: { await expect($0, $1) }, changed: { await changed($0, $1) },
+        WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
                         unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
     }
 
@@ -119,8 +119,8 @@ struct WidgetTool: Tool {
 
     /// Each slot's record owed what the write will owe, before its files are written
     /// (`SurfaceSync.expect`).
-    private func expect(_ slots: [String], _ owed: SurfaceOwed) async {
-        await MainActor.run { for slot in slots { sync().expect(slot: slot, owed) } }
+    private func expect(_ slots: [String], _ owed: SurfaceOwed) async throws {
+        try await MainActor.run { for slot in slots { try sync().expect(slot: slot, owed) } }
     }
 
     /// One reload of the timelines, and each slot's record owed what the write changed: the whole

@@ -85,7 +85,7 @@ final class PhoneSurfacesTests: XCTestCase {
     /// The phone's own `topo widget set`, as the tool makes it: owed, written, owed again.
     @discardableResult
     private func phoneSets(_ slot: String, _ words: String, lamp: Bool? = nil) throws -> Int {
-        sync.expect(slot: slot)
+        try sync.expect(slot: slot)
         let revision = try store.write(WidgetDocument.read(Self.document(words, lamp: lamp)).document, slot: slot)
         sync.writes.owe(.whole, slot: slot)
         return revision
@@ -250,6 +250,48 @@ final class PhoneSurfacesTests: XCTestCase {
         await cache().fetch()
         XCTAssertTrue(says("lamps", "the hub's next", lamp: true))
         XCTAssertEqual(store.read(slot: "lamps")?.document.revision, 3)
+    }
+
+    /// A tap on a copy that cannot be read just now stays owed: nothing is laid on the record, and
+    /// once the copy reads again the tap's state is saved.
+    func testATapOnACopyThatCannotBeReadStaysOwed() async throws {
+        try await saves("lamps", "the hub's", lamp: false)
+        await cache().fetch()
+        sync = offline()
+        sync.toggled(slot: "lamps", control: "lamp")
+        XCTAssertEqual(try store.flip(slot: "lamps", control: "lamp", revision: 1), false)
+        let copy = try Data(contentsOf: store.url(slot: "lamps"))
+        try Data("{".utf8).write(to: store.url(slot: "lamps"))
+        sync = online()
+        await sync.flush()
+        XCTAssertEqual(sync.pending, ["lamps"], "a tap on a copy that could not be read was settled")
+        let before = try await record("lamps")
+        XCTAssertEqual(before?.runner, Self.hub)
+
+        try copy.write(to: store.url(slot: "lamps"))
+        await sync.flush()
+        XCTAssertEqual(sync.pending, [])
+        let after = try await record("lamps")
+        XCTAssertEqual(after.map { WidgetDocument.read($0.document, from: .store).document.controls["lamp"]?.on }, true)
+    }
+
+    /// An image is laid on the record as it is, through the app's own composer: the record's other
+    /// images and its newer document stay.
+    func testAnImageIsLaidOnTheRecordsOtherImages() async throws {
+        try await saves("agenda", "the hub's", images: ["sky": Data([1]), "sea": Data([2])])
+        await cache().fetch()
+        try await saves("agenda", "the hub's next", images: ["sky": Data([1]), "sea": Data([2]), "moon": Data([3])])
+        try sync.expect(slot: "agenda", .image("sky"))
+        try store.writeImage(Data([9]), slot: "agenda", name: "sky")
+        sync.changed(slot: "agenda", .image("sky"))
+        await sync.flush()
+        let saved = try XCTUnwrap(try await record("agenda"))
+        XCTAssertEqual(saved.images, ["sky": Data([9]), "sea": Data([2]), "moon": Data([3])])
+        var expected = WidgetDocument.read(Self.document("the hub's next"), from: .store).document
+        let laid = WidgetDocument.read(saved.document, from: .store).document
+        expected.revision = laid.revision
+        XCTAssertEqual(laid, expected, "the record's newer document was not kept")
+        XCTAssertEqual(saved.runner, "phone-1")
     }
 
     /// A toggle tapped on an older copy while another device's newer design is on the record: the

@@ -32,16 +32,14 @@ struct HubWidgetTool: Tool {
             records: { records }, runner: runner, ensureZone: ensureZone,
             compose: { slot, owed, read in store.target(slot: slot, owed: owed, over: read) },
             owed: SurfaceWrites.decode(try? Data(contentsOf: owedFile)),
+            // A failure is SurfaceWrites': an `expect` refused, so nothing is written that is not
+            // owed on disk, and anything else kept again at the next change or pass.
             keep: { owed in
-                do {
-                    try FileManager.default.createDirectory(at: store.folder, withIntermediateDirectories: true)
-                    if let data = SurfaceWrites.encode(owed) {
-                        try data.write(to: owedFile, options: .atomic)
-                    } else if FileManager.default.fileExists(atPath: owedFile.path) {
-                        try FileManager.default.removeItem(at: owedFile)
-                    }
-                } catch {
-                    // Kept in memory for this launch; the next write tries the file again.
+                try FileManager.default.createDirectory(at: store.folder, withIntermediateDirectories: true)
+                if let data = SurfaceWrites.encode(owed) {
+                    try data.write(to: owedFile, options: .atomic)
+                } else if FileManager.default.fileExists(atPath: owedFile.path) {
+                    try FileManager.default.removeItem(at: owedFile)
                 }
             },
             retry: retry,
@@ -77,23 +75,29 @@ struct HubWidgetTool: Tool {
         case ("example", 1):
             return .ok(WidgetSlotEdits.example + "\n")
         case (nil, _):
-            await follow()
-            return .ok(await list())
+            let whole = await follow()
+            let listing = await list()
+            return whole ? .ok(listing) : .failed("topo: \(Self.unread), so this is this Mac's copy as last read:\n" + listing)
         case ("set", 3):
-            await follow()
-            guard !Task.isCancelled else { return Self.cancelled }
+            let whole = await follow()
+            guard !Task.isCancelled else { return WidgetSlotEdits.cancelled }
+            // A new slot is judged against the limit, over the person's slots: not over a copy the
+            // records could not be read into.
+            if !whole, !store.slots().contains(arguments[1]) { return .failed("topo: \(Self.unread), so the limit cannot be judged; nothing was written\n") }
             let reply = await edits.set(arguments[1], arguments[2]) { Self.judge($0) }
             return await sent(reply, slots: [arguments[1]])
         case ("image", 4):
             await follow()
-            guard !Task.isCancelled else { return Self.cancelled }
+            guard !Task.isCancelled else { return WidgetSlotEdits.cancelled }
             let (slot, name, path) = (arguments[1], arguments[2], arguments[3])
             let reply = await edits.image(slot: slot, name: name) { try Self.png(atMacPath: path) }
             return await sent(reply, slots: [slot])
         case ("clear", 1), ("clear", 2):
-            await follow()
-            guard !Task.isCancelled else { return Self.cancelled }
+            let whole = await follow()
+            guard !Task.isCancelled else { return WidgetSlotEdits.cancelled }
             let slot = arguments.count == 2 ? arguments[1] : nil
+            // Every slot is the person's every slot: not a copy the records could not be read into.
+            if !whole, slot == nil { return .failed("topo: \(Self.unread), so not every slot can be named; nothing was cleared\n") }
             let slots = slot.map { [$0] } ?? store.slots()
             let reply = await edits.clear(slot)
             return await sent(reply, slots: slots)
@@ -105,7 +109,7 @@ struct HubWidgetTool: Tool {
     private var edits: WidgetSlotEdits {
         let writes = writes
         return WidgetSlotEdits(store: store,
-                               expect: { slots, owed in await MainActor.run { for slot in slots { writes.expect(owed, slot: slot) } } },
+                               expect: { slots, owed in try await MainActor.run { for slot in slots { try writes.expect(owed, slot: slot) } } },
                                changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
                                unexpect: { slots in await MainActor.run { for slot in slots { writes.unexpect(slot: slot) } } })
     }
@@ -113,21 +117,22 @@ struct HubWidgetTool: Tool {
     /// The copy made the records' before a call reads or writes it: what was owed is sent first,
     /// then every record read and kept, the slots still owed left as this Mac holds them, and so is
     /// any slot this Mac wrote or saved while the read was out (its mark moved), since the read
-    /// may be older than that write. A read that fails leaves the copy as the last one made it.
-    private func follow() async {
+    /// may be older than that write. A read that fails leaves the copy as the last one made it, and says so.
+    /// Answers whether the copy is now the records', every slot of the person's in it.
+    @discardableResult
+    private func follow() async -> Bool {
         await writes.flush()
         let before = await MainActor.run { writes.allMarks }
-        guard let reads = try? await records.all() else { return }
-        await MainActor.run {
+        guard let reads = try? await records.all() else { return false }
+        return await MainActor.run {
             let owed = writes.pending
-            store.follow(all: reads, me: runner, owes: { owed.contains($0) || writes.mark($0) != before[$0, default: 0] })
+            return store.follow(all: reads, me: runner, owes: { owed.contains($0) || writes.mark($0) != before[$0, default: 0] })
         }
     }
 
-    /// The call's answer when the tool service gave up on it while it followed the records: it
-    /// writes nothing after the mind was told there was no answer.
-    private static let cancelled = ToolReply.failed("topo: the call ran past its time; nothing was written\n")
-
+    /// Said where an answer rests on every slot of the person's and the records could not all be
+    /// read into this Mac's copy just now.
+    static let unread = "the person's slots could not all be read from iCloud just now"
     // MARK: Reading
 
     private func list() async -> String {
