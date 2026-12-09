@@ -106,6 +106,7 @@
 		21850A1128E20CB1D9FF4E48 /* WatchRelevance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88A745D155637B885D24CB95 /* WatchRelevance.swift */; };
 		21E0D3118978AEFF4D34991B /* RecordRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13F9AE93C3E845523DBEA78 /* RecordRoute.swift */; };
 		22402F3797C48FD29144A8E8 /* TopoActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADFE0A9203042F6BCAA43134 /* TopoActivity.swift */; };
+		22A4D43FC63323EAD534A61E /* ConnectionsPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2C25FAA6CEED084ED8B21EE /* ConnectionsPane.swift */; };
 		22C0403FDCE7147A72ED162D /* WatchDefaultSurfaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D569E905DD82FD212A08DC02 /* WatchDefaultSurfaceTests.swift */; };
 		22F325649D6479C61A306F49 /* TurnWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CE876705729DEEE11391AD2 /* TurnWork.swift */; };
 		2308E041E51118EDBF4A785C /* MascotDebugOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BABFD05E4B5C77954FF594F /* MascotDebugOverlay.swift */; };
@@ -1324,6 +1325,7 @@
 		E1040C0C87BAF870E2D01ACC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		E23900C549F79062FA7DB56B /* ScreenSampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenSampler.swift; sourceTree = "<group>"; };
 		E2604AC9B9EE1E884C8D6F72 /* GuestProcLinksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestProcLinksTests.swift; sourceTree = "<group>"; };
+		E2C25FAA6CEED084ED8B21EE /* ConnectionsPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionsPane.swift; sourceTree = "<group>"; };
 		E2DC2072C5D784DECA9AEAE0 /* Vocabulary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vocabulary.swift; sourceTree = "<group>"; };
 		E3F988BC655FF785C0ACBCFD /* TopoUserland */ = {isa = PBXFileReference; lastKnownFileType = folder; name = TopoUserland; path = Packages/TopoUserland; sourceTree = SOURCE_ROOT; };
 		E44B79001708E10FB628518D /* ScreenTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenTests.swift; sourceTree = "<group>"; };
@@ -1668,6 +1670,7 @@
 			isa = PBXGroup;
 			children = (
 				48222C6D17C3B1F1B8A40DB9 /* Assets.xcassets */,
+				E2C25FAA6CEED084ED8B21EE /* ConnectionsPane.swift */,
 				492A4E86597CE386657A2C75 /* HubKeeping.swift */,
 				8809A0CAEB64B3D22525D3DD /* HubModel.swift */,
 				7D9E3B6B10DA053C8B6FE8DA /* HubPortMapping.swift */,
@@ -3111,6 +3114,7 @@
 				72726826FE4958249B7EFF62 /* Acknowledgements.swift in Sources */,
 				777229898D028852579EC681 /* ActivityDocument.swift in Sources */,
 				78B8B19F7D872F0863967C2A /* ConnectedGlyph.swift in Sources */,
+				22A4D43FC63323EAD534A61E /* ConnectionsPane.swift in Sources */,
 				27485C4D8AD306F226B648E3 /* ControlDocument.swift in Sources */,
 				C52EC83871C02A4672A8941F /* EventKitTools.swift in Sources */,
 				D215A6E11CF68FDFBE267B2F /* HubKeeping.swift in Sources */,

@@ -201,14 +201,10 @@ final class Connections {
         }
     }
 
-    /// `ops_` and then only `[A-Za-z0-9_]`, the alphabet 1Password's service-account tokens are
-    /// written in, under 8 KiB.
+    /// One `ops_` token and nothing else (`Connection.isServiceAccountToken`, which the hub's
+    /// Connections share).
     static func isServiceAccountToken(_ text: String) -> Bool {
-        text.hasPrefix("ops_") && text.utf8.count > 4 && text.utf8.count < 8192
-            && text.utf8.dropFirst(4).allSatisfy { byte in
-                (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte) || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
-                    || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || byte == UInt8(ascii: "_")
-            }
+        Connection.isServiceAccountToken(text)
     }
 
     /// Stops a check in flight; what was connected before stays.
@@ -474,57 +470,6 @@ struct SystemPasteboard: Pasteboard {
 /// connection succeeds, so the tools hand out nothing a login that is gone connected — whoever
 /// signs in next — and each launch tries the clear again; and whether this install has launched
 /// before, since an uninstall takes the defaults and leaves the keychain.
-/// The `topo secret` requests in flight, and the clears of the 1Password token they must not run
-/// across. A request is let in, under one lock, only while no clear is running; a clear, under the
-/// same lock, cancels every request in flight before it starts, and a request cancelled is never
-/// answered with what it read. So a request either answers before a clear or answers nothing, and
-/// one let in after a refused clear sees its words. A clear does not wait for a request: its
-/// cancel ends `op` (`OnePasswordRun`), and a sign-out stays synchronous.
-final class SecretRequests: @unchecked Sendable {
-    private let lock = NSLock()
-    private var clearRunning = false
-    private var running: [UUID: Task<ToolReply, Never>] = [:]
-
-    static let stopped = ToolReply.failed("Stopped: 1Password was disconnected, or the app signed out, while this ran.\n")
-    static let whileClearing = ToolReply.failed("1Password is being disconnected; ask again once it is.\n")
-
-    /// Runs `body` as one request, unless a clear is running or `refusal` answers one, both read
-    /// under the lock a clear takes.
-    func run(refusal: () -> ToolReply?, _ body: @escaping @Sendable () async -> ToolReply) async -> ToolReply {
-        let id = UUID()
-        let started = lock.withLock { () -> Result<Task<ToolReply, Never>, Refusal> in
-            if clearRunning { return .failure(Refusal(reply: Self.whileClearing)) }
-            if let reply = refusal() { return .failure(Refusal(reply: reply)) }
-            let task = Task { await body() }
-            running[id] = task
-            return .success(task)
-        }
-        let task: Task<ToolReply, Never>
-        switch started {
-        case .failure(let refusal): return refusal.reply
-        case .success(let running): task = running
-        }
-        let reply = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-        return lock.withLock {
-            running[id] = nil
-            return task.isCancelled ? Self.stopped : reply
-        }
-    }
-
-    /// Runs a clear of the token: every request in flight cancelled first, none let in until it
-    /// has finished.
-    func clearing(_ clear: () -> Void) {
-        lock.withLock {
-            clearRunning = true
-            running.values.forEach { $0.cancel() }
-        }
-        clear()
-        lock.withLock { clearRunning = false }
-    }
-
-    private struct Refusal: Error { let reply: ToolReply }
-}
-
 final class ConnectionsLeftBehind: @unchecked Sendable {
     private let defaults: UserDefaults
     private let key = "zone.hexagon.topo.connections.left-behind"

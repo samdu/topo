@@ -14,12 +14,15 @@ let package = Package(
         .package(path: "../TopoCore"),
         .package(path: "../TopoTurn"),
         .package(path: "../TopoAuth"),
+        // `topo secret`, which the hub serves its mind as the phone serves its guest.
+        .package(path: "../TopoProxy"),
     ],
     targets: [
         .target(name: "TopoMind", dependencies: [
             .product(name: "TopoCore", package: "TopoCore"),
             .product(name: "TopoTurn", package: "TopoTurn"),
             .product(name: "TopoAuth", package: "TopoAuth"),
+            .product(name: "TopoTools", package: "TopoProxy"),
         ]),
         .testTarget(name: "TopoMindTests", dependencies: [
             "TopoMind",
