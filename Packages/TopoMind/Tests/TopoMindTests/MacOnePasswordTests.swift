@@ -198,6 +198,45 @@ private struct Scratch {
         #expect(!FileManager.default.fileExists(atPath: scratch.runs.path), "the cancelled call made its folder")
     }
 
+    /// One run on this Mac: a run waits while another process holds the lock beside its folder,
+    /// makes nothing while it waits, stops waiting when cancelled, and goes on once it is let go.
+    @Test func aRunWaitsForAnotherProcesssRunAndACancelWhileItWaitsSpawnsNothing() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let other = open(OnePasswordProcess.lockFile(for: scratch.runs), O_RDWR | O_CREAT, 0o600)
+        #expect(other >= 0)
+        #expect(flock(other, LOCK_EX) == 0)
+        let cancelled = Task { try await OnePasswordProcess.run(scratch.op, ["env"], token: token, runs: scratch.runs) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!FileManager.default.fileExists(atPath: scratch.runs.path), "a run went ahead under another's lock")
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(!FileManager.default.fileExists(atPath: scratch.runs.path), "the cancelled run made its folder")
+        let waiting = Task { try await OnePasswordProcess.run(scratch.op, ["bare"], token: token, runs: scratch.runs) }
+        try await Task.sleep(for: .milliseconds(300))
+        close(other)
+        #expect(try await waiting.value.output == "no line break")
+    }
+
+    /// A caller cancelled while another call holds the turn stops waiting at once, however the
+    /// cancel and its queueing interleave.
+    @Test func aCallerCancelledBehindABusyTurnStopsWaiting() async throws {
+        let scratch = try Scratch()
+        defer { scratch.remove() }
+        let busy = Task { try await OnePasswordProcess.run(scratch.op, ["hang"], token: token, bound: .seconds(20), runs: scratch.runs) }
+        defer { busy.cancel() }
+        for _ in 0..<200 where try Self.processes(mentioning: scratch.op.path).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        for _ in 0..<20 {
+            let started = ContinuousClock.now
+            let queued = Task { try await OnePasswordProcess.run(scratch.op, ["env"], token: token, runs: scratch.runs) }
+            queued.cancel()
+            await #expect(throws: CancellationError.self) { try await queued.value }
+            #expect(ContinuousClock.now - started < .seconds(2), "a cancelled caller waited for the turn")
+        }
+    }
+
     /// The processes whose command line names `text`, by `ps`.
     static func processes(mentioning text: String) throws -> [String] {
         let ps = Process()
@@ -257,6 +296,11 @@ private struct Scratch {
         #expect(FileManager.default.isExecutableFile(atPath: op.path))
         #expect(!FileManager.default.fileExists(atPath: root.appending(path: "op-cli/9.9.9/op.sig").path), "only op is taken")
         _ = try await install.ensure()
+        #expect(downloads.made == 1)
+        // One at its pin whose mode was changed is made executable again, not fetched or refused.
+        #expect(chmod(op.path, 0o644) == 0)
+        #expect(try await install.ensure() == op)
+        #expect(FileManager.default.isExecutableFile(atPath: op.path))
         #expect(downloads.made == 1)
         // A binary changed where it stands is not run: it is fetched again.
         try Data("#!/bin/sh\necho changed\n".utf8).write(to: op)

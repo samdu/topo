@@ -155,4 +155,49 @@ import TopoTools
             return #expect(Bool(false), "\(connections.onePassword) \(connections.github)")
         }
     }
+
+    /// A row that could not be read is read again as the pane opens: a keychain locked at launch
+    /// and a token synced since are shown once it answers.
+    @Test func aRowThatCouldNotBeReadIsReadAgain() {
+        final class Locked: ConnectionStore, @unchecked Sendable {
+            struct Refused: Error {}
+            let lock = NSLock()
+            var open = false
+            let inner = InMemoryConnectionStore()
+            func load(_ service: ConnectionService) throws -> Connection? {
+                guard lock.withLock({ open }) else { throw Refused() }
+                return try inner.load(service)
+            }
+            func save(_ connection: Connection, for service: ConnectionService) throws { try inner.save(connection, for: service) }
+            func clear(_ service: ConnectionService) throws { try inner.clear(service) }
+        }
+        let store = Locked()
+        let connections = HubConnections(store: store, op: HeldOp())
+        guard case .failed = connections.github, case .failed = connections.onePassword else {
+            return #expect(Bool(false), "\(connections.github) \(connections.onePassword)")
+        }
+        try? store.inner.save(Connection(token: "gho_x", account: "octo"), for: .github)
+        try? store.inner.save(Connection(token: Self.token, account: "Homelab"), for: .onePassword)
+        store.lock.withLock { store.open = true }
+        connections.refresh()
+        #expect(connections.github == .connected(login: "octo"))
+        #expect(connections.onePassword == .connected(vaults: "Homelab"))
+    }
+
+    /// A clear the keychain refused is said until a retry gets through: the pane's opening does
+    /// not paper over it with the token still standing.
+    @Test func aRefusedClearIsKeptAcrossARefresh() {
+        final class Stuck: ConnectionStore, @unchecked Sendable {
+            struct Refused: Error {}
+            let inner = InMemoryConnectionStore([.github: Connection(token: "gho_x", account: "octo")])
+            func load(_ service: ConnectionService) throws -> Connection? { try inner.load(service) }
+            func save(_ connection: Connection, for service: ConnectionService) throws { try inner.save(connection, for: service) }
+            func clear(_ service: ConnectionService) throws { throw Refused() }
+        }
+        let connections = HubConnections(store: Stuck(), op: HeldOp())
+        connections.disconnectGitHub()
+        guard case .failed = connections.github else { return #expect(Bool(false), "\(connections.github)") }
+        connections.refresh()
+        guard case .failed = connections.github else { return #expect(Bool(false), "the refused clear's words were dropped") }
+    }
 }

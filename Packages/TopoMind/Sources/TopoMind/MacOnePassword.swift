@@ -73,6 +73,10 @@ public enum OnePasswordProcess {
         defer { turn.give() }
         // A caller cancelled as its turn came spawns nothing: the token goes into no process.
         try Task.checkCancellation()
+        // One run on this Mac, not only in this process: another hub (one on the in-memory store
+        // beside the real one) sweeps the same binary and removes the same folder.
+        let held = try await hold(lockFile(for: runs))
+        defer { close(held) }
         let binary = realpath(executable.path, nil).map { defer { free($0) }; return String(cString: $0) } ?? executable.path
         // What an earlier call or an earlier hub left — a daemon, a directory — goes first: with
         // one call at a time, every process running this `op` is a leftover.
@@ -84,6 +88,8 @@ public enum OnePasswordProcess {
         let config = scratch.appending(path: "config", directoryHint: .isDirectory)
         try files.createDirectory(at: config, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: scratch) }
+        // A cancel that landed during the sweep or the lock's wait spawns nothing either.
+        try Task.checkCancellation()
         let environment = [
             "OP_SERVICE_ACCOUNT_TOKEN": token,
             "OP_CACHE": "false",
@@ -142,6 +148,32 @@ public enum OnePasswordProcess {
         kill(pid, SIGKILL)
     }
 
+    /// The file whose lock lets one run in at a time on this Mac: beside `runs`, which each run
+    /// removes and makes again.
+    static func lockFile(for runs: URL) -> String {
+        runs.deletingLastPathComponent().appending(path: runs.lastPathComponent + ".lock").path
+    }
+
+    /// Takes the lock on `path`, waiting while another process holds it, until the caller is
+    /// cancelled. The descriptor is closed on exec, so no `op` holds it.
+    static func hold(_ path: String) async throws -> Int32 {
+        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Failure.spawn("its lock could not be opened: \(String(cString: strerror(errno)))") }
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            let code = errno
+            guard code == EWOULDBLOCK || code == EINTR else {
+                close(fd)
+                throw Failure.spawn("its lock could not be taken: \(String(cString: strerror(code)))")
+            }
+            if Task.isCancelled {
+                close(fd)
+                throw CancellationError()
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return fd
+    }
+
     /// A process found by its executable: its group is ended only where it leads one, since a
     /// process that does not lead its group shares it with something that is not this `op`.
     static func endFound(_ pid: pid_t) {
@@ -193,7 +225,10 @@ public enum OnePasswordProcess {
             let id = UUID()
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    let now = lock.withLock { () -> Bool in
+                    // Asked under the lock the cancel handler takes: a cancel before this finds the
+                    // task cancelled here, and one after finds the entry.
+                    let now = lock.withLock { () -> Bool? in
+                        if Task.isCancelled { return nil }
                         if !busy {
                             busy = true
                             return true
@@ -201,7 +236,11 @@ public enum OnePasswordProcess {
                         waiting.append((id, continuation))
                         return false
                     }
-                    if now { continuation.resume() }
+                    switch now {
+                    case nil: continuation.resume(throwing: CancellationError())
+                    case true?: continuation.resume()
+                    case false?: break
+                    }
                 }
             } onCancel: {
                 let left = lock.withLock { () -> CheckedContinuation<Void, Error>? in
@@ -239,7 +278,12 @@ public enum OnePasswordProcess {
 
         init(executable: String, arguments: [String], environment: [String: String], directory: String) throws {
             var outPipe: [Int32] = [-1, -1], errPipe: [Int32] = [-1, -1]
-            guard pipe(&outPipe) == 0, pipe(&errPipe) == 0 else { throw Failure.spawn(String(cString: strerror(errno))) }
+            guard pipe(&outPipe) == 0 else { throw Failure.spawn(String(cString: strerror(errno))) }
+            guard pipe(&errPipe) == 0 else {
+                let why = String(cString: strerror(errno))
+                close(outPipe[0]); close(outPipe[1])
+                throw Failure.spawn(why)
+            }
             for fd in [outPipe[0], errPipe[0]] { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
             var actions: posix_spawn_file_actions_t?
             posix_spawn_file_actions_init(&actions)

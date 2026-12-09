@@ -97,7 +97,10 @@ public actor OnePasswordInstall {
     public func ensure() async throws -> URL {
         let binary = binary
         let pin = pin
-        if try await Self.off({ try Self.matches(binary, size: pin.binarySize, sha256: pin.binarySHA256) }) { return binary }
+        // A binary at its pin whose mode was changed is made executable again rather than handed
+        // to a spawn that would refuse it; one that cannot be is fetched again.
+        if try await Self.off({
+            try Self.matches(binary, size: pin.binarySize, sha256: pin.binarySHA256) && chmod(binary.path, 0o755) == 0        }) { return binary }
         let task: Task<URL, Error>
         if let installing {
             task = installing
