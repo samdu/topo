@@ -1,5 +1,6 @@
 import BackgroundTasks
 import Foundation
+import TopoAuth
 import TopoCore
 
 /// The phone's copy of the person's slots: every `Surface` record, whoever saved it — the hub's
