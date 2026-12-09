@@ -22,14 +22,32 @@ public struct Connection: Codable, Equatable, Sendable {
     }
 }
 
-/// Where the connections live: one keychain item a service, this device only.
+/// Where the connections live: one keychain item a service, synced to the person's other devices
+/// through iCloud Keychain where the build is entitled to it.
 public protocol ConnectionStore: Sendable {
     func load(_ service: ConnectionService) throws -> Connection?
     func save(_ connection: Connection, for service: ConnectionService) throws
+    /// Removes the connection everywhere it is synced: the person's Disconnect.
     func clear(_ service: ConnectionService) throws
+    /// Stops this device holding the connection and leaves the synced copy to the others: a
+    /// sign-out, a takeover, a demotion or a first launch, none of which is the person
+    /// disconnecting their other devices.
+    func clearHere(_ service: ConnectionService) throws
 }
 
 extension ConnectionStore {
+    public func clearHere(_ service: ConnectionService) throws { try clear(service) }
+
+    /// Every service's own copy on this device, each attempted whatever the one before it
+    /// answered; the first failure is thrown once all have been tried.
+    public func clearAllHere() throws {
+        var failure: Error?
+        for service in ConnectionService.allCases {
+            do { try clearHere(service) } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
+    }
+
     /// Every service's item, each attempted whatever the one before it answered; the first
     /// failure is thrown once all have been tried.
     public func clearAll() throws {
@@ -41,9 +59,14 @@ extension ConnectionStore {
     }
 }
 
-/// The device keychain, service `zone.hexagon.topo.connections`, one account a service.
+/// The keychain, service `zone.hexagon.topo.connections`, one account a service, synced in the
+/// access group `syncGroup`, which the phone's app and the hub are both entitled to, so a token
+/// connected on either is the other's too (`KeychainItem.syncGroup`). A token an earlier build kept
+/// on this device alone is moved into the group as it is read (`KeychainItem.promote`).
 public struct KeychainConnectionStore: ConnectionStore {
     public static let service = "zone.hexagon.topo.connections"
+    /// The team's prefix (`DEVELOPMENT_TEAM` in `project.yml`) and the group the entitlements name.
+    public static let syncGroup = "4A5NSJ6Y3G.zone.hexagon.topo.connections"
 
     #if os(macOS)
     /// A file-based keychain for the tests (`KeychainItem.keychainPath`).
@@ -53,7 +76,7 @@ public struct KeychainConnectionStore: ConnectionStore {
     public init() {}
 
     private func item(_ service: ConnectionService) -> KeychainItem {
-        var item = KeychainItem(service: Self.service, account: service.rawValue)
+        var item = KeychainItem(service: Self.service, account: service.rawValue, syncGroup: Self.syncGroup)
         #if os(macOS)
         item.keychainPath = keychainPath
         #endif
@@ -61,7 +84,9 @@ public struct KeychainConnectionStore: ConnectionStore {
     }
 
     public func load(_ service: ConnectionService) throws -> Connection? {
-        try item(service).read().map { try JSONDecoder().decode(Connection.self, from: $0) }
+        let item = item(service)
+        try item.promote()
+        return try item.read().map { try JSONDecoder().decode(Connection.self, from: $0) }
     }
 
     public func save(_ connection: Connection, for service: ConnectionService) throws {
@@ -71,6 +96,10 @@ public struct KeychainConnectionStore: ConnectionStore {
     public func clear(_ service: ConnectionService) throws {
         try item(service).delete()
     }
+
+    public func clearHere(_ service: ConnectionService) throws {
+        try item(service).deleteHere()
+    }
 }
 
 #if DEBUG
@@ -79,13 +108,28 @@ public struct KeychainConnectionStore: ConnectionStore {
 public final class InMemoryConnectionStore: ConnectionStore, @unchecked Sendable {
     private let lock = NSLock()
     private var connections: [ConnectionService: Connection]
+    /// The services whose connection stands as another device's synced copy would: `clearHere`
+    /// leaves it, `clear` removes it.
+    private var synced: Set<ConnectionService>
 
-    public init(_ connections: [ConnectionService: Connection] = [:]) { self.connections = connections }
+    public init(_ connections: [ConnectionService: Connection] = [:], synced: Set<ConnectionService> = []) {
+        self.connections = connections
+        self.synced = synced
+    }
+
+    public func clearHere(_ service: ConnectionService) throws {
+        lock.withLock { if !synced.contains(service) { connections.removeValue(forKey: service) } }
+    }
 
     public func load(_ service: ConnectionService) throws -> Connection? { lock.withLock { connections[service] } }
     public func save(_ connection: Connection, for service: ConnectionService) throws {
         lock.withLock { connections[service] = connection }
     }
-    public func clear(_ service: ConnectionService) throws { _ = lock.withLock { connections.removeValue(forKey: service) } }
+    public func clear(_ service: ConnectionService) throws {
+        lock.withLock {
+            connections.removeValue(forKey: service)
+            synced.remove(service)
+        }
+    }
 }
 #endif

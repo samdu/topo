@@ -214,6 +214,7 @@ class Decisions(unittest.TestCase):
         state = {"rerun": {f"7:{HEAD}": {"run": 99}}}
         w = janitor.decide_pr(pr(), run("failure"), j, state, NOW)
         self.assertEqual(kinds(w), ["report:red"])
+        self.assertNotIn("reruns it no more", w[0]["text"], "codex red with no time read: the allowance rerun may come")
         self.assertIn("no verdict", w[0]["text"])
         self.assertIn("(codex, reviewer_ran)", w[0]["text"], "the second red names its red jobs")
 
@@ -233,7 +234,12 @@ class Decisions(unittest.TestCase):
         self.assertEqual((w[0]["key"], w[0]["job"]), (f"7:allowance:{HEAD}", "codex"))
         self.assertIn("the reviewer's allowance was back at 2026-09-26 19:59Z", w[0]["text"])
         state["rerun"][f"7:allowance:{HEAD}"] = {"run": 99}
-        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, state, NOW)), ["report:red"], "once per head")
+        w = janitor.decide_pr(pr(), r, j, state, NOW)
+        self.assertEqual(kinds(w), ["report:spent"], "once per head, and handed on")
+        self.assertIn("The janitor reruns it no more", w[0]["text"])
+        said = janitor.pr_fingerprint(pr(), r, j, ["red"], state["allowance"][f"7:{HEAD}"])
+        self.assertNotEqual(janitor.pr_fingerprint(pr(), r, j, ["spent"], state["allowance"][f"7:{HEAD}"]), said,
+                            "the hand-on is said though the jobs and the allowance read as before")
         w = janitor.decide_pr(pr(), r, j, {"allowance": state["allowance"]}, NOW)
         self.assertEqual((kinds(w), w[0]["key"]), (["rerun"], f"7:{HEAD}"), "the first rerun is the ordinary one")
 
@@ -361,6 +367,7 @@ class Decisions(unittest.TestCase):
         w = janitor.decide_pr(pr(), run("cancelled"), [], done, NOW)
         self.assertEqual(kinds(w), ["report:cancelled"])
         self.assertIn("its one rerun is spent", w[0]["text"])
+        self.assertIn("The janitor reruns it no more: hand it to an engineer", w[0]["text"])
         self.assertEqual(janitor.decide_pr(pr(), run("cancelled", since=timedelta(minutes=12)), [], done, NOW), [])
 
     def test_a_new_head_has_its_cancelled_run_rerun_again(self):
@@ -770,6 +777,75 @@ class Decisions(unittest.TestCase):
             self.assertIsNone(janitor.peer_token(os.path.join(d, "absent")))
 
 
+class Sequence(unittest.TestCase):
+    """A PR merges only at a head that contains main; one that lacks it is
+    brought up to date, one PR at a time, and validated again (#807, #813)."""
+
+    def test_a_green_pr_behind_main_is_updated_not_merged(self):
+        w = janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, behind=2)
+        self.assertEqual(kinds(w), ["update"])
+        self.assertEqual(w[0]["head"], HEAD)
+        self.assertIn("lacked 2 commits of main", w[0]["text"])
+
+    def test_a_green_pr_behind_and_conflicting_is_its_engineers(self):
+        w = janitor.decide_pr(pr(mergeStateStatus="DIRTY"), run(), jobs(test="success"), {}, NOW, behind=1,
+                              sessions={"topo-x"})
+        self.assertEqual(kinds(w), ["report:stale"])
+        self.assertIn("its engineer merges main in", w[0]["text"])
+
+    def test_an_unread_count_merges_nothing(self):
+        w = janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, behind=None)
+        self.assertEqual(kinds(w), ["report:behind"])
+        w = janitor.decide_pr(pr(), run(since=timedelta(minutes=1)), jobs(test="success"), {}, NOW, behind=None)
+        self.assertEqual(w, [])
+
+    def test_a_pr_that_validates_itself_is_updated_but_never_merged(self):
+        files = [".github/workflows/pr-validate.yaml"]
+        w = janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, files=files, behind=2)
+        self.assertEqual(kinds(w), ["update"])
+        self.assertIn("admin-merged at its new head", w[0]["text"])
+        self.assertEqual(kinds(janitor.decide_pr(pr(), run(), jobs(test="success"), {}, NOW, files=files)), ["report:own"])
+
+    def test_a_pr_being_revalidated_is_not_idle(self):
+        js = jobs(select="success", test="failure")
+        self.assertEqual(kinds(janitor.decide_pr(pr(), run("failure"), js, {}, NOW)), ["report:idle"])
+        self.assertEqual(janitor.decide_pr(pr(), run("failure"), js, {}, NOW, revalidating=True), [])
+
+    def test_the_line_is_one_pr_at_a_time_lowest_first(self):
+        a, b = {"number": 9, "head": "a"}, {"number": 8, "head": "b"}
+        self.assertIs(janitor.next_update([a, b], set(), set()), b)
+        self.assertIsNone(janitor.next_update([a, b], {3}, set()), "a revalidation under way holds the line")
+        self.assertIs(janitor.next_update([a, b], set(), {(8, "b")}), a, "a head updated once is not asked again")
+        self.assertIsNone(janitor.next_update([], set(), set()))
+
+
+class Holds(unittest.TestCase):
+    """A --hold command on a slot's record is said once it stands HOLD_GRACE
+    past the limit beside it, and only while its pid is the one that began then."""
+
+    def record(self, held, limit=1800, name="hold", now_began=None):
+        began = (NOW - held).strftime("%a %b %d %H:%M:%S %Y")
+        lines = ["4242", began, name] + ([str(limit)] if limit is not None else [])
+        return {"1": (lines, began if now_began is None else now_began)}
+
+    def test_a_hold_past_its_limit_and_the_grace_is_said(self):
+        out = janitor.decide_holds(self.record(timedelta(minutes=60)), NOW)
+        self.assertEqual(out, [{"slot": "1", "pid": 4242, "held": timedelta(minutes=60), "limit": timedelta(minutes=30)}])
+
+    def test_a_hold_inside_its_limit_and_the_grace_is_not(self):
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(minutes=33)), NOW), [])
+        self.assertEqual(len(janitor.decide_holds(self.record(timedelta(minutes=35)), NOW)), 1)
+
+    def test_a_record_of_a_pid_gone_or_reused_is_not(self):
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=2), now_began=""), NOW), [])
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=2), now_began="Sat Sep 26 19:59:00 2026"), NOW), [])
+
+    def test_a_suite_or_a_hold_with_no_limit_on_record_is_not(self):
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=5), name="topo_unit"), NOW), [])
+        self.assertEqual(janitor.decide_holds(self.record(timedelta(hours=5), limit=None), NOW), [])
+        self.assertEqual(janitor.decide_holds({"1": (["4242", "yesterday", "hold", "60"], "yesterday")}, NOW), [])
+
+
 class Pool(unittest.TestCase):
     """A vm-linux job runnable and unserved past POOL_WAIT is said; one blocked
     on `needs`, held by a concurrency group, or beside a job in progress is not."""
@@ -919,7 +995,7 @@ class TickedFirst(unittest.TestCase):
 
     def test_every_hold_but_more_boxes_leads_and_only_with_a_ticked_box(self):
         ticked, unticked = pr(body=self.TICKED), pr(body="- [x] suite\n- [ ] device: the phone")
-        for cond in ("verdict", "cap", "red", "cancelled", "norun", "idle", "dirty", "label"):
+        for cond in ("verdict", "cap", "red", "spent", "cancelled", "norun", "idle", "dirty", "label"):
             self.assertTrue(janitor.leads(ticked, [cond]), cond)
             self.assertTrue(janitor.leads(ticked, ["boxes", cond]), cond)
             self.assertFalse(janitor.leads(unticked, [cond]), cond)
@@ -1371,7 +1447,7 @@ class Scripted:
 
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 tool = os.path.basename(sys.argv[0]); a = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f: f.write(tool + " " + " ".join(a) + "\n")
 S = json.load(open(os.environ["FAKE_SCRIPT"]))
@@ -1432,6 +1508,7 @@ if tool == "gh":
         out(S.get("codex_log", ""))
     if a[0] == "api" and "/runs?head_sha=" in a[1]:
         head = a[1].split("head_sha=")[1].split("&")[0]
+        if head in S.get("runs_error", {}): print(S["runs_error"][head], file=sys.stderr); sys.exit(1)
         out([dict({k: v for k, v in r.items() if k != "pull_requests"}, prs=[p["number"] for p in r.get("pull_requests", [])]) for r in S["runs"].get(head, [])])
     def page(path, items):
         # One page as the pool's reads ask for it; pool_full says that endpoint's page came back full,
@@ -1449,7 +1526,7 @@ if tool == "gh":
         # The compare's raw file objects, previous_filename only on a rename as GitHub sends it,
         # with the janitor's own --jq applied by jq itself, so the test reads what its query keeps.
         listed = S.get("files", {}).get(a[1].split("...")[1], [{"filename": "Apps/Client/x.swift"}])
-        raw = {"files": [dict({"sha": "0" * 40, "status": "renamed" if f.get("previous_filename") else "modified",
+        raw = {"behind_by": S.get("behind", {}).get(a[1].split("...")[1].split("?")[0], 0), "files": [dict({"sha": "0" * 40, "status": "renamed" if f.get("previous_filename") else "modified",
                                "additions": 1, "deletions": 0, "changes": 1},
                               **{k: v for k, v in f.items() if v is not None}) for f in listed]}
         import subprocess
@@ -1458,7 +1535,19 @@ if tool == "gh":
         out(q.stdout.strip())
     if a[0] == "api" and "/jobs?" in a[1]: out(S["jobs"])
     if a[0] == "api" and a[1].endswith("/commits/main"): out(S["main"])
+    if a[0] == "api" and "/commits/" in a[1]:
+        if S.get("parents_error"): print(S["parents_error"], file=sys.stderr); sys.exit(1)
+        sha = a[1].rsplit("/", 1)[1]
+        out({"parents": S.get("parents", {}).get(sha, []), "committer": S.get("committers", {}).get(sha, "web-flow"), "verified": True})
+    if a[:3] == ["api", "-X", "PUT"] and a[3].endswith("/update-branch"):
+        if S.get("update_refused"): print(S["update_refused"], file=sys.stderr); sys.exit(1)
+        out({"message": "Updating pull request branch.", "url": "https://github.com/samdu/topo/pull/" + a[3].split("/")[-2]})
+    if a[0] == "api" and re.fullmatch(r"repos/samdu/topo/pulls/\d+", a[1]):
+        if S.get("pr_state_error"): print(S["pr_state_error"], file=sys.stderr); sys.exit(1)
+        st = S.get("pr_states", {}).get(a[1].rsplit("/", 1)[1], "OPEN")
+        out({"merged": st == "MERGED", "state": "open" if st == "OPEN" else "closed"})
     if a[:2] == ["pr", "merge"] and S.get("merge_refused"): print(S["merge_refused"], file=sys.stderr); sys.exit(1)
+    if a[:2] == ["pr", "merge"] and a[2] in S.get("merge_fails", {}): print(S["merge_fails"][a[2]], file=sys.stderr); sys.exit(1)
     # GitHub's own check of --match-head-commit: a head pushed since the read refuses the merge.
     if a[:2] == ["pr", "merge"] and S.get("head_now") and a[a.index("--match-head-commit") + 1] != S["head_now"]:
         print("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)", file=sys.stderr); sys.exit(1)
@@ -1511,7 +1600,15 @@ elif tool == "claude":
     sys.exit(answer.get("exit", 0))
 elif tool == "git":
     if "log" in a: out(S.get("commits", ""))
-    if "worktree" in a and "add" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
+    if "worktree" in a and "add" in a and "--detach" in a: os.makedirs(a[a.index("--detach") + 1], exist_ok=True); sys.exit(0)
+    if "worktree" in a and "add" in a: sys.exit(0)
+    if "fetch" in a and "--quiet" in a and any(x.startswith("+refs/heads/") for x in a): sys.exit(0)
+    if "rev-parse" in a and any(x.startswith("refs/remotes/origin/") for x in a):
+        out(S.get("origin_branch", {}).get(next(x for x in a if x.startswith("refs/remotes/origin/"))[len("refs/remotes/origin/"):], ""))
+    if "rev-parse" in a and "--verify" in a:
+        r = S.get("local_branch", {}).get(a[-1][len("refs/heads/"):]); 
+        if r: out(r)
+        sys.exit(1)
     # `missing` commits are unknown to the checkout until a fetch of one of `fetch_brings` is in the log.
     if "cat-file" in a or "diff" in a:
         log = open(os.environ["FAKE_LOG"]).read()
@@ -1549,6 +1646,16 @@ elif tool == "git":
         st = co("status", {}).get(a[a.index("-C") + 1], "") if topo else S.get("status", {}).get(a[a.index("-C") + 1], "")
         if "--untracked-files=no" in a: st = "\n".join(l for l in st.splitlines() if not l.startswith(("??", "!!")))
         out(st)
+    # A PR's worktree the janitor fast-forwards: `wt` by path gives its branch and
+    # its head, `wt_moved` the branch it is on by its own read since the worktree
+    # list (somebody switched it under the pass), and its head after a merge is the merge's.
+    wpath = a[a.index("-C") + 1] if "-C" in a else None
+    if wpath in S.get("wt", {}) and ("symbolic-ref" in a or ("rev-parse" in a and a[-1] == "HEAD")):
+        branch, head = S["wt"][wpath]
+        log = open(os.environ["FAKE_LOG"]).read().splitlines()[:-1]
+        merged = next((l.split()[-1] for l in log if l.startswith(f"git -C {wpath} merge --ff-only")), None)
+        if "symbolic-ref" in a: out(f"refs/heads/{S.get('wt_moved', {}).get(wpath, branch)}")
+        out(merged or head)
     if "symbolic-ref" in a:
         b = S.get("checkout_branch", "main") if "--short" in a else co("checkout_branch", "main")
         out(b if "--short" in a else (f"refs/heads/{b}" if b else ""))
@@ -1561,6 +1668,7 @@ elif tool == "git":
     if "update-ref" in a and S.get("ref_moved"): print("cannot lock ref: is at 3333 but expected 2222", file=sys.stderr); sys.exit(1)
     sys.exit(0)
 elif tool == "tmux":
+    if a[:2] == ["-N", "new-session"] and S.get("tmux_no_server"): print("no server running on /private/tmp/tmux-501/default", file=sys.stderr); sys.exit(1)
     if a[0] == "list-panes":
         if S.get("tmux_stderr"): print(S["tmux_stderr"], file=sys.stderr); sys.exit(1)
         out(S["panes"])
@@ -1575,6 +1683,8 @@ elif tool == "xcrun" and a[:3] == ["simctl", "list", "devices"]:
 elif tool == "xcrun" and a[:2] == ["simctl", "shutdown"]:
     if S.get("shutdown_refused"): print("Unable to shutdown device in current state: Booting", file=sys.stderr); sys.exit(149)
     sys.exit(0)
+elif tool == "ps" and "lstart=" in a:
+    out(S.get("lstart", {}).get(a[-1], ""))
 elif tool == "kubectl":
     # topo-pm is running unless a test says otherwise.
     if S.get("kubectl_fails"): print("error: You must be logged in to the server (Unauthorized)", file=sys.stderr); sys.exit(1)
@@ -1768,6 +1878,375 @@ class WholePass(unittest.TestCase):
              "panes": f"topo-old\t{self.wt}/sub\ntopo-old\t{self.wt}\nother\t/elsewhere\ntopo-older\t{self.wt}-2"}
         s.update(kw)
         return s
+
+    def sequenced(self, **kw):
+        """#7 and #8, both ready and green at heads that contain main."""
+        head8 = "8888aaaa" + "0" * 32
+        prs = [pr(), pr(number=8, headRefName="buddy/y", headRefOid=head8)]
+        runs = {HEAD: [run()], head8: [run(number=8)]}
+        return head8, self.scripted(prs=prs, runs=runs, **kw)
+
+    def test_two_green_prs_merge_in_sequence_the_second_updated_and_revalidated_first(self):
+        head8, s = self.sequenced()
+        merged8 = "8888bbbb" + "0" * 32
+        wt8 = os.path.join(self.work, "wt", "topo-y")
+        # Pass 1: both green, both contain main. #7 merges; #8 does not, since
+        # main has moved under it: it is brought up to date at its head.
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh pr merge 7 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {HEAD}", calls)
+        self.assertNotIn("gh pr merge 8", calls)
+        self.assertIn(f"gh api -X PUT repos/samdu/topo/pulls/8/update-branch -f expected_head_sha={head8}", calls)
+        self.assertLess(calls.index("gh pr merge 7"), calls.index("update-branch"))
+        text = Bridge.received[-1]["body"]["text"]
+        self.assertIn("merged #7", text)
+        self.assertIn("brought #8 (buddy/y) up to date with main after #7 merged", text)
+        self.assertEqual(self.state_file()["updating"]["8"]["from"], head8)
+
+        # Pass 2: GitHub's merge of main is #8's head, its run under way. It is
+        # not merged; its revalidation starts from the engineer's clean worktree.
+        s = self.scripted(prs=[pr(number=8, headRefName="buddy/y", headRefOid=merged8)],
+                          runs={merged8: [run(status="in_progress", conclusion=None, number=8)]},
+                          parents={merged8: [head8, LONG_MAIN]}, origin_branch={"buddy/y": merged8},
+                          wt={wt8: ("buddy/y", head8)},
+                          worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                                    f"worktree {wt8}\nHEAD {head8}\nbranch refs/heads/buddy/y\n\n")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("gh pr merge", calls)
+        self.assertNotIn("update-branch", calls)
+        self.assertIn(f"git -C {wt8} merge --ff-only --no-overwrite-ignore --quiet {merged8}", calls)
+        self.assertLess(calls.index(f"git -C {wt8} symbolic-ref -q HEAD"), calls.index(f"git -C {wt8} merge --ff-only"))
+        self.assertIn(f"git -C {wt8} rev-parse HEAD", calls[calls.index(f"git -C {wt8} merge --ff-only"):], "the result read after")
+        self.assertIn(f"tmux -N new-session -d -s topo-revalidate-8 -c {wt8} scripts/validate-and-push.sh --no-push", calls)
+        self.assertIn("revalidating #8 (buddy/y) at 8888bbb", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["updating"]["8"]["revalidate"], merged8)
+
+        # Pass 3: the revalidation still runs, `test` red meanwhile: nothing merges, nothing starts again.
+        s.update(runs={merged8: [run("failure", number=8)]},
+                 jobs=jobs(select="success", test="failure", review_cap="success", codex="skipped",
+                           post_feedback="skipped", reviewer_ran="failure", review_gate="failure"),
+                 panes=s["panes"] + f"\ntopo-revalidate-8\t{wt8}")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh pr merge", calls)
+        self.assertNotIn("new-session", calls)
+        self.assertNotIn("run rerun", calls, "a red test is never rerun")
+        said = Bridge.received[-1]["body"]["text"] if Bridge.received else ""
+        self.assertNotIn("the reviewer blocked", said)
+        self.assertNotIn("nothing has moved", said)
+
+        # Pass 4: the session is gone and the new head's run is green: #8 merges at it.
+        s.update(runs={merged8: [run(number=8)]}, jobs=jobs(test="success", reviewer_ran="success"), panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh pr merge 8 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {merged8}", calls)
+        self.assertNotIn("new-session", calls)
+
+    def test_a_green_pr_behind_main_is_updated_once_and_a_refusal_is_said_once(self):
+        s = self.scripted(behind={HEAD: 3}, update_refused="HTTP 422: merge conflict between base and head")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh pr merge", calls)
+        self.assertIn(f"pulls/7/update-branch -f expected_head_sha={HEAD}", calls)
+        self.assertIn("GitHub refused to bring abc1234 up to date", Bridge.received[-1]["body"]["text"])
+        p, calls = self.run_pass(s)
+        self.assertNotIn("update-branch", calls, "a refused head is not asked again")
+        self.assertNotIn("gh pr merge", calls)
+
+    def test_a_failed_merge_that_github_made_anyway_ends_the_pass_merges(self):
+        head8, s = self.sequenced(merge_fails={"7": "failed to delete remote branch buddy/x: HTTP 502"},
+                                  pr_states={"7": "MERGED"})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("gh pr merge 7 ", calls)
+        self.assertNotIn("gh pr merge 8", calls, "one merge a pass, even one gh called failed")
+        self.assertIn("pulls/8/update-branch", calls)
+
+    def test_a_failed_merge_whose_outcome_is_unread_merges_nothing_else(self):
+        head8, s = self.sequenced(merge_fails={"7": "timed out"}, pr_state_error="HTTP 502")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh pr merge 8", calls)
+        self.assertNotIn("update-branch", calls)
+        self.assertIn("whether it merged could not be read", Bridge.received[-1]["body"]["text"])
+
+    def test_a_refused_merge_still_open_gives_the_next_its_turn(self):
+        head8, s = self.sequenced(merge_fails={"7": "GraphQL: Required status check is failing"})
+        p, calls = self.run_pass(s)
+        self.assertIn("gh pr merge 8 ", calls)
+
+    def test_an_update_that_failed_short_of_a_422_is_asked_again_and_then_left(self):
+        s = self.scripted(behind={HEAD: 3}, update_refused="HTTP 502: Bad Gateway")
+        p, calls = self.run_pass(s)
+        self.assertIn("pulls/7/update-branch", calls)
+        self.assertNotIn("refused", self.state_file()["updating"]["7"])
+        self.assertNotIn("GitHub refused", Bridge.received[-1]["body"]["text"] if Bridge.received else "")
+        for tries in (2, 3):
+            # GRACE later the head has not moved: it is asked again.
+            st = self.state_file(); st["updating"]["7"]["at"] = ago(timedelta(hours=1))
+            with open(self.state, "w") as f:
+                json.dump(st, f)
+            p, calls = self.run_pass(s)
+            self.assertIn("pulls/7/update-branch", calls, f"try {tries}")
+            self.assertEqual(self.state_file()["updating"]["7"]["tries"], tries)
+        st = self.state_file(); st["updating"]["7"]["at"] = ago(timedelta(hours=1))
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("update-branch", calls, "three asks of one head, then it is left")
+        self.assertIn("asked 3 times", Bridge.received[-1]["body"]["text"])
+
+    def test_an_engineers_own_merge_of_main_after_an_update_is_theirs(self):
+        mine = "7777dddd" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=mine)], runs={mine: [run(status="in_progress", conclusion=None)]},
+                          parents={mine: [HEAD, LONG_MAIN]}, committers={mine: "samdu"}, origin_branch={"buddy/x": mine})
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+
+    def test_a_revalidation_past_its_limit_no_longer_holds_the_line(self):
+        merged, head8 = "7777bbbb" + "0" * 32, "8888aaaa" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged, "launched": True,
+                                                "revalidated_at": ago(timedelta(hours=7))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged), pr(number=8, headRefName="buddy/y", headRefOid=head8)],
+                          runs={merged: [run(status="in_progress", conclusion=None)], head8: [run(number=8)]},
+                          behind={head8: 1}, panes=f"topo-revalidate-7\t{self.wt}")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("pulls/8/update-branch", calls)
+        self.assertIn("has not finished", Bridge.received[-1]["body"]["text"])
+
+    def test_only_the_pr_next_in_line_is_updated_and_the_rest_wait_for_its_revalidation(self):
+        head8, s = self.sequenced()
+        s["behind"] = {HEAD: 1, head8: 1}
+        p, calls = self.run_pass(s)
+        self.assertIn("pulls/7/update-branch", calls)
+        self.assertNotIn("pulls/8/update-branch", calls)
+        # #7's update has not landed yet: #8 waits behind it.
+        p, calls = self.run_pass(s)
+        self.assertNotIn("update-branch", calls)
+        self.assertNotIn("gh pr merge", calls)
+
+    def test_a_list_not_read_whole_updates_nothing(self):
+        s = self.scripted(behind={HEAD: 1}, prs=[pr(), pr(number=8, headRefOid="8" * 40)],
+                          runs={HEAD: [run()]})
+        # #8's runs answer a rate limit, which ends the read of the list.
+        s["runs_error"] = {"8" * 40: "API rate limit exceeded"}
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("update-branch", calls)
+
+    def test_a_revalidated_head_is_no_stale_dev_build(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged, "merge": merged, "launched": True}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          slots=[{"slot": "pr-7", "commit": HEAD[:7]}], final={"7": 0}, gate={merged: 0}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_revalidation_that_cannot_start_is_said_and_holds_nothing(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          parents={merged: [HEAD, LONG_MAIN]}, origin_branch={"buddy/x": merged},
+                          worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                                    f"worktree {self.wt}\nHEAD {HEAD}\nbranch refs/heads/buddy/x\n\n",
+                          status={self.wt: " M Apps/x.swift"})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("new-session", calls)
+        self.assertNotIn("--ff-only", calls)
+        self.assertIn("its revalidation could not start", Bridge.received[-1]["body"]["text"])
+        self.assertIn("has uncommitted changes", Bridge.received[-1]["body"]["text"])
+
+    def updated(self, **kw):
+        """#7 updated 20 minutes ago from HEAD to `merged`, its run under way."""
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        base = dict(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                    parents={merged: [HEAD, LONG_MAIN]}, origin_branch={"buddy/x": merged},
+                    worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                              f"worktree {self.wt}\nHEAD {HEAD}\nbranch refs/heads/buddy/x\n\n",
+                    wt={self.wt: ("buddy/x", HEAD)})
+        base.update(kw)
+        return merged, self.scripted(**base)
+
+    def test_a_worktree_switched_under_the_pass_is_not_fast_forwarded(self):
+        merged, s = self.updated(wt_moved={self.wt: "buddy/other"})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("--ff-only", calls)
+        self.assertNotIn("new-session", calls)
+        self.assertIn("it moved under the pass (now refs/heads/buddy/other", Bridge.received[-1]["body"]["text"])
+
+    def test_a_worktree_at_another_head_is_refused(self):
+        merged, s = self.updated(worktrees=f"worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"
+                                           f"worktree {self.wt}\nHEAD {'9' * 40}\nbranch refs/heads/buddy/x\n\n")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+        self.assertIn("not the head before the update", Bridge.received[-1]["body"]["text"])
+
+    def test_a_local_branch_ahead_of_origin_gets_no_worktree(self):
+        merged, s = self.updated(worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n",
+                                 local_branch={"buddy/x": "9" * 40}, checkout_ancestor=False)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("worktree add", calls)
+        self.assertNotIn("new-session", calls)
+        self.assertIn("has commits origin's lacks", Bridge.received[-1]["body"]["text"])
+
+    def test_no_tmux_server_is_said_and_holds_nothing(self):
+        head8 = "8888aaaa" + "0" * 32
+        merged, s = self.updated(tmux_no_server=True)
+        s["prs"].append(pr(number=8, headRefName="buddy/y", headRefOid=head8))
+        s["runs"][head8] = [run(number=8)]
+        s["behind"] = {head8: 1}
+        p, calls = self.run_pass(s)
+        self.assertIn("its revalidation could not start", Bridge.received[-1]["body"]["text"])
+        self.assertIn("no server running", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+        self.assertIn("pulls/8/update-branch", calls, "a revalidation that never started holds nobody")
+        # A second pass: #7's run still under way, and nothing waits on it.
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+
+    def test_a_merge_whose_revalidation_never_started_is_no_stale_build(self):
+        # Built at HEAD; the janitor merged main into it; the revalidation could not start.
+        merged, s = self.updated(tmux_no_server=True)
+        self.run_pass(s)
+        self.assertEqual(self.state_file()["updating"]["7"]["merge"], merged)
+        # Validated by hand since, green and final, waiting on an admin merge.
+        s.update(runs={merged: [run()]}, slots=[{"slot": "pr-7", "commit": HEAD[:7]}], final={"7": 0}, gate={merged: 0},
+                 files={merged: [{"filename": ".github/workflows/pr-validate.yaml"}]})
+        Bridge.received.clear()
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def unlaunched(self, **kw):
+        """#7's revalidation recorded, and the pass that recorded it stopped
+        before `launched`; #8 green and behind, waiting its turn."""
+        merged, head8 = "7777bbbb" + "0" * 32, "8888aaaa" + "0" * 32
+        # Recorded now by the janitor's clock, inside every limit.
+        at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": at.isoformat(), "revalidate": merged,
+                                                "merge": merged, "revalidated_at": at.isoformat()}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        base = dict(prs=[pr(headRefOid=merged), pr(number=8, headRefName="buddy/y", headRefOid=head8)],
+                    runs={merged: [run(status="in_progress", conclusion=None)], head8: [run(number=8)]},
+                    behind={head8: 1}, panes="")
+        base.update(kw)
+        return merged, self.scripted(**base)
+
+    def test_a_revalidation_recorded_but_never_launched_is_said_and_holds_nothing(self):
+        merged, s = self.unlaunched()
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("its revalidation never started", Bridge.received[-1]["body"]["text"])
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
+        self.assertIn("pulls/8/update-branch", calls, "it holds nobody")
+        Bridge.received.clear()
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received), "said once")
+
+    def test_an_unlaunched_revalidation_is_not_judged_while_tmux_cannot_be_listed(self):
+        merged, s = self.unlaunched(tmux_stderr="error connecting to /private/tmp/tmux-501/default (Permission denied)")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], merged)
+        self.assertNotIn("update-branch", calls)
+
+    def test_an_unlaunched_revalidation_whose_session_stands_holds_the_line(self):
+        merged, s = self.unlaunched(panes=f"topo-revalidate-7\t{self.wt}")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+        self.assertNotIn("update-branch", calls)
+
+    def test_an_unlaunched_revalidation_whose_log_was_made_is_no_lost_start(self):
+        merged, s = self.unlaunched()
+        logs = os.path.join(self.work, "Library", "Logs", "topo-revalidate")
+        os.makedirs(logs, exist_ok=True)
+        open(os.path.join(logs, f"7-{merged[:7]}.log"), "w").close()
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], merged)
+
+    def test_a_launched_revalidation_is_marked_and_its_end_is_no_lost_start(self):
+        merged, s = self.updated()
+        self.run_pass(s)
+        self.assertTrue(self.state_file()["updating"]["7"]["launched"])
+        Bridge.received.clear()
+        s.update(runs={merged: [run(status="in_progress", conclusion=None)]}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertNotIn("never started", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_pr_whose_runs_could_not_be_read_holds_every_update(self):
+        head8 = "8888aaaa" + "0" * 32
+        merged, s = self.updated()
+        s["prs"].append(pr(number=8, headRefName="buddy/y", headRefOid=head8))
+        s["runs"][head8] = [run(number=8)]
+        s["behind"] = {head8: 1}
+        s["runs_error"] = {merged: "HTTP 502: Bad Gateway"}
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("update-branch", calls)
+
+    def test_a_finished_revalidation_past_the_limit_is_not_said_stuck(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(hours=8)), "revalidate": merged, "launched": True,
+                                                "revalidated_at": ago(timedelta(hours=7))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        # Green, and its own validation's, so it waits on an admin merge.
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run()]}, panes="",
+                          files={merged: [{"filename": ".github/workflows/pr-validate.yaml"}]})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("has not finished", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_build_of_an_older_head_is_stale_past_the_janitors_merge(self):
+        merged, older = "7777bbbb" + "0" * 32, "6666aaaa" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=40)), "revalidate": merged, "merge": merged, "launched": True}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          slots=[{"slot": "pr-7", "commit": older[:7]}], final={"7": 0}, gate={merged: 0}, panes="")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("never recut", "".join(m["body"]["text"] for m in Bridge.received))
+
+    def test_a_branch_no_worktree_holds_gets_one_of_its_own(self):
+        merged = "7777bbbb" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=merged)], runs={merged: [run(status="in_progress", conclusion=None)]},
+                          parents={merged: [HEAD, LONG_MAIN]}, origin_branch={"buddy/x": merged})
+        p, calls = self.run_pass(s)
+        path = os.path.join(self.work, "github", ".worktrees", "topo-revalidate-7")
+        self.assertIn(f"git -C /r/topo worktree add --quiet -B buddy/x {path} {merged}", calls)
+        self.assertIn(f"-s topo-revalidate-7 -c {path} ", calls)
+
+    def test_somebody_elses_push_after_an_update_is_not_revalidated_by_the_janitor(self):
+        pushed = "7777cccc" + "0" * 32
+        state = dict(self.seed, updating={"7": {"from": HEAD, "at": ago(timedelta(minutes=20))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        s = self.scripted(prs=[pr(headRefOid=pushed)], runs={pushed: [run(status="in_progress", conclusion=None)]},
+                          parents={pushed: ["5555" + "0" * 36]})
+        p, calls = self.run_pass(s)
+        self.assertNotIn("new-session", calls)
+        self.assertEqual(self.state_file()["updating"]["7"]["revalidate"], "")
 
     def test_a_pass_merges_pinned_to_the_head_sweeps_and_delivers_as_the_host_to_buddy_prime(self):
         p, calls = self.run_pass(self.scripted())
@@ -2229,6 +2708,24 @@ class WholePass(unittest.TestCase):
             self.assertEqual(said(), expected, [r["body"]["text"] for r in Bridge.received])
         self.assertIn("select for #7 (run 900)", Bridge.received[-1]["body"]["text"])
 
+    def test_a_hold_past_its_limit_is_said_once_with_its_pid(self):
+        slot = os.path.join(self.work, "Library", "Caches", "topo-validate", "slots", "1")
+        os.makedirs(slot)
+        began = (datetime.now(timezone.utc) - timedelta(minutes=50)).strftime("%a %b %d %H:%M:%S %Y")
+        with open(os.path.join(slot, "suite"), "w") as f:
+            f.write(f"4242\n{began}\nhold\n1800\n")
+        said = lambda: [r["body"]["text"] for r in Bridge.received if "validation slot 1" in r["body"]["text"]]
+        for expected in (1, 1):
+            p, calls = self.run_pass(self.scripted(lstart={"4242": began}))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("ps -o lstart= -p 4242", calls)
+            self.assertEqual(len(said()), expected, [r["body"]["text"] for r in Bridge.received])
+        self.assertIn("a --hold command, pid 4242, has held it 50 min, past its 30 min limit; `kill -- -4242`", said()[0])
+        self.assertIn("`kill -9 -- -4242` if it still stands ten seconds on", said()[0])
+        p, _ = self.run_pass(self.scripted())   # its pid gone: nothing stands, and its key goes
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse([k for k in self.state_file()["fired"] if k.startswith("hold:")])
+
     def test_a_run_in_both_lists_is_counted_once(self):
         # It started between the two reads: listed queued, then in progress, with one job still queued.
         run = {"id": 900, "name": "PR validate", "prs": [7]}
@@ -2475,7 +2972,7 @@ class WholePass(unittest.TestCase):
             "gh issue close 44 --repo samdu/topo --reason completed --comment Closed by the janitor's triage as fixed on main by 75af080 (The badge stays green (#44)). main has the fix"])
         self.assertNotIn("gh issue view 46", calls, "a triaged issue is not read")
         self.assertNotIn("gh issue view 47", calls, "nor one with a comment")
-        self.assertIn("--model sonnet --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
+        self.assertIn("--model claude-sonnet-5-5 --effort medium --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
         self.assertIn("SECRET-MARKER", self.asked(), "the body reaches the model")
         text = Bridge.received[-1]["body"]["text"]
         self.assertNotIn("SECRET-MARKER", text, "and no report")
@@ -3394,11 +3891,31 @@ class WholePass(unittest.TestCase):
         self.assertIn("the reviewer's allowance was back at", Bridge.received[-1]["body"]["text"])
         p, calls = self.run_pass(s)
         self.assertNotIn("run rerun", calls, "the allowance key persists: once per head")
+        self.assertIn("The janitor reruns it no more", Bridge.received[-1]["body"]["text"], "both reruns spent: handed on")
         self.assertNotIn("/logs", calls)
         # A new head: the head's keys are pruned with it.
         self.run_pass(self.scripted(prs=[pr(headRefOid="f" * 40)], runs={}, jobs=j))
         st = self.state_file()
         self.assertFalse([k for k in list(st["rerun"]) + list(st["allowance"]) if k.endswith(HEAD)], "pruned with the head")
+
+    def test_the_hand_on_is_said_though_nothing_the_red_line_was_said_of_has_changed(self):
+        """Said red while the allowance rerun waited; the rerun made (a pass
+        that reports nothing), red again with the same jobs and the same
+        allowance time: the hand-on line is still said."""
+        back = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(second=0, microsecond=0)
+        s, _ = self.spent(codex_log=self.limit_log(back))
+        self.run_pass(s)
+        self.assertIn("it is rerun once more after", Bridge.received[-1]["body"]["text"])
+        before = len(Bridge.received)
+        st = self.state_file()
+        st["rerun"][f"7:allowance:{HEAD}"] = {"run": 99, "job": "codex", "at": ago(timedelta(minutes=20))}
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("run rerun", calls)
+        self.assertGreater(len(Bridge.received), before, "a report went")
+        self.assertIn("The janitor reruns it no more: hand it to an engineer", Bridge.received[-1]["body"]["text"])
 
     def test_a_log_with_no_time_waits_the_fixed_delay(self):
         s, j = self.spent(codex_log="::error::CODEX_AUTH_JSON secret is unset; the reviewer has no login.\n")
@@ -3423,6 +3940,7 @@ class WholePass(unittest.TestCase):
         said = "".join(m["body"]["text"] for m in Bridge.received)
         self.assertIn("with its one rerun spent", said)
         self.assertNotIn("it is rerun once more after", said)
+        self.assertNotIn("reruns it no more", said, "the allowance rerun may yet come")
         p, calls = self.run_pass(dict(s, codex_log_error=None, codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1))))
         self.assertIn("/logs", calls)
         self.assertIn(f"7:{HEAD}", self.state_file()["allowance"])

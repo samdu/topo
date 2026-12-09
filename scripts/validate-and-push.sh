@@ -4,7 +4,7 @@
 # status, which is what pr-validate.yaml's `test` job requires in place of a hosted macOS run.
 #
 #   scripts/validate-and-push.sh [--no-push] [--after-verdict] [--suites "<suite>..."|all|none] [--lane fast|full]
-#   scripts/validate-and-push.sh --hold -- <command…>
+#   scripts/validate-and-push.sh --hold [--limit <time>] -- <command…>
 #
 # Run from the worktree whose HEAD is the commit to push, on its branch. In order:
 #
@@ -105,6 +105,11 @@
 # record in the slot, nothing it leaves behind holding the slot), then exits with the
 # command's status. It asks nothing of the tree, runs no suite, pushes and posts nothing. A
 # simulator run by hand goes through it, so it is never beside a validation's suite here.
+# The command has a time limit, HOLD_LIMIT unless --limit names one (`<n>` minutes, or `<n>s`,
+# `<n>m`, `<n>h`), counted from its start. The command runs in a process group of its own, and
+# at the limit that group is sent SIGTERM, then SIGKILL when it has not ended HOLD_KILL_AFTER
+# seconds on, and the hold exits 124. The limit is on the slot's record beside the command's pid,
+# where the janitor reads a hold that stands past it (docs/janitor.md).
 # The whole script is one { … } block ending in `exit`, so bash parses it all before running
 # any of it. Bash otherwise reads a script as it goes, from the engineer's worktree, and an edit
 # to this file there while a suite runs would hand the rest of the run a different file.
@@ -118,6 +123,8 @@ LOCK_WAIT="${LOCK_WAIT:-10800}"
 LOCK_POLL="${LOCK_POLL:-5}"   # seconds between looks at a lock that is held
 QUEUE_WAIT="${QUEUE_WAIT:-60}"   # seconds to wait for the line's lock before looking again
 HOST_RETRY="${HOST_RETRY:-60}"   # seconds before a Mac found busy is asked again
+HOLD_LIMIT=30m   # what a --hold command has unless --limit names another
+HOLD_KILL_AFTER="${HOLD_KILL_AFTER:-10}"   # seconds a held command has to end at its limit before SIGKILL
 # When this run began, in microseconds: its place in the line for a slot, whenever it gets
 # there. By the clock that counts from this Mac's start and is never set, so no correction of
 # the time of day puts a later run first; a ticket from before a restart is of a pid long gone.
@@ -137,11 +144,14 @@ suites_arg=""
 lane_arg=""
 hold=no
 hold_command=()
+hold_limit="$HOLD_LIMIT"
 while [ $# -gt 0 ]; do
   case "$1" in
     --hold)
-      [ "${2-}" = -- ] && [ $# -ge 3 ] || { echo "--hold takes a command after --: --hold -- <command>..." >&2; exit 2; }
-      hold=yes; shift 2; hold_command=("$@"); break
+      shift
+      if [ "${1-}" = --limit ]; then hold_limit="${2-}"; shift 2 || shift $#; fi
+      [ "${1-}" = -- ] && [ $# -ge 2 ] || { echo "--hold takes a command after --: --hold [--limit <time>] -- <command>..." >&2; exit 2; }
+      hold=yes; shift; hold_command=("$@"); break
       ;;
     --no-push) push=no; shift ;;
     --after-verdict) after_verdict=yes; shift ;;
@@ -151,6 +161,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$lane_arg" in "" | full | fast) ;; *) echo "no such lane '$lane_arg': full or fast" >&2; exit 2 ;; esac
+# The hold's limit in seconds: <n> minutes, or <n> with s, m or h.
+hold_limit_s=0
+if [[ "$hold_limit" =~ ^([0-9]{1,6})([smh]?)$ ]]; then
+  case "${BASH_REMATCH[2]}" in
+    s) hold_limit_s=$((10#${BASH_REMATCH[1]})) ;;
+    h) hold_limit_s=$((10#${BASH_REMATCH[1]} * 3600)) ;;
+    *) hold_limit_s=$((10#${BASH_REMATCH[1]} * 60)) ;;
+  esac
+fi
+[ "$hold_limit_s" -gt 0 ] || { echo "--limit is '$hold_limit': a time more than none, <n> minutes or <n>s, <n>m or <n>h" >&2; exit 2; }
 case "$SLOTS" in "" | *[!0-9]* | 0) echo "TOPO_VALIDATE_SLOTS is '$SLOTS': a count of checkouts, one or more" >&2; exit 2 ;; esac
 
 die() { echo "error: $*" >&2; exit 2; }
@@ -741,13 +761,18 @@ checkout_slot() {
 # What a keeper starts, as the process it then waits for. A suite has none of this script's
 # output; a command held for by hand has all of it, on the descriptors the hold kept for it.
 start_suite() { cd "$checkout" && exec scripts/mac-suite.sh --lane "$lane" --results "$logs" --cache "$cache" "$1" >> "$logs/mac-suite.log" 2>&1; }
-start_held() { exec "${hold_command[@]}" >&3 2>&4 3>&- 4>&-; }
+# The held command leads a process group of its own, whose id is the pid on the record, so
+# its limit can end what it started as well as itself. Perl's list `exec` runs no shell.
+start_held() {
+  exec perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV; print STDERR "$ARGV[0]: $!\n"; exit 127' \
+    "${hold_command[@]}" >&3 2>&4 3>&- 4>&-
+}
 
-# keep <starter> <name> — what the starter starts, in this run's slot under a keeper, its
-# exit status in $kept.
+# keep <starter> <name> [<line>] — what the starter starts, in this run's slot under a keeper,
+# its exit status in $kept. A line given is the record's fourth.
 kept=0
 keep() {
-  local starter="$1" name="$2"
+  local starter="$1" name="$2" more="${3-}"
   kept=0
   # It is started by a keeper, which is what this script waits for and signals, and which
   # outlives this script. The suite has no descriptor at all: nothing it leaves running holds
@@ -768,7 +793,7 @@ keep() {
     child=$!
     began="$(began_of "$child")"
     if [ -n "$began" ]; then
-      printf '%s\n%s\n%s\n' "$child" "$began" "$name" > "$slot_dir/suite.$$" && mv -f "$slot_dir/suite.$$" "$slot_dir/suite"
+      printf '%s\n' "$child" "$began" "$name" ${more:+"$more"} > "$slot_dir/suite.$$" && mv -f "$slot_dir/suite.$$" "$slot_dir/suite"
     else
       rm -f "$slot_dir/suite"
     fi
@@ -810,8 +835,9 @@ if [ "$hold" = yes ]; then
   mkdir -p "$cache/slots"
   # The slot's holder goes as the hold ends, however it ends, while its lock is still this
   # run's: the lock itself is the kernel's to drop at exit, and a holder left behind would name a
-  # finished hold to every run that waits.
-  trap '[ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "$slot" ] || release_slot' EXIT
+  # finished hold to every run that waits. The limit's timer goes with it.
+  timer=""
+  trap '[ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "$timer" ] || kill "$timer" 2>/dev/null || true; [ -z "$slot" ] || release_slot' EXIT
   trap 'exit 143' TERM INT HUP
   while [ -z "$slot" ]; do
     if queue_in; then
@@ -821,9 +847,62 @@ if [ "$hold" = yes ]; then
       waiting "a checkout" "$slot_held" "$QUEUE_WAIT"
     fi
   done
-  echo "Slot $slot is held for: ${hold_command[*]}" >&2
+  echo "Slot $slot is held for: ${hold_command[*]}, $hold_limit at most" >&2
+  # The limit, by a timer that signals this script, and only while it is still the process
+  # that began then: a timer a SIGKILL left behind finds another and signals nothing. At the
+  # signal the command's process group is sent SIGTERM, and its keeper too, which ends the
+  # command as a signal to the hold would. A group not ended HOLD_KILL_AFTER seconds on (a
+  # command that ignores SIGTERM, or what it started) is sent SIGKILL, then the keeper. The
+  # group is the record's pid's only while that pid is the process the record says or is gone:
+  # a pid is not given to another process while a group of its id has a member.
+  within() {  # within <seconds> <command…>: whether the command is true by then
+    local n=0 t="$1"
+    shift
+    until "$@"; do
+      [ "$n" -lt "$((t * 5))" ] || return 1
+      sleep 0.2; n=$((n + 1))
+    done
+  }
+  held_ended() {
+    ! kill -0 "$suite_pid" 2>/dev/null && { [ -z "$group" ] || ! kill -0 -- "-$group" 2>/dev/null; }
+  }
+  over_limit() {
+    local pid="" began="" now
+    group=""
+    # Read as written: ps pads the start with trailing spaces, which a plain `read` drops.
+    { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$slot_dir/suite" || true
+    if [ -n "$pid" ] && [ -n "$began" ] && [ "$(began_of "$pid")" = "$began" ]; then group="$pid"; fi
+    echo "error: the hold ran past its limit of $hold_limit; its command is ended." >&2
+    if [ -n "$suite_pid" ]; then
+      [ -z "$group" ] || kill -TERM -- "-$group" 2>/dev/null || true
+      kill "$suite_pid" 2>/dev/null || true
+      if ! within "$HOLD_KILL_AFTER" held_ended; then
+        echo "error: its process group did not end at SIGTERM in ${HOLD_KILL_AFTER}s; it is killed." >&2
+        if [ -n "$group" ]; then
+          now="$(began_of "$group")"
+          if [ -z "$now" ] || [ "$now" = "$began" ]; then
+            kill -KILL -- "-$group" 2>/dev/null || true
+          else
+            echo "error: pid $group is another process's by now; nothing of it is killed." >&2
+            group=""
+          fi
+        fi
+        within "$HOLD_KILL_AFTER" held_ended || kill -KILL "$suite_pid" 2>/dev/null || true
+      fi
+      wait "$suite_pid" 2>/dev/null || true
+    fi
+    rm -f "$slot_dir/suite"
+    exit 124
+  }
+  trap over_limit USR1
+  # Its start is read here, before the timer is, so what it compares with is this script's.
+  hold_began="$(began_of $$)"
+  perl -e 'my ($s, $pid, $began) = @ARGV; sleep $s;
+    my $now = `env LC_ALL=C TZ=UTC ps -o lstart= -p $pid 2>/dev/null`; chomp $now;
+    kill "USR1", $pid if $now ne "" && $now eq $began' "$hold_limit_s" "$$" "$hold_began" < /dev/null > /dev/null 2>&1 5>&- 6>&- 7>&- &
+  timer=$!
   exec 3>&1 4>&2
-  keep start_held hold
+  keep start_held hold "$hold_limit_s"
   exit "$kept"
 fi
 

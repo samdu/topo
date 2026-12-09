@@ -134,7 +134,7 @@ final class GatedEngine: SpeechEngine, @unchecked Sendable {
     var held: Int { lock.withLock { waiting.count } }
 
     func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {}
-    func rebuild(terms: [String], version: Int) async throws {}
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let go = lock.withLock { () -> Bool in
