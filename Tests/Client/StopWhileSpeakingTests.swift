@@ -644,7 +644,7 @@ final class DecodeOnCue: SpeechEngine, @unchecked Sendable {
     }
 
     func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {}
-    func rebuild(terms: [String], version: Int) async throws {}
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
 
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String {
         guard boosted else { return "" }

@@ -20,6 +20,8 @@ struct WidgetContext: Sendable {
     var failed: Set<String> = []
     /// The drawn document's `relevance`, handed to WidgetKit for the Smart Stack's order.
     var relevance: Double?
+    /// The moment the entry stands for, where a progress bar's caret is drawn in its window.
+    var now = Date()
 }
 
 /// The one switch from a node to what draws it, the same on the home screen, on the lock screen
@@ -41,11 +43,7 @@ struct WidgetNodeView: View {
         case .image(let image): imageView(image)
         case .gauge(let gauge): gaugeView(gauge)
         case .progress(let progress):
-            // A capacity gauge rather than a `ProgressView`, which draws as UIKit's own bar and
-            // which no renderer but the system's can draw.
-            Gauge(value: progress.value) { EmptyView() }
-                .gaugeStyle(.linearCapacity)
-                .tint(progress.colour?.color ?? Theme.highlight)
+            progressView(progress)
         case .topo(let pose):
             // Pictures take the room the words and the controls leave.
             WidgetMascotView(pose: pose).layoutPriority(-1)
@@ -155,6 +153,36 @@ struct WidgetNodeView: View {
         case .linear: base.gaugeStyle(.linearCapacity).tint(tint)
         case .circular: base.gaugeStyle(.accessoryCircular).tint(tint).scaledToFit().layoutPriority(-1)
         case .circularCapacity: base.gaugeStyle(.accessoryCircularCapacity).tint(tint).scaledToFit().layoutPriority(-1)
+        }
+    }
+
+    /// The caret's height in points: a mark over the bar, not a second bar.
+    static let caretSize: CGFloat = 6
+
+    /// A capacity gauge rather than a `ProgressView`, which draws as UIKit's own bar and which no
+    /// renderer but the system's can draw. With a mark, a caret over the bar at how far the entry's
+    /// moment is through the mark's window, in the bar's own width; the provider makes an entry
+    /// every few minutes while a window runs, so it moves with no reload.
+    @ViewBuilder
+    private func progressView(_ progress: WidgetNode.Progress) -> some View {
+        let bar = Gauge(value: progress.value) { EmptyView() }
+            .gaugeStyle(.linearCapacity)
+            .tint(progress.colour?.color ?? Theme.highlight)
+        if let mark = progress.mark {
+            let fraction = mark.fraction(at: context.now)
+            VStack(spacing: 0) {
+                GeometryReader { space in
+                    Image(systemName: "arrowtriangle.down.fill")
+                        .font(.system(size: Self.caretSize))
+                        .foregroundStyle(Theme.text)
+                        .position(x: space.size.width * fraction, y: space.size.height / 2)
+                }
+                .frame(height: Self.caretSize)
+                .accessibilityHidden(true)
+                bar
+            }
+        } else {
+            bar
         }
     }
 
