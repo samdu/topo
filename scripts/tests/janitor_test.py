@@ -2822,7 +2822,8 @@ class WholePass(unittest.TestCase):
         self.assertIn("#7: merge refused: ", text)
         self.assertNotIn("#8: merge refused", text)
 
-    GATE_CANCELLED = 'GraphQL: Required status check "review_gate" is cancelled (mergePullRequest)'
+    # What gh printed for #805: GitHub's refusal over several lines.
+    GATE_CANCELLED = 'GraphQL: Repository rule violations found\n\nRequired status check "review_gate" is cancelled.\n\n (mergePullRequest)'
 
     def gated(self, **kw):
         """#7 green at a head that contains main, review_gate its run's third job (id 3)."""
@@ -2843,8 +2844,28 @@ class WholePass(unittest.TestCase):
         p, calls = self.run_pass(s)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("gh run rerun", calls, "one review_gate rerun a head")
-        self.assertIn("review_gate was rerun once at abc1234 and it is refused still, so a person clears it",
+        self.assertIn("review_gate's one rerun at abc1234 is spent (asked, or refused), so a person clears it",
                       self.texts(since))
+        # Said once per REPEAT, not every pass.
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("is spent (asked, or refused)", self.texts(since))
+
+    def test_the_spent_line_is_not_held_back_by_an_earlier_refusal_at_the_head(self):
+        # A refusal of another kind at this head first, then the cancelled one twice:
+        # the last is said, though merge-refused fired within REPEAT.
+        p, calls = self.run_pass(self.gated(merge_refused="GraphQL: 2 of 2 required status checks are expected. (mergePullRequest)"))
+        self.assertIn("#7: merge refused: ", self.texts())
+        s = self.gated(merge_refused=self.GATE_CANCELLED)
+        p, calls = self.run_pass(s)
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertIn("is spent (asked, or refused)", self.texts(since))
+
+    def test_several_checks_cancelled_rerun_review_gate_too(self):
+        p, calls = self.run_pass(self.gated(merge_refused="GraphQL: Required status checks \"review_gate\" and \"test\" are cancelled. (mergePullRequest)"))
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
 
     def test_a_new_head_refused_on_a_cancelled_check_has_its_own_rerun(self):
         state = dict(self.seed, rerun={f"7:gate:{'e' * 40}": {"run": 99, "job": "review_gate", "at": ago(timedelta(hours=1))}})
@@ -2869,8 +2890,10 @@ class WholePass(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
         self.assertIn("the rerun of review_gate was refused, not asked again at this head", self.texts())
+        since = len(Bridge.received)
         p, calls = self.run_pass(s)
         self.assertNotIn("gh run rerun", calls)
+        self.assertIn("is spent (asked, or refused)", self.texts(since))
 
     def test_a_cancelled_check_refusal_still_gives_the_next_pr_its_turn(self):
         head8, s = self.sequenced(merge_fails={"7": self.GATE_CANCELLED},

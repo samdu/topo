@@ -25,7 +25,7 @@ judgement:
      else merges unattended, because main's ruleset lets only an admin move it,
      and no workflow's token is an admin's (docs/janitor.md). A merge GitHub
      refuses for a required check it calls cancelled has that run's
-     review_gate job rerun alone, once per head, and merges on a later pass;
+     review_gate job rerun alone, once per PR and head, and merges on a later pass;
      refused again, it is said;
   2. reruns the reviewer once per head when a red validate run has no
      verdict: `reviewer_ran` red and nothing red outside the reviewer chain.
@@ -2675,13 +2675,13 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                                          f"validate run {w.get('run_id')} is green: reran that run's review_gate alone, once at "
                                          f"{head[:7]}; it merges on a later pass once the run reads green again. ({ex})")
                         except RuntimeError as rex:
-                            say(f"{n}:rerun-refused:{head}", f"#{n}: merge refused on a cancelled required check, and the "
+                            say(f"{n}:gate-refused:{head}", f"#{n}: merge refused on a cancelled required check, and the "
                                                              f"rerun of review_gate was refused, not asked again at this head: {rex}")
                         continue
                     # Its own key, so the merge-refused line said before the rerun
                     # does not hold this one back for REPEAT.
-                    key, text = f"{n}:gate-spent:{head}", (f"#{n}: merge refused: {ex}; review_gate was rerun once at "
-                                                      f"{head[:7]} and it is refused still, so a person clears it.")
+                    key, text = f"{n}:gate-spent:{head}", (f"#{n}: merge refused: {ex}; review_gate's one rerun at "
+                                                      f"{head[:7]} is spent (asked, or refused), so a person clears it.")
                 else:
                     key, text = f"{n}:merge-refused:{head}", f"#{n}: merge refused: {ex}"
                 if ticked_device(w["pr"].get("body")) and due(state, key, now):
