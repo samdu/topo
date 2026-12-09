@@ -227,6 +227,15 @@ final class PhoneSurfacesTests: XCTestCase {
         let broken = SurfaceRecords.Read(Record(type: SurfaceRecord.type, id: SurfaceRecord.id(slot: "broken"), fields: [:]))
         XCTAssertFalse(store.follow(all: reads + [broken], me: "phone-1", owes: { _ in false }))
         XCTAssertFalse(store.slots().contains("broken"))
+
+        // A live record whose document the copy refuses, for a slot it lacks: not whole either.
+        let refusedRead = SurfaceRecords.Read(Record(type: SurfaceRecord.type, id: SurfaceRecord.id(slot: "refused"), fields: [
+            "slot": .string("refused"), "document": .string("not a document"), "revision": .int(1),
+            "updated": .date(Date()), "runner": .string("mac-hub"),
+        ]))
+        guard case .live = refusedRead else { return XCTFail("the record should read live") }
+        XCTAssertFalse(store.follow(all: reads + [refusedRead], me: "phone-1", owes: { _ in false }))
+        XCTAssertFalse(store.slots().contains("refused"))
     }
 
     /// A toggle tapped on a slot the hub wrote: the phone's state is laid on the hub's document

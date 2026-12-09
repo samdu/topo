@@ -135,7 +135,7 @@ extension SurfaceStore {
     /// since what it holds is newer than the record, and a record that cannot be read leaves the
     /// copy's slot as it was. The hub's way of following, read whole before each `topo widget`,
     /// since it draws nothing between them and keeps no feed. Answers whether every slot was
-    /// made the record's, which a record that cannot be read for a slot the copy lacks is not.
+    /// made the record's, which a record, or a record's document, that cannot be read for a slot the copy lacks is not.
     @discardableResult
     func follow(all reads: [SurfaceRecords.Read], me: String, owes: (String) -> Bool) -> Bool {
         var whole = true
@@ -147,6 +147,8 @@ extension SurfaceStore {
             switch read {
             case .live(let surface, _):
                 if keep(record: surface, me: me, counting: true) == .failed { whole = false }
+                // A document the copy refuses leaves it as it was, as an unreadable record does.
+                if !slots().contains(slot) { whole = false }
             case .cleared, .none:
                 if (try? remove(slot: slot)) == nil { whole = false }
             case .unreadable:
