@@ -834,8 +834,11 @@ class Lent(unittest.TestCase):
                             "there, since its disk is not encrypted")
     RUNNING = HELD + "unlocked, its lid open; running a validation's suite now"
 
+    CANNOT_CHECK = HELD + "unlocked, its lid open; and its --check could not run (exit 127): jq: command not found"
+    UNHELD_SHUT = "not held awake, and its lid is closed, which sleeps it, so no suite runs there until it is opened"
+
     def test_a_mac_that_takes_no_suite_is_said_while_a_run_waits(self):
-        statuses = {"a": self.REFUSING, "b": self.LOCKED, "c": self.SHUT}
+        statuses = {"a": self.REFUSING, "b": self.LOCKED, "c": self.SHUT, "d": self.CANNOT_CHECK, "e": self.UNHELD_SHUT}
         self.assertEqual(janitor.decide_lent(statuses, True)[0], sorted(statuses.items()))
 
     def test_a_mac_taking_suites_or_held_harmlessly_is_not(self):

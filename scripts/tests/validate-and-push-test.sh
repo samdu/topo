@@ -1158,18 +1158,19 @@ is "a host refused at every ask: the same reasons said again once" "$(grep -c 'c
 scratch host-changed Packages/TopoLink/Package.swift Womble/x
 mkdir -p "$work/host-changed/home"
 TOPO_VALIDATE_LOGS="$work/host-changed/home/Library/Logs/topo-validate"
-printf '%s\n' "the lid is closed" "6 GB available, and a suite wants 10" > "$work/host-changed/seq"
-HOME="$work/host-changed/home" HOST_RETRY=0 FAKE_CHECK_SEQ="$work/host-changed/seq" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others"
+printf '%s\n' "the lid is closed" "the lid is closed" "6 GB available, and a suite wants 10" > "$work/host-changed/seq"
+HOME="$work/host-changed/home" HOST_RETRY=0 HOST_REFUSED_RETRY=0 FAKE_CHECK_SEQ="$work/host-changed/seq" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
 is "a host refused for new reasons: exits 0" "$status" 0
-case "$out" in *"laptop cannot run it again, and is asked again every 600 s:"*"6 GB available"*) ok "a host refused for new reasons: the new reasons are said" ;; *) fail "a host refused for new reasons: $out" ;; esac
+case "$out" in *"laptop cannot run it again, and is asked again every 0 s:"*"6 GB available"*) ok "a host refused for new reasons: the new reasons are said" ;; *) fail "a host refused for new reasons: $out" ;; esac
+is "a host refused for new reasons: the same reasons said once, then the new" "$(grep -c 'cannot run it again' <<<"$out")" 2
 is "a host refused for new reasons: the new reasons kept" "$(cat "$TOPO_VALIDATE_LOGS/$sha"/*/refusal-laptop | tail -n 1)" "error: 6 GB available, and a suite wants 10"
 # A Mac refused twice and mended is asked again once HOST_REFUSED_RETRY is up, and takes the
-# next suite: suites of 2 s against a wait of 3 s, so the third suite finds it asked again.
+# next suite: suites of 3 s against a wait of 1 s, so the third suite finds it asked again.
 scratch host-mended Packages/TopoLink/Package.swift Womble/x
 mkdir -p "$work/host-mended/home"
 TOPO_VALIDATE_LOGS="$work/host-mended/home/Library/Logs/topo-validate"
 printf '%s\n' "the lid is closed" "the lid is closed" ok > "$work/host-mended/seq"
-HOME="$work/host-mended/home" HOST_RETRY=0 HOST_REFUSED_RETRY=3 FAKE_SUITE_SLOW=2 FAKE_CHECK_SEQ="$work/host-mended/seq" \
+HOME="$work/host-mended/home" HOST_RETRY=0 HOST_REFUSED_RETRY=1 FAKE_SUITE_SLOW=3 FAKE_CHECK_SEQ="$work/host-mended/seq" \
   TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
 is "a host mended after two refusals: exits 0" "$status" 0
 is "a host mended after two refusals: asked three times" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 3

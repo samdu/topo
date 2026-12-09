@@ -239,6 +239,9 @@ run off mac.local
 is "off: a dot in a name is a dot" "$(file)" "# the den|macXlocal|# a note|"
 run status
 case "$out" in "macXlocal: not held awake") ok "status: a Mac named and not held" ;; *) fail "status: $out" ;; esac
+# Not held, the lid and the lock are still said: a hold that lapsed keeps neither.
+FAKE_LID=Yes FAKE_LOCKED=1 run status
+case "$out" in "macXlocal: not held awake, and $shut; and "*"so topo_unit and topo_ui:quiet do not run there until it is unlocked") ok "status: a Mac not held, since shut and locked, names both" ;; *) fail "status, not held, shut and locked: $out" ;; esac
 run off macXlocal
 is "off: the last name out, the comments left" "$(file)" "# the den|# a note|"
 run status

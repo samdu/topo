@@ -115,7 +115,7 @@ judgement:
      on buddybox reds every PR's topo_ui at once;
  16. reports a Mac lent to validation that takes no suite while a run waits
      on buddybox: one whose own `mac-suite.sh --check` refuses (its disk,
-     say), whose lid is closed or whose lock stops its suites, or that is not
+     say) or cannot run, whose lid is closed or whose lock stops its suites, or that is not
      reached at two passes running, as origin/main's `validate-host.sh
      status` says it; one running a suite now is taking them.
 
@@ -1630,7 +1630,7 @@ def decide_lent(statuses, waiting, unreached_before=frozenset()):
     """The lent Macs that take no suite while a run waits on buddybox, as
     ([(host, status)], the hosts not reached now). `statuses` maps each Mac
     `scripts/validate-host.sh status` names to what it says of it. A Mac its
-    own --check refuses, whose lid is closed, or whose locked session stops the
+    own --check refuses or cannot run on, whose lid is closed, or whose locked session stops the
     suites on its encrypted disk is sent no suite by any run; one not reached
     is said only when it was not reached at the pass before too
     (`unreached_before`), since a moment's ssh failure is not a Mac gone. A Mac
@@ -1639,7 +1639,7 @@ def decide_lent(statuses, waiting, unreached_before=frozenset()):
     unreached = {host for host, text in statuses.items() if text == "not reached"}
     if not waiting:
         return [], unreached
-    stops = ("--check refuses", "until it is unlocked", "until it is opened")
+    stops = ("--check refuses", "--check could not run", "until it is unlocked", "until it is opened")
     out = [(host, text) for host, text in sorted(statuses.items())
            if "running a validation's suite now" not in text
            and (any(s in text for s in stops) or (host in unreached and host in unreached_before))]
