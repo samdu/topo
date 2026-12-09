@@ -112,7 +112,12 @@ judgement:
      is a command whose hold was killed outright;
  15. reports one audio lane fault that more than one commit's validation met
      inside `LANE_WINDOW`, read off the validations' logs here: a lane dead
-     on buddybox reds every PR's topo_ui at once.
+     on buddybox reds every PR's topo_ui at once;
+ 16. reports a Mac lent to validation that takes no suite while a run waits
+     on buddybox: one whose own `mac-suite.sh --check` refuses (its disk,
+     say) or cannot run, whose lid is closed or whose lock stops its suites, or that is not
+     reached at two passes running, as origin/main's `validate-host.sh
+     status` says it; one running a suite now is taking them.
 
 Step 2 takes a run cancelled inside the reviewer chain alone (codex past its
 time limit) as a reviewer that never ran, a reviewer still red after its
@@ -1621,6 +1626,26 @@ def decide_lane(faults, now):
     return out
 
 
+def decide_lent(statuses, waiting, unreached_before=frozenset()):
+    """The lent Macs that take no suite while a run waits on buddybox, as
+    ([(host, status)], the hosts not reached now). `statuses` maps each Mac
+    `scripts/validate-host.sh status` names to what it says of it. A Mac its
+    own --check refuses or cannot run on, whose lid is closed, or whose locked session stops the
+    suites on its encrypted disk is sent no suite by any run; one not reached
+    is said only when it was not reached at the pass before too
+    (`unreached_before`), since a moment's ssh failure is not a Mac gone. A Mac
+    running a suite now is taking them, whatever its disk reads mid-suite, and
+    one only not held awake still takes them. Nothing while nobody waits. Pure."""
+    unreached = {host for host, text in statuses.items() if text == "not reached"}
+    if not waiting:
+        return [], unreached
+    stops = ("--check refuses", "--check could not run", "until it is unlocked", "until it is opened")
+    out = [(host, text) for host, text in sorted(statuses.items())
+           if "running a validation's suite now" not in text
+           and (any(s in text for s in stops) or (host in unreached and host in unreached_before))]
+    return out, unreached
+
+
 def due(state, key, now):
     """A report key is due when it has not fired inside REPEAT."""
     last = parse_time(state.get("fired", {}).get(key))
@@ -2255,6 +2280,49 @@ class Shell:
                 except OSError:
                     continue   # no log yet, or one pruned since the listing
         return out
+
+    def validation_waiting(self):
+        """Whether a run waits for a slot on buddybox or holds one: a ticket in
+        the line, or a slot's suite record, whose pid is running and began when
+        the record says (its second line, `ps -o lstart=` in UTC), as
+        validate-and-push.sh reads them, so a pid reused since is no run. A pid
+        that is running and whose start `ps` does not answer is read as live,
+        as validate-and-push.sh does. A label (`holder`) a SIGKILL left behind
+        is not read."""
+        cache = os.path.expanduser(os.environ.get("TOPO_VALIDATE_CACHE", VALIDATE_CACHE))
+        queue, slots = os.path.join(cache, "queue"), os.path.join(cache, "slots")
+        records = [os.path.join(queue, n) for n in (sorted(os.listdir(queue)) if os.path.isdir(queue) else [])]
+        records += [os.path.join(slots, n, "suite") for n in (sorted(os.listdir(slots)) if os.path.isdir(slots) else [])]
+        for path in records:
+            try:
+                with open(path) as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                continue
+            if len(lines) < 2 or not lines[0].isdigit():
+                continue
+            p = self.run(["ps", "-o", "lstart=", "-p", lines[0]], check=False,
+                         env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+            began = p.stdout.strip() if p.returncode == 0 else ""
+            if began:
+                if began.split() == lines[1].split():
+                    return True
+                continue
+            try:
+                os.kill(int(lines[0]), 0)
+                return True
+            except PermissionError:
+                return True
+            except OSError:
+                continue
+        return False
+
+    def lent_status(self, checkout):
+        """What origin/main's scripts/validate-host.sh status says of each Mac
+        named, by host: the copy on origin/main, as this janitor is."""
+        script = self.run(["git", "-C", checkout, "show", "origin/main:scripts/validate-host.sh"]).stdout
+        out = self.run(["bash", "-s", "--", "status"], input=script, timeout=300).stdout
+        return {host: text for host, _, text in (line.partition(": ") for line in out.splitlines()) if text}
 
     def shutdown_simulator(self, udid):
         self.run(["xcrun", "simctl", "shutdown", udid], timeout=120, mutating=True)
@@ -3315,6 +3383,27 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
     except (RuntimeError, OSError) as ex:
         say("lane:read", f"could not read the validations' logs for the audio lane: {ex}")
 
+    # 16: a lent Mac that takes no suite while a run waits on buddybox: its own
+    # --check refuses (its disk, say) or it is not reached, so every run sends
+    # its suites to buddybox's one slot. Said once a REPEAT while it stands.
+    try:
+        lent = set()
+        if sh.validation_waiting():
+            before = {k[len("lent:unreached:"):] for k in state["fired"] if k.startswith("lent:unreached:")}
+            said_of, unreached = decide_lent(sh.lent_status(checkout), True, before)
+            lent |= {f"lent:unreached:{h}" for h in unreached}
+            for h in unreached:
+                state["fired"].setdefault(f"lent:unreached:{h}", now.isoformat())
+            for host, text in said_of:
+                key = f"lent:{host}"
+                lent.add(key)
+                say(key, f"{host} is lent to validation and takes no suite while runs wait on buddybox: {text}. "
+                         f"`scripts/validate-host.sh status` on buddybox says it again once that is mended.")
+        state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lent:") or k in lent}
+        state["fired"].pop("lent:read", None)
+    except (RuntimeError, OSError) as ex:
+        say("lent:read", f"could not read the lent Macs: {ex}")
+
     # 6: the open issues nobody has triaged.
     # Issue lines are the first cut: the pass's PR lines come first, a pass
     # says at most ISSUE_LINES of them inside PENDING_MAX, and none while an
@@ -3434,7 +3523,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         live = {pr["headRefOid"] for pr in prs}
         opened = {f"pr:{pr['number']}" for pr in prs}
         state["fired"] = {k: v for k, v in state["fired"].items()
-                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:", "hold:", "lane:"))
+                          if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:", "hold:", "lane:", "lent:"))
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}

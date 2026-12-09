@@ -819,6 +819,43 @@ class Sequence(unittest.TestCase):
         self.assertIsNone(janitor.next_update([], set(), set()))
 
 
+class Lent(unittest.TestCase):
+    """A lent Mac that takes no suite is said while a run waits: one its own
+    --check refuses, whose lid is closed or whose locked session stops the
+    suites, or one not reached at two passes running. One running a suite, one
+    only not held awake, or a lock that stops nothing is not."""
+
+    HELD = "held awake for 4 h 3 min more, 1 at once; "
+    REFUSING = HELD + "unlocked, its lid open; and its --check refuses: 7 GB available"
+    LOCKED = HELD + ("but its disk is encrypted and the session of sam is locked, or is not the one on the screen, "
+                     "so topo_unit and topo_ui:quiet do not run there until it is unlocked")
+    SHUT = HELD + "but its lid is closed, which sleeps it, so no suite runs there until it is opened"
+    HARMLESS_LOCK = HELD + ("but the session of sam is locked, or is not the one on the screen, which stops no suite "
+                            "there, since its disk is not encrypted")
+    RUNNING = HELD + "unlocked, its lid open; running a validation's suite now"
+
+    CANNOT_CHECK = HELD + "unlocked, its lid open; and its --check could not run (exit 127): jq: command not found"
+    UNHELD_SHUT = "not held awake, and its lid is closed, which sleeps it, so no suite runs there until it is opened"
+
+    def test_a_mac_that_takes_no_suite_is_said_while_a_run_waits(self):
+        statuses = {"a": self.REFUSING, "b": self.LOCKED, "c": self.SHUT, "d": self.CANNOT_CHECK, "e": self.UNHELD_SHUT}
+        self.assertEqual(janitor.decide_lent(statuses, True)[0], sorted(statuses.items()))
+
+    def test_a_mac_taking_suites_or_held_harmlessly_is_not(self):
+        statuses = {"a": self.RUNNING, "b": self.HARMLESS_LOCK, "c": "not held awake",
+                    "d": self.HELD + "unlocked, its lid open"}
+        self.assertEqual(janitor.decide_lent(statuses, True)[0], [])
+
+    def test_not_reached_is_said_only_at_the_second_pass_running(self):
+        said, unreached = janitor.decide_lent({"flat-boi": "not reached"}, True)
+        self.assertEqual((said, unreached), ([], {"flat-boi"}))
+        said, _ = janitor.decide_lent({"flat-boi": "not reached"}, True, unreached)
+        self.assertEqual(said, [("flat-boi", "not reached")])
+
+    def test_nothing_is_said_while_nobody_waits(self):
+        self.assertEqual(janitor.decide_lent({"flat-boi": self.REFUSING}, False)[0], [])
+
+
 class Holds(unittest.TestCase):
     """A --hold command on a slot's record is said once it stands HOLD_GRACE
     past the limit beside it, and only while its pid is the one that began then."""
@@ -1788,6 +1825,8 @@ elif tool == "bash" and a[0].endswith("hub-release.sh"):
         subprocess.Popen(["/bin/sh", "-c", "sleep 30; echo late > " + S["hub_hang"]])
         time.sleep(30)
     print("fake hub release in " + os.getcwd()); sys.exit(S.get("hub_exit", 0))
+elif tool == "bash" and a[:3] == ["-s", "--", "status"]:
+    out(S.get("lent_status", ""))
 elif tool == "bash":
     if S.get("publish_snapshot"):
         import shutil; shutil.copy(os.environ["JANITOR_STATE"], S["publish_snapshot"])
@@ -1950,6 +1989,32 @@ class WholePass(unittest.TestCase):
         prs = [pr(), pr(number=8, headRefName="buddy/y", headRefOid=head8)]
         runs = {HEAD: [run()], head8: [run(number=8)]}
         return head8, self.scripted(prs=prs, runs=runs, **kw)
+
+    def test_a_lent_mac_that_refuses_is_said_while_a_run_waits_and_forgotten_after(self):
+        Bridge.received = []
+        queue = os.path.join(self.work, "Library", "Caches", "topo-validate", "queue")
+        os.makedirs(queue)
+        refusing = "flat-boi: held awake for 4 h 3 min more, 1 at once; unlocked, its lid open; and its --check refuses: 7 GB available"
+        with open(os.path.join(queue, "0000115566770913-0096103"), "w") as f:
+            f.write(f"{os.getpid()}\nMon Dec  7 04:15:43 2026\nbuddy/x e71c753\ntopo_ui\n")
+        # The ticket's pid now belongs to a process begun at another time: a pid reused, no run.
+        p, calls = self.run_pass(self.scripted(lent_status=refusing, lstart={str(os.getpid()): "Tue Dec  8 10:00:00 2026"}))
+        self.assertNotIn("bash -s -- status", calls)
+        # Begun when the ticket says: a run waiting.
+        p, calls = self.run_pass(self.scripted(lent_status=refusing + "\nthicc-boi: not held awake",
+                                               lstart={str(os.getpid()): "Mon Dec  7 04:15:43 2026"}))
+        self.assertIn("bash -s -- status", calls)
+        said = "\n".join(m["body"]["text"] for m in Bridge.received) + "\n".join(self.undelivered())
+        self.assertIn("flat-boi is lent to validation and takes no suite while runs wait on buddybox", said)
+        self.assertNotIn("thicc-boi is lent", said)
+        self.assertIn("lent:flat-boi", self.state_file()["fired"])
+        # Mended: the key goes, so a refusal later is said at once.
+        p, calls = self.run_pass(self.scripted(lent_status="flat-boi: held awake for 4 h 0 min more, 1 at once; unlocked, its lid open"))
+        self.assertNotIn("lent:flat-boi", self.state_file()["fired"])
+        # Nobody waiting: the Macs are not asked.
+        os.remove(os.path.join(queue, "0000115566770913-0096103"))
+        p, calls = self.run_pass(self.scripted(lent_status=refusing))
+        self.assertNotIn("bash -s -- status", calls)
 
     def test_two_green_prs_merge_in_sequence_the_second_updated_and_revalidated_first(self):
         head8, s = self.sequenced()

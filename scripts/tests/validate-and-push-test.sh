@@ -69,7 +69,7 @@ trap 'rm -rf "$work"' EXIT
 # names what it means. A wait no case bounds is a minute, so a lock left held fails a case
 # and does not hang the test.
 unset TOPO_VALIDATE_SLOTS TOPO_VALIDATE_HOSTS TOPO_VALIDATE_REPO TOPO_VALIDATE_CACHE TOPO_VALIDATE_LOGS POST_RETRY \
-  FAKE_MIC FAKE_DROP FAKE_CHECK_TIMES FAKE_SUITE_SLOW FAKE_LSTART FAKE_CHECK_SLOW FAKE_SUITES FAKE_HOLD FAKE_HOLD_SUITE FAKE_LEAVE FAKE_CHECK FAKE_CHECK_ONCE FAKE_LOST_IN FAKE_UNREACHABLE FAKE_POST FAKE_RUN FAKE_TEST_JOB
+  FAKE_MIC FAKE_DROP FAKE_CHECK_SEQ FAKE_CHECK_TIMES FAKE_SUITE_SLOW FAKE_LSTART FAKE_CHECK_SLOW FAKE_SUITES FAKE_HOLD FAKE_HOLD_SUITE FAKE_LEAVE FAKE_CHECK FAKE_CHECK_ONCE FAKE_LOST_IN FAKE_UNREACHABLE FAKE_POST FAKE_RUN FAKE_TEST_JOB
 export LOCK_WAIT=60 LOCK_POLL=1
 # A Mac with a way into its login session is not asked for it by a fake suite.
 export TOPO_VALIDATE_SESSION_RUN=
@@ -136,6 +136,12 @@ if [ "$check" = yes ]; then
   [ -z "${FAKE_CHECK_TIMES-}" ] || perl -MTime::HiRes=time -e "printf q(%.2f), time; print qq(\\n)" >> "$FAKE_CHECK_TIMES"
   [ -z "${FAKE_CHECK_SLOW-}" ] || perl -e "select(undef,undef,undef,3)"
   [ -z "${FAKE_CHECK-}" ] || { echo "error: $FAKE_CHECK" >&2; exit 1; }
+  # One answer an ask, off the top of a file: a line is the reason for a refusal, "ok" a pass, and an
+  # empty file a pass.
+  if [ -n "${FAKE_CHECK_SEQ-}" ] && [ -s "$FAKE_CHECK_SEQ" ]; then
+    answer="$(head -n 1 "$FAKE_CHECK_SEQ")"; tail -n +2 "$FAKE_CHECK_SEQ" > "$FAKE_CHECK_SEQ.next"; mv "$FAKE_CHECK_SEQ.next" "$FAKE_CHECK_SEQ"
+    [ "$answer" = ok ] || { echo "error: $answer" >&2; exit 1; }
+  fi
   # As the real check refuses a python3 that does not run: here, one in a directory named badbin.
   case "$(command -v python3)" in *badbin*) echo "error: python3 ($(command -v python3)) does not run." >&2; exit 1 ;; esac
   # Refused at the first ask alone, as a lid shut for a minute is.
@@ -1127,7 +1133,7 @@ gap="$(awk 'NR == 1 { a = $1 } NR == 2 { print ($1 - a >= 4) ? "after" : "before
 is "a host in its cooldown: asked again only once the cooldown was up" "$gap" after
 is "a host in its cooldown: the suites went on here meanwhile" "$(said_on topo_unit) $(said_on others)" "$(hostname -s) $(hostname -s)"
 is "a host in its cooldown: the next went there" "$(said_on scripts)" laptop
-# Refused at both asks: dropped after the second, and every suite runs here.
+# Refused at both asks: not asked again until HOST_REFUSED_RETRY is up, and every suite runs here.
 scratch host-twice Packages/TopoLink/Package.swift Womble/x
 mkdir -p "$work/host-twice/home"
 TOPO_VALIDATE_LOGS="$work/host-twice/home/Library/Logs/topo-validate"
@@ -1135,6 +1141,40 @@ HOME="$work/host-twice/home" HOST_RETRY=0 FAKE_CHECK="the lid is closed" TOPO_VA
 is "a host refused twice: exits 0" "$status" 0
 is "a host refused twice: asked twice and no more" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 2
 is "a host refused twice: every suite ran here" "$(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s)"
+case "$out" in *"laptop cannot run it again, for the same reasons, and is asked again every 600 s."*) ok "a host refused twice for the same reasons: it is said" ;; *) fail "a host refused twice: $out" ;; esac
+is "a host refused twice for the same reasons: the reasons said once" "$(grep -c 'the lid is closed' <<<"$out")" 1
+is "a host refused twice: the reasons kept for the next ask" "$(cat "$TOPO_VALIDATE_LOGS/$sha"/*/refusal-laptop 2>/dev/null | tail -n 1)" "error: the lid is closed"
+# Refused at every ask with no wait between: still asked for each suite, never dropped, and the
+# same reasons said once more after the first, not at every ask.
+scratch host-again Packages/TopoLink/Package.swift Womble/x
+mkdir -p "$work/host-again/home"
+TOPO_VALIDATE_LOGS="$work/host-again/home/Library/Logs/topo-validate"
+HOME="$work/host-again/home" HOST_RETRY=0 HOST_REFUSED_RETRY=0 FAKE_CHECK="the lid is closed" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
+is "a host refused at every ask: exits 0" "$status" 0
+is "a host refused at every ask: asked for each suite" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 3
+is "a host refused at every ask: every suite ran here" "$(said_on topo_unit) $(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s) $(hostname -s)"
+is "a host refused at every ask: the same reasons said again once" "$(grep -c 'cannot run it again' <<<"$out")" 1
+# Reasons that change between the refusals are said with the new reasons, and kept.
+scratch host-changed Packages/TopoLink/Package.swift Womble/x
+mkdir -p "$work/host-changed/home"
+TOPO_VALIDATE_LOGS="$work/host-changed/home/Library/Logs/topo-validate"
+printf '%s\n' "the lid is closed" "the lid is closed" "6 GB available, and a suite wants 10" > "$work/host-changed/seq"
+HOME="$work/host-changed/home" HOST_RETRY=0 HOST_REFUSED_RETRY=0 FAKE_CHECK_SEQ="$work/host-changed/seq" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
+is "a host refused for new reasons: exits 0" "$status" 0
+case "$out" in *"laptop cannot run it again, and is asked again every 0 s:"*"6 GB available"*) ok "a host refused for new reasons: the new reasons are said" ;; *) fail "a host refused for new reasons: $out" ;; esac
+is "a host refused for new reasons: the same reasons said once, then the new" "$(grep -c 'cannot run it again' <<<"$out")" 2
+is "a host refused for new reasons: the new reasons kept" "$(cat "$TOPO_VALIDATE_LOGS/$sha"/*/refusal-laptop | tail -n 1)" "error: 6 GB available, and a suite wants 10"
+# A Mac refused twice and mended is asked again once HOST_REFUSED_RETRY is up, and takes the
+# next suite: suites of 3 s against a wait of 1 s, so the third suite finds it asked again.
+scratch host-mended Packages/TopoLink/Package.swift Womble/x
+mkdir -p "$work/host-mended/home"
+TOPO_VALIDATE_LOGS="$work/host-mended/home/Library/Logs/topo-validate"
+printf '%s\n' "the lid is closed" "the lid is closed" ok > "$work/host-mended/seq"
+HOME="$work/host-mended/home" HOST_RETRY=0 HOST_REFUSED_RETRY=1 FAKE_SUITE_SLOW=3 FAKE_CHECK_SEQ="$work/host-mended/seq" \
+  TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
+is "a host mended after two refusals: exits 0" "$status" 0
+is "a host mended after two refusals: asked three times" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 3
+is "a host mended after two refusals: the first two ran here, the third there" "$(said_on topo_unit) $(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s) laptop"
 # A pass the connection did not outlive is no result: the suite runs here, and is not red.
 scratch host-drop Packages/TopoLink/Package.swift
 FAKE_DROP=1 TOPO_VALIDATE_HOSTS=laptop validate
