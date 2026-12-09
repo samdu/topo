@@ -40,7 +40,7 @@ enum HubTools {
     static let skill = """
     ---
     name: topo
-    description: Reach the person's phone and other Apple devices from this Mac with the `topo` command - set a timer or alarm, schedule or send a notification, read and add reminders and calendar events, contacts, location, the home's accessories, maps, the widgets on the person's phone and watch. Use whenever the person asks for something a phone does.
+    description: Reach the person's phone and other Apple devices from this Mac with the `topo` command - set a timer or alarm, schedule or send a notification, read and add reminders and calendar events, contacts, location, the home's accessories, maps, the widgets on the person's phone and watch - and read their secrets from 1Password. Use whenever the person asks for something a phone does, or a task needs a password, key or token of theirs.
     ---
 
     You run on the person's Mac. `topo` reaches their other devices:
@@ -51,6 +51,7 @@ enum HubTools {
     - `topo calendar` and `topo reminders` read and add to the calendar and the reminders of this Mac's own accounts, with no phone needed; `topo help calendar` and `topo help reminders` say how. The first call of each makes macOS ask the person at this Mac to allow it, and waits for their answer; a refusal says where they can allow it.
     - `topo widget` writes the person's home-screen and lock-screen widgets and watch complications from this Mac, with nothing asked of the phone: `topo help widget` says how, and `topo widget example` shows the shape. A slot is the person's whichever device wrote it: a set here replaces what is there, and `topo widget` lists every slot, the phone's included.
     - `topo notify TITLE [BODY]` shows a notification on every one of the person's devices now. For one at a later time, use the phone's own: `topo --device iphone notify TITLE --in 15m`.
+    - `topo secret` reads the person's 1Password vaults that their connected service account reaches, run on this Mac: `topo secret vaults`, `topo secret list [VAULT]`, `topo secret show ITEM VAULT` (what an item holds, no values) and `topo secret get op://VAULT/ITEM/FIELD` (one value). `topo help secret` says the rest. Read a value only when the task needs it, and never repeat one to the person unless they ask for it.
 
     Your own Claude Code's launch is yours to add to: write `~/Library/Application Support/Topo Hub/launch.json` as `{"arguments": ["--mcp-config", "/path/servers.json", "--channels", "name"]}`. The flags taken are `--channels`, `--mcp-config`, `--add-dir`, `--append-system-prompt`, `--plugin-dir`, `--settings` and `--dangerously-load-development-channels`, each with one value. A channel of the person's own (an MCP server from `--mcp-config` or your settings) is loaded with the last: `\"--dangerously-load-development-channels\", \"server:buddy-inbox\"`, several names in the one value with spaces between. It takes effect at your next turn, when your process is started again with them and resumes this conversation. If Claude Code will not start with them it is started without, so check the file when what you added is not there.
 
