@@ -1,6 +1,6 @@
 # Topo roadmap
 
-How the pieces fit together is in `README.md`, `docs/design.md` and the area docs it links; this file is what has been built, what is in hand, what comes next, and what is parked or was tried and left. Sam's decisions and the reasoning behind them are the wiki page [buddy-for-helen](https://github.com/samdu/memory/blob/main/wiki/buddy-for-helen.md) in `samdu/memory`; the process is `docs/process.md`. Defects are [this repo's issues](https://github.com/samdu/topo/issues); tests that fail now and then and pass on a rerun carry the [`flake`](https://github.com/samdu/topo/issues?q=is%3Aopen+label%3Aflake) label.
+How the pieces fit together is in `README.md`, `docs/design.md` and the area docs it links; this file is what has been built, what is in hand, what comes next, and what is parked or was tried and left. Sam's decisions and the reasoning behind them are the wiki page [buddy-for-helen](https://github.com/samdu/memory/blob/main/wiki/buddy-for-helen.md) in `samdu/memory`; the process is `docs/process.md`; how people outside would take part (their issues and PRs, a contributor agreement, contributed Macs and what an outside PR costs) is `docs/external-collaborators.md`. Defects are [this repo's issues](https://github.com/samdu/topo/issues); tests that fail now and then and pass on a rerun carry the [`flake`](https://github.com/samdu/topo/issues?q=is%3Aopen+label%3Aflake) label.
 
 ## Today
 
