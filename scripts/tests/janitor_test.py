@@ -214,6 +214,7 @@ class Decisions(unittest.TestCase):
         state = {"rerun": {f"7:{HEAD}": {"run": 99}}}
         w = janitor.decide_pr(pr(), run("failure"), j, state, NOW)
         self.assertEqual(kinds(w), ["report:red"])
+        self.assertNotIn("reruns it no more", w[0]["text"], "codex red with no time read: the allowance rerun may come")
         self.assertIn("no verdict", w[0]["text"])
         self.assertIn("(codex, reviewer_ran)", w[0]["text"], "the second red names its red jobs")
 
@@ -233,7 +234,12 @@ class Decisions(unittest.TestCase):
         self.assertEqual((w[0]["key"], w[0]["job"]), (f"7:allowance:{HEAD}", "codex"))
         self.assertIn("the reviewer's allowance was back at 2026-09-26 19:59Z", w[0]["text"])
         state["rerun"][f"7:allowance:{HEAD}"] = {"run": 99}
-        self.assertEqual(kinds(janitor.decide_pr(pr(), r, j, state, NOW)), ["report:red"], "once per head")
+        w = janitor.decide_pr(pr(), r, j, state, NOW)
+        self.assertEqual(kinds(w), ["report:spent"], "once per head, and handed on")
+        self.assertIn("The janitor reruns it no more", w[0]["text"])
+        said = janitor.pr_fingerprint(pr(), r, j, ["red"], state["allowance"][f"7:{HEAD}"])
+        self.assertNotEqual(janitor.pr_fingerprint(pr(), r, j, ["spent"], state["allowance"][f"7:{HEAD}"]), said,
+                            "the hand-on is said though the jobs and the allowance read as before")
         w = janitor.decide_pr(pr(), r, j, {"allowance": state["allowance"]}, NOW)
         self.assertEqual((kinds(w), w[0]["key"]), (["rerun"], f"7:{HEAD}"), "the first rerun is the ordinary one")
 
@@ -361,6 +367,7 @@ class Decisions(unittest.TestCase):
         w = janitor.decide_pr(pr(), run("cancelled"), [], done, NOW)
         self.assertEqual(kinds(w), ["report:cancelled"])
         self.assertIn("its one rerun is spent", w[0]["text"])
+        self.assertIn("The janitor reruns it no more: hand it to an engineer", w[0]["text"])
         self.assertEqual(janitor.decide_pr(pr(), run("cancelled", since=timedelta(minutes=12)), [], done, NOW), [])
 
     def test_a_new_head_has_its_cancelled_run_rerun_again(self):
@@ -856,6 +863,71 @@ class Holds(unittest.TestCase):
         self.assertEqual(janitor.decide_holds({"1": (["4242", "yesterday", "hold", "60"], "yesterday")}, NOW), [])
 
 
+class Lane(unittest.TestCase):
+    """An audio lane fault more than one commit's validation met inside
+    LANE_WINDOW is one line, the lane's; one commit's alone, or an old one, is not."""
+
+    MUTED = 'the default output "BlackHole 2ch" is muted, so the fixture plays as silence'
+    REFUSED = "supervisor 4242 is running (/tmp/audio-lane/supervisor.pid) with no run on record as its owner; run `scripts/ci-audio-lane.sh stop` first"
+    SILENT = "BlackHole 2ch's input is silent over 3 s (auth=3 rate=48000 buffers=30 frames=%d rms=0.0000 peak=0.0000)"
+
+    def test_one_fault_across_commits_is_one_line(self):
+        out = janitor.decide_lane([("a" * 40, NOW - timedelta(minutes=50), self.SILENT % 144000),
+                                   ("b" * 40, NOW - timedelta(minutes=20), self.SILENT % 143990),
+                                   ("c" * 40, NOW - timedelta(minutes=10), self.MUTED)], NOW)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["commits"], ["a" * 40, "b" * 40])
+        self.assertEqual(out[0]["since"], NOW - timedelta(minutes=50))
+        self.assertEqual(out[0]["text"], self.SILENT % 143990)
+
+    def test_a_refused_start_across_commits_is_one_line(self):
+        other = self.REFUSED.replace("4242", "977")
+        out = janitor.decide_lane([("a" * 40, NOW - timedelta(minutes=50), self.REFUSED),
+                                   ("b" * 40, NOW - timedelta(minutes=20), other)], NOW)
+        self.assertEqual([(f["commits"], f["text"]) for f in out], [(["a" * 40, "b" * 40], other)])
+
+    def test_one_commit_run_again_or_an_old_fault_is_not(self):
+        self.assertEqual(janitor.decide_lane([("a" * 40, NOW - timedelta(minutes=50), self.MUTED),
+                                              ("a" * 40, NOW - timedelta(minutes=5), self.MUTED)], NOW), [])
+        self.assertEqual(janitor.decide_lane([("a" * 40, NOW - timedelta(hours=4), self.MUTED),
+                                              ("b" * 40, NOW - timedelta(minutes=5), self.MUTED)], NOW), [])
+
+    def test_the_faults_are_read_off_the_validations_logs(self):
+        with tempfile.TemporaryDirectory() as d:
+            def log(sha, run, text):
+                os.makedirs(os.path.join(d, sha, run))
+                with open(os.path.join(d, sha, run, "mac-suite.log"), "w") as f:
+                    f.write("audio lane: a line the feeder logged\n" + text)
+            # A check names the mute and the silence it causes: the first is the run's fault.
+            log("a" * 40, (NOW - timedelta(minutes=30)).strftime("%Y%m%dT%H%M%SZ") + "-123",
+                f"::error::audio lane dead before the microphone test: {self.MUTED}\n"
+                f"::error::audio lane dead before the microphone test: {self.SILENT % 144000}\n")
+            log("b" * 40, (NOW - timedelta(hours=5)).strftime("%Y%m%dT%H%M%SZ") + "-124",
+                f"::error::audio lane dead after the microphone test: {self.MUTED}\n")
+            log("c" * 40, "not-a-run", f"::error::audio lane dead before the microphone test: {self.MUTED}\n")
+            # What ci-audio-lane.sh start writes, its check's `when` being `started`.
+            log("d" * 40, (NOW - timedelta(minutes=20)).strftime("%Y%m%dT%H%M%SZ") + "-125",
+                f"input audio device set to \"BlackHole 2ch\"\n::error::audio lane dead started the microphone test: {self.MUTED}\n")
+            # What start writes when it refuses a lane already running, as scripts/ci-audio-lane.sh words it.
+            log("e" * 40, (NOW - timedelta(minutes=10)).strftime("%Y%m%dT%H%M%SZ") + "-126",
+                f"::error::audio lane already started: {self.REFUSED}\n")
+            # A name of a run's shape that is no time, and a run with no log yet: neither stops the read.
+            log("f" * 40, "20261308T110000Z-4", f"::error::audio lane dead before the microphone test: {self.MUTED}\n")
+            os.makedirs(os.path.join(d, "f" * 40, (NOW - timedelta(minutes=5)).strftime("%Y%m%dT%H%M%SZ") + "-127"))
+            old = os.environ.get("TOPO_VALIDATE_LOGS")
+            os.environ["TOPO_VALIDATE_LOGS"] = d
+            try:
+                out = janitor.Shell.lane_faults(None, NOW)
+            finally:
+                if old is None:
+                    os.environ.pop("TOPO_VALIDATE_LOGS")
+                else:
+                    os.environ["TOPO_VALIDATE_LOGS"] = old
+        self.assertEqual(sorted(out), [("a" * 40, NOW - timedelta(minutes=30), self.MUTED),
+                                       ("d" * 40, NOW - timedelta(minutes=20), self.MUTED),
+                                       ("e" * 40, NOW - timedelta(minutes=10), self.REFUSED)])
+
+
 class Pool(unittest.TestCase):
     """A vm-linux job runnable and unserved past POOL_WAIT is said; one blocked
     on `needs`, held by a concurrency group, or beside a job in progress is not."""
@@ -1005,7 +1077,7 @@ class TickedFirst(unittest.TestCase):
 
     def test_every_hold_but_more_boxes_leads_and_only_with_a_ticked_box(self):
         ticked, unticked = pr(body=self.TICKED), pr(body="- [x] suite\n- [ ] device: the phone")
-        for cond in ("verdict", "cap", "red", "cancelled", "norun", "idle", "dirty", "label"):
+        for cond in ("verdict", "cap", "red", "spent", "cancelled", "norun", "idle", "dirty", "label"):
             self.assertTrue(janitor.leads(ticked, [cond]), cond)
             self.assertTrue(janitor.leads(ticked, ["boxes", cond]), cond)
             self.assertFalse(janitor.leads(unticked, [cond]), cond)
@@ -2442,6 +2514,20 @@ class WholePass(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.work, "Library", "Caches", "topo-sim", "mutex")))
         self.assertTrue(any(f"shut down simulator iPhone 17 ({u})" in m["body"]["text"] for m in Bridge.received))
 
+    def test_an_audio_lane_fault_across_commits_is_said_once(self):
+        for sha, back, when in (("a" * 40, 40, "started"), ("b" * 40, 10, "before")):
+            run = os.path.join(self.work, "Library", "Logs", "topo-validate", sha,
+                               (datetime.now(timezone.utc) - timedelta(minutes=back)).strftime("%Y%m%dT%H%M%SZ") + "-1")
+            os.makedirs(run)
+            with open(os.path.join(run, "mac-suite.log"), "w") as f:
+                f.write(f'::error::audio lane dead {when} the microphone test: the default output "BlackHole 2ch" is muted, so the fixture plays as silence\n')
+        said = lambda: "".join(m["body"]["text"] for m in Bridge.received).count("audio lane: 2 commits' topo_ui met the same lane fault")
+        for _ in range(2):
+            p, _ = self.run_pass(self.scripted())
+            self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(said(), 1, "once, not again inside REPEAT")
+        self.assertIn("(aaaaaaa, bbbbbbb)", "".join(m["body"]["text"] for m in Bridge.received))
+
     def idle_since(self, minutes):
         st = self.state_file()
         st.setdefault("simulators", {})[janitor.SIGNED_IN_SIMULATOR] = ago(timedelta(minutes=minutes))
@@ -2855,6 +2941,93 @@ class WholePass(unittest.TestCase):
         self.assertIn("#7: merge refused: ", text)
         self.assertNotIn("#8: merge refused", text)
 
+    # What gh printed for #805: GitHub's refusal over several lines.
+    GATE_CANCELLED = 'GraphQL: Repository rule violations found\n\nRequired status check "review_gate" is cancelled.\n\n (mergePullRequest)'
+
+    def gated(self, **kw):
+        """#7 green at a head that contains main, review_gate its run's third job (id 3)."""
+        return self.scripted(jobs=jobs(test="success", reviewer_ran="success", review_gate="success"), **kw)
+
+    def test_a_merge_refused_on_a_cancelled_check_reruns_review_gate_once_per_head(self):
+        s = self.gated(merge_refused=self.GATE_CANCELLED, state_at_rerun=self.state)
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"gh pr merge 7 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {HEAD}", calls)
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls, "review_gate's own job, found by name")
+        self.assertEqual(calls.count("gh run rerun"), 1)
+        with open(self.state + ".at-rerun") as f:
+            self.assertIn(f"7:gate:{HEAD}", json.load(f).get("rerun", {}), "spent before it is asked")
+        self.assertIn("reran that run's review_gate alone, once at abc1234", self.texts())
+        # Refused again at the same head: no second rerun, and it is said at once.
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("gh run rerun", calls, "one review_gate rerun a head")
+        self.assertIn("review_gate's one rerun at abc1234 is spent (asked, or refused), so a person clears it",
+                      self.texts(since))
+        # Said once per REPEAT, not every pass.
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("is spent (asked, or refused)", self.texts(since))
+
+    def test_the_spent_line_is_not_held_back_by_an_earlier_refusal_at_the_head(self):
+        # A refusal of another kind at this head first, then the cancelled one twice:
+        # the last is said, though merge-refused fired within REPEAT.
+        p, calls = self.run_pass(self.gated(merge_refused="GraphQL: 2 of 2 required status checks are expected. (mergePullRequest)"))
+        self.assertIn("#7: merge refused: ", self.texts())
+        s = self.gated(merge_refused=self.GATE_CANCELLED)
+        p, calls = self.run_pass(s)
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertIn("is spent (asked, or refused)", self.texts(since))
+
+    def test_several_checks_cancelled_rerun_review_gate_too(self):
+        p, calls = self.run_pass(self.gated(merge_refused="GraphQL: Required status checks \"review_gate\" and \"test\" are cancelled. (mergePullRequest)"))
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+
+    def test_a_new_head_refused_on_a_cancelled_check_has_its_own_rerun(self):
+        state = dict(self.seed, rerun={f"7:gate:{'e' * 40}": {"run": 99, "job": "review_gate", "at": ago(timedelta(hours=1))}})
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        p, calls = self.run_pass(self.gated(merge_refused=self.GATE_CANCELLED))
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+
+    def test_a_merge_refused_for_anything_else_reruns_nothing(self):
+        for refusal in ("GraphQL: Required status check \"review_gate\" is failing (mergePullRequest)",
+                        "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)",
+                        "GraphQL: 2 of 2 required status checks are expected. (mergePullRequest)"):
+            self.setUp()
+            p, calls = self.run_pass(self.gated(merge_refused=refusal))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn("gh run rerun", calls, refusal)
+            self.assertIn("#7: merge refused: ", self.texts())
+
+    def test_a_refused_review_gate_rerun_is_said_and_spends_the_head(self):
+        s = self.gated(merge_refused=self.GATE_CANCELLED, rerun_refused="HTTP 403: Resource not accessible")
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+        self.assertIn("the rerun of review_gate was refused, not asked again at this head", self.texts())
+        since = len(Bridge.received)
+        p, calls = self.run_pass(s)
+        self.assertNotIn("gh run rerun", calls)
+        self.assertIn("is spent (asked, or refused)", self.texts(since))
+
+    def test_a_cancelled_check_refusal_still_gives_the_next_pr_its_turn(self):
+        head8, s = self.sequenced(merge_fails={"7": self.GATE_CANCELLED},
+                                  jobs=jobs(test="success", reviewer_ran="success", review_gate="success"))
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("gh run rerun --repo samdu/topo --job 3", calls)
+        self.assertIn(f"gh pr merge 8 --repo samdu/topo --squash --delete-branch --admin --match-head-commit {head8}", calls)
+
+    def test_a_cancelled_check_refusal_with_no_review_gate_job_is_only_said(self):
+        p, calls = self.run_pass(self.scripted(merge_refused=self.GATE_CANCELLED))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("gh run rerun", calls)
+        self.assertIn("#7: merge refused: ", self.texts())
+
     def test_another_prs_green_run_on_the_same_head_merges_nothing(self):
         s = self.scripted(prs=[pr(), pr(number=8, headRefName="buddy/y")], runs={HEAD: [run(number=8)]})
         p, calls = self.run_pass(s)
@@ -3005,7 +3178,7 @@ class WholePass(unittest.TestCase):
             "gh issue close 44 --repo samdu/topo --reason completed --comment Closed by the janitor's triage as fixed on main by 75af080 (The badge stays green (#44)). main has the fix"])
         self.assertNotIn("gh issue view 46", calls, "a triaged issue is not read")
         self.assertNotIn("gh issue view 47", calls, "nor one with a comment")
-        self.assertIn("--model sonnet --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
+        self.assertIn("--model claude-sonnet-5-5 --effort medium --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
         self.assertIn("SECRET-MARKER", self.asked(), "the body reaches the model")
         text = Bridge.received[-1]["body"]["text"]
         self.assertNotIn("SECRET-MARKER", text, "and no report")
@@ -3924,11 +4097,31 @@ class WholePass(unittest.TestCase):
         self.assertIn("the reviewer's allowance was back at", Bridge.received[-1]["body"]["text"])
         p, calls = self.run_pass(s)
         self.assertNotIn("run rerun", calls, "the allowance key persists: once per head")
+        self.assertIn("The janitor reruns it no more", Bridge.received[-1]["body"]["text"], "both reruns spent: handed on")
         self.assertNotIn("/logs", calls)
         # A new head: the head's keys are pruned with it.
         self.run_pass(self.scripted(prs=[pr(headRefOid="f" * 40)], runs={}, jobs=j))
         st = self.state_file()
         self.assertFalse([k for k in list(st["rerun"]) + list(st["allowance"]) if k.endswith(HEAD)], "pruned with the head")
+
+    def test_the_hand_on_is_said_though_nothing_the_red_line_was_said_of_has_changed(self):
+        """Said red while the allowance rerun waited; the rerun made (a pass
+        that reports nothing), red again with the same jobs and the same
+        allowance time: the hand-on line is still said."""
+        back = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(second=0, microsecond=0)
+        s, _ = self.spent(codex_log=self.limit_log(back))
+        self.run_pass(s)
+        self.assertIn("it is rerun once more after", Bridge.received[-1]["body"]["text"])
+        before = len(Bridge.received)
+        st = self.state_file()
+        st["rerun"][f"7:allowance:{HEAD}"] = {"run": 99, "job": "codex", "at": ago(timedelta(minutes=20))}
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("run rerun", calls)
+        self.assertGreater(len(Bridge.received), before, "a report went")
+        self.assertIn("The janitor reruns it no more: hand it to an engineer", Bridge.received[-1]["body"]["text"])
 
     def test_a_log_with_no_time_waits_the_fixed_delay(self):
         s, j = self.spent(codex_log="::error::CODEX_AUTH_JSON secret is unset; the reviewer has no login.\n")
@@ -3953,6 +4146,7 @@ class WholePass(unittest.TestCase):
         said = "".join(m["body"]["text"] for m in Bridge.received)
         self.assertIn("with its one rerun spent", said)
         self.assertNotIn("it is rerun once more after", said)
+        self.assertNotIn("reruns it no more", said, "the allowance rerun may yet come")
         p, calls = self.run_pass(dict(s, codex_log_error=None, codex_log=self.limit_log(datetime.now(timezone.utc) + timedelta(hours=1))))
         self.assertIn("/logs", calls)
         self.assertIn(f"7:{HEAD}", self.state_file()["allowance"])

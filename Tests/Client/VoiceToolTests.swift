@@ -177,6 +177,8 @@ final class VoiceToolTests: XCTestCase {
         XCTAssertTrue(GuestTools.skill.contains("`topo voice temperature`"), "the mind is not told of the temperature")
         XCTAssertTrue(usage.text.contains("topo voice speed VALUE"), usage.text)
         XCTAssertTrue(GuestTools.skill.contains("`topo voice speed`"), "the mind is not told of the speed")
+        XCTAssertTrue(GuestTools.skill.contains("`topo voice name-match`"), "the mind is not told of the name match")
+        XCTAssertTrue(GuestTools.skill.contains("`topo voice keep-heard`"), "the mind is not told of keep heard")
         XCTAssertTrue(usage.text.contains("topo voice working sounds"), usage.text)
         XCTAssertTrue(GuestTools.skill.contains("`topo voice working`"), "the mind is not told of the working sounds")
         XCTAssertTrue(usage.text.contains("topo voice wait VALUE"), usage.text)
@@ -256,6 +258,52 @@ final class VoiceToolTests: XCTestCase {
             XCTAssertTrue(reply.text.contains("topo voice earcons on"), reply.text)
         }
         XCTAssertNil(defaults.object(forKey: EarconsSetting.key))
+    }
+
+    // MARK: The name match
+
+    func testAPhoneNeverAskedMatchesThroughTheStandardGate() async {
+        let defaults = defaults()
+        let tool = VoiceTool(defaults: defaults)
+        for arguments in [["name-match"], ["name-match", "status"]] {
+            let reply = await tool.run(arguments)
+            XCTAssertEqual(reply, .ok("name match 0.65\n"), "\(arguments)")
+        }
+        for arguments in [["keep-heard"], ["keep-heard", "status"]] {
+            let reply = await tool.run(arguments)
+            XCTAssertEqual(reply, .ok("keep heard on\n"), "\(arguments)")
+        }
+        XCTAssertNil(defaults.object(forKey: NameMatch.similarityKey), "asking sets nothing")
+        XCTAssertNil(defaults.object(forKey: NameMatch.keepsHeardKey), "asking sets nothing")
+    }
+
+    func testTheGateIsKeptWhereTheVocabularyReadsIt() async {
+        let defaults = defaults()
+        let tool = VoiceTool(defaults: defaults)
+        var reply = await tool.run(["name-match", "0.8"])
+        XCTAssertEqual(reply, .ok("name match 0.80, from the next press\n"))
+        reply = await tool.run(["keep-heard", "off"])
+        XCTAssertEqual(reply, .ok("keep heard off, from the next press\n"))
+        XCTAssertEqual(NameMatch.read(defaults), NameMatch(similarity: 0.8, keepsHeard: false))
+        reply = await tool.run(["name-match"])
+        XCTAssertEqual(reply, .ok("name match 0.80\n"))
+        reply = await tool.run(["keep-heard", "on"])
+        XCTAssertEqual(reply, .ok("keep heard on, from the next press\n"))
+        XCTAssertTrue(NameMatch.read(defaults).keepsHeard)
+    }
+
+    func testRefusesAGateTheRescorerWouldNotTake() async {
+        let defaults = defaults()
+        let tool = VoiceTool(defaults: defaults)
+        for arguments in [["name-match", "0.4"], ["name-match", "0.496"], ["name-match", "0.904"], ["name-match", "0.95"], ["name-match", "close"],
+                          ["name-match", "nan"], ["name-match", "0.7", "now"], ["keep-heard", "maybe"],
+                          ["keep-heard", "on", "now"], ["keep", "on"]] {
+            let reply = await tool.run(arguments)
+            XCTAssertEqual(reply.status, ToolReply.usage, "\(arguments): \(reply.text)")
+            XCTAssertTrue(reply.text.contains("topo voice name-match VALUE"), "\(arguments)")
+        }
+        XCTAssertNil(defaults.object(forKey: NameMatch.similarityKey))
+        XCTAssertNil(defaults.object(forKey: NameMatch.keepsHeardKey))
     }
 }
 
