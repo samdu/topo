@@ -57,7 +57,7 @@ publish=""
 case "${1-}" in
   "") ;;
   --publish) publish="${HUB_PUBLISH:-$HOME/github/experiments/ota/publish-hub.sh}" ;;
-  -h|--help) sed -n '2,49p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
 if [ -n "$publish" ]; then

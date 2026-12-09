@@ -50,7 +50,10 @@ judgement:
      unticked, a ready PR with no validate run, a run cancelled again
      after its rerun, and a PR nothing has touched for `IDLE` while no run
      is in progress. A draft is its engineer's: its runs are never read by
-     this step, and it is reported only for a ticked device box;
+     this step, and it is reported only for a ticked device box. Any open
+     PR, a draft included, whose head has had a validate run for
+     `UNVALIDATED` with `test` not green and no `local/*` status is said
+     once for that head: no suite has run on it;
   6. reports each open issue that is untriaged — no `triaged` label and no
      comment — once it is older than `GRACE`, and again only when its labels
      or its updated-at change. A paged GraphQL read (at most `ISSUES_PAGES`
@@ -93,7 +96,9 @@ judgement:
   9. reports, once per head, an open PR whose dev slot (slots.json) carries
      another commit than its head while the PR is final (`FINAL_GATE`) and
      the head has passed its suites (`GATE`), the two gates publish-topo.sh
-     builds behind: a build never recut. A head that moved from the build's
+     builds behind: a build never recut; a ready PR with a device box
+     unticked, green for `SLOT_WAIT`, final and passed, with no slot: a build
+     never cut; and, once, a slot whose PR merged or closed `SLOT_WAIT` ago. A head that moved from the build's
      commit in Tests/ alone is not behind. A PR in review is not final;
  10. reports a vm-linux pool that is not serving;
  11. shuts down the signed-in simulator, or one simulator-run.sh has used,
@@ -109,7 +114,8 @@ judgement:
  14. reports a validation slot a `validate-and-push.sh --hold` command still
      holds `HOLD_GRACE` past the limit on the slot's record: the hold ends
      its command at that limit, by SIGKILL if it must, so one still standing
-     is a command whose hold was killed outright;
+     is a command whose hold was killed outright; and a suite on a slot's
+     record that has run `SUITE_OVER` times its usual time (`SUITE_TYPICAL`);
  15. reports one audio lane fault that more than one commit's validation met
      inside `LANE_WINDOW`, read off the validations' logs here: a lane dead
      on buddybox reds every PR's topo_ui at once;
@@ -140,7 +146,8 @@ asked: a question changes nothing). The report, when there is one, is posted to 
 bridge over the fleet's authenticated `/deliver` route with this host's own
 peer token, as `topo-janitor` on the host `buddy-janitor`, or to buddy-prime
 while the PM has no running pod; a report the far
-bridge does not take is kept in the state file and sent with the next. A
+bridge does not take is kept in the state file and sent with the next, and
+every report not yet posted is one digest. A
 pass with nothing new sends nothing, and no report wants an answer: its
 first line says nothing reads one. Nothing here reads a review, merges over a red or
 missing verdict, or edits code. One pass at a time: the state directory
@@ -2517,8 +2524,10 @@ def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: Non
     again as the message it was, id and text, never a bigger message under that
     id. Every message not yet posted, this pass's lines with them, is one
     message: a backlog an outage left drains as one digest, its repeats said
-    once (`fold`), and past PENDING_MAX its oldest lines go, never a leading one
-    (`LEAD`), with one line at its end saying how many went over every pass. A
+    once (`fold`). A digest past PENDING_MAX takes the posted messages ahead of
+    it whole, then loses its own oldest lines, never a leading one (`LEAD`,
+    carried into it), with one line at its end saying how many went over every
+    pass. A
     200 settles a message, a 400 is the bridge refusing it for good (dropped,
     and said to have been), and anything else keeps it and every message after
     it. A message goes to REPORT_TO, or to BACKUP_TO while REPORT_TO is the
@@ -2549,6 +2558,14 @@ def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: Non
                 else:
                     lines.append(line)
         lines = fold(lines) if len(unsent) > 1 else lines
+        # A digest past PENDING_MAX takes the posted messages ahead of it whole, their
+        # leading lines carried and the rest counted in its notice, so one posting to
+        # a route that no longer answers holds nothing for ever.
+        if len(lines) + (1 if dropped else 0) > PENDING_MAX:
+            for gone in sent_already:
+                lines = [l for l in gone["lines"] if l.startswith(LEAD)] + lines
+                dropped += sum(not l.startswith(LEAD) for l in gone["lines"]) + (gone.get("dropped") or 0)
+            sent_already = []
         first = [l for l in lines if l.startswith(LEAD)]
         rest = [l for l in lines if not l.startswith(LEAD)]
         # The notice of what went is a line of the message, inside the cap.
@@ -3558,8 +3575,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             held.add(key)
             say(key, f"validation slot {s['slot']}: suite {s['name']}, pid {s['pid']}, has run {minutes(s['held'])}, past the "
                      f"{minutes(s['limit'])} it is given (it usually takes about {minutes(s['typical'])}), and holds the slot "
-                     f"every validation waits on; `kill {s['pid']}` on buddybox ends that scripts/mac-suite.sh, which ends what "
-                     f"it started and its simulators, and lets the slot go.")
+                     f"every validation waits on. Once its mac-suite.log has stopped moving, `kill {s['pid']}` on buddybox ends that "
+                     f"scripts/mac-suite.sh, which ends what it started and its simulators, and lets the slot go.")
         for h in decide_holds(records, now):
             key = f"hold:{h['slot']}:{h['pid']}"
             held.add(key)

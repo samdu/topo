@@ -769,6 +769,43 @@ class Decisions(unittest.TestCase):
             finally:
                 janitor.MESH_ENV = old
 
+    def test_a_posted_message_on_a_dead_route_goes_whole_once_the_digest_runs_past_the_cap(self):
+        posts = []
+        class Sh(PmRunning):
+            def post(self, url, body, token):
+                posts.append((url, body["text"]))
+                if url == "http://dead/deliver":
+                    raise RuntimeError("No route to host")
+                return 200, "ok"
+        dead = {"id": "dead", "at": "2026-12-09T01:00Z", "lines": [janitor.LEAD + "#7 is a draft"] + [f"old {i}" for i in range(50)],
+                "sent": {"url": "http://dead/deliver", "body": {"id": "dead", "to": "topo-pm", "text": "old"}}}
+        with tempfile.TemporaryDirectory() as d:
+            env = os.path.join(d, "env")
+            with open(env, "w") as f:
+                f.write("export BRIDGE_PEER_TOKEN=t\n")
+            old, janitor.MESH_ENV = janitor.MESH_ENV, env
+            try:
+                # Inside the cap the posted message holds the line, as it was.
+                state = {"undelivered": [dict(dead)], "pending": [f"new {i}" for i in range(100)]}
+                janitor.deliver(Sh(), state, NOW, log=lambda s: None, warn=lambda s: None)
+                self.assertEqual([u for u, _ in posts], ["http://dead/deliver"])
+                self.assertEqual([m["id"] for m in state["undelivered"]][0], "dead")
+                # A digest past the cap takes it whole, and goes where the route is now.
+                posts.clear()
+                state["pending"] = [f"newer {i}" for i in range(150)]
+                janitor.deliver(Sh(), state, NOW, log=lambda s: None, warn=lambda s: None)
+                self.assertEqual(len(posts), 1)
+                url, text = posts[0]
+                self.assertEqual(url, janitor.MESH_DELIVER_URL)
+                lines = text.splitlines()[1:]
+                self.assertEqual(len(lines), janitor.PENDING_MAX)
+                self.assertEqual(lines[0], "- " + janitor.LEAD + "#7 is a draft", "its leading line is carried")
+                self.assertEqual(lines[-1], f"- {50 + 250 - (janitor.PENDING_MAX - 2)} older lines not delivered in time were dropped.")
+                self.assertNotIn("old 49", text)
+                self.assertEqual(state["undelivered"], [])
+            finally:
+                janitor.MESH_ENV = old
+
     def test_the_peer_token_is_read_off_the_bridges_env_file(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "env")
@@ -4747,21 +4784,25 @@ class WholePass(unittest.TestCase):
             prs = [pr(number=1000 + 100 * i + j, headRefOid=f"{i}{j:039d}") for j in range(70)]
             p, _ = self.run_pass(self.scripted(prs=prs, worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"))
             self.assertEqual(p.returncode, 0, p.stderr)
-        queued = self.state_file()["undelivered"]
-        self.assertEqual(len(queued), 2, "the posted message, and one for every pass since")
-        self.assertEqual(len(queued[0]["lines"]), 70, "a pass says its 70 lines and nothing else")
+            if i == 0:
+                self.assertEqual(len(self.state_file()["undelivered"][0]["lines"]), 70, "a pass says its 70 lines and nothing else")
+        # The fourth pass's digest ran past the cap: it took the first pass's posted message
+        # whole, then lost its own oldest lines, and has been posted in its turn.
+        self.assertEqual(len(self.state_file()["undelivered"]), 1)
         Bridge.status = 200
         Bridge.received = []
         self.run_pass(self.scripted(prs=[], worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n"))
         texts = [m["body"]["text"] for m in Bridge.received]
-        self.assertEqual(len(texts), 2, texts and texts[-1][:300])
+        self.assertEqual(len(texts), 1, texts and texts[-1][:300])
         notices = [l for t in texts for l in t.splitlines() if "not delivered in time" in l]
         self.assertEqual(len(notices), 1, notices)
-        last = texts[1].splitlines()
+        last = texts[0].splitlines()
         self.assertEqual(len(last) - 1, janitor.PENDING_MAX)
         dropped = int(re.match(r"- (\d+) older lines", last[-1]).group(1))
-        self.assertEqual(dropped, 3 * 70 - (janitor.PENDING_MAX - 1), "every line that went is counted once")        self.assertIn("#1369 (", texts[1], "the newest lines are kept")
-        self.assertNotIn("#1100 (", texts[1], "the oldest folded lines went")
+        self.assertEqual(dropped, 4 * 70 - (janitor.PENDING_MAX - 1), "every line that went is counted once")
+        self.assertIn("#1369 (", texts[0], "the newest lines are kept")
+        self.assertNotIn("#1100 (", texts[0], "the oldest folded lines went")
+        self.assertNotIn("#1000 (", texts[0], "and the first pass's posted message")
         self.assertEqual(self.undelivered(), [])
 
     def test_main_the_checkout_lacks_is_fetched_before_the_hubs_paths_are_compared(self):
