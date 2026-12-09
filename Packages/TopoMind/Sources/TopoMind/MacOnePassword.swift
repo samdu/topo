@@ -71,6 +71,8 @@ public enum OnePasswordProcess {
                            runs: URL = OnePasswordProcess.runs) async throws -> OnePasswordExit {
         try await turn.take()
         defer { turn.give() }
+        // A caller cancelled as its turn came spawns nothing: the token goes into no process.
+        try Task.checkCancellation()
         let binary = realpath(executable.path, nil).map { defer { free($0) }; return String(cString: $0) } ?? executable.path
         // What an earlier call or an earlier hub left — a daemon, a directory — goes first: with
         // one call at a time, every process running this `op` is a leftover.
@@ -109,8 +111,8 @@ public enum OnePasswordProcess {
             child.end()
         }
         child.end()
-        // The daemon writes its pid as it starts; one that has not by then is ended at the next
-        // call's sweep.
+        // The daemon writes its pid as it starts; one not yet running at the sweep after this wait
+        // is ended at the next call's.
         let pidFile = scratch.appending(path: "com.agilebits.op.\(getuid())/op-daemon.pid")
         let deadline = ContinuousClock.now + daemonPatience
         var daemon: pid_t?
@@ -140,11 +142,18 @@ public enum OnePasswordProcess {
         kill(pid, SIGKILL)
     }
 
+    /// A process found by its executable: its group is ended only where it leads one, since a
+    /// process that does not lead its group shares it with something that is not this `op`.
+    static func endFound(_ pid: pid_t) {
+        if getpgid(pid) == pid, pid != getpgrp() { kill(-pid, SIGKILL) }
+        kill(pid, SIGKILL)
+    }
+
     /// Every running process whose executable is `binary`, ended, with a bounded wait for them to go.
     static func sweep(_ binary: String) async {
         let left = running(binary)
         guard !left.isEmpty else { return }
-        left.forEach(end)
+        left.forEach(endFound)
         let deadline = ContinuousClock.now + .seconds(2)
         while ContinuousClock.now < deadline, left.contains(where: MindProcess.alive) {
             await pause(.milliseconds(20))
