@@ -11,21 +11,21 @@
 #                                             # or another start is under way, unless the run
 #                                             # that started that lane is provably gone
 #   scripts/ci-audio-lane.sh check <when>     # fail, naming what died, unless the lane still holds
-#   scripts/ci-audio-lane.sh stop             # stop the feeder, restore the defaults start found,
+#   scripts/ci-audio-lane.sh stop             # stop the feeder, restore the Mac's own defaults start saved,
 #                                             # and warn of any feeder it did not start
 #
 # What start saves to restore is the Mac's own default, never BlackHole: a default that is
 # BlackHole already (a lane left behind, or one an earlier stop could not undo) is taken as the
 # last other device start found for that direction, or else the first other device the Mac
 # lists. Start also unmutes the output once BlackHole is its default: a muted output plays the
-# fixture as silence (macOS mutes it on its own, by Bluetooth audio routing among others), and
-# check names a muted output as the cause.
+# fixture as silence (macOS can mute it with nobody asking), and check names a muted output as the
+# cause.
 #
 # The feeder (scripts/ci-audio-feeder.swift) is one long-lived engine that loops the fixture
 # into the default output and listens to the default input in the same process; it restarts
 # itself on three seconds of silence or a device change, and logs each restart. It runs under a
 # loop that restarts it if it exits. `check` holds that the supervisor is alive, the feeder's
-# heartbeat is fresh, both defaults are BlackHole, and that a separate meter
+# heartbeat is fresh, both defaults are BlackHole, the output is not muted, and that a separate meter
 # (scripts/ci-audio-meter.swift) hears the fixture on BlackHole's input; it prints the feeder's
 # log, with every restart or exit as a warning. It never makes a silent lane pass: the UI test
 # still asserts the fixture's energy at the tap.
@@ -49,7 +49,7 @@ startedfile="$state/supervisor.started"
 ownerfile="$state/owner.pid"
 ownerstartedfile="$state/owner.started"
 feederpid="$state/feeder.pid"
-# The default input and output before start pinned BlackHole, one per line, for stop.
+# The Mac's own default input and output (own_default), one per line, for stop.
 previous="$state/previous-defaults"
 # The last default of each direction start found that was not BlackHole (real-input, real-output).
 real="$state/real"
@@ -255,7 +255,7 @@ check() {
 }
 
 # The lane the pid files name: the supervisor first, so it restarts nothing, then the feeder;
-# then the defaults start found.
+# then the Mac's own defaults start saved.
 release() {
   # A supervisor pid that now belongs to something else is not this lane's to kill.
   supervisor_running || rm -f "$pidfile"
@@ -272,7 +272,7 @@ release() {
     { read -r input; read -r output; } < "$previous"
     # A Mac with no input of its own had no default before; with BlackHole installed it stays
     # the only input and so the default, which no switch can undo.
-    if [ -n "$input" ]; then SwitchAudioSource -t input -s "$input"; else echo "there was no default input before start; BlackHole remains the only input"; fi
+    if [ -n "$input" ]; then SwitchAudioSource -t input -s "$input"; else echo "the Mac has no default input of its own; BlackHole remains the only input"; fi
     if [ -n "$output" ]; then SwitchAudioSource -t output -s "$output"; else echo "no default output to restore"; fi
     rm -f "$previous"
   fi
@@ -296,5 +296,5 @@ case "${1:-}" in
   supervise) supervise "$2" ;;
   check) check "${2:-now}" ;;
   stop) stop ;;
-  *) sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,/^set -/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
