@@ -948,11 +948,13 @@ class Holds(unittest.TestCase):
         self.assertEqual(janitor.decide_suites({"1": (["77", start(500), "scripts"], start(400))}, NOW), [], "a pid reused")
 
     def test_a_backlog_folds_its_repeats_naming_the_other_commits_and_not_numbers(self):
-        got = janitor.fold(["at abc1234 failed", "x", "at def5678 failed", "reran run 12345678", "reran run 87654321", "x"])
+        got = janitor.fold(["at abc1234 failed", "x", "at def5678 failed", "reran run 48422726539", "reran run 48422726540", "x"])
         self.assertEqual(got, ["at def5678 failed (said 2 times while the report was undelivered; at abc1234)",
-                               "reran run 12345678", "reran run 87654321", "x (said 2 times while the report was undelivered)"])
+                               "reran run 48422726539", "reran run 48422726540", "x (said 2 times while the report was undelivered)"])
         self.assertEqual(janitor.fold(["at 1234567 failed", "at 7654321 failed"]),
                          ["at 7654321 failed (said 2 times while the report was undelivered; at 1234567)"], "a short hash of digits")
+        self.assertEqual(janitor.fold(["slot at 26530874", "slot at 91530875"]),
+                         ["slot at 91530875 (said 2 times while the report was undelivered; at 2653087)"], "eight digits as a slot prints one")
         again = janitor.fold(got + ["at 0a0b0c0 failed"])
         self.assertIn("at 0a0b0c0 failed (said 3 times while the report was undelivered; at abc1234, def5678)", again)
         self.assertEqual(janitor.DROPPED.fullmatch("12 older lines not delivered in time were dropped.").group(1), "12")

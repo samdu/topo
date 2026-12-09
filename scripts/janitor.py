@@ -97,7 +97,7 @@ judgement:
      another commit than its head while the PR is final (`FINAL_GATE`) and
      the head has passed its suites (`GATE`), the two gates publish-topo.sh
      builds behind: a build never recut; a ready PR with a device box
-     unticked, green for `SLOT_WAIT`, final and passed, with no slot: a build
+     unticked, its run over for `SLOT_WAIT`, final and passed, with no slot: a build
      never cut; and, once, a slot whose PR merged or closed `SLOT_WAIT` ago. A head that moved from the build's
      commit in Tests/ alone is not behind. A PR in review is not final;
  10. reports a vm-linux pool that is not serving;
@@ -2476,9 +2476,10 @@ def notice_text(lines):
 
 
 DROPPED = re.compile(r"(\d+) older lines? not delivered in time (?:was|were) dropped\.")   # a notice an older janitor kept as a line
-# A commit as a line names one: hex with a letter, or seven or forty digits (a short or a
-# whole hash), and not another number (a run's id is eleven digits).
-SHA = re.compile(r"\b(?:(?=[0-9]*[a-f])[0-9a-f]{7,40}|[0-9]{7}|[0-9]{40})\b")
+# A commit as a line names one: hex with a letter, or seven to nine or forty digits (a
+# short hash as the lines print it, or a whole one), and not another number (a run's id
+# is eleven digits).
+SHA = re.compile(r"\b(?:(?=[0-9]*[a-f])[0-9a-f]{7,40}|[0-9]{7,9}|[0-9]{40})\b")
 
 
 SAID = re.compile(r" \(said (\d+) times while the report was undelivered(?:; at ([0-9a-f, ]+?)(?: and more)?)?\)$")
@@ -2533,7 +2534,7 @@ def deliver(sh, state, now, dry=False, log=print, warn=None, persist=lambda: Non
     once (`fold`). A digest past PENDING_MAX takes the posted messages ahead of
     it whole, then loses its own oldest lines, never a leading one (`LEAD`,
     carried into it), with one line at its end saying how many went over every
-    pass. A
+    pass. A posted message not taken in POSTED_KEEP goes back into the digest. A
     200 settles a message, a 400 is the bridge refusing it for good (dropped,
     and said to have been), and anything else keeps it and every message after
     it. A message goes to REPORT_TO, or to BACKUP_TO while REPORT_TO is the
@@ -3246,8 +3247,8 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 lines.append(f"#{n} ({pr['headRefName']}): its dev build carries {served}, but its head is {head[:7]}, "
                              f"which is final and has passed its suites; the build was never recut (publish-topo.sh --dev {n}).")
                 state["fired"][key] = now.isoformat()
-            # A ready PR with a device box unticked, green for SLOT_WAIT, final and
-            # passed, and no build in its slot: the build was never cut. Once per head.
+            # A ready PR with a device box unticked, its run over for SLOT_WAIT, final
+            # and passed, and no build in its slot: the build was never cut. Once per head.
             for pr in prs:
                 n, head, run = pr["number"], pr["headRefOid"], runs_by.get(pr["number"])
                 if n in served_by or pr.get("isDraft") or not device_boxes(pr.get("body")):
