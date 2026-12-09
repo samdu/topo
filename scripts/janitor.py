@@ -23,7 +23,10 @@ judgement:
      --no-push in a tmux session of its own, from the worktree that holds its
      branch. It merges on a later pass once that head's run is green. Nothing
      else merges unattended, because main's ruleset lets only an admin move it,
-     and no workflow's token is an admin's (docs/janitor.md);
+     and no workflow's token is an admin's (docs/janitor.md). A merge GitHub
+     refuses for a required check it calls cancelled has that run's
+     review_gate job rerun alone, once per PR and head, and merges on a later pass;
+     refused again, it is said;
   2. reruns the reviewer once per head when a red validate run has no
      verdict: `reviewer_ran` red and nothing red outside the reviewer chain.
      It reruns one job, the first red one in the chain, and with
@@ -243,6 +246,9 @@ UNCHECKED = re.compile(r"^\s*[-*] \[ \]", re.M)
 # The reviewer's jobs, in the order they run: each waits on the ones before it.
 REVIEW_CHAIN = ("review_cap", "codex", "post_feedback", "reviewer_ran", "review_gate")
 NOT_GREEN = ("failure", "cancelled", "timed_out")
+# GitHub's refusal of a merge for a required check it judges cancelled (#805):
+# "Required status check "review_gate" is cancelled", or several "are cancelled".
+CANCELLED_CHECK = re.compile(r"required status checks?\b.*\b(is|are) cancelled", re.I)
 ISSUES_PAGE = 100                  # issues read per GraphQL page
 ISSUES_PAGES = 5                   # pages read before the list is taken as unwhole
 ISSUE_LINES = 60                   # issue lines one pass says, so a report is mostly PR lines
@@ -579,7 +585,11 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
                         "text": f"brought {title} up to date with main: {short} was green but lacked {lacks}; "
                                 f"the new head is validated again and merges on a later pass."})
             return out
+        # review_gate's job in this run, which merge_one reruns once per head on a
+        # refusal naming a required check cancelled (#811).
+        gate = next((j for j in jobs if j.get("name") == "review_gate"), None)
         out.append({"kind": "merge", "key": f"{n}:merge:{head}", "head": head, "number": n,
+                    "run_id": run["id"], "gate_job": gate and gate.get("id"),
                     "text": f"merged {title}: validate green {minutes(since)} ago at a head that contains main, no unchecked box."})
         return out
 
@@ -2649,12 +2659,36 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                     lines.append(w["text"])
                     persist()
                     return n
-                text = f"#{n}: merge refused: {ex}"
-                if ticked_device(w["pr"].get("body")) and due(state, f"{n}:merge-refused:{head}", now):
-                    lead([text])
-                    state["fired"][f"{n}:merge-refused:{head}"] = now.isoformat()
+                # GitHub refusing a green newest run for a required check it calls
+                # cancelled (#805) is cleared by running that run's review_gate
+                # alone again, which posts no verdict. Once per head, spent
+                # before it is asked, like every rerun; refused again after it,
+                # the refusal is said with the rerun spent.
+                gate_key = f"{n}:gate:{head}"
+                if CANCELLED_CHECK.search(str(ex)) and w.get("gate_job") is not None:
+                    if gate_key not in state["rerun"]:
+                        state["rerun"][gate_key] = {"run": w.get("run_id"), "job": "review_gate", "at": now.isoformat()}
+                        persist()
+                        try:
+                            sh.rerun(w["gate_job"])
+                            lines.append(f"#{n}: merge refused on a required check GitHub calls cancelled, though its newest "
+                                         f"validate run {w.get('run_id')} is green: reran that run's review_gate alone, once at "
+                                         f"{head[:7]}; it merges on a later pass once the run reads green again. ({ex})")
+                        except RuntimeError as rex:
+                            say(f"{n}:gate-refused:{head}", f"#{n}: merge refused on a cancelled required check, and the "
+                                                             f"rerun of review_gate was refused, not asked again at this head: {rex}")
+                        continue
+                    # Its own key, so the merge-refused line said before the rerun
+                    # does not hold this one back for REPEAT.
+                    key, text = f"{n}:gate-spent:{head}", (f"#{n}: merge refused: {ex}; review_gate's one rerun at "
+                                                      f"{head[:7]} is spent (asked, or refused), so a person clears it.")
                 else:
-                    say(f"{n}:merge-refused:{head}", text)
+                    key, text = f"{n}:merge-refused:{head}", f"#{n}: merge refused: {ex}"
+                if ticked_device(w["pr"].get("body")) and due(state, key, now):
+                    lead([text])
+                    state["fired"][key] = now.isoformat()
+                else:
+                    say(key, text)
         return None
     try:
         for pr in prs:
