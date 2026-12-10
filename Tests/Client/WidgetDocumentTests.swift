@@ -116,11 +116,19 @@ final class WidgetDocumentTests: XCTestCase {
             ("image name not a name", #"{"kind": "image", "name": "../x"}"#, "name is not the name of an image"),
             ("unknown field", #"{"kind": "divider", "colour": "primary"}"#, "colour is not a field of this node"),
             ("control id malformed", #"{"kind": "button", "id": "Lights Off", "action": {"kind": "open"}}"#, "id is not a control id"),
-            ("action kind unknown", #"{"kind": "button", "id": "b", "action": {"kind": "shell"}}"#, "kind is not turn, open or run"),
+            ("action kind unknown", #"{"kind": "button", "id": "b", "action": {"kind": "shell"}}"#, "kind is not one of turn, open, run, request, url"),
             ("link runs", #"{"kind": "link", "id": "l", "action": {"kind": "run", "topo": ["notify", "hi"]}}"#, "kind is run, which this takes no run of"),
-            ("run off the allowlist", #"{"kind": "button", "id": "b", "action": {"kind": "run", "topo": ["calendar", "add", "x"]}}"#, "is topo calendar add, which a widget may not run"),
-            ("run a lock by name", #"{"kind": "button", "id": "b", "action": {"kind": "run", "topo": ["home", "set", "4F2A", "lock-target-state", "0"]}}"#, "sets lock-target-state, which a widget may not set"),
-            ("run topo widget", #"{"kind": "button", "id": "b", "action": {"kind": "run", "topo": ["widget", "clear"]}}"#, "is topo widget clear, which a widget may not run"),
+            ("link requests", #"{"kind": "link", "id": "l", "action": {"kind": "request", "url": "https://a.example"}}"#, "kind is request, which this takes no request of"),
+            ("toggle opens a URL", #"{"kind": "toggle", "id": "t", "action": {"kind": "url", "url": "https://a.example"}}"#, "kind is url, which this takes no url of"),
+            ("run names nothing", #"{"kind": "button", "id": "b", "action": {"kind": "run", "topo": []}}"#, "names no topo call"),
+            ("run names a flag", #"{"kind": "button", "id": "b", "action": {"kind": "run", "topo": ["--help"]}}"#, "is not a tool"),
+            ("request to no URL", #"{"kind": "button", "id": "b", "action": {"kind": "request", "url": "ftp://a.example/x"}}"#, "url is not an http or https URL"),
+            ("request with a literal token", #"{"kind": "button", "id": "b", "action": {"kind": "request", "url": "https://a.example", "headers": {"Authorization": "Bearer abc"}}}"#, "headers.Authorization carries a credential"),
+            ("toggle request with one form", #"{"kind": "toggle", "id": "t", "action": {"kind": "request", "on": {"url": "https://a.example"}}}"#, "off is not a request form"),
+            ("request field unknown", #"{"kind": "button", "id": "b", "action": {"kind": "request", "url": "https://a.example", "timeout": 3}}"#, "timeout is not a field of a button's request"),
+            ("URL with no scheme", #"{"kind": "button", "id": "b", "action": {"kind": "url", "url": "example.com/page"}}"#, "url is not a URL with a scheme"),
+            ("URL with a password", #"{"kind": "button", "id": "b", "action": {"kind": "url", "url": "https://me:pw@a.example"}}"#, "url carries a user or password"),
+            ("unlock not a boolean", #"{"kind": "button", "id": "b", "unlock": "yes", "action": {"kind": "open"}}"#, "unlock is not true or false"),
             ("say too long", #"{"kind": "button", "id": "b", "action": {"kind": "turn", "say": "\#(String(repeating: "x", count: 201))"}}"#, "say is 201 characters"),
             ("label not text or glyph", #"{"kind": "button", "id": "b", "label": [{"kind": "gauge", "value": 1}], "action": {"kind": "open"}}"#, "label[0] is a gauge, and a control's label holds only text and glyphs"),
         ]
@@ -131,12 +139,61 @@ final class WidgetDocumentTests: XCTestCase {
     }
 
     func testAToggleIsJudgedInBothOfItsForms() throws {
-        // The reader holds the allowlist to both completed forms; which values a characteristic
-        // takes is the tool's judgement, at `set` (`WidgetToolTests`).
+        // The reader holds a toggle's call to being one in both completed forms; which values a
+        // characteristic takes is the tool's judgement, at `set` (`WidgetToolTests`). A door's
+        // target is kept, and asks for unlock.
         let reading = read(#"{"kind": "toggle", "id": "t", "on": true, "action": {"kind": "run", "topo": ["home", "set", "4F2A", "target-door-state"]}}"#)
         guard case .control(let control) = try tree(reading) else { return XCTFail("the toggle was dropped") }
-        XCTAssertEqual(control.action, .open)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(control.action, .run(["home", "set", "4F2A", "target-door-state"]))
         XCTAssertEqual(control.on, true)
+        XCTAssertTrue(control.unlock)
+    }
+
+    /// Sam, 2026-12-09: a widget's button can do anything. Any `topo` call is kept, whichever tool
+    /// it names, and a tap asks for unlock where the action touches something sensitive: a
+    /// request, a tool that reads private data or a secret, a lock's or a door's target by name,
+    /// or a control whose document asks. Everything else runs straight away.
+    func testAnyCallIsKeptAndTheSensitiveOnesAskForUnlock() throws {
+        let cases: [(String, Bool)] = [
+            (#"{"kind": "run", "topo": ["timer", "3m"]}"#, false),
+            (#"{"kind": "run", "topo": ["widget", "clear"]}"#, false),
+            (#"{"kind": "run", "topo": ["notify", "hi"]}"#, false),
+            (#"{"kind": "run", "topo": ["home", "set", "4F2A", "power", "on"]}"#, false),
+            (#"{"kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"}"#, false),
+            (#"{"kind": "run", "topo": ["calendar", "add", "x"]}"#, true),
+            (#"{"kind": "run", "topo": ["secret", "show", "x"]}"#, true),
+            (#"{"kind": "run", "topo": ["contacts"]}"#, true),
+            (#"{"kind": "run", "topo": ["location"]}"#, true),
+            (#"{"kind": "run", "topo": ["home", "set", "4F2A", "lock", "0"]}"#, true),
+            (#"{"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on", "headers": {"Authorization": "${secret:ha}"}, "body": "{}"}"#, true),
+        ]
+        for (action, unlock) in cases {
+            let reading = read(#"{"kind": "button", "id": "b", "action": \#(action)}"#)
+            XCTAssertEqual(reading.notes, [], action)
+            guard case .control(let control) = try tree(reading) else { XCTFail("the button was dropped: \(action)"); continue }
+            XCTAssertNotEqual(control.action, .open, "the action was refused: \(action)")
+            XCTAssertEqual(control.unlock, unlock, action)
+        }
+        let asked = read(#"{"kind": "button", "id": "b", "unlock": true, "action": {"kind": "run", "topo": ["timer", "3m"]}}"#)
+        guard case .control(let control) = try tree(asked) else { return XCTFail("the button was dropped") }
+        XCTAssertTrue(control.unlock, "the document asked for unlock")
+    }
+
+    /// A widget's request is the controls' request, read by the same reader: a toggle's on and off
+    /// forms, the secret referred to and never held, and kept the same way through a round trip.
+    func testARequestIsTheControlsRequest() throws {
+        let reading = read(#"{"kind": "toggle", "id": "norm", "action": {"kind": "request", "on": {"method": "POST", "url": "http://ha.lan/api/services/input_boolean/turn_on", "headers": {"Authorization": "${secret:ha}"}, "body": "{}"}, "off": {"method": "POST", "url": "http://ha.lan/api/services/input_boolean/turn_off", "headers": {"Authorization": "${secret:ha}"}, "body": "{}"}}}"#)
+        XCTAssertEqual(reading.notes, [])
+        guard case .control(let control) = try tree(reading), case .request(.toggle(let on, let off)) = control.action else {
+            return XCTFail("the toggle's request was not kept")
+        }
+        XCTAssertEqual(on.url, "http://ha.lan/api/services/input_boolean/turn_on")
+        XCTAssertEqual(off.method, "POST")
+        XCTAssertEqual(on.secrets, ["ha"])
+        XCTAssertEqual(control.request(turningOn: false), off)
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.document.controls["norm"], control)
     }
 
     /// JSON has no spelling for an infinity; a number too big for a `Double` is the one way to

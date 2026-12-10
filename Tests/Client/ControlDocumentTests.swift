@@ -61,8 +61,13 @@ final class ControlDocumentTests: XCTestCase {
             ("default", Self.button { $0["default"] = true }, "button-1", { !$0.isDefault }),
             ("colour", Self.button { $0["colour"] = "primary" }, "button-1", { $0.title == "Feed Daphne" }),
             ("action.kind", Self.button { $0["action"] = ["kind": "launch"] }, "button-1", { $0.action == .turn(say: nil) }),
-            ("action.topo", Self.button { $0["action"] = ["kind": "run", "topo": ["calendar", "add", "x"]] }, "button-1",
+            ("action.topo", Self.button { $0["action"] = ["kind": "run", "topo": [String]()] }, "button-1",
              { $0.action == .turn(say: nil) }),
+            ("action.url", Self.button { $0["action"] = ["kind": "url", "url": "not a url"] }, "button-1",
+             { $0.action == .turn(say: nil) }),
+            ("action.kind", Self.toggle { $0["action"] = ["kind": "url", "url": "https://a.example"] }, "toggle-1",
+             { $0.action == .turn(say: nil) }),
+            ("unlock", Self.button { $0["unlock"] = "yes" }, "button-1", { !$0.unlock }),
         ]
         for (field, text, slot, holds) in cases {
             let reading = ControlDocument.read(text, slot: slot)
@@ -78,7 +83,7 @@ final class ControlDocumentTests: XCTestCase {
         let reading = ControlDocument.read(Self.button {
             $0["symbol"] = "no.such.symbol.anywhere"
             $0["tint"] = 7
-            $0["action"] = ["kind": "run", "topo": ["topo", "control", "set"]]
+            $0["action"] = ["kind": "run", "topo": ["--control", "set"]]
         }, slot: "button-4")
         XCTAssertEqual(reading.notes.count, 3, "\(reading.notes)")
         XCTAssertEqual(reading.document.title, "Feed Daphne")
@@ -101,15 +106,32 @@ final class ControlDocumentTests: XCTestCase {
                        "a document that names no kind is its slot's")
     }
 
-    /// A toggle's run is judged with on and with off appended, and refused if either is.
+    /// A toggle's run is any call, kept in both of its forms; a lock's target asks for unlock.
     func testToggleJudgedBothWays() {
         let lock = ControlDocument.read(Self.toggle { $0["action"] = ["kind": "run", "topo": ["home", "set", "LOCK-1", "lock"]] },
                                         slot: "toggle-2")
-        XCTAssertEqual(lock.document.action, .turn(say: nil))
-        XCTAssertTrue(lock.notes.first?.contains("with on appended") == true, "\(lock.notes)")
+        XCTAssertEqual(lock.notes, [])
+        XCTAssertEqual(lock.document.action, .run(["home", "set", "LOCK-1", "lock"]))
+        XCTAssertTrue(lock.document.needsUnlock)
         let lamp = ControlDocument.read(Self.toggle(), slot: "toggle-2").document
+        XCTAssertFalse(lamp.needsUnlock)
         XCTAssertEqual(lamp.argv(turningOn: true), ["home", "set", "LAMP-1", "power", "on"])
         XCTAssertEqual(lamp.argv(turningOn: false), ["home", "set", "LAMP-1", "power", "off"])
+    }
+
+    /// A control's URL (#284) and its unlock: a button opens a Shortcut; a request runs as pressed
+    /// unless the document asks for unlock, as it always has from Control Center.
+    func testAURLAndUnlock() {
+        let shortcut = ControlDocument.read(Self.button { $0["action"] = ["kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"] },
+                                            slot: "button-3")
+        XCTAssertEqual(shortcut.notes, [])
+        XCTAssertEqual(shortcut.document.action, .url("shortcuts://run-shortcut?name=Play%20Podcasts"))
+        let request: [String: Any] = ["kind": "request", "method": "POST", "url": "http://ha.lan/api", "headers": ["Authorization": "${secret:ha}"]]
+        let pressed = ControlDocument.read(Self.button { $0["action"] = request }, slot: "button-3").document
+        XCTAssertFalse(pressed.needsUnlock)
+        let asked = ControlDocument.read(Self.button { $0["action"] = request; $0["unlock"] = true }, slot: "button-3").document
+        XCTAssertTrue(asked.needsUnlock)
+        XCTAssertEqual(ControlDocument.read(asked.text, slot: "button-3", from: .store).document, asked, "unlock was not kept")
     }
 
     func testTheTurnsWords() {

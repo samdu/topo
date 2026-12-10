@@ -62,14 +62,26 @@ final class WidgetHostRecorder: WidgetTapHandler {
         handed.append("cue: " + (document.turn(slot: cue.slot, control: cue.id, turningOn: cue.turningOn) ?? "refused \(cue.id)"))
     }
 
-    func run(slot: String, control: String, revision: Int, turningOn: Bool?) async {
-        let argv = document.controls[control]?.argv(turningOn: turningOn) ?? []
-        handed.append("run: " + argv.joined(separator: " "))
+    func run(slot: String, control: String, revision: Int, turningOn: Bool?, unlocked: Bool, inFront: Bool) async -> TapOutcome {
+        let tapped = document.controls[control]
+        if let request = tapped?.request(turningOn: turningOn) {
+            handed.append("request: \(request.method) \(request.url)" + (unlocked ? " unlocked" : ""))
+        } else if case .url(let url)? = tapped?.action {
+            handed.append("open: \(url)")
+        } else {
+            let argv = tapped?.argv(turningOn: turningOn) ?? []
+            handed.append("run: " + argv.joined(separator: " ") + (unlocked ? " unlocked" : ""))
+        }
+        return .background
     }
 
-    func controlTapped(slot: String, revision: Int, turningOn: Bool?) async -> ControlTap {
+    func controlTapped(slot: String, revision: Int, turningOn: Bool?, inFront: Bool) async -> TapOutcome {
         handed.append("control: \(slot)" + (turningOn.map { $0 ? " on" : " off" } ?? ""))
         return .background
+    }
+
+    func open(_ url: URL) async {
+        handed.append("url: \(url.absoluteString)")
     }
 }
 #endif

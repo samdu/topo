@@ -12,6 +12,8 @@ import UniformTypeIdentifiers
 enum WidgetRunVerdict: Equatable, Sendable {
     case ok
     case unchecked(String)
+    /// A call that is well formed and asks for the phone to be unlocked at the tap, and why.
+    case unlock(String)
     case refused(String)
 }
 
@@ -60,16 +62,23 @@ struct WidgetSlotEdits: Sendable {
         var document = reading.document
         var notes = reading.notes
         var unchecked: [String] = []
+        var unlocks: [String] = []
         for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
+            var unlock = control.unlock ? (control.action.unlockReason ?? "the document asks for it") : nil
             switch await judge(control) {
             case .ok:
                 break
             case .unchecked(let why):
                 unchecked.append("unchecked: \(control.id): \(why)")
+            case .unlock(let why):
+                unlock = why
+                document.setUnlock(ofControl: control.id)
             case .refused(let why):
                 notes.append("\(control.id): its run \(why); it opens Topo instead")
                 document.setAction(.open, ofControl: control.id)
+                unlock = nil
             }
+            if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
         }
         if let refused = await expecting([slot], .whole) { return refused }
         let revision: Int
@@ -89,6 +98,7 @@ struct WidgetSlotEdits: Sendable {
         var lines = ["set: \(slot), revision \(revision)"]
         lines += notes.map { "refused: \($0)" }
         lines += unchecked
+        lines += unlocks
         let said = lines.joined(separator: "\n") + "\n"
         return notes.isEmpty ? .ok(said) : .refused(said)
     }
@@ -245,9 +255,15 @@ struct WidgetSlotEdits: Sendable {
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
-    {"kind": "run", "topo": [...]} runs one topo call with no turn, one of:
-    \(WidgetAction.allowed.map { "topo " + $0.joined(separator: " ") }.joined(separator: ", ")).
-    A toggle's run gets on or off appended. A home set on a lock's or a door's target is refused.
+    {"kind": "run", "topo": [...]} runs any one topo call with no turn, judged at set by its tool's own reader;
+    {"kind": "request", "method": "POST", "url": "http://…", "headers": {"Authorization": "${secret:NAME}"}, "body": "…"}
+    makes one HTTP request with no turn, as topo control's does (secrets kept with topo control secret set;
+    a toggle's is {"kind": "request", "on": {…}, "off": {…}}); {"kind": "url", "url": "…"} (a button's) opens a
+    URL with Topo in front: a page, an app, or a Shortcut, shortcuts://run-shortcut?name=Play%20Podcasts.
+    A toggle's run gets on or off appended. A call that needs a permission never asked brings Topo forward to ask.
+    "unlock": true on a control asks for Face ID or the passcode before a tap on a locked phone runs it; a request,
+    a run of \(WidgetAction.unlockTools.sorted().joined(separator: ", ")),
+    and a home set of a lock's or a door's target (or a scene that sets one) ask for it whatever the document says.
     When a slot matters: "relevant": up to \(WidgetDocument.relevantLimit) of {"from": ISO 8601, "to": ISO 8601},
     {"place": "home"|"work"|"school"|"commute"}, {"near": {"lat": …, "lon": …, "radius": 50–50000 metres}},
     {"sleep": "bedtime"|"wakeup"}, {"headphones": true}. The watch's Smart Stack decides, and may bring the
@@ -292,6 +308,18 @@ struct WidgetSlotEdits: Sendable {
             ]}
           ]
         },
+        "systemSmall": {
+          "kind": "vstack", "spacing": 6, "children": [
+            {"kind": "button", "id": "treat", "label": [{"kind": "glyph", "symbol": "pawprint"}, {"kind": "text", "text": "Treat"}],
+             "action": {"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on",
+                        "headers": {"Authorization": "${secret:ha-token}", "Content-Type": "application/json"},
+                        "body": "{\"entity_id\": \"script.give_daphne_a_treat\"}"}},
+            {"kind": "button", "id": "tea", "label": [{"kind": "glyph", "symbol": "timer"}, {"kind": "text", "text": "Tea"}],
+             "action": {"kind": "run", "topo": ["timer", "3m", "Tea"]}},
+            {"kind": "button", "id": "podcasts", "label": [{"kind": "glyph", "symbol": "headphones"}, {"kind": "text", "text": "Podcasts"}],
+             "action": {"kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"}}
+          ]
+        },
         "accessoryRectangular": {
           "kind": "vstack", "alignment": "leading", "children": [
             {"kind": "text", "text": "Topo", "style": "headline"},
@@ -311,9 +339,27 @@ extension WidgetDocument {
     mutating func setAction(_ action: WidgetAction, ofControl id: String) {
         for (family, node) in families { families[family] = node.settingAction(action, ofControl: id) }
     }
+
+    /// Makes a tap of the control `id` ask for the phone to be unlocked, wherever it is drawn.
+    mutating func setUnlock(ofControl id: String) {
+        for (family, node) in families { families[family] = node.settingUnlock(ofControl: id) }
+    }
 }
 
 extension WidgetNode {
+    func settingUnlock(ofControl id: String) -> WidgetNode {
+        switch self {
+        case .stack(var stack):
+            stack.children = stack.children.map { $0.settingUnlock(ofControl: id) }
+            return .stack(stack)
+        case .control(var control) where control.id == id:
+            control.unlock = true
+            return .control(control)
+        default:
+            return self
+        }
+    }
+
     func settingAction(_ action: WidgetAction, ofControl id: String) -> WidgetNode {
         switch self {
         case .stack(var stack):

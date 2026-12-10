@@ -8,6 +8,14 @@ import XCTest
 
 @testable import Topo
 
+/// A tool in the table with no argument reader of its own.
+private struct NamedTool: Tool {
+    let name: String
+    var summary: String { name }
+    var usage: String { name }
+    func run(_ arguments: [String]) async -> ToolReply { .ok("") }
+}
+
 /// Review Focus 3, 4 and 9: `topo widget`'s images, its judgement of each `run` action at `set`,
 /// its round trip, and its reload.
 @MainActor
@@ -67,8 +75,11 @@ final class WidgetToolTests: XCTestCase {
                                runner: "phone-test",
                                defaults: UserDefaults(suiteName: "widget-tool-\(UUID().uuidString)")!, login: LoginLife())
         self.sync = sync
-        return WidgetTool(judge: WidgetRunJudge(home: homeTool, notify: notify, reminders: nil),
-                          store: { store }, reloader: { reloader }, sync: { sync }, home: { home }, placed: { [("systemSmall", "demo")] })
+        // The table a call names a tool of: `calendar` and `widget` with no reader of their own.
+        let tools: [any Tool] = [homeTool, notify, NamedTool(name: "calendar"), NamedTool(name: "widget")]
+        return WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { tools }),
+                          store: { store }, reloader: { reloader }, sync: { sync }, home: { home }, placed: { [("systemSmall", "demo")] },
+                          askLocal: { _ in })
     }
 
     private static func document(_ controls: String) -> String {
@@ -86,17 +97,28 @@ final class WidgetToolTests: XCTestCase {
 
     // MARK: Review Focus 4
 
-    func testRunActionRefusedOffAllowlist() async throws {
+    /// Sam, 2026-12-09: no allowlist. Any call to a tool the table has is kept; a lock's target,
+    /// by its short name or resolved from its id against the loaded home, and a tool that reads
+    /// private data ask for unlock, said as `unlock:` with status 0; a tool the table lacks, or a
+    /// call its tool's reader does not take, is refused with a note.
+    func testAnyCallIsKeptAndTheSensitiveOnesAskForUnlock() async throws {
         let tool = try await tool(loaded: true)
-        let cases: [(String, [String])] = [
-            ("lock-by-name", ["home", "set", House.lockID, "lock", "1"]),
-            ("lock-by-plan-name", ["home", "set", House.lockID, "lock-target-state", "1"]),
-            ("lock-by-id", ["home", "set", House.lockID, "D-target", "1"]),
-            ("calendar", ["calendar", "add", "Dinner"]),
-            ("widget", ["widget", "clear"]),
-            ("maps", ["maps", "search", "x", "--anywhere"]),
+        let kept: [(String, [String], Bool)] = [
+            ("lock-by-name", ["home", "set", House.lockID, "lock", "1"], true),
+            ("lock-by-plan-name", ["home", "set", House.lockID, "lock-target-state", "1"], true),
+            ("lock-by-id", ["home", "set", House.lockID, "D-target", "1"], true),
+            ("calendar", ["calendar", "add", "Dinner"], true),
+            ("widget", ["widget", "clear"], false),
+            ("note", ["notify", "hi"], false),
         ]
-        for (id, argv) in cases {
+        for (id, argv, unlock) in kept {
+            let reply = await tool.run(["set", "demo", Self.document(Self.button(id, argv))])
+            XCTAssertEqual(reply.status, ToolReply.ok, "\(id): \(reply.text)")
+            XCTAssertEqual(action(id), .run(argv), "\(id) lost its run")
+            XCTAssertEqual(store.read(slot: "demo")?.document.controls[id]?.unlock, unlock, "\(id): \(reply.text)")
+            XCTAssertEqual(reply.text.contains("unlock: \(id)"), unlock, "\(id): \(reply.text)")
+        }
+        for (id, argv) in [("nothing", ["maps", "search", "x"]), ("malformed", ["notify"])] {
             let reply = await tool.run(["set", "demo", Self.document(Self.button(id, argv))])
             XCTAssertEqual(reply.status, ToolReply.refused, "\(id): \(reply.text)")
             XCTAssertEqual(action(id), .open, "\(id) kept its run")
@@ -127,15 +149,18 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertTrue(listed.text.contains("unchecked: fan"), listed.text)
     }
 
-    /// A scene that sets a lock's target is refused at `set` against a loaded home, and kept as
-    /// unchecked with none loaded, for the tap to judge.
-    func testASceneThatUnlocksIsRefusedAtWrite() async throws {
+    /// A scene that sets a lock's target asks for unlock at `set` against a loaded home, and is
+    /// kept as unchecked with none loaded, for the tap to judge: a tap not unlocked is refused it.
+    func testASceneThatUnlocksAsksForUnlockAtWrite() async throws {
         let loaded = try await tool(loaded: true)
         let reply = await loaded.run(["set", "demo", Self.document(Self.button("leave", ["home", "scene", "SC-LEAVE"]))])
-        XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
-        XCTAssertEqual(action("leave"), .open)
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertTrue(reply.text.contains("unlock: leave"), reply.text)
+        XCTAssertEqual(action("leave"), .run(["home", "scene", "SC-LEAVE"]))
+        XCTAssertEqual(store.read(slot: "demo")?.document.controls["leave"]?.unlock, true)
         let night = await loaded.run(["set", "demo", Self.document(Self.button("night", ["home", "scene", "SC-1111"]))])
         XCTAssertEqual(night.status, ToolReply.ok, night.text)
+        XCTAssertEqual(store.read(slot: "demo")?.document.controls["night"]?.unlock, false)
 
         let unloaded = try await tool(loaded: false)
         let later = await unloaded.run(["set", "demo", Self.document(Self.button("leave", ["home", "scene", "SC-LEAVE"]))])

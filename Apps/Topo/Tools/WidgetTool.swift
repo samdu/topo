@@ -21,6 +21,8 @@ struct WidgetTool: Tool {
     var home: @Sendable () -> URL = { GuestResident.homeDirectory }
     /// The widgets placed on this phone: each one's family, and the slot it was set to show.
     var placed: @Sendable () async -> [(family: String, slot: String?)] = { await WidgetTool.currentConfigurations() }
+    /// Asks for local network access to a request's host (`LocalNetworkAccess.ask`).
+    var askLocal: @MainActor @Sendable (URL) -> Void = { LocalNetworkAccess.shared.ask(for: $0) }
 
     static let guestHome = "/home/topo"
     static let imageBytes = WidgetSlotEdits.imageBytes
@@ -110,7 +112,16 @@ struct WidgetTool: Tool {
     }
 
     private func set(_ slot: String, _ text: String, _ store: SurfaceStore) async -> ToolReply {
-        await edits(store).set(slot, text) { await judge.judge($0) }
+        let reply = await edits(store).set(slot, text) { await judge.judge($0) }
+        // A request to the home network asks for local network access now, as a control's does.
+        let urls = (store.read(slot: slot)?.document.controls.values).map { controls in
+            controls.flatMap { control -> [URL] in
+                guard case .request(let request) = control.action else { return [] }
+                return request.forms.compactMap { URL(string: $0.url) }
+            }
+        } ?? []
+        await MainActor.run { urls.filter(LocalNetworkAccess.mayBeLocal).forEach(askLocal) }
+        return reply
     }
 
     private func clear(_ slot: String?, _ store: SurfaceStore) async -> ToolReply {
@@ -177,26 +188,35 @@ struct WidgetTool: Tool {
     }
 }
 
-/// What a `run` action's call is judged against when it is set, the tap judging it again in full:
-/// the allowlist, then the call's own tool's argument reader, and for `home` the homes HomeKit has
-/// already loaded — never asking the person and never waiting. What cannot be judged without
-/// asking is kept and marked unchecked.
+/// What a `run` action's call is judged by when it is set, the tap judging it again in full: any
+/// `topo` call, read by its own tool's argument reader (`ArgumentReading`), and for `home` against
+/// the homes HomeKit has already loaded — never asking the person and never waiting. Nothing is
+/// refused for what it does: a call is refused only when it is malformed, a note saying why. One
+/// that sets a lock's or a door's target, or runs a scene that does, asks for unlock at the tap.
+/// What cannot be judged without asking, or has no reader, is kept and marked unchecked.
 struct WidgetRunJudge: Sendable {
     var home: HomeTool?
-    var notify: NotifyTool?
-    var reminders: RemindersTool?
+    /// The tools a call may name: the guest's table, read as the call is judged, since the
+    /// judge is made before the table it is a row of.
+    var tools: @Sendable () async -> [any Tool] = { [] }
 
     typealias Verdict = WidgetRunVerdict
 
     /// A control's run, a toggle's in both of the forms a tap can give it; anything else is ok.
+    /// A refusal of either form refuses it; else unlock in either asks for unlock.
     func judge(_ control: WidgetControl) async -> Verdict {
         guard case .run = control.action else { return .ok }
         let forms = control.kind == .toggle ? [control.argv(turningOn: true), control.argv(turningOn: false)] : [control.argv()]
+        return await judge(forms: forms.compactMap { $0 })
+    }
+
+    func judge(forms: [[String]]) async -> Verdict {
         var verdict = Verdict.ok
-        for argv in forms.compactMap({ $0 }) {
+        for argv in forms {
             switch await judge(argv) {
             case .ok: break
             case .unchecked(let why): if verdict == .ok { verdict = .unchecked(why) }
+            case .unlock(let why): if case .unlock = verdict {} else { verdict = .unlock(why) }
             case .refused(let why): return .refused(why)
             }
         }
@@ -205,32 +225,44 @@ struct WidgetRunJudge: Sendable {
 
     func judge(_ argv: [String]) async -> Verdict {
         if let refusal = WidgetAction.refusal(argv) { return .refused(refusal) }
+        let name = argv[0]
         let rest = Array(argv.dropFirst())
+        let tools = await tools()
+        if name == "help" { return .ok }
+        guard !tools.isEmpty else { return .unchecked("topo \(name) is judged at the tap") }
+        guard let tool = tools.first(where: { $0.name == name }) else {
+            return .refused("names topo \(name), and there is no such tool: " + tools.map(\.name).joined(separator: ", "))
+        }
+        let unlock = WidgetAction.run(argv).unlockReason
         do {
-            switch argv[0] {
+            switch name {
             case "home":
+                let home = self.home ?? (tool as? HomeTool)
                 guard let home else { return .unchecked("home is judged at the tap") }
                 let call = try home.parse(rest)
                 guard let homes = await MainActor.run(body: { home.home.loadedHomes }) else {
-                    return .unchecked("HomeKit has not loaded a home on this launch, so it is judged in full at the tap")
+                    return unlock.map(Verdict.unlock)
+                        ?? .unchecked("HomeKit has not loaded a home on this launch, so it is judged in full at the tap; a lock's or a door's target named by id runs only unlocked")
                 }
                 guard !homes.isEmpty else { return .refused("names a home, and no home is set up on this phone") }
-                try HomeTool.judge(call, in: homes, refusing: HomeTool.widgetRefused)
-            case "notify":
-                guard let notify else { return .unchecked("notify is judged at the tap") }
-                _ = try notify.parse(rest)
-            case "reminders":
-                guard let reminders else { return .unchecked("reminders is judged at the tap") }
-                _ = try reminders.parse(rest)
+                try HomeTool.judge(call, in: homes, refusing: [])
+                do {
+                    try HomeTool.judge(call, in: homes, refusing: HomeTool.widgetRefused)
+                } catch {
+                    return .unlock("sets a lock's or a door's target, or runs a scene that does or that cannot be read")
+                }
             case "look":
                 if let refusal = LookTool.refusal(rest) { return .refused(refusal) }
             default:
-                break
+                guard let reading = tool as? any ArgumentReading else {
+                    return unlock.map(Verdict.unlock) ?? .unchecked("topo \(name) has no reader to judge a call by before it runs, so it is judged at the tap")
+                }
+                try reading.read(rest)
             }
         } catch {
             return .refused(Self.describe(error))
         }
-        return .ok
+        return unlock.map(Verdict.unlock) ?? .ok
     }
 
     static func describe(_ error: any Error) -> String {
@@ -242,3 +274,22 @@ struct WidgetRunJudge: Sendable {
         }
     }
 }
+
+/// A tool whose calls can be read without being run: the reader its own run starts with, which
+/// is what a widget's `run` is judged by at `set`. A call it does not take is thrown.
+protocol ArgumentReading: Tool {
+    func read(_ arguments: [String]) throws
+}
+
+extension HomeTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension NotifyTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension RemindersTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension CalendarTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension TimerTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension MapsTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension PerfTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension ContactsTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension ScreenTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension FilesTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension LogTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension PhotosTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
