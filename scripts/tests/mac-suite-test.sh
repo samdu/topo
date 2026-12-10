@@ -820,18 +820,41 @@ for kind in closed failed empty; do
   until_true dead "$(cat "$work/bound-$kind.child" 2>/dev/null || echo 1)" && ok "bounded, a listing $kind: the command is ended" || fail "bounded, a listing $kind: the command outlived it"
   case "$said" in *"could not be listed and may still be running."*) ok "bounded, a listing $kind: it is said" ;; *) fail "bounded, a listing $kind: $said" ;; esac
 done
-# A TERM that lands while the bound's own listing waits: it waits for that listing, and the
-# command the bound stopped stays stopped rather than running again under it.
-(TOPO_SUITE_PS="$work/stalled-ps" bounded_bg 1 bash -c "echo \$\$ > $work/bound-nested.child; trap '' TERM; while :; do echo . >> $work/bound-nested.ticks; perl -e 'select(undef,undef,undef,0.1)'; done" >/dev/null 2>&1) &
-outer=$!
+# A TERM to the perl while the bound's own listing waits: it waits for that listing, and the
+# command the bound stopped stays stopped rather than running again under it. Only the first
+# listing stalls, so a TERM let through would list at once and continue the command.
+printf '#!/bin/sh\n[ -e %s/once-ps.done ] || { : > %s/once-ps.done; exec sleep 60; }\nexec /bin/ps "$@"\n' "$work" "$work" > "$work/once-ps"
+chmod +x "$work/once-ps"
+TOPO_SUITE_PS="$work/once-ps" bounded_bg 1 bash -c "echo \$\$ > $work/bound-nested.child; trap '' TERM; while :; do echo . >> $work/bound-nested.ticks; perl -e 'select(undef,undef,undef,0.1)'; done" >/dev/null 2>&1 &
+recorded=$!
 until_true test -s "$work/bound-nested.child"
-perl -e 'select(undef,undef,undef,1.8)'
-recorded="$(ps -axo pid=,ppid=,args= | awk -v p="$outer" '$2 == p && /perl/ { print $1 }')"
-[ -z "$recorded" ] || kill -TERM "$recorded" 2>/dev/null
+until_true test -e "$work/once-ps.done"
+kill -TERM "$recorded"
 perl -e 'select(undef,undef,undef,0.5)'; before="$(wc -l < "$work/bound-nested.ticks")"
 perl -e 'select(undef,undef,undef,2)'; after="$(wc -l < "$work/bound-nested.ticks")"
-[ -n "$recorded" ] && [ "$before" = "$after" ] && ok "bounded, a TERM in the bound's listing: the command stays stopped" || fail "bounded, a TERM in the bound's listing: pid '$recorded', ticks $before then $after"
-wait "$outer" 2>/dev/null
+[ "$before" = "$after" ] && ok "bounded, a TERM in the bound's listing: the command stays stopped" || fail "bounded, a TERM in the bound's listing: ticks $before then $after"
+wait "$recorded"; status=$?
+is "bounded, a TERM in the bound's listing: exits 142 at the bound" "$status" 142
+# A second signal that waited for the first's listing is sent to the tree that listing found, at
+# once, not after a listing of its own: here each listing takes 3 s, and the HUP comes within 1.
+printf '#!/bin/sh\nsleep 3\nexec /bin/ps "$@"\n' > "$work/slow-ps"; chmod +x "$work/slow-ps"
+TOPO_SUITE_PS="$work/slow-ps" bounded_bg 30 bash -c "echo \$\$ > $work/bound-second.child; trap 'echo TERM \$SECONDS >> $work/bound-second.got' TERM; trap 'echo HUP \$SECONDS >> $work/bound-second.got; exit 0' HUP; while :; do sleep 0.1; done" >/dev/null 2>&1 &
+recorded=$!
+until_true test -s "$work/bound-second.child"
+kill -TERM "$recorded"; perl -e 'select(undef,undef,undef,0.1)'; kill -HUP "$recorded"
+UNTIL_TRUE_TRIES=100 until_true grep -q HUP "$work/bound-second.got"
+wait "$recorded"
+got="$(tr '\n' ' ' < "$work/bound-second.got" 2>/dev/null)"
+hup_at="$(sed -n 's/^HUP \([0-9]*\)$/\1/p' "$work/bound-second.got" 2>/dev/null)"
+[ -n "$hup_at" ] && [ "$hup_at" -le 4 ] && ok "bounded, a second signal behind a listing: sent after one listing, not two" || fail "bounded, a second signal behind a listing: $got"
+# A stderr nobody reads: the bound is held all the same, and the perl exits 142, not 141.
+TOPO_SUITE_PS="$work/failed-ps" bounded_bg 1 bash -c "echo \$\$ > $work/bound-pipe.child; trap '' TERM; exec sleep 60 >/dev/null 2>&1" 2> >(exit 0) >/dev/null &
+recorded=$!
+until_true test -s "$work/bound-pipe.child"
+perl -e 'select(undef,undef,undef,0.3)'; kill -TERM "$recorded"
+wait "$recorded"; status=$?
+is "bounded, a stderr nobody reads: exits 142 at the bound" "$status" 142
+until_true dead "$(cat "$work/bound-pipe.child")" && ok "bounded, a stderr nobody reads: the command is ended" || { fail "bounded, a stderr nobody reads: the command outlived it"; kill -KILL "$(cat "$work/bound-pipe.child")" 2>/dev/null; }
 # A forwarded TERM lists the tree with the command stopped, so none of its children leaves first.
 printf '#!/bin/sh\nps -o stat= -p "$(cat %s/bound-stopped.child)" > %s/bound-stopped.stat\nexec /bin/ps "$@"\n' "$work" "$work" > "$work/watching-ps"
 chmod +x "$work/watching-ps"
