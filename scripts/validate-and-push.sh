@@ -1007,18 +1007,26 @@ if [ "$hold" = yes ]; then
   # run's: the lock itself is the kernel's to drop at exit, and a holder left behind would name a
   # finished hold to every run that waits. The limit's timer, the command's group and the
   # hold's simulator go with it, the simulator once the command has ended; no signal cuts that short.
-  timer="" hold_made=""
+  timer="" hold_made="" hold_udid=""
   # The functions it calls are defined first, so a signal at any moment after this finds them.
   sim() { perl -e 'alarm shift; exec @ARGV or exit 127' "$HOLD_SIM_BOUND" xcrun simctl "$@"; }
-  hold_devices() {
-    sim list devices --json 2>/dev/null | jq -r --arg n "topo-validate-hold-$$" '.devices[]? | .[]? | select(.name == $n) | .udid' 2>/dev/null || true
+  hold_devices() {  # the udids of the devices named for this hold; fails on a listing it could not read
+    local listing
+    listing="$(sim list devices --json 2>/dev/null)" || return 1
+    jq -r --arg n "topo-validate-hold-$$" '.devices | .[] | .[] | select(.name == $n) | .udid' <<< "$listing" 2>/dev/null
   }
+  # Its own udid is deleted whatever the listing says, and every other device of its name the
+  # listing shows; a listing that still shows one, or cannot be read, is said.
   hold_simulator_gone() {
-    local u
+    local u left
     [ -n "$hold_made" ] || return 0
-    for u in $(hold_devices); do sim shutdown "$u"; sim delete "$u"; done > /dev/null 2>&1 || true
-    u="$(hold_devices)"
-    [ -z "$u" ] || echo "error: the hold's simulator $(echo $u) is still on $(hostname -s); mac-suite.sh's sweep deletes it once this script has gone." >&2
+    left="$(hold_devices)" || left=""
+    for u in $(printf '%s\n' "$hold_udid" $left | sort -u); do sim shutdown "$u"; sim delete "$u"; done > /dev/null 2>&1 || true
+    if ! left="$(hold_devices)"; then
+      echo "error: could not read whether the hold's simulator${hold_udid:+ $hold_udid} is gone from $(hostname -s); mac-suite.sh's sweep deletes it once this script has gone." >&2
+    elif [ -n "$left" ]; then
+      echo "error: the hold's simulator $(echo $left) is still on $(hostname -s); mac-suite.sh's sweep deletes it once this script has gone." >&2
+    fi
   }
   # The limit, by a timer that signals this script, and only while it is still the process
   # that began then: a timer a SIGKILL left behind finds another and signals nothing. At the
@@ -1039,7 +1047,7 @@ if [ "$hold" = yes ]; then
   held_ended() {
     ! kill -0 "$suite_pid" 2>/dev/null && { [ -z "$group" ] || ! kill -0 -- "-$group" 2>/dev/null; }
   }
-  group_known() { [ -s "$slot_dir/group.$" ] || ! kill -0 "$suite_pid" 2>/dev/null; }
+  group_known() { [ -s "$slot_dir/group.$$" ] || ! kill -0 "$suite_pid" 2>/dev/null; }
   turned() { [ -n "$began" ] && [ -n "$1" ] && [ "$1" != "$began" ]; }  # turned <start read now>
   end_held() {  # end_held <status> [<message>]: the command's group and its keeper ended, then exit
     local pid="" began="" group=""
@@ -1100,7 +1108,7 @@ if [ "$hold" = yes ]; then
   hold_made=yes
   sim create "topo-validate-hold-$$" "$type" "$HOLD_RUNTIME" > /dev/null 2>&1 \
     || { echo "error: could not make the hold's simulator ($type, $HOLD_RUNTIME) within ${HOLD_SIM_BOUND}s; nothing was started." >&2; exit 70; }
-  hold_udid="$(hold_devices)"
+  hold_udid="$(hold_devices)" || hold_udid=""
   [[ "$hold_udid" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$ ]] \
     || { echo "error: the hold's simulator is not one device named topo-validate-hold-$$ (found: $(echo $hold_udid)); nothing was started." >&2; exit 70; }
   export TOPO_HOLD_UDID="$hold_udid"

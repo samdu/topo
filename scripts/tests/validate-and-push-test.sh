@@ -144,6 +144,9 @@ case "$*" in
   "list devices available --json")
     printf '{"devices":{"%s":[{"name":"iPhone 17 Pro","udid":"11111111-1111-1111-1111-111111111111","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"},{"name":"iPhone 17","udid":"22222222-2222-2222-2222-222222222222","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}],"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"name":"iPhone 16","udid":"33333333-3333-3333-3333-333333333333","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16"}]}}\n' "${FAKE_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-2}" ;;
   "list devices --json")
+    if [ -n "${FAKE_SIM_LIST-}" ] && [ -e "$FAKE_SIM_LIST" ]; then
+      case "$(cat "$FAKE_SIM_LIST")" in hang) exec /bin/sleep 600 ;; *) echo "CoreSimulatorService connection became invalid" >&2; exit 1 ;; esac
+    fi
     cat "$FAKE_SIMS"/devices/* 2>/dev/null | jq -s '{devices: (group_by(.runtime) | map({key: .[0].runtime, value: map({name, udid, deviceTypeIdentifier: .type})}) | from_entries)}' ;;
   create\ *)
     case "${FAKE_SIM_CREATE-}" in fail) echo "An error was encountered processing the command" >&2; exit 1 ;; hang) exec /bin/sleep 600 ;; esac
@@ -151,7 +154,9 @@ case "$*" in
     jq -n --arg n "$2" --arg u "$udid" --arg t "$3" --arg r "$4" '{name: $n, udid: $u, type: $t, runtime: $r}' > "$FAKE_SIMS/devices/$udid"
     echo "Creating $2 ... 50%"; echo "Created."; echo "$udid" ;;
   shutdown\ *) [ -z "${FAKE_SIM_SHUTDOWN_SLOW-}" ] || /bin/sleep "$FAKE_SIM_SHUTDOWN_SLOW" ;;
-  delete\ *) rm -f "$FAKE_SIMS/devices/$2" ;;
+  delete\ *)
+    case "${FAKE_SIM_DELETE-}" in fail) echo "Unable to delete a device in the current state" >&2; exit 1 ;; hang) exec /bin/sleep 600 ;; esac
+    rm -f "$FAKE_SIMS/devices/$2" ;;
   *) echo "unexpected simctl call: $*" >&2; exit 64 ;;
 esac
 XCRUN
@@ -2163,14 +2168,29 @@ is "a hold's simulator: an iPhone of the pinned runtime, named for the hold" "$(
 is "a hold's simulator: deleted as the hold ends" "$(sims_left)" ""
 grep -qx "delete $udid" "$FAKE_SIMS/calls" && ok "a hold's simulator: that device is the one deleted" || fail "a hold's simulator: $(cat "$FAKE_SIMS/calls")"
 for refusal in "FAKE_SIM_CREATE=fail:could not make the hold's simulator" "FAKE_SIM_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-0:no iPhone simulator of com.apple.CoreSimulator.SimRuntime.iOS-27-2" "FAKE_SIM_CREATE=hang:could not make the hold's simulator (com.apple.CoreSimulator.SimDeviceType.iPhone-17, com.apple.CoreSimulator.SimRuntime.iOS-27-2) within 2s"; do
-  : > "$work/hold/marker"
+  : > "$work/hold/marker"; : > "$FAKE_SIMS/calls"
   out="$(cd "$work" && bounded 60 env PATH="$work/bin:$PATH" HOLD_SIM_BOUND=2 "${refusal%%:*}" "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo ran > '$work/hold/marker'" 2>&1)" && status=0 || status=$?
   is "a hold whose simulator is refused (${refusal%%:*}): exits 70" "$status" 70
   case "$out" in *"${refusal#*:}"*"nothing was started"*) ok "a hold whose simulator is refused (${refusal%%:*}): says why" ;; *) fail "a hold whose simulator is refused (${refusal%%:*}): $out" ;; esac
   is "a hold whose simulator is refused (${refusal%%:*}): its command never ran" "$(cat "$work/hold/marker")" ""
   is "a hold whose simulator is refused (${refusal%%:*}): its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
   is "a hold whose simulator is refused (${refusal%%:*}): no simulator is left" "$(sims_left)" ""
+  case "$refusal" in FAKE_SIM_RUNTIME=*) is "a hold refused before its simulator is asked for: no teardown calls" "$(grep -v '^list devices available' "$FAKE_SIMS/calls")" "" ;; esac
 done
+# A teardown whose delete fails or hangs, or whose listing cannot be read or hangs: the hold's own
+# udid is still deleted where it can be, every call is bounded, and what is left is said.
+for teardown in "FAKE_SIM_DELETE=fail:is still on" "FAKE_SIM_DELETE=hang:is still on" "list=fail:could not read whether the hold's simulator" "list=hang:could not read whether the hold's simulator"; do
+  rm -f "$FAKE_SIMS"/devices/* "$work/hold/listing"; : > "$FAKE_SIMS/calls"
+  mode="${teardown%%:*}"
+  case "$mode" in list=*) set_list="echo ${mode#list=} > '$work/hold/listing'" ;; *) set_list=":" ;; esac
+  out="$(cd "$work" && bounded 60 env PATH="$work/bin:$PATH" HOLD_SIM_BOUND=2 FAKE_SIM_LIST="$work/hold/listing" "${teardown%%:*}" "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo \"\$TOPO_HOLD_UDID\" > '$work/hold/udid'; $set_list" 2>&1)" && status=0 || status=$?
+  is "a hold's teardown (${teardown%%:*}): exits as its command did" "$status" 0
+  case "$out" in *"${teardown#*:}"*) ok "a hold's teardown (${teardown%%:*}): says so" ;; *) fail "a hold's teardown (${teardown%%:*}): $out" ;; esac
+  grep -qx "delete $(cat "$work/hold/udid")" "$FAKE_SIMS/calls" && ok "a hold's teardown (${teardown%%:*}): its own udid is deleted" || fail "a hold's teardown (${teardown%%:*}): calls: $(cat "$FAKE_SIMS/calls")"
+  case "$teardown" in list=*) is "a hold's teardown (${teardown%%:*}): its simulator is gone" "$(sims_left)" "" ;; esac
+  is "a hold's teardown (${teardown%%:*}): its slot's holder is gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+done
+rm -f "$FAKE_SIMS"/devices/* "$work/hold/listing"
 (cd "$repo" && PATH="$work/bin:$PATH" scripts/validate-and-push.sh --hold) > /dev/null 2>&1 && status=0 || status=$?
 is "a hold with no command: exits 2" "$status" 2
 : > "$work/hold/marker"
@@ -2311,6 +2331,15 @@ if kill -0 "$holding" 2>/dev/null; then fail "a signal to a hold ignoring SIGTER
 wait "$holding"; is "a signal to a hold ignoring SIGTERM: exits 143" "$?" 143
 until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a signal to a hold ignoring SIGTERM: its command is dead after the hold" || { fail "a signal to a hold ignoring SIGTERM: pid $held_pid still runs"; kill -KILL -- "-$held_pid"; }
 is "a signal to a hold ignoring SIGTERM: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+# A hold past its limit over a command that ends at SIGTERM: the SIGTERM comes at the limit, not
+# HOLD_KILL_AFTER later, since the group the keeper kept is read at once.
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/bin:$PATH" HOLD_KILL_AFTER=30 exec "$repo/scripts/validate-and-push.sh" --hold --limit 3s -- sh -c "trap 'exit 0' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 0.2; done") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a hold past its limit, its command ending at SIGTERM: never started: $(cat "$work/hold/out")"
+SECONDS=0
+wait "$holding"; is "a hold past its limit, its command ending at SIGTERM: exits 124" "$?" 124
+[ "$SECONDS" -lt 25 ] && ok "a hold past its limit, its command ending at SIGTERM: ended before HOLD_KILL_AFTER (${SECONDS}s)" || fail "a hold past its limit, its command ending at SIGTERM: took ${SECONDS}s from its start, HOLD_KILL_AFTER is 30"
 # A signal while the hold's simulator is being made: the hold exits 143 once the simctl call's
 # bound is up, with nothing run and its slot's holder gone.
 mkdir -p "$FAKE_SIMS/devices"; rm -f "$FAKE_SIMS"/devices/*; : > "$FAKE_SIMS/calls"; rm -f "$work/hold/ran"
