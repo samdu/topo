@@ -94,9 +94,19 @@ SUITES=(topo_unit topo_ui others scripts)
 # `topo_ui` are suites by their own names.
 MIC_CLASS="TopoUITests/MicrophonePressTests"
 ORDER=(topo_unit topo_ui:quiet topo_ui topo_ui:mic others scripts)
-# What --check asks of the disk: a runtime's simulators, a cold DerivedData and the pinned
-# downloads are most of it, and a Mac somebody else is using is not left full.
-MIN_FREE_GB=10
+# What --check asks of the disk for each suite, as Finder counts it: a runtime's simulators, a
+# DerivedData, the package state and the pinned downloads are most of a suite's peak. Measured
+# from buddybox's free space (node_exporter's `node_filesystem_avail_bytes`, purgeable space left
+# out) across the 53 runs from 11-24 to 12-09 whose topo_unit, topo_ui and others all ran there:
+# a suite's drop from its start to its lowest was at most 4.2 GB for topo_unit, 5.4 for topo_ui
+# and 1.5 for others in nine runs of ten, and 7.1, 7.8 and 2.7 in the runs just after 361 GB was
+# freed there on 12-03, which kept 11 to 15 GB each, as state built afresh does. A topo_unit's
+# own lasting state on thicc-boi (its DerivedData, Xcode's module caches, build/packages) and
+# its booted simulator come to about 6 GB. flat-boi passed this check at 10 GB or more on 12-06
+# and its topo_unit ran out of space (`No space left on device`) 18 minutes in, so 10 was short
+# for a laptop whose state was not all built. The floor is twice the largest of those suite
+# peaks, rounded up, which also leaves a Mac somebody else is using not full.
+MIN_FREE_GB=16
 # Every test action runs without the diagnostics xcodebuild otherwise gathers after the last
 # test: `simctl diagnose` of the simulator, which copies every crash report on the Mac and
 # collects a log archive into the result bundle. Nothing reads them, they are 320 MB a run, and
@@ -366,14 +376,135 @@ run() {
   return "$status"
 }
 
-# bounded <seconds> <command>... — the command, ended by SIGALRM past its bound: a hang is a
-# failure with a log, minutes in. Only ever under `run`, whose background subshell this `exec`
-# replaces, so the pid `run` records and a signal reaches is the command's own and not a shell
-# left waiting on it.
+# bounded <seconds> <command>... — the command, ended past its bound with what it started: a hang
+# is a failure with a log, minutes in, and a child of the command's that holds on (a test runner,
+# a simulator's tool) is ended with it rather than left running past the suite. Only ever under
+# `run`, whose background subshell this `exec` replaces with a perl that runs the command as its
+# child and waits on it, so the pid `run` records is that perl's: a TERM or HUP to it is passed on
+# to the command and everything under it that one listing finds, the command held stopped while
+# it is listed so its children are not orphaned out of the tree first (a listing that does not
+# answer, which has the bound below, sends it to the command alone, late by that bound, and is
+# said on stderr; a second of these signals waits for the first's listing and is sent to the tree
+# it found, and none can continue
+# a command the bound has stopped), and it exits as the command did (an INT is passed on
+# too, though a command `run` starts in the background ignores one, as it always has). Those
+# signals are held blocked from before the fork until the perl's own handlers stand, so one that
+# lands in between is passed on rather than ending the perl and leaving the command running.
+# Past the bound it stops the command (SIGSTOP, so it starts nothing more), takes the tree under
+# it from one listing of every process, sends KILL to the command and all of the tree, says so on
+# stderr and exits 142, as a process ended by SIGALRM does. The listing has a bound of its own
+# (`ps` given 10 s on the monotonic clock to answer and exit, then killed and left): one that does
+# not answer or exit in time, fails or lists nothing leaves the
+# command killed and its descendants unlisted, and the line says they may still be running. A
+# process the tree starts between the stop and the listing, or one that left it before (a daemon,
+# reparented to launchd), is not in it; the command itself always is. The command stays in this
+# script's process group, so a signal to that group reaches it too.
 bounded() {
   local seconds="$1"
   shift
-  exec perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' "$seconds" "$@"
+  exec perl -e '
+    use POSIX ();
+    use Time::HiRes ();
+    my $bound = shift;
+    my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
+    my $before = POSIX::SigSet->new;
+    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held, $before) or die "sigprocmask: $!\n";
+    now();
+    my $child = fork // die "fork: $!\n";
+    if (!$child) {
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
+      exec { $ARGV[0] } @ARGV; print STDERR "$ARGV[0]: $!\n"; POSIX::_exit(127);
+    }
+    # Every process as "pid ppid" lines, or undef when ps has not answered whole and exited 0
+    # inside 10 s on the monotonic clock. It is forked by hand onto a plain pipe, so nothing here
+    # (a close, a handle going out of scope) waits on a ps that has not exited; one that has not by
+    # the deadline is killed and left. (TOPO_SUITE_PS names another ps for scripts/tests/mac-suite-test.sh alone.)
+    sub now { Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) }
+    sub listing {
+      my $until = now() + 10;
+      pipe(my $from, my $to) or return undef;
+      my $ps = fork;
+      if (!defined $ps) { close $from; close $to; return undef }
+      if (!$ps) {
+        $SIG{$_} = "DEFAULT" for qw(TERM INT HUP ALRM PIPE);
+        POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
+        close $from; open(STDOUT, ">&", $to) or POSIX::_exit(127);
+        my $cmd = $ENV{TOPO_SUITE_PS} || "/bin/ps";
+        exec { $cmd } $cmd, "-A", "-o", "pid=", "-o", "ppid="; POSIX::_exit(127);
+      }
+      close $to;
+      my ($text, $bits, $chunk, $ended, $status) = ("", "", undef, 0, undef);
+      vec($bits, fileno($from), 1) = 1;
+      while ((my $left = $until - now()) > 0) {
+        if (!$ended) {
+          my $ready = select(my $can = $bits, undef, undef, $left);
+          next if $ready < 0 && $!{EINTR};
+          last if $ready < 0;
+          next if $ready == 0;
+          my $got = sysread($from, $chunk, 65536);
+          next if !defined $got && $!{EINTR};
+          if ($got) { $text .= $chunk; next }
+          last unless defined $got;
+          $ended = 1;
+        }
+        my $reaped = waitpid($ps, POSIX::WNOHANG());
+        if ($reaped == $ps) { $status = $?; last }
+        last if $reaped < 0;
+        select(undef, undef, undef, 0.05);
+      }
+      close $from;
+      if (!defined $status) { kill "KILL", $ps; waitpid($ps, POSIX::WNOHANG()); return undef }
+      return $ended && $status == 0 && $text ne "" ? $text : undef;
+    }
+    # The command and every process under it, and whether the listing answered.
+    sub tree {
+      my $text = listing();
+      return (0, $child) unless defined $text;
+      my %under;
+      for (split /\n/, $text) { my ($pid, $parent) = split; push @{$under{$parent}}, $pid if defined $parent }
+      my @all = ($child);
+      for (my $i = 0; $i < @all; $i++) { push @all, @{$under{$all[$i]} || []} }
+      return (1, @all);
+    }
+    # A signal that waited for the listing of the one before it, inside a second of its end,
+    # is sent to that tree rather than listing another, so it is late by one listing at most.
+    my ($listed_at, @listed) = (now() - 60);
+    # Set first in the handler of the bound: a forwarded signal perl took before the alarm and runs
+    # under it returns at once, so nothing continues the command the bound has stopped.
+    my $bounding = 0;
+    for my $name (qw(TERM INT HUP)) {
+      $SIG{$name} = sub {
+        return if $bounding;
+        local ($?, $!);
+        POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held);
+        kill "STOP", $child;
+        my ($whole, @all) = now() - $listed_at < 1 ? @listed : tree();
+        ($listed_at, @listed) = (now(), $whole, @all);
+        kill $name, @all;
+        kill "CONT", $child;
+        print STDERR "$ARGV[0] was sent SIG$name, but the processes under it could not be listed and may still be running.\n" unless $whole;
+        POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
+      };
+    }
+    # A stderr nobody reads (its tee ended by the same group signal) is no reason to stop
+    # enforcing the bound: a write to it fails rather than ending the perl.
+    $SIG{PIPE} = "IGNORE";
+    $SIG{ALRM} = sub {
+      $bounding = 1;
+      POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held);
+      kill "STOP", $child;
+      my ($whole, @all) = tree();
+      kill "KILL", @all;
+      print STDERR $whole
+        ? "error: $ARGV[0] ran past its bound of $bound s; it and the processes under it were ended.\n"
+        : "error: $ARGV[0] ran past its bound of $bound s; it was ended, but the processes under it could not be listed and may still be running.\n";
+      POSIX::_exit(142);
+    };
+    alarm $bound;
+    POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
+    my $status;
+    while (1) { my $got = waitpid($child, 0); if ($got == $child) { $status = $?; last } die "waitpid: $!\n" unless $!{EINTR} }
+    exit($status & 127 ? 128 + ($status & 127) : $status >> 8)' "$seconds" "$@"
 }
 
 # new_simulator <label> <runtime> <name prefix> — a device of this run's own, of the type of the
