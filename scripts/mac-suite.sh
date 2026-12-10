@@ -376,20 +376,23 @@ run() {
   return "$status"
 }
 
-# bounded <seconds> <command>... — the command, ended past its bound with everything it started:
-# a hang is a failure with a log, minutes in, and a child of the command's that holds on (a test
-# runner, a simulator's tool) is ended with it rather than left running past the suite. Only ever
-# under `run`, whose background subshell this `exec` replaces with a perl that runs the command
-# as its child and waits on it, so the pid `run` records is that perl's: a TERM or HUP to it is
-# passed on to the command and everything under it, and it exits as the command did (an INT is
-# passed on too, though a command `run` starts in the background ignores one, as it always has).
-# Those signals are held blocked from before the fork until the perl's own handlers stand, so one
-# that lands in between is passed on rather than ending the perl and leaving the command running.
-# Past the bound it takes the tree under the command from one listing of every process, sends
-# KILL to all of it, says so on stderr and exits 142, as a process ended by SIGALRM does. A
-# process the tree starts after that listing, or one that left it before (a daemon, reparented to
-# launchd), is not in it; the command itself always is. The command stays in this script's
-# process group, so a signal to that group reaches it too.
+# bounded <seconds> <command>... — the command, ended past its bound with what it started: a hang
+# is a failure with a log, minutes in, and a child of the command's that holds on (a test runner,
+# a simulator's tool) is ended with it rather than left running past the suite. Only ever under
+# `run`, whose background subshell this `exec` replaces with a perl that runs the command as its
+# child and waits on it, so the pid `run` records is that perl's: a TERM or HUP to it is passed on
+# to the command and everything under it, and it exits as the command did (an INT is passed on
+# too, though a command `run` starts in the background ignores one, as it always has). Those
+# signals are held blocked from before the fork until the perl's own handlers stand, so one that
+# lands in between is passed on rather than ending the perl and leaving the command running.
+# Past the bound it stops the command (SIGSTOP, so it starts nothing more), takes the tree under
+# it from one listing of every process, sends KILL to the command and all of the tree, says so on
+# stderr and exits 142, as a process ended by SIGALRM does. The listing has a bound of its own
+# (`ps` given 10 s and then killed): one that does not answer, fails or lists nothing leaves the
+# command killed and its descendants unlisted, and the line says they may still be running. A
+# process the tree starts between the stop and the listing, or one that left it before (a daemon,
+# reparented to launchd), is not in it; the command itself always is. The command stays in this
+# script's process group, so a signal to that group reaches it too.
 bounded() {
   local seconds="$1"
   shift
@@ -404,17 +407,42 @@ bounded() {
       POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
       exec { $ARGV[0] } @ARGV; print STDERR "$ARGV[0]: $!\n"; POSIX::_exit(127);
     }
+    # Every process as "pid ppid" lines, or undef when ps does not answer whole inside 10 s.
+    # (TOPO_SUITE_PS names another ps for scripts/tests/mac-suite-test.sh alone.)
+    sub listing {
+      my $ps = open(my $out, "-|", $ENV{TOPO_SUITE_PS} || "/bin/ps", "-A", "-o", "pid=", "-o", "ppid=") or return undef;
+      my ($text, $bits, $chunk) = ("", "");
+      vec($bits, fileno($out), 1) = 1;
+      my $until = time + 10;
+      while ((my $left = $until - time) > 0) {
+        my $ready = select(my $can = $bits, undef, undef, $left);
+        next if $ready < 0 && $!{EINTR};
+        last if $ready <= 0;
+        my $got = sysread($out, $chunk, 65536);
+        next if !defined $got && $!{EINTR};
+        if (!$got) { close $out; return defined $got && $? == 0 && $text ne "" ? $text : undef }
+        $text .= $chunk;
+      }
+      kill "KILL", $ps; close $out; return undef;
+    }
+    # The command and every process under it, and whether the listing answered.
     sub tree {
+      my $text = listing();
+      return (0, $child) unless defined $text;
       my %under;
-      for (`/bin/ps -A -o pid= -o ppid=`) { my ($pid, $parent) = split; push @{$under{$parent}}, $pid }
+      for (split /\n/, $text) { my ($pid, $parent) = split; push @{$under{$parent}}, $pid if defined $parent }
       my @all = ($child);
       for (my $i = 0; $i < @all; $i++) { push @all, @{$under{$all[$i]} || []} }
-      @all;
+      return (1, @all);
     }
-    for my $name (qw(TERM INT HUP)) { $SIG{$name} = sub { local ($?, $!); kill $name, tree() } }
+    for my $name (qw(TERM INT HUP)) { $SIG{$name} = sub { local ($?, $!); my (undef, @all) = tree(); kill $name, @all } }
     $SIG{ALRM} = sub {
-      kill "KILL", tree();
-      print STDERR "error: $ARGV[0] ran past its bound of $bound s; it and the processes under it were ended.\n";
+      kill "STOP", $child;
+      my ($whole, @all) = tree();
+      kill "KILL", @all;
+      print STDERR $whole
+        ? "error: $ARGV[0] ran past its bound of $bound s; it and the processes under it were ended.\n"
+        : "error: $ARGV[0] ran past its bound of $bound s; it was ended, but the processes under it could not be listed and may still be running.\n";
       POSIX::_exit(142);
     };
     alarm $bound;

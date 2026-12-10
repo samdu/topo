@@ -95,6 +95,8 @@ fake "$tree/scripts/model-manifest.sh" 'exit 0'
 pin="$(sed -n 's/^XCODE_VERSION="\(.*\)"$/\1/p' "$root/scripts/mac-suite.sh")"
 # The disk's floor, read from the script as the pin is.
 floor="$(sed -n 's/^MIN_FREE_GB=\([0-9]*\)$/\1/p' "$root/scripts/mac-suite.sh")"
+# The floor's value is the measurement its comment names, held here apart from the script.
+[ "$floor" = 16 ] || { echo "MIN_FREE_GB is '$floor', not the 16 GB its measurement gives" >&2; exit 1; }
 # Every build and test notes in $CALLS when its environment holds $MARKER under any other name.
 secret='if [ -n "${MARKER-}" ] && env | grep -v "^MARKER=" | grep -qF "$MARKER"; then echo "secret in $(basename "$0")" >> "$CALLS"; fi'
 fake "$work/bin/xcodebuild" "$secret"'
@@ -735,40 +737,48 @@ rm -f "$work/bounded-signal.hold"
 is "signal during a bounded command: its pids file is gone" "$([ -e "$work/bounded-signal.results/mac-suite.pids" ] && echo there || echo gone)" gone
 
 # The bound itself, on the script's own `bounded` with a bound of a second: a command that holds
-# on past it is ended with a child of its that would outlive it, says so, and exits 142; a TERM
-# to the pid `run` records ends the command and its child; a command's own exit and a signal
-# that ended it pass through.
+# on past it is ended at the bound with its child and its child's child, says so, and exits 142;
+# a TERM or a HUP to the pid `run` records ends the command's whole tree; a command's own exit
+# and a signal that ended it pass through; a TERM the moment the perl starts never leaves the
+# command running; and a listing of the processes that never answers ends the command all the
+# same, at the listing's own bound, saying its descendants may still be running.
 bound_fn="$(sed -n '/^bounded() {/,/^}/p' "$root/scripts/mac-suite.sh")"
-bounded_case() {  # bounded_case <name> <seconds> <script>: its exit in $status, stderr in $said, its child's pid in $child
-  local name="$1"
-  said="$(bash -c "$bound_fn"'
-bounded "$@"' bounded "$2" bash -c "$3" 2>&1 >/dev/null)" && status=0 || status=$?
-  child="$(cat "$work/$name.child" 2>/dev/null)"
+bounded_bg() { exec bash -c "$bound_fn"'
+bounded "$@"' bounded "$@"; }  # exec: a caller's `&` records the perl's own pid, as `run` does
+bounded_case() {  # bounded_case <seconds> <script>: its exit in $status, stderr in $said
+  said="$(bounded_bg "$1" bash -c "$2" 2>&1 >/dev/null)" && status=0 || status=$?
 }
-gone() { for _ in $(seq 30); do kill -0 "$1" 2>/dev/null || return 0; perl -e 'select(undef,undef,undef,0.1)'; done; kill "$1" 2>/dev/null; return 1; }
+dead() { ! kill -0 "$1" 2>/dev/null; }
+# A command with a child, and a child of that child, each noting its pid; nothing holds the capture.
+family() { echo "bash -c 'sleep 61 >/dev/null 2>&1 & echo \$! > $work/$1.grandchild; wait' >/dev/null 2>&1 & echo \$! > $work/$1.child; exec sleep 60 >/dev/null 2>&1"; }
+both_gone() { local who
+  for who in child grandchild; do
+    until_true dead "$(cat "$work/$1.$who" 2>/dev/null || echo 1)" && ok "$2: the command's $who is ended" || { fail "$2: its $who outlived it"; kill "$(cat "$work/$1.$who")" 2>/dev/null; }
+  done
+}
 started=$(date +%s)
-bounded_case bound-past 1 "sleep 60 >/dev/null 2>&1 & echo \$! > $work/bound-past.child; sleep 60"
+bounded_case 1 "$(family bound-past)"
+elapsed=$(( $(date +%s) - started ))
 is "bounded, past its bound: exits 142" "$status" 142
-[ $(( $(date +%s) - started )) -lt 20 ] && ok "bounded, past its bound: ends at the bound, not the command's end" || fail "bounded, past its bound: waited the command out"
-gone "$child" && ok "bounded, past its bound: the command's child is ended too" || fail "bounded, past its bound: child $child outlived the bound"
+[ "$elapsed" -le 4 ] && ok "bounded, past its bound: ends at the bound" || fail "bounded, past its bound: took $elapsed s for a bound of 1"
+both_gone bound-past "bounded, past its bound"
 case "$said" in *"error: bash ran past its bound of 1 s; it and the processes under it were ended."*) ok "bounded, past its bound: it is said" ;; *) fail "bounded, past its bound: $said" ;; esac
-bounded_case bound-exit 30 'exit 3'
+bounded_case 30 'exit 3'
 is "bounded, a command's own exit: passed through" "$status" 3
-bounded_case bound-killed 30 'kill -TERM $$'
+bounded_case 30 'kill -TERM $$'
 is "bounded, a command a signal ended: 128 and the signal" "$status" 143
-bash -c "$bound_fn"'
-bounded "$@"' bounded 30 bash -c "sleep 60 & echo \$! > $work/bound-term.child; sleep 60" &
-recorded=$!
-for _ in $(seq 50); do [ -s "$work/bound-term.child" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
-kill -TERM "$recorded"; wait "$recorded"; status=$?
-is "bounded, a TERM to the recorded pid: exits as its command did" "$status" 143
-gone "$(cat "$work/bound-term.child")" && ok "bounded, a TERM to the recorded pid: the command's child is ended too" || fail "bounded, a TERM to the recorded pid: the child outlived it"
+for signal in TERM HUP; do
+  bounded_bg 30 bash -c "$(family "bound-$signal")" >/dev/null 2>&1 &
+  recorded=$!
+  until_true test -s "$work/bound-$signal.grandchild"
+  kill "-$signal" "$recorded"; wait "$recorded"; status=$?
+  is "bounded, a $signal to the recorded pid: exits as its command did" "$status" "$((128 + $(kill -l "$signal")))"
+  both_gone "bound-$signal" "bounded, a $signal to the recorded pid"
+done
 # A TERM the moment the perl starts, before its handlers could stand: the command never runs on
 # without it. A hundred tries, each command marked by its own argument, every one ended.
-left=""
 for n in $(seq 100); do
-  bash -c "$bound_fn"'
-bounded "$@"' bounded 30 /bin/sleep "77.$$$n" &
+  bounded_bg 30 /bin/sleep "77.$$$n" &
   early=$!
   perl -e "select(undef,undef,undef,0.00$((n % 10)))"
   kill -TERM "$early"; wait "$early" 2>/dev/null
@@ -776,6 +786,15 @@ done
 perl -e 'select(undef,undef,undef,0.3)'
 left="$(ps -axo pid=,args= | awk -v mark="77.$$" '$2 == "/bin/sleep" && index($3, mark) == 1 { print $1 }')"
 [ -z "$left" ] && ok "bounded, a TERM as it starts: no command outlives it" || { fail "bounded, a TERM as it starts: $(echo $left | wc -w | tr -d ' ') left running"; kill $left 2>/dev/null; }
+# A listing that never answers: the command is ended at the listing's bound, and that is said.
+printf '#!/bin/sh\nexec sleep 60\n' > "$work/stalled-ps"; chmod +x "$work/stalled-ps"
+started=$(date +%s)
+said="$(TOPO_SUITE_PS="$work/stalled-ps" bounded_bg 1 bash -c "echo \$\$ > $work/bound-stalled.child; exec sleep 60 >/dev/null 2>&1" 2>&1 >/dev/null)" && status=0 || status=$?
+elapsed=$(( $(date +%s) - started ))
+is "bounded, a listing that never answers: exits 142" "$status" 142
+[ "$elapsed" -le 16 ] && ok "bounded, a listing that never answers: ends at the listing's bound" || fail "bounded, a listing that never answers: took $elapsed s"
+until_true dead "$(cat "$work/bound-stalled.child" 2>/dev/null || echo 1)" && ok "bounded, a listing that never answers: the command is ended" || fail "bounded, a listing that never answers: the command outlived it"
+case "$said" in *"it was ended, but the processes under it could not be listed and may still be running."*) ok "bounded, a listing that never answers: it is said" ;; *) fail "bounded, a listing that never answers: $said" ;; esac
 
 # --check: a Mac with everything, the guest's framework current, is passed with nothing run.
 check() {  # check <case> [suite...] — its exit in $status, what it said in $said
