@@ -727,7 +727,8 @@ rm -f "$work/lane-signal-theirs.hold"
 signalled bounded-signal swift others
 is "signal during a bounded command: exits 143" "$status" 143
 is "signal during a bounded command: ends without waiting the command out" "$waited" no
-if [ -z "$held" ] || kill -0 "$held" 2>/dev/null; then
+# The perl passes the run's TERM on after its own listing, so the command ends a moment after the run.
+if [ -z "$held" ] || ! until_true sh -c '! kill -0 "$1" 2>/dev/null' _ "$held"; then
   fail "signal during a bounded command: pid $held outlived the run"
   kill "$held" 2>/dev/null
 else
@@ -819,6 +820,18 @@ for kind in closed failed empty; do
   until_true dead "$(cat "$work/bound-$kind.child" 2>/dev/null || echo 1)" && ok "bounded, a listing $kind: the command is ended" || fail "bounded, a listing $kind: the command outlived it"
   case "$said" in *"could not be listed and may still be running."*) ok "bounded, a listing $kind: it is said" ;; *) fail "bounded, a listing $kind: $said" ;; esac
 done
+# A TERM that lands while the bound's own listing waits: it waits for that listing, and the
+# command the bound stopped stays stopped rather than running again under it.
+(TOPO_SUITE_PS="$work/stalled-ps" bounded_bg 1 bash -c "echo \$\$ > $work/bound-nested.child; trap '' TERM; while :; do echo . >> $work/bound-nested.ticks; perl -e 'select(undef,undef,undef,0.1)'; done" >/dev/null 2>&1) &
+outer=$!
+until_true test -s "$work/bound-nested.child"
+perl -e 'select(undef,undef,undef,1.8)'
+recorded="$(ps -axo pid=,ppid=,args= | awk -v p="$outer" '$2 == p && /perl/ { print $1 }')"
+[ -z "$recorded" ] || kill -TERM "$recorded" 2>/dev/null
+perl -e 'select(undef,undef,undef,0.5)'; before="$(wc -l < "$work/bound-nested.ticks")"
+perl -e 'select(undef,undef,undef,2)'; after="$(wc -l < "$work/bound-nested.ticks")"
+[ -n "$recorded" ] && [ "$before" = "$after" ] && ok "bounded, a TERM in the bound's listing: the command stays stopped" || fail "bounded, a TERM in the bound's listing: pid '$recorded', ticks $before then $after"
+wait "$outer" 2>/dev/null
 # A forwarded TERM lists the tree with the command stopped, so none of its children leaves first.
 printf '#!/bin/sh\nps -o stat= -p "$(cat %s/bound-stopped.child)" > %s/bound-stopped.stat\nexec /bin/ps "$@"\n' "$work" "$work" > "$work/watching-ps"
 chmod +x "$work/watching-ps"

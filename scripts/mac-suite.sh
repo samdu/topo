@@ -384,7 +384,8 @@ run() {
 # to the command and everything under it that one listing finds, the command held stopped while
 # it is listed so its children are not orphaned out of the tree first (a listing that does not
 # answer, which has the bound below, sends it to the command alone, late by that bound, and is
-# said on stderr), and it exits as the command did (an INT is passed on
+# said on stderr; a second of these signals waits for the first's listing, and none can continue
+# a command the bound has stopped), and it exits as the command did (an INT is passed on
 # too, though a command `run` starts in the background ignores one, as it always has). Those
 # signals are held blocked from before the fork until the perl's own handlers stand, so one that
 # lands in between is passed on rather than ending the perl and leaving the command running.
@@ -423,6 +424,8 @@ bounded() {
       my $ps = fork;
       if (!defined $ps) { close $from; close $to; return undef }
       if (!$ps) {
+        $SIG{$_} = "DEFAULT" for qw(TERM INT HUP ALRM);
+        POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
         close $from; open(STDOUT, ">&", $to) or POSIX::_exit(127);
         my $cmd = $ENV{TOPO_SUITE_PS} || "/bin/ps";
         exec { $cmd } $cmd, "-A", "-o", "pid=", "-o", "ppid="; POSIX::_exit(127);
@@ -463,14 +466,17 @@ bounded() {
     for my $name (qw(TERM INT HUP)) {
       $SIG{$name} = sub {
         local ($?, $!);
+        POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held);
         kill "STOP", $child;
         my ($whole, @all) = tree();
         kill $name, @all;
         kill "CONT", $child;
         print STDERR "$ARGV[0] was sent SIG$name, but the processes under it could not be listed and may still be running.\n" unless $whole;
+        POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
       };
     }
     $SIG{ALRM} = sub {
+      POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held);
       kill "STOP", $child;
       my ($whole, @all) = tree();
       kill "KILL", @all;
