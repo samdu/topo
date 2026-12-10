@@ -1006,26 +1006,9 @@ if [ "$hold" = yes ]; then
   # The slot's holder goes as the hold ends, however it ends, while its lock is still this
   # run's: the lock itself is the kernel's to drop at exit, and a holder left behind would name a
   # finished hold to every run that waits. The limit's timer, the command's group and the
-  # hold's simulator go with it, the simulator once the command has ended.
+  # hold's simulator go with it, the simulator once the command has ended; no signal cuts that short.
   timer=""
-  trap '[ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "$timer" ] || kill "$timer" 2>/dev/null || true; [ -z "$slot" ] || { rm -f "$slot_dir/group.$$"; hold_simulator_gone; release_slot; }' EXIT
-  trap 'exit 143' TERM INT HUP
-  while [ -z "$slot" ]; do
-    if queue_in; then
-      take_slot; queue_out
-      [ -n "$slot" ] || waiting "a checkout" "$slot_held"
-    else
-      waiting "a checkout" "$slot_held" "$QUEUE_WAIT"
-    fi
-  done
-  echo "Slot $slot is held for: ${hold_command[*]}, $hold_limit at most" >&2
-  # A group kept by a hold whose script was killed outright names nothing this hold ends.
-  rm -f "$slot_dir"/group.*
-  # The command's simulator: an iPhone of the pinned runtime, named for this script's pid
-  # (topo-validate-hold-<pid>, which mac-suite.sh's sweep deletes once that pid is gone), its
-  # udid in TOPO_HOLD_UDID. Found by its name once made, never read off simctl's output. Each
-  # simctl call is bounded, since the limit's timer and the janitor's view of the slot begin
-  # with the command.
+  # The functions it calls are defined first, so a signal at any moment after this finds them.
   sim() { perl -e 'alarm shift; exec @ARGV or exit 127' "$HOLD_SIM_BOUND" xcrun simctl "$@"; }
   hold_devices() {
     sim list devices --json 2>/dev/null | jq -r --arg n "topo-validate-hold-$$" '.devices[]? | .[]? | select(.name == $n) | .udid' 2>/dev/null || true
@@ -1033,18 +1016,9 @@ if [ "$hold" = yes ]; then
   hold_simulator_gone() {
     local u
     for u in $(hold_devices); do sim shutdown "$u"; sim delete "$u"; done > /dev/null 2>&1 || true
+    u="$(hold_devices)"
+    [ -z "$u" ] || echo "error: the hold's simulator $(echo $u) is still on $(hostname -s); mac-suite.sh's sweep deletes it once this script has gone." >&2
   }
-  type="$(sim list devices available --json 2>/dev/null | jq -r --arg rt "$HOLD_RUNTIME" '
-    [.devices[$rt] // [] | .[] | select(.name | startswith("iPhone"))]
-    | sort_by(.name) | .[0] | if . then .deviceTypeIdentifier else empty end' 2>/dev/null)" || type=""
-  [ -n "$type" ] || { echo "error: no iPhone simulator of $HOLD_RUNTIME on $(hostname -s) to make the hold's simulator from; nothing was started." >&2; exit 70; }
-  sim create "topo-validate-hold-$$" "$type" "$HOLD_RUNTIME" > /dev/null 2>&1 \
-    || { echo "error: could not make the hold's simulator ($type, $HOLD_RUNTIME) within ${HOLD_SIM_BOUND}s; nothing was started." >&2; exit 70; }
-  hold_udid="$(hold_devices)"
-  [[ "$hold_udid" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$ ]] \
-    || { echo "error: the hold's simulator is not one device named topo-validate-hold-$$ (found: $(echo $hold_udid)); nothing was started." >&2; exit 70; }
-  export TOPO_HOLD_UDID="$hold_udid"
-  echo "Simulator: $hold_udid ($type, $HOLD_RUNTIME) is TOPO_HOLD_UDID, deleted as the hold ends" >&2
   # The limit, by a timer that signals this script, and only while it is still the process
   # that began then: a timer a SIGKILL left behind finds another and signals nothing. At the
   # limit, and at a signal to this script, the command's process group is sent SIGTERM, and its
@@ -1064,16 +1038,21 @@ if [ "$hold" = yes ]; then
   held_ended() {
     ! kill -0 "$suite_pid" 2>/dev/null && { [ -z "$group" ] || ! kill -0 -- "-$group" 2>/dev/null; }
   }
+  group_known() { [ -s "$slot_dir/group.$" ] || ! kill -0 "$suite_pid" 2>/dev/null; }
   turned() { [ -n "$began" ] && [ -n "$1" ] && [ "$1" != "$began" ]; }  # turned <start read now>
-  end_held() {  # end_held <status>: the command's group and its keeper ended, then exit
+  end_held() {  # end_held <status> [<message>]: the command's group and its keeper ended, then exit
     local pid="" began="" group=""
     trap '' TERM INT HUP USR1
+    # A keeper that has started the command writes its group at once; one between its fork and
+    # that write is given the moment, so no command is started that nothing then ends.
+    [ -z "$suite_pid" ] || within "$HOLD_KILL_AFTER" group_known || true
     { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$slot_dir/group.$$" || true
     if [ -z "$pid" ]; then
       { IFS= read -r pid; IFS= read -r began; } 2>/dev/null < "$slot_dir/suite" || true
       [ -n "$pid" ] && [ -n "$began" ] && [ "$(began_of "$pid")" = "$began" ] || pid=""
     fi
     [ -z "$pid" ] || turned "$(began_of "$pid")" || group="$pid"
+    [ -z "${2-}" ] || echo "$2" >&2
     if [ -n "$suite_pid" ]; then
       [ -z "$group" ] || kill -TERM -- "-$group" 2>/dev/null || true
       kill "$suite_pid" 2>/dev/null || true
@@ -1094,10 +1073,36 @@ if [ "$hold" = yes ]; then
     drop_record
     exit "$1"
   }
-  over_limit() {
-    echo "error: the hold ran past its limit of $hold_limit; its command is ended." >&2
-    end_held 124
-  }
+  over_limit() { end_held 124 "error: the hold ran past its limit of $hold_limit; its command is ended."; }
+  trap 'trap "" TERM INT HUP; [ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "$timer" ] || kill "$timer" 2>/dev/null || true; [ -z "$slot" ] || { rm -f "$slot_dir/group.$$"; release_slot; hold_simulator_gone; }' EXIT
+  trap 'exit 143' TERM INT HUP
+  while [ -z "$slot" ]; do
+    if queue_in; then
+      take_slot; queue_out
+      [ -n "$slot" ] || waiting "a checkout" "$slot_held"
+    else
+      waiting "a checkout" "$slot_held" "$QUEUE_WAIT"
+    fi
+  done
+  echo "Slot $slot is held for: ${hold_command[*]}, $hold_limit at most" >&2
+  # A group kept by a hold whose script was killed outright names nothing this hold ends.
+  rm -f "$slot_dir"/group.*
+  # The command's simulator: an iPhone of the pinned runtime, named for this script's pid
+  # (topo-validate-hold-<pid>, which mac-suite.sh's sweep deletes once that pid is gone), its
+  # udid in TOPO_HOLD_UDID. Found by its name once made, never read off simctl's output. Each
+  # simctl call is bounded, since the limit's timer and the janitor's view of the slot begin
+  # with the command.
+  type="$(sim list devices available --json 2>/dev/null | jq -r --arg rt "$HOLD_RUNTIME" '
+    [.devices[$rt] // [] | .[] | select(.name | startswith("iPhone"))]
+    | sort_by(.name) | .[0] | if . then .deviceTypeIdentifier else empty end' 2>/dev/null)" || type=""
+  [ -n "$type" ] || { echo "error: no iPhone simulator of $HOLD_RUNTIME on $(hostname -s) to make the hold's simulator from; nothing was started." >&2; exit 70; }
+  sim create "topo-validate-hold-$$" "$type" "$HOLD_RUNTIME" > /dev/null 2>&1 \
+    || { echo "error: could not make the hold's simulator ($type, $HOLD_RUNTIME) within ${HOLD_SIM_BOUND}s; nothing was started." >&2; exit 70; }
+  hold_udid="$(hold_devices)"
+  [[ "$hold_udid" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$ ]] \
+    || { echo "error: the hold's simulator is not one device named topo-validate-hold-$$ (found: $(echo $hold_udid)); nothing was started." >&2; exit 70; }
+  export TOPO_HOLD_UDID="$hold_udid"
+  echo "Simulator: $hold_udid ($type, $HOLD_RUNTIME) is TOPO_HOLD_UDID, deleted as the hold ends" >&2
   trap over_limit USR1
   # Its start is read here, before the timer is, so what it compares with is this script's.
   hold_began="$(began_of $$)"

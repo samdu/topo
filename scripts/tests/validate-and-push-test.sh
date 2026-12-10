@@ -150,7 +150,7 @@ case "$*" in
     udid="$(uuidgen)"
     jq -n --arg n "$2" --arg u "$udid" --arg t "$3" --arg r "$4" '{name: $n, udid: $u, type: $t, runtime: $r}' > "$FAKE_SIMS/devices/$udid"
     echo "Creating $2 ... 50%"; echo "Created."; echo "$udid" ;;
-  shutdown\ *) ;;
+  shutdown\ *) [ -z "${FAKE_SIM_SHUTDOWN_SLOW-}" ] || /bin/sleep "$FAKE_SIM_SHUTDOWN_SLOW" ;;
   delete\ *) rm -f "$FAKE_SIMS/devices/$2" ;;
   *) echo "unexpected simctl call: $*" >&2; exit 64 ;;
 esac
@@ -2311,6 +2311,49 @@ if kill -0 "$holding" 2>/dev/null; then fail "a signal to a hold ignoring SIGTER
 wait "$holding"; is "a signal to a hold ignoring SIGTERM: exits 143" "$?" 143
 until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a signal to a hold ignoring SIGTERM: its command is dead after the hold" || { fail "a signal to a hold ignoring SIGTERM: pid $held_pid still runs"; kill -KILL -- "-$held_pid"; }
 is "a signal to a hold ignoring SIGTERM: its slot's record and holder are gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+# A signal while the hold's simulator is being made: the hold exits 143 once the simctl call's
+# bound is up, with nothing run and its slot's holder gone.
+mkdir -p "$FAKE_SIMS/devices"; rm -f "$FAKE_SIMS"/devices/*; : > "$FAKE_SIMS/calls"; rm -f "$work/hold/ran"
+(cd "$work" && PATH="$work/bin:$PATH" FAKE_SIM_CREATE=hang HOLD_SIM_BOUND=3 exec "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo ran > '$work/hold/ran'") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true eval "grep -q '^create ' '$FAKE_SIMS/calls'" || fail "a signal while a hold's simulator is made: no create: $(cat "$work/hold/out")"
+kill -TERM "$holding"
+for _ in $(seq 300); do kill -0 "$holding" 2>/dev/null || break; perl -e 'select(undef,undef,undef,0.1)'; done
+if kill -0 "$holding" 2>/dev/null; then fail "a signal while a hold's simulator is made: the hold never exits"; kill -KILL "$holding" 2>/dev/null; fi
+wait "$holding"; is "a signal while a hold's simulator is made: exits 143" "$?" 143
+is "a signal while a hold's simulator is made: its command never ran" "$(cat "$work/hold/ran" 2>/dev/null)" ""
+is "a signal while a hold's simulator is made: its slot's holder is gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+# A signal while the hold's simulator is being deleted: the teardown runs to its end, so the
+# slot's holder and the simulator are both gone.
+rm -f "$FAKE_SIMS"/devices/*; : > "$FAKE_SIMS/calls"
+(cd "$work" && PATH="$work/bin:$PATH" FAKE_SIM_SHUTDOWN_SLOW=3 exec "$repo/scripts/validate-and-push.sh" --hold -- true) > "$work/hold/out" 2>&1 &
+holding=$!
+until_true eval "grep -q '^shutdown ' '$FAKE_SIMS/calls'" || fail "a signal while a hold's simulator is deleted: no shutdown: $(cat "$work/hold/out")"
+kill -TERM "$holding" && ok "a signal while a hold's simulator is deleted: it lands during the teardown" || fail "a signal while a hold's simulator is deleted: the hold had already exited"
+wait "$holding"
+is "a signal while a hold's simulator is deleted: its slot's holder is gone" "$(ls "$TOPO_VALIDATE_CACHE"/slots/1/ | grep -x -e suite -e holder)" ""
+is "a signal while a hold's simulator is deleted: its simulator is gone" "$(sims_left)" ""
+# A signal between the keeper's start of a command that ignores SIGTERM and its write of the
+# command's group (an mv held for 3 s): the hold waits for the group and ends it.
+mkdir -p "$work/mvbin"; rm -f "$work/hold/mv-held"
+cat > "$work/mvbin/mv" <<MV
+#!/bin/sh
+for a in "\$@"; do last="\$a"; done
+case "\$last" in */group.*) [ -e '$work/hold/mv-held' ] || { : > '$work/hold/mv-held'; /bin/sleep 3; } ;; esac
+exec /bin/mv "\$@"
+MV
+chmod +x "$work/mvbin/mv"
+: > "$work/hold/marker"
+(cd "$work" && PATH="$work/mvbin:$work/bin:$PATH" HOLD_KILL_AFTER=6 exec "$repo/scripts/validate-and-push.sh" --hold -- sh -c "trap '' TERM; echo \$\$ > '$work/hold/marker'; while :; do sleep 1; done") > "$work/hold/out" 2>&1 &
+holding=$!
+until_true reached "$work/hold/marker" || fail "a signal before a hold's group is kept: its command never started: $(cat "$work/hold/out")"
+held_pid="$(cat "$work/hold/marker")"
+[ -e "$work/hold/mv-held" ] && ok "a signal before a hold's group is kept: the group's write is held" || fail "a signal before a hold's group is kept: the group's write was not held"
+kill -TERM "$holding"
+for _ in $(seq 300); do kill -0 "$holding" 2>/dev/null || break; perl -e 'select(undef,undef,undef,0.1)'; done
+if kill -0 "$holding" 2>/dev/null; then fail "a signal before a hold's group is kept: the hold never exits"; kill -KILL "$holding" 2>/dev/null; fi
+wait "$holding"; is "a signal before a hold's group is kept: exits 143" "$?" 143
+until_true eval "! kill -0 $held_pid 2>/dev/null" && ok "a signal before a hold's group is kept: its command is dead after the hold" || { fail "a signal before a hold's group is kept: pid $held_pid still runs"; kill -KILL -- "-$held_pid"; }
 # Its keeper SIGKILLed while ps answers nothing for the command: the command still runs, and
 # its record is left for the next run to find rather than taken for that of a process gone.
 : > "$work/hold/marker"; : > "$work/hold/hidden"
