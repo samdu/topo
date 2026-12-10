@@ -11,8 +11,8 @@ is() {  # is <case> <got> <want>
   if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: got '$2', wanted '$3'"; fi
 }
 
-# expect_snippet <want> <case> <match> <script> — runs a workflow step's shell under `bash -eo pipefail`,
-# as Actions runs a `run:` step, with the environment the caller gives it. <want> is `pass` (exit 0),
+# expect_snippet <want> <case> <match> <script> — runs a workflow step's shell under `bash -eo pipefail`
+# (the steps it runs set that themselves), with the environment the caller gives it. <want> is `pass` (exit 0),
 # `fail` (any other exit) or an exit status; <match>, when not empty, is a grep pattern its output
 # (stdout and stderr) must carry.
 expect_snippet() {

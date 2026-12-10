@@ -1,4 +1,4 @@
-# What the review scripts' tests share, sourced after lib.sh by a path relative to the test itself:
+# What the review scripts' tests share, sourced by a path relative to the test itself:
 #   . "$(dirname "${BASH_SOURCE[0]}")/review-doubles.sh"
 # It is not a test: the suite runs each test it names as `scripts/tests/<name>-test.sh`, which this is
 # not. The functions write under `$work`, the test's scratch directory, and read the workflow at
@@ -18,7 +18,8 @@ step_value() {
 
 # post_feedback_runner — writes $work/post-feedback-run.js: post_feedback's `Report Codex feedback`
 # script, run out of the workflow under node with a fake GitHub client that prints the comment it
-# would post. Fails, saying why, when the script cannot be read out of the workflow or is empty.
+# would post. Fails, saying why, when node is missing or the script cannot be read out of the
+# workflow or is empty.
 post_feedback_runner() {
   command -v node >/dev/null || { echo "node is required to run post_feedback's script" >&2; return 1; }
   step_value post_feedback "Report Codex feedback" with script > "$work/post-feedback.js" || return 1
@@ -38,7 +39,8 @@ posted() {
   CODEX_VERDICT_PATH="$work/verdict.json" HEAD_SHA="$2" node "$work/post-feedback-run.js"
 }
 
-# comment <login> <body> — one issue comment as the API returns it.
+# comment <login> <body> — one issue comment as the API returns it (every user typed a Bot; the scripts
+# read the login alone).
 comment() { jq -nc --arg login "$1" --arg body "$2" '{id: 1, user: {login: $login, type: "Bot"}, body: $body}'; }
 
 # fake_gh <dir> — writes the fake `gh` the review scripts are run against as <dir>/gh.
@@ -47,12 +49,12 @@ fake_gh() {
   cat > "$1/gh" <<'SH'
 #!/usr/bin/env bash
 # Answers `gh api` from fixtures, logging every call to $FAKE_GH_LOG when it is set:
-#   - `--method POST … -f body=<text>` appends the body to $FAKE_GH_POSTS as one JSON string;
+#   - `api --method POST … -f body=<text>` appends the body to $FAKE_GH_POSTS as one JSON string;
 #     FAKE_GH_POST_FAIL=1 fails it.
 #   - `[--paginate] <repo>/issues/<n>/comments --jq <expr>` answers from $FAKE_GH_PAGES, a file of one
 #     JSON array per page, applying the expression to each page as gh does. FAKE_GH_FAIL=1 fails
-#     every such read, FAKE_GH_FAIL_TIMES=<n> those among the first n calls in $FAKE_GH_LOG, which it
-#     then needs.
+#     every such read, FAKE_GH_FAIL_TIMES=<n> those among the first n calls in $FAKE_GH_LOG, and is
+#     refused without that log.
 #   - `<repo>/issues/<n> --jq <expr>` answers an issue whose labels are $FAKE_GH_LABELS, comma-separated
 #     names. FAKE_GH_LABELS_FAIL=1 fails every one, FAKE_GH_LABELS_FAIL_ONCE=<file> the first (it
 #     makes the file).
@@ -75,6 +77,7 @@ while [ "$#" -gt 0 ]; do
 done
 case "$endpoint" in
   repos/*/issues/*/comments)
+    [ -z "${FAKE_GH_FAIL_TIMES:-}" ] || [ -n "${FAKE_GH_LOG:-}" ] || { echo "fake gh: FAKE_GH_FAIL_TIMES needs FAKE_GH_LOG" >&2; exit 64; }
     if [ -n "${FAKE_GH_FAIL:-}" ] || { [ -n "${FAKE_GH_FAIL_TIMES:-}" ] && [ "$(wc -l < "$FAKE_GH_LOG")" -le "$FAKE_GH_FAIL_TIMES" ]; }; then
       echo "HTTP 502: Bad Gateway" >&2; exit 1
     fi
