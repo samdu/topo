@@ -97,11 +97,19 @@ final class SurfaceCache {
             changes = try await records.changes(since: token)
         } catch RecordChangesError.tokenExpired {
             whole = true
-            guard let all = try? await records.changes(since: nil) else { return false }
-            changes = all
+            do {
+                changes = try await records.changes(since: nil)
+            } catch {
+                say(standing() ? "surfaces: the feed could not be read from the start (\(CloudLog.describe(error))); the copy kept" : Self.signedOut)
+                return false
+            }
         } catch {
+            say(standing() ? "surfaces: the feed could not be read (\(CloudLog.describe(error))); the copy kept" : Self.signedOut)
             return false
         }
+        // What this fetch did with each slot it considered, in order, each said as it was decided
+        // and the whole said in one line at the fetch's end.
+        var outcomes: [String] = []
         var moved = false
         // Something the feed said that did not reach the group: the token stays where it was,
         // so the next read says it again, since a token past it never would.
@@ -113,9 +121,21 @@ final class SurfaceCache {
         /// Whether the slot is left as this device holds it: it owes the slot a write the record
         /// does not have yet, or did something to the slot since `marks` were sampled, before the
         /// read, so the read may be older than what the device holds.
-        func owes(_ slot: String, _ marks: [String: Int]) -> Bool {
-            guard let writer else { return false }
-            return writer.owes(slot) || writer.mark(slot) != marks[slot, default: 0]
+        /// Answers why it is left, or nil when it is not.
+        func deferral(_ slot: String, _ marks: [String: Int]) -> String? {
+            guard let writer else { return nil }
+            if writer.owes(slot) { return "left: this device owes it a write" }
+            if writer.mark(slot) != marks[slot, default: 0] { return "left: this device wrote it since the read" }
+            return nil
+        }
+        /// The slot's record read by name, or nil when it could not be asked, which is said.
+        func fetched(_ slot: String) async -> SurfaceRecords.Fetched? {
+            do {
+                return try await records.fetch(slot: slot)
+            } catch {
+                outcomes.append("\(slot) not read by name (\(CloudLog.describe(error)))")
+                return nil
+            }
         }
         /// The slot's mark now, sampled before a read of it by name.
         func marked(_ slot: String) -> [String: Int] { writer.map { [slot: $0.mark(slot)] } ?? [:] }
@@ -124,13 +144,17 @@ final class SurfaceCache {
             guard WidgetDocument.isSlot(surface.slot) else { return .done }
             // Asked with nothing awaited between them and the write, so a write of this device's
             // own, or a sign-out, made on the main actor lands either before or after.
-            guard !owes(surface.slot, marks) else { return .waits }
+            if let why = deferral(surface.slot, marks) {
+                outcomes.append("\(surface.slot) at \(surface.revision) \(why)")
+                return .waits
+            }
             guard standing() else { unconfirmed = true; return .done }
             let outcome = store.keep(record: surface, me: writer?.me, counting: writer != nil)
             switch outcome {
-            case .changed: moved = true
-            case .failed: unconfirmed = true
-            case .unchanged: break
+            case .changed: moved = true; outcomes.append("\(surface.slot) at \(surface.revision) taken")
+            case .failed: unconfirmed = true; outcomes.append("\(surface.slot) at \(surface.revision) not written to this copy")
+            case .unchanged: outcomes.append("\(surface.slot) at \(surface.revision) as this copy holds it")
+            case .refused: outcomes.append("\(surface.slot) at \(surface.revision) refused by this device's reader; the copy left as it was")
             }
             return outcome == .failed ? .failed : .done
         }
@@ -141,14 +165,19 @@ final class SurfaceCache {
             // read just now is still a slot the deletion has to take away, and one a removal
             // left part of.
             guard holds(slot) else { return .done }
-            guard !owes(slot, marks) else { return .waits }
+            if let why = deferral(slot, marks) {
+                outcomes.append("\(slot) gone from the records, \(why)")
+                return .waits
+            }
             guard standing() else { unconfirmed = true; return .done }
             do {
                 try store.remove(slot: slot)
                 moved = true
+                outcomes.append("\(slot) removed")
                 return .done
             } catch {
                 unconfirmed = true
+                outcomes.append("\(slot) gone from the records, not removed from this copy (\(CloudLog.code(error)))")
                 return .failed
             }
         }
@@ -167,12 +196,14 @@ final class SurfaceCache {
         recheck.subtract(changes.deleted)
         for slot in recheck.sorted() {
             let marks = marked(slot)
-            switch try? await records.fetch(slot: slot) {
+            switch await fetched(slot) {
             case .surface(let surface)?:
                 if take(surface, marks) == .done { recheck.remove(slot) }
             case .gone?:
                 if gone(slot, marks) != .waits { recheck.remove(slot) }
-            case .unreadable?, nil:
+            case .unreadable?:
+                outcomes.append("\(slot) unreadable by name")
+            case nil:
                 break
             }
         }
@@ -183,13 +214,13 @@ final class SurfaceCache {
             let listed = Set(changes.saved.map(\.slot) + changes.unreadable)
             for slot in store.slots() where !listed.contains(slot) {
                 let marks = marked(slot)
-                switch try? await records.fetch(slot: slot) {
+                switch await fetched(slot) {
                 case .gone?:
                     if gone(slot, marks) == .waits { recheck.insert(slot) }
                 case .surface(let surface)?:
                     if take(surface, marks) == .waits { recheck.insert(slot) }
                 case .unreadable?:
-                    break
+                    outcomes.append("\(slot) unreadable by name")
                 case nil:
                     // Not asked and answered: kept, and the feed is read from the start again
                     // next time, since a token saved now would never list this slot again and a
@@ -200,8 +231,15 @@ final class SurfaceCache {
         }
         // A sign-out while this read was out emptied the group and what is kept of it; nothing
         // read before it is kept after.
-        guard standing() else { return false }
+        guard standing() else {
+            say(Self.signedOut)
+            return false
+        }
         defaults.set(recheck.sorted(), forKey: Self.recheckKey)
+        say("surfaces: fetched \(whole ? "from the start" : "since the last"): "
+            + (outcomes.isEmpty ? "nothing new" : outcomes.joined(separator: "; "))
+            + (recheck.isEmpty ? "" : "; asked for by name next time: " + recheck.sorted().joined(separator: ", "))
+            + (unconfirmed ? "; the token kept back" : ""))
         if !unconfirmed { keep(token: changes.token) }
         if moved { changed() }
         return true
@@ -235,6 +273,19 @@ final class SurfaceCache {
     /// which holds the token back, or left for now and asked for by name next time.
     enum Taken {
         case done, failed, waits
+    }
+
+    /// The `cloud` category, where each fetch says what it did: slot names and revisions alone,
+    /// never what a slot holds.
+    static let log = TopoLog(.cloud)
+    static let signedOut = "surfaces: a fetch ended by a sign-out while it read; nothing kept"
+
+    /// The line the last fetch said in the `cloud` log, that one alone.
+    private(set) var said = ""
+
+    private func say(_ line: String) {
+        said = line
+        Self.log.notice(line)
     }
 
     static func reloadWidgets() {

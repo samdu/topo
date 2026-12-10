@@ -415,6 +415,42 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
         #expect(phone.writes.owed.isEmpty)
     }
 
+    /// Each write says in the `cloud` log what became of its slot, by name and revision, and
+    /// nothing the slot holds.
+    @Test func eachWriteSaysWhatBecameOfItsSlot() async throws {
+        let phone = Device("ios-phone", db: db)
+        phone.set("lamps", name: "private words", toggles: ["desk": false])
+        await phone.writes.flush()
+        #expect(phone.writes.said.last == "surfaces: lamps saved at revision 1")
+
+        phone.reachable = false
+        phone.set("agenda", name: "private words")
+        phone.set("lamps", name: "private words")
+        await phone.writes.flush()
+        #expect(phone.writes.said.last?.hasSuffix("still owed: agenda, lamps") == true, "the zone's failure named no slot")
+        phone.reachable = true
+
+        phone.unreadable = ["agenda"]
+        await phone.writes.flush()
+        #expect(phone.writes.said.contains("surfaces: agenda not written: this device's copy cannot be read just now; still owed"))
+        phone.unreadable = []
+        await phone.writes.flush()
+
+        let hub = Device("mac-hub", db: db)
+        hub.set("lamps", name: "no toggles")
+        await hub.writes.flush()
+        phone.tap("lamps", "desk")
+        await phone.writes.flush()
+        #expect(phone.writes.said.last?.hasPrefix("surfaces: lamps settled: the record at revision 3") == true,
+                "a settled write said nothing at the default level")
+
+        phone.clear("lamps")
+        await phone.writes.flush()
+        #expect(phone.writes.said.last == "surfaces: lamps cleared at revision 4")
+        #expect(!(phone.writes.said + hub.writes.said).contains { $0.contains("private words") || $0.contains("desk") },
+                "a line held what a slot holds")
+    }
+
     /// What is owed is kept before the write, outlives the process, and is sent by the next one;
     /// unreachable, it stays owed and the retry sends it.
     @Test func whatIsOwedOutlivesTheProcessAndIsRetried() async throws {
