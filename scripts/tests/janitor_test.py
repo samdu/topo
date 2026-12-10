@@ -955,6 +955,13 @@ class Holds(unittest.TestCase):
                          ["at 7654321 failed (said 2 times while the report was undelivered; at 1234567)"], "a short hash of digits")
         self.assertEqual(janitor.fold(["slot at 26530874", "slot at 91530875"]),
                          ["slot at 91530875 (said 2 times while the report was undelivered; at 2653087)"], "eight digits as a slot prints one")
+        # Each place the janitor's lines put a commit, as the lines say it.
+        for shape in ("its dev build carries {}, but its head is 7777777", "and the head is now {}", "its head moved to {}",
+                      "paths differ between {} and", "the janitor's merge of main into {}", "the dev slot pr-858 ({}) still stands",
+                      "the suites gate could not judge {}", "GitHub refused to bring {}", "not fast-forward from {}",
+                      "could not read whether {} is", "commit {} answered", "its head {} has had a validate run"):
+            a, b = shape.format("1234567"), shape.format("7654321")
+            self.assertEqual(len(janitor.fold([a, b])), 1, shape)
         self.assertEqual(janitor.fold(["issue 1234567 open", "issue 7654321 open"]),
                          ["issue 1234567 open", "issue 7654321 open"], "a number not where a commit goes is the line's own")
         again = janitor.fold(got + ["at 0a0b0c0 failed"])
