@@ -94,9 +94,17 @@ SUITES=(topo_unit topo_ui others scripts)
 # `topo_ui` are suites by their own names.
 MIC_CLASS="TopoUITests/MicrophonePressTests"
 ORDER=(topo_unit topo_ui:quiet topo_ui topo_ui:mic others scripts)
-# What --check asks of the disk: a runtime's simulators, a cold DerivedData and the pinned
-# downloads are most of it, and a Mac somebody else is using is not left full.
-MIN_FREE_GB=10
+# What --check asks of the disk for each suite, as Finder counts it: a runtime's simulators, a
+# cold DerivedData and the pinned downloads are most of a suite's peak. Measured from buddybox's
+# free space (node_exporter's `node_filesystem_avail_bytes`, which leaves purgeable space out)
+# across the 53 full-lane runs that ran whole there from 11-24 to 12-09: a suite's drop from its
+# start to its lowest was at most 4.2 GB for topo_unit, 5.4 for topo_ui and 1.5 for others in
+# nine runs of ten, and 7.1, 7.8 and 2.7 in the cold runs of 12-03, the first after 361 GB of
+# Xcode's state there was cleared. Finder's figure counts purgeable space that macOS frees only as
+# the room is wanted, and less than a writer asks for at once: flat-boi passed this check at 10
+# on 12-06 and its topo_unit ran out of space (`No space left on device`) 18 minutes in. So the
+# floor is twice the cold peak, rounded up, and a Mac somebody else is using is not left full.
+MIN_FREE_GB=16
 # Every test action runs without the diagnostics xcodebuild otherwise gathers after the last
 # test: `simctl diagnose` of the simulator, which copies every crash report on the Mac and
 # collects a log archive into the result bundle. Nothing reads them, they are 320 MB a run, and
@@ -366,14 +374,42 @@ run() {
   return "$status"
 }
 
-# bounded <seconds> <command>... — the command, ended by SIGALRM past its bound: a hang is a
-# failure with a log, minutes in. Only ever under `run`, whose background subshell this `exec`
-# replaces, so the pid `run` records and a signal reaches is the command's own and not a shell
-# left waiting on it.
+# bounded <seconds> <command>... — the command, ended past its bound with everything it started:
+# a hang is a failure with a log, minutes in, and a child of the command's that holds on (a test
+# runner, a simulator's tool) is ended with it rather than left running past the suite. Only ever
+# under `run`, whose background subshell this `exec` replaces with a perl that runs the command
+# as its child and waits on it, so the pid `run` records is that perl's: a TERM, INT or HUP to it
+# is passed on to the command and everything under it, and it exits as the command did. Past the
+# bound it takes the tree under the command from one listing of every process and sends KILL to
+# all of it at once, so no pid in it can be another's by the time it is signalled, says so on
+# stderr and exits 142, as a process ended by SIGALRM does. A descendant that left the tree before
+# the bound (a daemon, reparented to launchd) is not in it. The command stays in this script's
+# process group, so a signal to that group reaches it too.
 bounded() {
   local seconds="$1"
   shift
-  exec perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' "$seconds" "$@"
+  exec perl -e '
+    use POSIX ();
+    my $bound = shift;
+    my $child = fork // die "fork: $!\n";
+    if (!$child) { exec { $ARGV[0] } @ARGV; print STDERR "$ARGV[0]: $!\n"; POSIX::_exit(127) }
+    sub tree {
+      my %under;
+      for (`/bin/ps -A -o pid= -o ppid=`) { my ($pid, $parent) = split; push @{$under{$parent}}, $pid }
+      my @all = ($child);
+      for (my $i = 0; $i < @all; $i++) { push @all, @{$under{$all[$i]} || []} }
+      @all;
+    }
+    for my $name (qw(TERM INT HUP)) { $SIG{$name} = sub { kill $name, tree() } }
+    $SIG{ALRM} = sub {
+      kill "KILL", tree();
+      print STDERR "error: $ARGV[0] ran past its bound of $bound s; it and every process under it were ended.\n";
+      POSIX::_exit(142);
+    };
+    alarm $bound;
+    my $status;
+    while (1) { my $got = waitpid($child, 0); if ($got == $child) { $status = $?; last } die "waitpid: $!\n" unless $!{EINTR} }
+    exit($status & 127 ? 128 + ($status & 127) : $status >> 8)' "$seconds" "$@"
 }
 
 # new_simulator <label> <runtime> <name prefix> — a device of this run's own, of the type of the

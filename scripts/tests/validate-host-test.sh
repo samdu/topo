@@ -7,7 +7,10 @@
 # screen or not reached is not named, and none is asked anything for a name or hours that are
 # not; two at once leave one hold, which `off` ends; `off` takes the name out wherever on a
 # line it stands, leaves the rest, and ends no process but the hold on record; and the number
-# of validations at once is one unless two is said, written on that Mac and said by `status`.
+# of validations at once is one unless two is said, written on that Mac and said by `status`;
+# `on` turns the crash reporter of the uid it reaches off (disabled and ended), `off` turns it
+# on (enabled and loaded), a Mac refused is left as it was, and `status` says one on under a
+# hold or still off without one.
 #
 #   scripts/tests/validate-host-test.sh
 set -uo pipefail
@@ -60,7 +63,22 @@ cat > "$work/bin/nohup" <<'NOHUP'
 echo $$ >> "$STARTED"
 exec /usr/bin/nohup "$@"
 NOHUP
-chmod +x "$work/bin/ssh" "$work/bin/ioreg" "$work/bin/nohup"
+# The crash reporter's switch, kept per Mac in its scratch home rather than this Mac's own: each
+# call is noted in $LAUNCHCTL_CALLS, and print-disabled answers as the real one lists a service.
+cat > "$work/bin/launchctl" <<'LAUNCHCTL'
+#!/usr/bin/env bash
+echo "$(basename "$HOME") $*" >> "$LAUNCHCTL_CALLS"
+state="$HOME/.reportcrash"
+case "$1" in
+  disable) echo disabled > "$state" ;;
+  enable) echo enabled > "$state" ;;
+  print-disabled) echo "disabled services = {"; [ "$(cat "$state" 2>/dev/null)" != disabled ] || echo '	"com.apple.ReportCrash" => disabled'; echo "}" ;;
+  bootout | bootstrap) ;;
+  *) exit 64 ;;
+esac
+LAUNCHCTL
+export LAUNCHCTL_CALLS="$work/launchctl.calls"; : > "$LAUNCHCTL_CALLS"
+chmod +x "$work/bin/ssh" "$work/bin/ioreg" "$work/bin/nohup" "$work/bin/launchctl"
 
 run() { out="$(PATH="$work/bin:$PATH" "$script" "$@" 2>&1)" && status=0 || status=$?; }
 awake() { sed -n 1p "$FAKE_HOSTS/$1/Library/Caches/topo-validate/awake" 2>/dev/null; }
@@ -96,10 +114,14 @@ is "on: exits 0" "$status" 0
 is "on: named" "$(file)" "laptop|"
 is "on: held by the command it says, for the hour asked" "$(args "$first")" "/usr/bin/caffeinate -dimsu -t 3600"
 case "$out" in *"closed lid still sleeps it"*) ok "on: the lid is said" ;; *) fail "on: $out" ;; esac
+case "$out" in *"its crash reporter off"*) ok "on: the crash reporter is said" ;; *) fail "on, crash reporter: $out" ;; esac
 run status
 case "$out" in "laptop: held awake for "[01]" h "*" min more, 1 at once; unlocked, its lid open") ok "status: held, for how long, and one validation at once unless said" ;; *) fail "status: $out" ;; esac
 count() { cat "$FAKE_HOSTS/$1/Library/Caches/topo-validate/slots.count" 2>/dev/null; }
 is "on: one validation at once, written there" "$(count laptop)" 1
+uid="$(id -u)"
+reporter_calls() { grep "^$1 " "$LAUNCHCTL_CALLS" | grep -v ' print-disabled ' | cut -d' ' -f2- | paste -sd'|' -; }
+is "on: the crash reporter of the uid it reaches is disabled and the running one ended" "$(reporter_calls laptop)" "disable gui/$uid/com.apple.ReportCrash|bootout gui/$uid/com.apple.ReportCrash"
 run on laptop 1 2
 is "on, two at once: exits 0" "$status" 0
 is "on, two at once: written there" "$(count laptop)" 2
@@ -124,6 +146,11 @@ FAKE_LID=Yes run status
 case "$out" in $held_for"but $shut") ok "status: a held Mac whose lid is since closed is said" ;; *) fail "status, lid closed since: $out" ;; esac
 FAKE_LID=Yes FAKE_LOCKED=1 run status
 case "$out" in $held_for"but $shut; and $locked_encrypted") ok "status: a Mac both shut and locked names both" ;; *) fail "status, shut and locked: $out" ;; esac
+# A crash reporter turned on again under a hold, by hand or a login: status says it.
+echo enabled > "$FAKE_HOSTS/laptop/.reportcrash"
+run status
+case "$out" in $held_for"but its crash reporter is on, so a crash there puts up a dialog") ok "status: a held Mac whose crash reporter is on says so" ;; *) fail "status, crash reporter on: $out" ;; esac
+echo disabled > "$FAKE_HOSTS/laptop/.reportcrash"
 # What the Mac's own --check refuses, run from its validation checkout, is said after the rest,
 # less the lid and the session already said: here, its disk. The check is asked once, by a login
 # shell that enters the checkout itself, for the suites a lent Mac takes.
@@ -182,7 +209,9 @@ is "on again: named once" "$(file)" "laptop|"
 is "on again: the first hold is ended" "$(args "$first")" ""
 is "on again: held afresh" "$(args "$second")" "/usr/bin/caffeinate -dimsu -t 3600"
 
+: > "$LAUNCHCTL_CALLS"
 FAKE_LOCKED=1 run on locked 1
+is "a locked Mac: its crash reporter is left as it was" "$(reporter_calls locked)" ""
 is "a locked Mac: exits 1" "$status" 1
 is "a locked Mac: not named" "$(file)" "laptop|"
 is "a locked Mac: nothing started there" "$(awake locked)" ""
@@ -234,6 +263,16 @@ run off laptop
 is "off: exits 0" "$status" 0
 is "off: out of every line it was on, the rest left" "$(file)" "# the den|macXlocal|# a note|mac.local|"
 is "off: the hold is ended" "$(args "$held")" ""
+is "off: the crash reporter is enabled and loaded again" "$(grep '^laptop ' "$LAUNCHCTL_CALLS" | grep -v ' print-disabled ' | tail -n 2 | cut -d' ' -f2- | paste -sd'|' -)" "enable gui/$uid/com.apple.ReportCrash|bootstrap gui/$uid /System/Library/LaunchAgents/com.apple.ReportCrash.plist"
+case "$out" in *"its crash reporter is on"*) ok "off: it is said" ;; *) fail "off, crash reporter: $out" ;; esac
+# Not held with its crash reporter still off (a lapsed hold, an `off` that never reached it): said.
+echo disabled > "$FAKE_HOSTS/laptop/.reportcrash"
+printf 'laptop\n' >> "$TOPO_VALIDATE_CACHE/hosts"
+run status
+case "$out" in *"laptop: not held awake, and its crash reporter is still off, which \`off\` turns back on"*) ok "status: a Mac not held whose crash reporter is still off says so" ;; *) fail "status, not held, reporter off: $out" ;; esac
+unname_laptop() { grep -vx laptop "$TOPO_VALIDATE_CACHE/hosts" > "$TOPO_VALIDATE_CACHE/hosts.t"; mv "$TOPO_VALIDATE_CACHE/hosts.t" "$TOPO_VALIDATE_CACHE/hosts"; }
+unname_laptop
+rm -f "$FAKE_HOSTS/laptop/.reportcrash"
 [ ! -e "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/awake" ] && ok "off: no record left there" || fail "off: the record is still there"
 run off mac.local
 is "off: a dot in a name is a dot" "$(file)" "# the den|macXlocal|# a note|"

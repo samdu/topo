@@ -12,14 +12,19 @@
 # twelve), so it neither sleeps nor locks for idleness between suites. The Mac is unlocked by
 # its person first: `on` refuses one where the session of the user it reaches is not the one
 # on the screen, or is locked, since nothing here unlocks it, and names nothing. A closed lid
-# still sleeps it, whatever holds it awake. `slots` is how many validations' suites the Mac
+# still sleeps it, whatever holds it awake. It also turns that user's crash reporter off
+# (`launchctl disable` and `bootout` of com.apple.ReportCrash in the gui domain of the uid it
+# reaches), so a simulator's app that crashes under a suite puts up no "quit unexpectedly"
+# dialog on the laptop's screen. `slots` is how many validations' suites the Mac
 # runs at once, each in a checkout of its own and no two of one name: one unless two is
 # said, and written there (slots.count), where the script a validation sends reads it.
 #
 # `off` takes the name out and ends that `caffeinate`: the one whose pid, hours and end `on`
 # left on record there, and only while that pid is still that command and its hours are not
-# up. `status` says which Macs are named, how each is held, whether each is unlocked with
-# its lid open now, which a hold does not keep so, and what else that Mac's own
+# up; and turns the crash reporter back on (`enable`, and `bootstrap` of its own plist), whoever
+# turned it off, since lending is what it is off for. `status` says which Macs are named, how
+# each is held, whether each is unlocked with its lid open now, which a hold does not keep so,
+# a crash reporter on while held or still off while not, and what else that Mac's own
 # `scripts/mac-suite.sh --check` refuses of the suites it takes (its disk, say), which stops
 # every run from sending it a suite. `on` again starts the hours
 # afresh. One `on` or `off` runs at a time on this Mac.
@@ -76,6 +81,26 @@ held() {
     && [ "$(ps -o args= -p "$pid" 2>/dev/null)" = "/usr/bin/caffeinate -dimsu -t $secs" ]
 }
 release() { if held; then kill "$pid" 2>/dev/null; fi; rm -f "$cache/awake"; }
+# The crash reporter of the user this reaches, by uid (502 for sam on thicc-boi): `disable` keeps
+# launchd from starting it again and `bootout` ends the one running now, which `disable` alone
+# leaves up until the next login. `bootstrap` after `enable` brings it back without one, and is
+# refused, harmlessly, when it is already loaded. A refusal of either half is said, not fatal.
+reporter="com.apple.ReportCrash"
+domain="gui/$(id -u)"
+crash_off() {
+  launchctl disable "$domain/$reporter" || echo "note: on $(hostname -s) launchctl did not disable $reporter for $(id -un), so a crash there can put up a dialog." >&2
+  launchctl bootout "$domain/$reporter" 2>/dev/null || true
+}
+crash_on() {
+  launchctl enable "$domain/$reporter" || echo "note: on $(hostname -s) launchctl did not enable $reporter for $(id -un) again." >&2
+  launchctl bootstrap "$domain" "/System/Library/LaunchAgents/$reporter.plist" 2>/dev/null || true
+}
+crash_disabled() {
+  case "$(launchctl print-disabled "$domain" 2>/dev/null)" in
+    *"\"$reporter\" => disabled"* | *"\"$reporter\" => true"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 # Whether the session of the user this reaches is the one on the screen and not locked, as
 # scripts/mac-suite.sh --check reads it.
 session_open() {
@@ -105,8 +130,9 @@ case "$what" in
     nohup /usr/bin/caffeinate -dimsu -t "$seconds" > /dev/null 2>&1 &
     printf "%s\n%s\n%s\n" "$!" "$seconds" "$(($(date +%s) + seconds))" > "$cache/awake"
     echo "$slots" > "$cache/slots.count"
+    crash_off
     ;;
-  off) release ;;
+  off) release; crash_on ;;
   status)
     # A suite running there now is the Mac taking suites, whatever its disk reads mid-suite. It is
     # read as a run there does (scripts/validate-and-push.sh, `going` and `left_in` in what it
@@ -155,10 +181,12 @@ case "$what" in
       fi
     fi
     if held; then
+      crash_disabled || state="${state:+$state; and }its crash reporter is on, so a crash there puts up a dialog"
       left=$((ends - $(date +%s)))
       state="${state:+but }${state:-unlocked, its lid open}"
       echo "held awake for $((left / 3600)) h $((left % 3600 / 60)) min more, $(cat "$cache/slots.count" 2>/dev/null || echo 1) at once; $state$refuses"
     else
+      ! crash_disabled || state="${state:+$state; and }its crash reporter is still off, which \`off\` turns back on"
       echo "not held awake${state:+, and }$state$refuses"
     fi
     ;;
@@ -189,7 +217,7 @@ case "${1-}" in
       [ ! -s "$cache/hosts" ] || [ -z "$(tail -c 1 "$cache/hosts")" ] || echo >> "$cache/hosts"
       echo "$host" >> "$cache/hosts"
     fi
-    echo "$host is named in $cache/hosts and held awake for $hours hours with its display on, so it does not lock for idleness, $slots validation(s) at once; a closed lid still sleeps it and a lock by hand stops it, and \`$0 status\` says so. \`$0 off $host\` ends both."
+    echo "$host is named in $cache/hosts and held awake for $hours hours with its display on, so it does not lock for idleness, $slots validation(s) at once, its crash reporter off; a closed lid still sleeps it and a lock by hand stops it, and \`$0 status\` says so. \`$0 off $host\` ends the hold and turns the crash reporter back on."
     ;;
   off)
     host="${2-}"
@@ -197,9 +225,9 @@ case "${1-}" in
     alone
     unname "$host"
     if ssh_to "$host" bash -s -- off <<<"$there"; then
-      echo "$host is no longer named, and the hold this started there is ended."
+      echo "$host is no longer named, the hold this started there is ended, and its crash reporter is on."
     else
-      echo "$host is no longer named; it was not reached, so the hold this started there ends by itself when its hours are up."
+      echo "$host is no longer named; it was not reached, so the hold this started there ends by itself when its hours are up, and its crash reporter stays off until \`$0 off $host\` reaches it."
     fi
     ;;
   status)

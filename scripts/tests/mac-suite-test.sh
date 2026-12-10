@@ -11,7 +11,9 @@
 # `failure` in suites.txt with the suites after it still run; a toolchain off its pin runs no
 # suite and fails each one asked for; a signal while the lane's start is refusing another run's
 # lane leaves that lane alone; a signal ends the
-# command the run is waiting on, a bounded one included; and --check makes, builds and boots
+# command the run is waiting on, a bounded one included; a bounded command past its bound is
+# ended with every process under it, and a TERM to the pid `run` records ends that whole tree;
+# and --check makes, builds and boots
 # nothing, passes a Mac that has what the suites named need, and names each thing one lacks:
 # the pinned Xcode (selected, or found under the search root and run through DEVELOPER_DIR,
 # which every build is then run under), a simulator of a pinned runtime, the tools the guest's framework is built
@@ -91,6 +93,8 @@ fake "$tree/scripts/model-manifest.sh" 'exit 0'
 # it is the version that Xcode's version.plist names, and nothing for one marked broken. Each build-for-testing notes the
 # DEVELOPER_DIR it ran under in $CALLS.developer.
 pin="$(sed -n 's/^XCODE_VERSION="\(.*\)"$/\1/p' "$root/scripts/mac-suite.sh")"
+# The disk's floor, read from the script as the pin is.
+floor="$(sed -n 's/^MIN_FREE_GB=\([0-9]*\)$/\1/p' "$root/scripts/mac-suite.sh")"
 # Every build and test notes in $CALLS when its environment holds $MARKER under any other name.
 secret='if [ -n "${MARKER-}" ] && env | grep -v "^MARKER=" | grep -qF "$MARKER"; then echo "secret in $(basename "$0")" >> "$CALLS"; fi'
 fake "$work/bin/xcodebuild" "$secret"'
@@ -730,6 +734,36 @@ fi
 rm -f "$work/bounded-signal.hold"
 is "signal during a bounded command: its pids file is gone" "$([ -e "$work/bounded-signal.results/mac-suite.pids" ] && echo there || echo gone)" gone
 
+# The bound itself, on the script's own `bounded` with a bound of a second: a command that holds
+# on past it is ended with a child of its that would outlive it, says so, and exits 142; a TERM
+# to the pid `run` records ends the command and its child; a command's own exit and a signal
+# that ended it pass through.
+bound_fn="$(sed -n '/^bounded() {/,/^}/p' "$root/scripts/mac-suite.sh")"
+bounded_case() {  # bounded_case <name> <seconds> <script>: its exit in $status, stderr in $said, its child's pid in $child
+  local name="$1"
+  said="$(bash -c "$bound_fn"'
+bounded "$@"' bounded "$2" bash -c "$3" 2>&1 >/dev/null)" && status=0 || status=$?
+  child="$(cat "$work/$name.child" 2>/dev/null)"
+}
+gone() { for _ in $(seq 30); do kill -0 "$1" 2>/dev/null || return 0; perl -e 'select(undef,undef,undef,0.1)'; done; kill "$1" 2>/dev/null; return 1; }
+started=$(date +%s)
+bounded_case bound-past 1 "sleep 60 & echo \$! > $work/bound-past.child; sleep 60"
+is "bounded, past its bound: exits 142" "$status" 142
+[ $(( $(date +%s) - started )) -lt 20 ] && ok "bounded, past its bound: ends at the bound, not the command's end" || fail "bounded, past its bound: waited the command out"
+gone "$child" && ok "bounded, past its bound: the command's child is ended too" || fail "bounded, past its bound: child $child outlived the bound"
+case "$said" in *"error: bash ran past its bound of 1 s; it and every process under it were ended."*) ok "bounded, past its bound: it is said" ;; *) fail "bounded, past its bound: $said" ;; esac
+bounded_case bound-exit 30 'exit 3'
+is "bounded, a command's own exit: passed through" "$status" 3
+bounded_case bound-killed 30 'kill -TERM $$'
+is "bounded, a command a signal ended: 128 and the signal" "$status" 143
+bash -c "$bound_fn"'
+bounded "$@"' bounded 30 bash -c "sleep 60 & echo \$! > $work/bound-term.child; sleep 60" &
+recorded=$!
+for _ in $(seq 50); do [ -s "$work/bound-term.child" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+kill -TERM "$recorded"; wait "$recorded"; status=$?
+is "bounded, a TERM to the recorded pid: exits as its command did" "$status" 143
+gone "$(cat "$work/bound-term.child")" && ok "bounded, a TERM to the recorded pid: the command's child is ended too" || fail "bounded, a TERM to the recorded pid: the child outlived it"
+
 # --check: a Mac with everything, the guest's framework current, is passed with nothing run.
 check() {  # check <case> [suite...] — its exit in $status, what it said in $said
   local name="$1"; shift
@@ -770,7 +804,7 @@ FAKE_FREE=0 check disk-zero topo_unit
 exits "check, Finder's figure 0 with room by df: exits 0" 0
 FAKE_FREE=0 FAKE_DF=3 check disk-zero-full topo_unit
 exits "check, Finder's figure 0 and df's full: exits 1" 1
-names "check, Finder's figure 0 and df's full: df's figure named" "3 GB available under $work/cache (df's figure, purgeable space left out, as Finder's read 0), and a suite wants 10."
+names "check, Finder's figure 0 and df's full: df's figure named" "3 GB available under $work/cache (df's figure, purgeable space left out, as Finder's read 0), and a suite wants $floor."
 asked_df() { grep -c "^df -g $work/cache\$" "$CALLS"; }
 is "check, Finder's figure 0 and df's full: df is asked of the cache's own volume" "$(asked_df)" 1
 FAKE_FREE=NaN check disk-unread topo_unit
@@ -780,14 +814,20 @@ exits "check, Finder's figure empty with room by df: exits 0" 0
 is "check, Finder's figure empty: df is asked of the cache's own volume" "$(asked_df)" 1
 FAKE_FREE= FAKE_DF=3 check disk-empty-full topo_unit
 exits "check, Finder's figure empty and df's full: exits 1" 1
-names "check, Finder's figure empty and df's full: named, as Finder's read nothing" "3 GB available under $work/cache (df's figure, purgeable space left out, as Finder's read nothing), and a suite wants 10."
+names "check, Finder's figure empty and df's full: named, as Finder's read nothing" "3 GB available under $work/cache (df's figure, purgeable space left out, as Finder's read nothing), and a suite wants $floor."
 FAKE_FREE=NaN FAKE_DF=none check disk-neither topo_unit
 exits "check, neither figure read: exits 1" 1
 names "check, neither figure read: named" "could not read the disk's available space under $work/cache."
 FAKE_FREE=9 check disk topo_unit
 exits "check, a full disk: exits 1" 1
-names "check, a full disk: named as Finder's figure" "9 GB available under $work/cache (Finder's figure, purgeable space included), and a suite wants 10."
+names "check, a full disk: named as Finder's figure" "9 GB available under $work/cache (Finder's figure, purgeable space included), and a suite wants $floor."
 is "check, a full disk by Finder's figure: df is not asked" "$(grep -c '^df ' "$CALLS")" 0
+# The floor itself: one short of it refused, at it passed.
+FAKE_FREE=$((floor - 1)) check disk-short topo_unit
+exits "check, a GB short of the floor: exits 1" 1
+names "check, a GB short of the floor: named" "$((floor - 1)) GB available under $work/cache (Finder's figure, purgeable space included), and a suite wants $floor."
+FAKE_FREE=$floor check disk-floor topo_unit
+exits "check, at the floor: exits 0" 0
 FAKE_LID=Yes check lid topo_unit
 exits "check, the lid closed: exits 1" 1
 names "check, the lid closed: named" "lid is closed"
