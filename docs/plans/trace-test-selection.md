@@ -1,8 +1,8 @@
 # Trace-based test selection inside the suites
 
-`scripts/ci-select-suites.sh` chooses which suites a commit runs from the paths it changes. This plan picks the test classes inside `topo_unit` and `topo_ui` the same way. Each class keeps a record of the source files it executed on a recent whole run (its trace). A draft push then runs the classes whose trace includes a changed file, plus an always-run list, and posts the result under a context of its own that nothing gates on. Every head a PR is marked ready at, and every head the janitor validates, runs whole as it does today.
+`scripts/ci-select-suites.sh` chooses which suites a commit runs from the paths it changes. This plan picks the test classes inside `topo_unit` and `topo_ui` the same way. Each class keeps a record of the source files it executed on a recent whole run (its trace). A push that is not to a ready PR then runs the classes whose trace includes a changed file, plus an always-run list. It posts the result under a context of its own that nothing gates on. A ready PR's pushes, the head a PR is marked ready at, and every head the janitor validates run whole, as every run does today.
 
-**What it would save, in one line:** on the last four weeks' PRs, the most it could have saved is about 11 hours of buddybox slot time, if selection had skipped every eligible test. The realistic figure is 3–6 hours, against a recording cost that has to be kept under an hour. Phase 0 and phase 1 measure both before anything is skipped.
+**What it would save, in one line:** the validations that ran `topo_unit` over the last four weeks of merged PRs held about 115 hours of `topo_unit` and `topo_ui` tests. Selection could have touched at most 25 of those 216 runs, for a ceiling of about 12 hours, and that only if it had skipped every test in them. The realistic figure is 4–6 hours, or 3–5%, against a recording cost that has to stay under an hour. Phase 0 and phase 1 measure both before anything is skipped.
 
 Every figure names its source. "The kept runs" are the 13 run directories under `/Users/buddy/Library/Logs/topo-validate` on 2026-12-10: 11 commits, all validated that day, because the directory keeps only the ten newest commits. One, `cfc76fe1`, was still running and is left out. One, `b16dc219`, has a genuine red `topo_unit` (6 failures) and is used for timings only. Statuses were posted for 8 of the 11 commits; a red run on a commit that was never pushed posts none. So the timing sample is one day.
 
@@ -22,9 +22,9 @@ Every figure names its source. "The kept runs" are the 13 run directories under 
 Each entry is pinned to the test in the implementing PR that would catch it.
 
 1. **A selected result satisfies `test` or the carry.** A selected run posts `local/topo_unit_selected` and `local/topo_ui_selected`, never `local/topo_unit` or `local/topo_ui`. So `local/<suite>` success keeps meaning "every class ran", and nothing gates on the selected contexts. A head whose newest run was selected has no `local/<suite>` and its `test` is red. Pin: `validate-and-push-test.sh`, where a selected run posts only the selected context and the carry does not match it. Also `suite-gate-test.sh`: `test` reads no `_selected` context.
-2. **A path that should run whole selects.** The cases are `--no-push` (the janitor's revalidation, `scripts/janitor.py`), `--suites`, `--lane`, a PR that is not a draft, and a PR state that cannot be read. Pin: `validate-and-push-test.sh`, one case each, expecting no class list.
+2. **A path that should run whole selects.** The cases are `--no-push` (the janitor's revalidation, `scripts/janitor.py`), `--suites`, `--lane`, `--whole`, a ready PR, and a PR state that cannot be read. Pin: `validate-and-push-test.sh`, one case each, expecting no class list.
 3. **A changed Swift file that no trace includes selects nothing.** Examples: a new file, a file of declarations only, code run only by the host's launch. The rule is to run the suite whole. Pin: `ci-select-tests-test.sh`.
-4. **A stale trace is used.** The set records the Xcode build, the simulator runtime, the lane and the hashes of `project.yml` and `Package.resolved`; a mismatch runs whole. Pin: `ci-select-tests-test.sh`, one case per field.
+4. **A stale trace is used.** The set records the Xcode build, the simulator runtime and the hashes of `project.yml` and `Package.resolved`; a mismatch runs whole. Pin: `ci-select-tests-test.sh`, one case per field.
 5. **A short trace is kept.** That covers a class that failed, skipped a test or was cut off by the bound. It also covers a trace exported from images other than the ones that ran: DerivedData rebuilt between the run and the export, which `llvm-cov` reports as nothing but a warning. Pin: `mac-suite-test.sh`, where a fake result bundle with one failed class leaves that class with no trace, and an export run against images copied at the end of the test action.
 6. **Shadow mode skips something.** Pin: `mac-suite-test.sh`, where the shadow flag leaves the xcodebuild line with no class list.
 7. **A miss is lost.** In shadow, a class that fails on a whole run but would not have been selected is written to the run's log and to `misses.jsonl`. Pin: `mac-suite-test.sh`, where a fake failing class outside the selection gives one miss line.
@@ -42,7 +42,7 @@ Each entry is pinned to the test in the implementing PR that would catch it.
 | `topo_ui` test execution | 1,119–1,168 s for 63–64 tests; the durations sum to 1,098–1,144 s | `Topo-ui.xcresult`, 11 bundles |
 | Package tests inside `others` | 1.8–2.4 min per run: TopoMind 44–59 s, TopoMascot 30–50 s, TopoProxy 17–19 s, TopoLink 9–14 s, the other three about 6 s together | each package log's "Test run with N tests … after X seconds" |
 
-The tests themselves are about 12.8 of `topo_unit`'s 13 minutes and about 19 of `topo_ui`'s 20, run one class at a time. In the kept runs the suites ran in sequence: `topo_unit` and `topo_ui` on buddybox, then `others` on thicc-boi, which started 2–5 s after `Topo-ui.xcresult` was written (its `host.pid`) in all 9 runs that used it. thicc-boi refused `topo_unit` in 10 of the 11 finished runs (`refusal-thicc-boi`) because its session was locked.
+The tests themselves are about 12.8 of `topo_unit`'s 13 minutes and about 19 of `topo_ui`'s 20, run one class at a time. In the kept runs the suites ran in sequence. thicc-boi refused the first suite in 10 of the 12 finished runs (`refusal-thicc-boi`), so `topo_unit` and `topo_ui` ran on buddybox. thicc-boi then took `others` 6–9 s after `Topo-ui.xcresult` was written in each of the 8 such runs it served, going by its `host.pid`. Once, at `cfcedcac`, it ran the first suites itself.
 
 The time is concentrated. In `topo_unit`, 21 of 192 classes are 80% of the time: `MascotGeometryTests` 126 s, `ConversationTests` 109 s, `MarkdownRenderTests` 61 s, `ConnectionsScreenshots` 40 s and `GuestVaultMountTests` 33 s lead. In `topo_ui`, 8 of 15 classes are 80%, led by `DraftRowTests` 175 s and `MicrophonePressTests` 147 s. These are medians over the 11 bundles. Selection pays only when it leaves out some of those classes.
 
@@ -59,23 +59,32 @@ The time is concentrated. In `topo_unit`, 21 of 192 classes are 80% of the time:
 | Swift sources and tests, with or without a package test fixture | 21 | 87 |
 | **Total** | 80 | 216 |
 
-The rules below decide what remains. Some of the 21 Swift PRs run whole anyway, because they change TopoUserland's tests or a fixture of theirs (`topo_unit` runs those), or a source that no iOS trace can include (TopoMind is linked only by the hub). Once those are counted, 14 PRs with 51 validations could select in both suites, and 3 PRs with 12 in `topo_ui` alone. This classification and the counts in this paragraph are from the pre-PR review's recount against the same rules.
+The rules below decide what remains. Six of the 21 Swift PRs run a suite whole whatever the traces say. #825, #831 and #835 change TopoMind, which only the hub links, so no iOS trace can include it (rule 3); they run both suites whole. #776, #784 and #828 change TopoUserland's tests or a fixture of theirs (rule 2); they run `topo_unit` whole and can select only in `topo_ui`. #806 and #833 ran no `topo_unit`. That leaves 13 PRs that could select in both suites and 3 in `topo_ui` alone, as an upper bound: rule 3 can turn more away once the app's traces exist.
 
-**Only draft heads select.** The PR timelines show 41 `ready_for_review` transitions across the 21 PRs. By the same recount, of the 87 validations 10 ran while the PR was ready and 34 were of heads then marked ready. That leaves 43 intermediate draft runs, of which 18 could select in both suites and 5 in `topo_ui` alone. A run's start was taken as its status time less 60 minutes; ±30 minutes moves the 43 to between 43 and 45. A ready head is pushed whole directly (`--whole`), so it is not run twice.
+**Ready PRs run whole.** Each of the 87 validations of the 21 PRs is placed against the PR's `created_at` and its `ready_for_review` and `convert_to_draft` events. The status time is taken as the run's end and the start as 60 minutes before it; with 30 or 90 minutes the split moves by at most three runs. The source is `gh api` for each PR, its timeline and its commits' statuses. The split:
+
+| When | Runs | Selects? |
+|---|---|---|
+| Before the PR existed | 30 | yes |
+| While the PR was ready | 10 | no |
+| At a head then marked ready | 31 | no: pushed with `--whole` |
+| Any other draft head | 16 | yes |
+
+The PRs had 41 `ready_for_review` transitions between them. Of the 46 runs that can select, the six whole-suite PRs above take out 21. That leaves 20 runs that could select in both suites and 5 in `topo_ui` alone.
 
 **How much of an eligible run is skipped (*f*).** For the app bundles this has not been measured; phase 0 and phase 1 measure it. Real traces exist for three packages, recorded outside the tree: each of TopoMind's 23, TopoCore's 33 and TopoLink's 12 suites was run alone with `swift test --enable-code-coverage --filter`, and `llvm-cov export` listed the files it executed. A suite's trace covers 3–45% of its own package's sources, with a median of about 23%. Of the PRs that touch those packages, TopoMind's suites would have run 0%, 0%, 7%, 65% and 100% of their time (#894, #764, #833, #780, #831), TopoCore's 0–11% and TopoLink's 0–100%. The replay uses today's traces against older diffs, so it is approximate. The app bundles host and launch the whole app, so their traces are expected to be wider. Every `topo_ui` class launches the app, and its selection is expected to be coarse.
 
-**The bound, in buddybox slot time per four weeks.** The ceiling is *f* = 1: 18 × 32 min + 5 × 19 min = 671 min, about 11 h.
+**The bound, in buddybox slot time per four weeks.** The ceiling is *f* = 1: 20 × 32 min + 5 × 19 min = 735 min, about 12 h. That is against about 115 h of `topo_unit` and `topo_ui` tests in the 216 validations.
 
-| *f* | saved per four weeks |
-|---|---|
-| 0.3 | 3.4 h |
-| 0.5 | 5.6 h |
-| 1 | 11 h |
+| *f* | saved per four weeks | share of the 115 h |
+|---|---|---|
+| 0.3 | 3.7 h | 3% |
+| 0.5 | 6.1 h | 5% |
+| 1 | 12 h | 11% |
 
 **What recording costs.** Coverage slows the run it instruments. At 10% on every whole run, about 190 runs × 32 min × 0.1, it would cost about 10 h per four weeks, which is the whole ceiling. So a trace set is recorded on one whole run in ten, about 20 per four weeks, or about 1 h at 10%. Each eligible run takes the nearest set, measured as the tree diff (rule 1 below). Sparser sets mean wider diffs and more classes selected, and phase 1 measures that too.
 
-**Go or no-go.** After 30 eligible validations in shadow, the item goes to phase 2 if the measured *f* and the measured recording overhead give a net saving of at least 3 h per four weeks at that period's own counts, with no miss. Otherwise it stops at phase 1, the recording is removed, and the PM hears the figures.
+**Go or no-go.** Shadow computes the selection on every run whose diff gets past rules 1–3, whole runs included. That is about 60 runs per four weeks, so 30 take about two weeks. After 30, the item goes to phase 2 if the measured *f*, applied to the runs that would select, and the measured recording overhead give a net saving of at least 3 h per four weeks at that period's own counts, with no miss. "No miss" has little power: the kept runs held one genuine red `topo_unit` in 11 commits. The ready head's whole run is the real backstop. Short of the bar, the item stops at phase 1, the recording is removed, and the PM hears the figures.
 
 The larger lever is the build-config row: 105 validations run whole because the project changed, often only to add a file. That is outside this plan (*Considered and not done*).
 
@@ -95,9 +104,9 @@ The larger lever is the build-config row: 105 validations run whole because the 
 
 ## How a push selects
 
-`validate-and-push.sh` selects only on a push to a PR that the GitHub API says is a draft, and only for `topo_unit` and `topo_ui`. `--no-push`, `--suites`, `--lane`, `--whole`, a ready PR, a branch with no PR yet, or a state it cannot read: the suites run whole under their usual contexts. Otherwise `scripts/ci-select-tests.sh` returns, per suite, `whole` or a list of classes with a one-line reason. The reason goes in the run's log, and a short form (`N of M classes, set <sha>`) goes in the selected context's description.
+`validate-and-push.sh` selects only for `topo_unit` and `topo_ui`, and only on a push whose branch has no PR yet or whose PR the GitHub API says is a draft. It runs whole, under the usual contexts, on `--no-push`, `--suites`, `--lane`, `--whole`, a ready PR, or a PR state it cannot read. A branch pushed for the first time and then opened ready has a red `test` until a whole run is posted at its head, which is safe. Otherwise `scripts/ci-select-tests.sh` returns, per suite, `whole` or a list of classes with a one-line reason. The reason goes in the run's log, and a short form (`N of M classes, set <sha>`) goes in the selected context's description.
 
-1. **The set.** It takes the kept set for that suite whose tree differs least from the commit's in product paths, newest first on a tie. Ancestry does not matter: a set from another branch only adds that branch's paths to the diff, and so selects more. The diff is `git diff --no-renames --name-only <set tree> <commit>`. No set, a set that cannot be read, a `set.json` that differs in Xcode, runtime, lane, `project.yml` or `Package.resolved`, or a set tree no longer in the checkout: whole.
+1. **The set.** It takes the kept set for that suite whose tree differs least from the commit's in product paths, newest first on a tie. Ancestry does not matter: a set from another branch only adds that branch's paths to the diff, and so selects more. The diff is `git diff --no-renames --name-only <set tree> <commit>`. No set, a set that cannot be read, a `set.json` that differs in Xcode, runtime, `project.yml` or `Package.resolved`, or a set tree no longer in the checkout: whole. The lane is not a staleness field, because the lane's own deselection is applied after selection (rule 4).
 2. **Always-run paths.** A changed path that `SUITE_RULES` sends to this suite runs it whole unless it is a `.swift` file under `Apps/`, `Packages/*/Sources/`, `Tests/Client/` or `Tests/ClientUI/`. So `project.yml`, `Topo.xcodeproj/*`, `Package.swift`, `Package.resolved`, `Info.plist`, entitlements, resources and `models.json`, `THIRD-PARTY`, `patches/ish/*`, every non-Swift file under `Tests/` and `Packages/*/Tests/`, `Packages/TopoUserland/Tests/*`, the suite's own scripts and `pr-validate.yaml` all run it whole.
 3. **Untraced Swift.** A changed Swift file that `SUITE_RULES` sends to this suite and that no trace in the set includes runs it whole. So does a changed file in `launch`, because the host's launch sets up the state every class runs in.
 4. **Otherwise** it selects every class whose trace includes a changed file. It adds every class in a changed test file, every class the lane runs that has no trace in the set (new, renamed, failed or cut off last time), and the always-run classes. The list is then intersected with what the lane runs. For `topo_ui`'s quiet part, `MIC_CLASS` is taken out and the list replaces `-only-testing:TopoUITests`.
@@ -127,7 +136,7 @@ The list lives in the script with one line of reason per class. A class that rea
    - how wide `launch` and a typical class trace are.
 
    If `launch` covers most of the app's sources, *f* for `topo_unit` is near zero. The item then stops and says so to the PM.
-1. **Shadow (one PR, admin merge).** Record on one whole run in ten. Compute the selection on every eligible run, skip nothing, and log "would run N of M classes, X of Y s" and any miss. Go or no-go as in *What it would save*.
+1. **Shadow (one PR, admin merge).** Record on one whole run in ten. Compute the selection on every run that gets past rules 1–3, skip nothing, and log "would run N of M classes, X of Y s" and any miss. Go or no-go as in *What it would save*.
 2. **Select (one PR, admin merge).** The selected contexts, `--whole`, the `selected` mode of `ci-require-tests.sh` and the documentation in `docs/testing.md`.
 
 ## The hub timing flakes (#902)
