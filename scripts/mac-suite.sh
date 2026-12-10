@@ -409,6 +409,7 @@ bounded() {
     my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
     my $before = POSIX::SigSet->new;
     POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held, $before) or die "sigprocmask: $!\n";
+    now();
     my $child = fork // die "fork: $!\n";
     if (!$child) {
       POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
@@ -443,6 +444,7 @@ bounded() {
           my $got = sysread($from, $chunk, 65536);
           next if !defined $got && $!{EINTR};
           if ($got) { $text .= $chunk; next }
+          last unless defined $got;
           $ended = 1;
         }
         my $reaped = waitpid($ps, POSIX::WNOHANG());
@@ -467,8 +469,12 @@ bounded() {
     # A signal that waited for the listing of the one before it, inside a second of its end,
     # is sent to that tree rather than listing another, so it is late by one listing at most.
     my ($listed_at, @listed) = (now() - 60);
+    # Set first in the handler of the bound: a forwarded signal perl took before the alarm and runs
+    # under it returns at once, so nothing continues the command the bound has stopped.
+    my $bounding = 0;
     for my $name (qw(TERM INT HUP)) {
       $SIG{$name} = sub {
+        return if $bounding;
         local ($?, $!);
         POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held);
         kill "STOP", $child;
@@ -484,6 +490,7 @@ bounded() {
     # enforcing the bound: a write to it fails rather than ending the perl.
     $SIG{PIPE} = "IGNORE";
     $SIG{ALRM} = sub {
+      $bounding = 1;
       POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held);
       kill "STOP", $child;
       my ($whole, @all) = tree();

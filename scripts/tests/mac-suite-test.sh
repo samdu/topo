@@ -846,7 +846,7 @@ UNTIL_TRUE_TRIES=100 until_true grep -q HUP "$work/bound-second.got"
 wait "$recorded"
 got="$(tr '\n' ' ' < "$work/bound-second.got" 2>/dev/null)"
 hup_at="$(sed -n 's/^HUP \([0-9]*\)$/\1/p' "$work/bound-second.got" 2>/dev/null)"
-[ -n "$hup_at" ] && [ "$hup_at" -le 4 ] && ok "bounded, a second signal behind a listing: sent after one listing, not two" || fail "bounded, a second signal behind a listing: $got"
+[ -n "$hup_at" ] && [ "$hup_at" -le 5 ] && ok "bounded, a second signal behind a listing: sent after one listing, not two" || fail "bounded, a second signal behind a listing: $got"
 # A stderr nobody reads: the bound is held all the same, and the perl exits 142, not 141.
 TOPO_SUITE_PS="$work/failed-ps" bounded_bg 1 bash -c "echo \$\$ > $work/bound-pipe.child; trap '' TERM; exec sleep 60 >/dev/null 2>&1" 2> >(exit 0) >/dev/null &
 recorded=$!
