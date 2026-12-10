@@ -69,11 +69,14 @@ cat > "$work/bin/launchctl" <<'LAUNCHCTL'
 #!/usr/bin/env bash
 echo "$(basename "$HOME") $*" >> "$LAUNCHCTL_CALLS"
 state="$HOME/.reportcrash"
+loaded="$HOME/.reportcrash-unloaded"
 case "$1" in
-  disable) echo disabled > "$state" ;;
-  enable) echo enabled > "$state" ;;
+  disable) [ -z "${FAKE_REFUSE-}" ] || exit 1; echo disabled > "$state" ;;
+  enable) [ -z "${FAKE_REFUSE-}" ] || exit 1; echo enabled > "$state" ;;
   print-disabled) echo "disabled services = {"; [ "$(cat "$state" 2>/dev/null)" != disabled ] || echo '	"com.apple.ReportCrash" => disabled'; echo "}" ;;
-  bootout | bootstrap) ;;
+  print) [ ! -e "$loaded" ] || exit 113 ;;
+  bootout) [ ! -e "$loaded" ] || exit 3; : > "$loaded" ;;
+  bootstrap) [ -e "$loaded" ] || exit 5; rm -f "$loaded" ;;
   *) exit 64 ;;
 esac
 LAUNCHCTL
@@ -120,7 +123,7 @@ case "$out" in "laptop: held awake for "[01]" h "*" min more, 1 at once; unlocke
 count() { cat "$FAKE_HOSTS/$1/Library/Caches/topo-validate/slots.count" 2>/dev/null; }
 is "on: one validation at once, written there" "$(count laptop)" 1
 uid="$(id -u)"
-reporter_calls() { grep "^$1 " "$LAUNCHCTL_CALLS" | grep -v ' print-disabled ' | cut -d' ' -f2- | paste -sd'|' -; }
+reporter_calls() { grep "^$1 " "$LAUNCHCTL_CALLS" | grep -v -E ' print(-disabled)? ' | cut -d' ' -f2- | paste -sd'|' -; }
 is "on: the crash reporter of the uid it reaches is disabled and the running one ended" "$(reporter_calls laptop)" "disable gui/$uid/com.apple.ReportCrash|bootout gui/$uid/com.apple.ReportCrash"
 run on laptop 1 2
 is "on, two at once: exits 0" "$status" 0
@@ -151,6 +154,11 @@ echo enabled > "$FAKE_HOSTS/laptop/.reportcrash"
 run status
 case "$out" in $held_for"but its crash reporter is on, so a crash there puts up a dialog") ok "status: a held Mac whose crash reporter is on says so" ;; *) fail "status, crash reporter on: $out" ;; esac
 echo disabled > "$FAKE_HOSTS/laptop/.reportcrash"
+# Disabled and still running (its bootout refused, or loaded again since): said too.
+rm -f "$FAKE_HOSTS/laptop/.reportcrash-unloaded"
+run status
+case "$out" in $held_for"but its crash reporter is disabled but still running until that user next logs in, so a crash there can still put up a dialog") ok "status: a held Mac whose crash reporter is disabled but running says so" ;; *) fail "status, crash reporter running: $out" ;; esac
+: > "$FAKE_HOSTS/laptop/.reportcrash-unloaded"
 # What the Mac's own --check refuses, run from its validation checkout, is said after the rest,
 # less the lid and the session already said: here, its disk. The check is asked once, by a login
 # shell that enters the checkout itself, for the suites a lent Mac takes.
@@ -219,6 +227,17 @@ case "$out" in *"unlock it there"*) ok "a locked Mac: it is said" ;; *) fail "a 
 FAKE_AWAY=1 run on away 1
 is "another user's session on the screen: exits 1" "$status" 1
 is "another user's session on the screen: nothing started there" "$(awake away)" ""
+# A crash reporter that will not be disabled: the Mac is lent all the same, and that is said.
+FAKE_REFUSE=1 run on refusing 1
+is "a crash reporter that will not be disabled: exits 0" "$status" 0
+case "$out" in *"did not disable com.apple.ReportCrash"*"its crash reporter still on"*) ok "a crash reporter that will not be disabled: said, and not said off" ;; *) fail "a crash reporter that will not be disabled: $out" ;; esac
+grep -qx refusing "$TOPO_VALIDATE_CACHE/hosts" && ok "a crash reporter that will not be disabled: named" || fail "a crash reporter that will not be disabled: not named: $(file)"
+run off refusing
+# A Mac that cannot write its own record (a full disk, say) is not named, as before.
+mkdir -p "$FAKE_HOSTS/full/Library/Caches/topo-validate/slots.count"
+run on full 1
+is "a Mac that cannot write its count: exits 2" "$status" 2
+is "a Mac that cannot write its count: not named" "$(file)" "laptop|"
 FAKE_UNREACHABLE=gone run on gone 1
 is "a Mac not reached: exits 2" "$status" 2
 is "a Mac not reached: not named" "$(file)" "laptop|"
@@ -263,7 +282,7 @@ run off laptop
 is "off: exits 0" "$status" 0
 is "off: out of every line it was on, the rest left" "$(file)" "# the den|macXlocal|# a note|mac.local|"
 is "off: the hold is ended" "$(args "$held")" ""
-is "off: the crash reporter is enabled and loaded again" "$(grep '^laptop ' "$LAUNCHCTL_CALLS" | grep -v ' print-disabled ' | tail -n 2 | cut -d' ' -f2- | paste -sd'|' -)" "enable gui/$uid/com.apple.ReportCrash|bootstrap gui/$uid /System/Library/LaunchAgents/com.apple.ReportCrash.plist"
+is "off: the crash reporter is enabled and loaded again" "$(grep '^laptop ' "$LAUNCHCTL_CALLS" | grep -v -E ' print(-disabled)? ' | tail -n 2 | cut -d' ' -f2- | paste -sd'|' -)" "enable gui/$uid/com.apple.ReportCrash|bootstrap gui/$uid /System/Library/LaunchAgents/com.apple.ReportCrash.plist"
 case "$out" in *"its crash reporter is on"*) ok "off: it is said" ;; *) fail "off, crash reporter: $out" ;; esac
 # Not held with its crash reporter still off (a lapsed hold, an `off` that never reached it): said.
 echo disabled > "$FAKE_HOSTS/laptop/.reportcrash"

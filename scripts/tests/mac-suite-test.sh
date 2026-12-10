@@ -747,11 +747,11 @@ bounded "$@"' bounded "$2" bash -c "$3" 2>&1 >/dev/null)" && status=0 || status=
 }
 gone() { for _ in $(seq 30); do kill -0 "$1" 2>/dev/null || return 0; perl -e 'select(undef,undef,undef,0.1)'; done; kill "$1" 2>/dev/null; return 1; }
 started=$(date +%s)
-bounded_case bound-past 1 "sleep 60 & echo \$! > $work/bound-past.child; sleep 60"
+bounded_case bound-past 1 "sleep 60 >/dev/null 2>&1 & echo \$! > $work/bound-past.child; sleep 60"
 is "bounded, past its bound: exits 142" "$status" 142
 [ $(( $(date +%s) - started )) -lt 20 ] && ok "bounded, past its bound: ends at the bound, not the command's end" || fail "bounded, past its bound: waited the command out"
 gone "$child" && ok "bounded, past its bound: the command's child is ended too" || fail "bounded, past its bound: child $child outlived the bound"
-case "$said" in *"error: bash ran past its bound of 1 s; it and every process under it were ended."*) ok "bounded, past its bound: it is said" ;; *) fail "bounded, past its bound: $said" ;; esac
+case "$said" in *"error: bash ran past its bound of 1 s; it and the processes under it were ended."*) ok "bounded, past its bound: it is said" ;; *) fail "bounded, past its bound: $said" ;; esac
 bounded_case bound-exit 30 'exit 3'
 is "bounded, a command's own exit: passed through" "$status" 3
 bounded_case bound-killed 30 'kill -TERM $$'
@@ -763,6 +763,19 @@ for _ in $(seq 50); do [ -s "$work/bound-term.child" ] && break; perl -e 'select
 kill -TERM "$recorded"; wait "$recorded"; status=$?
 is "bounded, a TERM to the recorded pid: exits as its command did" "$status" 143
 gone "$(cat "$work/bound-term.child")" && ok "bounded, a TERM to the recorded pid: the command's child is ended too" || fail "bounded, a TERM to the recorded pid: the child outlived it"
+# A TERM the moment the perl starts, before its handlers could stand: the command never runs on
+# without it. A hundred tries, each command marked by its own argument, every one ended.
+left=""
+for n in $(seq 100); do
+  bash -c "$bound_fn"'
+bounded "$@"' bounded 30 /bin/sleep "77.$$$n" &
+  early=$!
+  perl -e "select(undef,undef,undef,0.00$((n % 10)))"
+  kill -TERM "$early"; wait "$early" 2>/dev/null
+done
+perl -e 'select(undef,undef,undef,0.3)'
+left="$(ps -axo pid=,args= | awk -v mark="77.$$" '$2 == "/bin/sleep" && index($3, mark) == 1 { print $1 }')"
+[ -z "$left" ] && ok "bounded, a TERM as it starts: no command outlives it" || { fail "bounded, a TERM as it starts: $(echo $left | wc -w | tr -d ' ') left running"; kill $left 2>/dev/null; }
 
 # --check: a Mac with everything, the guest's framework current, is passed with nothing run.
 check() {  # check <case> [suite...] — its exit in $status, what it said in $said

@@ -378,12 +378,15 @@ run() {
 # a hang is a failure with a log, minutes in, and a child of the command's that holds on (a test
 # runner, a simulator's tool) is ended with it rather than left running past the suite. Only ever
 # under `run`, whose background subshell this `exec` replaces with a perl that runs the command
-# as its child and waits on it, so the pid `run` records is that perl's: a TERM, INT or HUP to it
-# is passed on to the command and everything under it, and it exits as the command did. Past the
-# bound it takes the tree under the command from one listing of every process and sends KILL to
-# all of it at once, so no pid in it can be another's by the time it is signalled, says so on
-# stderr and exits 142, as a process ended by SIGALRM does. A descendant that left the tree before
-# the bound (a daemon, reparented to launchd) is not in it. The command stays in this script's
+# as its child and waits on it, so the pid `run` records is that perl's: a TERM or HUP to it is
+# passed on to the command and everything under it, and it exits as the command did (an INT is
+# passed on too, though a command `run` starts in the background ignores one, as it always has).
+# Those signals are held blocked from before the fork until the perl's own handlers stand, so one
+# that lands in between is passed on rather than ending the perl and leaving the command running.
+# Past the bound it takes the tree under the command from one listing of every process, sends
+# KILL to all of it, says so on stderr and exits 142, as a process ended by SIGALRM does. A
+# process the tree starts after that listing, or one that left it before (a daemon, reparented to
+# launchd), is not in it; the command itself always is. The command stays in this script's
 # process group, so a signal to that group reaches it too.
 bounded() {
   local seconds="$1"
@@ -391,8 +394,14 @@ bounded() {
   exec perl -e '
     use POSIX ();
     my $bound = shift;
+    my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
+    my $before = POSIX::SigSet->new;
+    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $held, $before) or die "sigprocmask: $!\n";
     my $child = fork // die "fork: $!\n";
-    if (!$child) { exec { $ARGV[0] } @ARGV; print STDERR "$ARGV[0]: $!\n"; POSIX::_exit(127) }
+    if (!$child) {
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
+      exec { $ARGV[0] } @ARGV; print STDERR "$ARGV[0]: $!\n"; POSIX::_exit(127);
+    }
     sub tree {
       my %under;
       for (`/bin/ps -A -o pid= -o ppid=`) { my ($pid, $parent) = split; push @{$under{$parent}}, $pid }
@@ -400,13 +409,14 @@ bounded() {
       for (my $i = 0; $i < @all; $i++) { push @all, @{$under{$all[$i]} || []} }
       @all;
     }
-    for my $name (qw(TERM INT HUP)) { $SIG{$name} = sub { kill $name, tree() } }
+    for my $name (qw(TERM INT HUP)) { $SIG{$name} = sub { local ($?, $!); kill $name, tree() } }
     $SIG{ALRM} = sub {
       kill "KILL", tree();
-      print STDERR "error: $ARGV[0] ran past its bound of $bound s; it and every process under it were ended.\n";
+      print STDERR "error: $ARGV[0] ran past its bound of $bound s; it and the processes under it were ended.\n";
       POSIX::_exit(142);
     };
     alarm $bound;
+    POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
     my $status;
     while (1) { my $got = waitpid($child, 0); if ($got == $child) { $status = $?; last } die "waitpid: $!\n" unless $!{EINTR} }
     exit($status & 127 ? 128 + ($status & 127) : $status >> 8)' "$seconds" "$@"
