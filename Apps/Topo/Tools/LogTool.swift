@@ -63,7 +63,7 @@ struct LogTool: Tool {
 
     The categories are \(LogCategory.allCases.map(\.rawValue).joined(separator: ", ")). cloud is iCloud's: each
     call that failed, with its mapped case and CloudKit's code, the chat's failure line put up and
-    taken down, and the widgets' slots: a line for each fetch of them (the slots it took, left,
+    taken down, and the widgets' slots: a line for each fetch of them while signed in (the slots it took, left,
     removed or could not read, and why) and lines for their writes (saved, cleared, settled, moved
     under it, or not written and still owed, and why); at debug, every call with its time and the records it named. A failed call is an error
     line, which off keeps. resident is the guest's own

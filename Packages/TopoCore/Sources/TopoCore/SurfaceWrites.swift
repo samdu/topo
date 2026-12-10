@@ -304,7 +304,11 @@ public final class SurfaceWrites {
                     }
                     return
                 case .settled:
-                    say("surfaces: \(slot) settled: the record at revision \(read.revision) already has what was owed, or nothing owed can be laid on it")
+                    if case .live = read {
+                        say("surfaces: \(slot) settled: the record at revision \(read.revision) already has what was owed, or nothing owed can be laid on it")
+                    } else {
+                        say("surfaces: \(slot) settled: no live record to lay what was owed on")
+                    }
                 case .clear:
                     if try await records.clear(slot: slot, runner: runner, at: now(), over: read) == nil {
                         say("surfaces: \(slot) had no record to clear")
@@ -322,7 +326,7 @@ public final class SurfaceWrites {
             } catch RecordDatabaseError.serverRecordChanged {
                 // Another device wrote the slot since the read: read again, and made again over
                 // what it wrote, with everything owed meanwhile.
-                say("surfaces: \(slot) moved since its read at revision \(read.revision); read again")
+                say("surfaces: \(slot) moved since its read at revision \(read.revision)")
                 continue
             }
             // Landed, or nothing to send: what was owed since is all that is still owed.
