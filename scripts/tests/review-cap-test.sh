@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Holds scripts/review-cap.sh, and scripts/review-verdicts.sh under it, against a fake `gh` answering
-# from a fixture of issue comments and the PR's labels. It holds that:
+# Holds scripts/review-cap.sh, and scripts/review-verdicts.sh under it, against the review tests'
+# fake `gh` (review-doubles.sh) answering from a fixture of issue comments and the PR's labels.
+# It holds that:
 #   - two verdicts by github-actions[bot] carrying the codex marker is `capped=false`, and nothing
 #     is posted;
 #   - a comment by anyone else carrying the marker text, first line and all, is not a verdict: two
@@ -26,48 +27,14 @@ work="$(mktemp -d -t review-cap-test)"
 trap 'rm -rf "$work"' EXIT
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/review-doubles.sh"
 
 MARKER='<!-- agent-review: codex -->'
 CAP_MARKER='<!-- topo-review-cap -->'
 
-mkdir -p "$work/bin"
-cat > "$work/bin/gh" <<'SH'
-#!/usr/bin/env bash
-# `gh api --paginate <endpoint>/comments --jq <expr>` answers from $FAKE_GH_PAGES, one JSON array per
-# page, applying the expression to each page as gh does; `gh api <endpoint> --jq <expr>` for the
-# issue itself answers an issue whose labels are $FAKE_GH_LABELS, comma-separated names.
-# `gh api --method POST … -f body=<text>` appends the body to $FAKE_GH_POSTS as one JSON string.
-# FAKE_GH_FAIL=1 fails every comment read, FAKE_GH_LABELS_FAIL=1 every issue read,
-# FAKE_GH_LABELS_FAIL_ONCE=<file> the first issue read (it makes the file), and FAKE_GH_POST_FAIL=1
-# every post.
-if [ "${2:-}" = --method ]; then
-  [ -z "${FAKE_GH_POST_FAIL:-}" ] || { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
-  while [ "$#" -gt 0 ]; do
-    case "$1" in -f) jq -nc --arg b "${2#body=}" '$b' >> "$FAKE_GH_POSTS"; shift 2 ;; *) shift ;; esac
-  done
-  echo '{"id": 99}'
-  exit 0
-fi
-expr="" endpoint=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in --jq) expr="$2"; shift 2 ;; repos/*) endpoint="$1"; shift ;; *) shift ;; esac
-done
-if [ "${endpoint%/comments}" = "$endpoint" ]; then
-  [ -z "${FAKE_GH_LABELS_FAIL:-}" ] || { echo "HTTP 504: Gateway Timeout" >&2; exit 1; }
-  if [ -n "${FAKE_GH_LABELS_FAIL_ONCE:-}" ] && [ ! -e "$FAKE_GH_LABELS_FAIL_ONCE" ]; then
-    : > "$FAKE_GH_LABELS_FAIL_ONCE"; echo "HTTP 502: Bad Gateway" >&2; exit 1
-  fi
-  jq -nc --arg l "${FAKE_GH_LABELS:-}" '{number: 7, labels: ($l | split(",") | map(select(. != "")) | map({name: .}))}' \
-    | jq -r "$expr"
-  exit 0
-fi
-[ -z "${FAKE_GH_FAIL:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
-jq -r "$expr" < "$FAKE_GH_PAGES"
-SH
-chmod +x "$work/bin/gh"
+fake_gh "$work/bin"
 
-# comment <login> <body> — one issue comment as the API returns it.
-comment() { jq -nc --arg login "$1" --arg body "$2" '{id: 1, user: {login: $login}, body: $body}'; }
+# verdict <round> — the bot's codex verdict for that round.
 verdict() { comment 'github-actions[bot]' "$MARKER
 <!-- agent-review-sha: $(printf '%040d' "$1") -->
 ### Codex review

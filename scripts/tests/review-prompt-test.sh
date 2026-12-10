@@ -37,37 +37,18 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/../review-prompt.sh"
 workflow="${WORKFLOW:-$here/../../.github/workflows/pr-validate.yaml}"
 [ -f "$workflow" ] || { echo "no workflow at $workflow" >&2; exit 2; }
-command -v node >/dev/null || { echo "node is required to run post_feedback's script" >&2; exit 2; }
 
 work="$(mktemp -d -t review-prompt-test)"
 trap 'rm -rf "$work"' EXIT
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/review-doubles.sh"
 
 MARKER='<!-- agent-review: codex -->'
 
 # --- post_feedback's script, run out of the workflow ------------------------------------------
 
-ruby -ryaml -e '
-  w = YAML.load_file(ARGV[0])
-  step = w.fetch("jobs").fetch("post_feedback").fetch("steps").find { |s| s["name"] == "Report Codex feedback" } or abort "no step Report Codex feedback in post_feedback"
-  print step.fetch("with").fetch("script")
-' "$workflow" > "$work/post-feedback.js" || exit 2
-[ -s "$work/post-feedback.js" ] || { echo "extracted an empty post_feedback script" >&2; exit 2; }
-
-{
-  echo "(async () => {"
-  echo "  const context = { repo: { owner: 'samdu', repo: 'topo' }, payload: { pull_request: { number: 7 } } }"
-  echo "  const github = { rest: { issues: { createComment: async (c) => { process.stdout.write(c.body) } } } }"
-  cat "$work/post-feedback.js"
-  echo "})().catch((e) => { console.error(e); process.exit(1) })"
-} > "$work/post-feedback-run.js"
-
-# posted <verdict json> <head sha> — the comment body post_feedback posts for that verdict.
-posted() {
-  printf '%s' "$1" > "$work/verdict.json"
-  CODEX_VERDICT_PATH="$work/verdict.json" HEAD_SHA="$2" node "$work/post-feedback-run.js"
-}
+post_feedback_runner || exit 2
 
 # --- the scratch repository -------------------------------------------------------------------
 
@@ -146,35 +127,11 @@ expected_since="$work/expected-since.txt"
 
 # --- the fake gh ------------------------------------------------------------------------------
 
-mkdir -p "$work/bin"
-cat > "$work/bin/gh" <<'SH'
-#!/usr/bin/env bash
-# Answers `gh api --paginate <endpoint> --jq <expr>` from $FAKE_GH_PAGES, a file of one JSON array
-# per page, applying the expression to each page as gh does; or fails as gh does.
-# FAKE_GH_FAIL=1 fails every call; FAKE_GH_FAIL_TIMES=<n> fails the first n.
-printf '%s\n' "$*" >> "$FAKE_GH_LOG"
-if [ -n "${FAKE_GH_FAIL:-}" ] || [ "$(wc -l < "$FAKE_GH_LOG")" -le "${FAKE_GH_FAIL_TIMES:-0}" ]; then
-  echo "HTTP 502: Bad Gateway (https://api.github.com/repos/samdu/topo/issues/7/comments)" >&2
-  exit 1
-fi
-expr=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in --jq) expr="$2"; shift 2 ;; *) shift ;; esac
-done
-jq -r "$expr" < "$FAKE_GH_PAGES"
-SH
-chmod +x "$work/bin/gh"
-
-# comment <login> <body> — one issue comment as the API returns it.
-comment() { jq -nc --arg login "$1" --arg body "$2" '{id: 1, user: {login: $login, type: "Bot"}, body: $body}'; }
+fake_gh "$work/bin"
 
 # The instructions are the workflow's own, read out of the prompt step, so an instruction taken out
 # of the yaml is taken out of what this test assembles.
-INSTRUCTIONS="$(ruby -ryaml -e '
-  w = YAML.load_file(ARGV[0])
-  step = w.fetch("jobs").fetch("codex").fetch("steps").find { |s| s["name"] == "Assemble the review prompt" } or abort "no step Assemble the review prompt in codex"
-  print step.fetch("env").fetch("PROMPT")
-' "$workflow")" || exit 2
+INSTRUCTIONS="$(step_value codex "Assemble the review prompt" env PROMPT)" || exit 2
 [ -n "$INSTRUCTIONS" ] || { echo "the workflow's PROMPT is empty" >&2; exit 2; }
 DESCRIPTION='What was done, and the Proof.'
 expected_first="$work/expected-first.txt"
@@ -320,11 +277,7 @@ else
   fail "post_feedback: the second line is $(sed -n 2p <<<"$body" | head -c 80)"
 fi
 # What it is given is the workflow's to decide: the PR head, never the merge ref's SHA.
-head_source="$(ruby -ryaml -e '
-  w = YAML.load_file(ARGV[0])
-  step = w.fetch("jobs").fetch("post_feedback").fetch("steps").find { |s| s["name"] == "Report Codex feedback" }
-  print step.fetch("env", {}).fetch("HEAD_SHA", "")
-' "$workflow")"
+head_source="$(step_value post_feedback "Report Codex feedback" env HEAD_SHA)"
 # shellcheck disable=SC2016 # the literal expression, not a shell one
 if [ "$head_source" = '${{ github.event.pull_request.head.sha }}' ]; then
   ok "post_feedback: HEAD_SHA is the PR head, github.event.pull_request.head.sha"
@@ -336,11 +289,7 @@ fi
 
 # The codex job's guard, run out of the workflow in the CI checkout: the merge ref merges the event's
 # head, or the job stops before anything is reviewed.
-ruby -ryaml -e '
-  w = YAML.load_file(ARGV[0])
-  step = w.fetch("jobs").fetch("codex").fetch("steps").find { |s| s["name"] == "The checkout is the event'"'"'s head" } or abort "no step The checkout is the event'"'"'s head in codex"
-  print step.fetch("run")
-' "$workflow" > "$work/guard.sh" || exit 2
+step_value codex "The checkout is the event's head" run > "$work/guard.sh" || exit 2
 [ -s "$work/guard.sh" ] || { echo "extracted an empty checkout guard" >&2; exit 2; }
 if (cd "$ci" && HEAD_SHA="$head" bash "$work/guard.sh") > "$work/guard-ok.out" 2>&1; then
   ok "guard: a merge ref merging the event's head passes"

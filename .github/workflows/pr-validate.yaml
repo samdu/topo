@@ -315,6 +315,8 @@ jobs:
             scripts/tests/hub-mind-test.sh scripts
             scripts/review-verdicts.sh scripts
             scripts/tests/review-verdict-test.sh scripts
+            scripts/review-lib.sh scripts
+            scripts/tests/review-doubles.sh scripts
             scripts/simulator-run.sh scripts
             scripts/tests/simulator-run-test.sh scripts
             scripts/tests/ci-audio-lane-test.sh scripts

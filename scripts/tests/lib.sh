@@ -11,6 +11,22 @@ is() {  # is <case> <got> <want>
   if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: got '$2', wanted '$3'"; fi
 }
 
+# expect_snippet <want> <case> <match> <script> — runs a workflow step's shell under `bash -eo pipefail`,
+# as Actions runs a `run:` step, with the environment the caller gives it. <want> is `pass` (exit 0),
+# `fail` (any other exit) or an exit status; <match>, when not empty, is a grep pattern its output
+# (stdout and stderr) must carry.
+expect_snippet() {
+  local want="$1" name="$2" match="$3" script="$4" out status
+  out="$(bash -eo pipefail "$script" 2>&1)" && status=0 || status=$?
+  case "$want" in
+    pass) [ "$status" = 0 ] || { fail "$name: exited $status: $out"; return; } ;;
+    fail) [ "$status" != 0 ] || { fail "$name: exited 0: $out"; return; } ;;
+    *) [ "$status" = "$want" ] || { fail "$name: exited $status, wanted $want: $out"; return; } ;;
+  esac
+  if [ -n "$match" ] && ! grep -q -- "$match" <<<"$out"; then fail "$name: no '$match' in: $out"; return; fi
+  ok "$name"
+}
+
 # until_true <command…> — runs the command every 0.1 s until it succeeds, for up to 10 s
 # (UNTIL_TRUE_TRIES, in tenths of a second, for another bound).
 until_true() { local n; for n in $(seq "${UNTIL_TRUE_TRIES:-100}"); do "$@" && return 0; perl -e 'select(undef,undef,undef,0.1)'; done; return 1; }

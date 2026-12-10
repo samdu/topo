@@ -153,16 +153,6 @@ results() {
   echo "${out# }"
 }
 
-# expect <want: pass|fail> <case> <match> <script> — runs a snippet with the environment given.
-expect() {
-  local want="$1" name="$2" match="$3" script="$4" out status
-  out="$(bash -eo pipefail "$script" 2>&1)" && status=0 || status=$?
-  if [ "$want" = pass ] && [ "$status" != 0 ]; then fail "$name: exited $status: $out"; return; fi
-  if [ "$want" = fail ] && [ "$status" = 0 ]; then fail "$name: exited 0: $out"; return; fi
-  if [ -n "$match" ] && ! grep -q -- "$match" <<<"$out"; then fail "$name: no '$match' in: $out"; return; fi
-  echo "ok   $name"
-}
-
 # `test`'s step. The fake gh answers one call, the combined status of the head it is given, with
 # FAKE_STATUSES as `context state` lines, and logs every call; anything else is exit 64.
 mkdir -p "$work/gh"
@@ -182,7 +172,7 @@ gate() {
   PATH="$work/gh:$PATH" GH_CALLS="$work/gh.calls" GITHUB_REPOSITORY=samdu/topo GH_TOKEN=x \
     FAKE_HEAD="${FAKE_HEAD:-$head_sha}" HEAD_SHA="${HEAD_SHA-$head_sha}" SELECT_RESULT="${SELECT_RESULT-success}" \
     SELECTED="${SELECTED-topo_unit=true topo_ui=true others=true scripts=true}" LANE="${LANE-fast}" SUITES_REASON="the reason" \
-    STATUS_WAIT="${STATUS_WAIT:-0}" expect "$1" "test: $2" "$3" "$work/gate.sh"
+    STATUS_WAIT="${STATUS_WAIT:-0}" expect_snippet "$1" "test: $2" "$3" "$work/gate.sh"
 }
 unread() {  # the case before it made no call at all
   [ ! -s "$work/gh.calls" ] && echo "ok   test: $1 reads no status" || fail "test: $1 read a status: $(cat "$work/gh.calls")"
@@ -254,35 +244,35 @@ FAKE_STATUSES="$all" STATUS_WAIT=60 gate pass "a status posted while it waits" "
 [ "$(wc -l < "$work/gh.calls")" -eq 2 ] && echo "ok   test: it read twice" || fail "test: it read $(wc -l < "$work/gh.calls") times"
 
 export IS_DRAFT=false CAP_RESULT=success CAPPED=false CODEX_RESULT=success FEEDBACK_RESULT=success
-SUITE_RESULTS="$(results none success)" expect pass "reviewer_ran: select and test succeeded" "The reviewer ran" "$work/ran.sh"
+SUITE_RESULTS="$(results none success)" expect_snippet pass "reviewer_ran: select and test succeeded" "The reviewer ran" "$work/ran.sh"
 for job in "${suite[@]}"; do
   for result in failure cancelled skipped; do
     SUITE_RESULTS="$(results "$job" "$result")" CODEX_RESULT=skipped FEEDBACK_RESULT=skipped \
-      expect fail "reviewer_ran: $job result=$result" "the suite did not pass.* $job ($result)" "$work/ran.sh"
+      expect_snippet fail "reviewer_ran: $job result=$result" "the suite did not pass.* $job ($result)" "$work/ran.sh"
   done
 done
 
 # The review cap: reviewer_ran passes, beside a red suite too, since `test` holds that; a draft is
 # still a draft; a count that failed is no verdict, named as review_cap's.
 CAPPED=true SUITE_RESULTS="$(results none success)" \
-  expect pass "reviewer_ran: review cap reached" "review cap is reached" "$work/ran.sh"
+  expect_snippet pass "reviewer_ran: review cap reached" "review cap is reached" "$work/ran.sh"
 CAPPED=true CODEX_RESULT=skipped FEEDBACK_RESULT=skipped SUITE_RESULTS="$(results test failure)" \
-  expect pass "reviewer_ran: review cap reached beside a red suite" "review cap is reached" "$work/ran.sh"
+  expect_snippet pass "reviewer_ran: review cap reached beside a red suite" "review cap is reached" "$work/ran.sh"
 IS_DRAFT=true CAPPED=true SUITE_RESULTS="$(results none success)" \
-  expect fail "reviewer_ran: a capped draft is a draft" "this PR is a draft" "$work/ran.sh"
+  expect_snippet fail "reviewer_ran: a capped draft is a draft" "this PR is a draft" "$work/ran.sh"
 for cap in failure cancelled; do
   CAP_RESULT="$cap" CAPPED="" CODEX_RESULT=skipped FEEDBACK_RESULT=skipped SUITE_RESULTS="$(results none success)" \
-    expect fail "reviewer_ran: review_cap $cap" "(review_cap: $cap)" "$work/ran.sh"
+    expect_snippet fail "reviewer_ran: review_cap $cap" "(review_cap: $cap)" "$work/ran.sh"
   # A review_cap that failed did not read the draft state: whatever IS_DRAFT holds, it is said as
   # the failed read it is, never as a draft.
   for draft in true ""; do
     IS_DRAFT="$draft" CAP_RESULT="$cap" CAPPED="" CODEX_RESULT=skipped FEEDBACK_RESULT=skipped SUITE_RESULTS="$(results none success)" \
-      expect fail "reviewer_ran: review_cap $cap beside IS_DRAFT=${draft:-empty} is the failed read" "could not be read.*(review_cap: $cap)" "$work/ran.sh"
+      expect_snippet fail "reviewer_ran: review_cap $cap beside IS_DRAFT=${draft:-empty} is the failed read" "could not be read.*(review_cap: $cap)" "$work/ran.sh"
   done
 done
 for codex in failure cancelled skipped; do
   CODEX_RESULT="$codex" FEEDBACK_RESULT=skipped SUITE_RESULTS="$(results none success)" \
-    expect fail "reviewer_ran: codex $codex beside a green suite" "the reviewer job did not complete (result: $codex)" "$work/ran.sh"
+    expect_snippet fail "reviewer_ran: codex $codex beside a green suite" "the reviewer job did not complete (result: $codex)" "$work/ran.sh"
 done
 
 # review_cap's draft step writes what the API said, the event having said `true`, and fails on

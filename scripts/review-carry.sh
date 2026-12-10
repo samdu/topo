@@ -31,17 +31,16 @@ set -euo pipefail
 : "${HEAD_SHA:?HEAD_SHA is the PR head this run validates}"
 : "${BASE_SHA:?BASE_SHA is the base branch SHA the PR merges into}"
 REMOTE="${REVIEW_REMOTE:-origin}"
-GH_ATTEMPTS="${REVIEW_GH_ATTEMPTS:-4}"
-GH_BACKOFF="${REVIEW_GH_BACKOFF:-5}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$here/review-lib.sh"
 
 log() { echo "review-carry: $*" >&2; }
 fresh() { log "$1, so the reviewer runs"; echo "carried=false"; exit 0; }
 
 bodies="$("$here/review-verdicts.sh")" || exit 1
 [ -n "$bodies" ] || fresh "no Codex verdict is on this PR"
-previous="$(tail -n 1 <<<"$bodies" | jq -r .)"
-prev_sha="$(sed -n '2s/^<!-- agent-review-sha: \([0-9a-f]\{40\}\) -->$/\1/p' <<<"$previous")"
+previous="$(newest_verdict "$bodies")"
+prev_sha="$(verdict_sha "$previous")"
 [ -n "$prev_sha" ] || fresh "the newest Codex verdict names no commit"
 [ "$prev_sha" != "$HEAD_SHA" ] || fresh "the newest Codex verdict read this head"
 # The newest verdict is the one carried, so a blocking one never is, whatever gate passed at its
@@ -50,21 +49,11 @@ prev_sha="$(sed -n '2s/^<!-- agent-review-sha: \([0-9a-f]\{40\}\) -->$/\1/p' <<<
 # never the banner's words quoted in a passing verdict's prose.
 case "$(sed -n '5p' <<<"$previous")" in '**Blocking —'*) fresh "the newest Codex verdict, at ${prev_sha:0:7}, is blocking" ;; esac
 
-err="$(mktemp)"
-trap 'rm -f "$err"' EXIT
-attempt=1
-until gate="$(gh api "repos/$GITHUB_REPOSITORY/commits/$prev_sha/check-runs?check_name=review_gate&per_page=100" \
-    --jq '[.check_runs[] | select(.app.slug == "github-actions" and any(.pull_requests[]; .number == '"$PR_NUMBER"')
-                            and .status == "completed" and (.conclusion != "cancelled" and .conclusion != "skipped"))]
-          | max_by(.completed_at) | .conclusion // "none"' 2>"$err")"; do
-  if [ "$attempt" -ge "$GH_ATTEMPTS" ]; then
-    log "::error::could not read review_gate at ${prev_sha:0:7} after $GH_ATTEMPTS attempts, so whether its verdict passed is unknown; re-run the job: $(head -n 1 "$err")"
-    exit 1
-  fi
-  log "could not read review_gate at ${prev_sha:0:7} (attempt $attempt of $GH_ATTEMPTS), retrying in $(( GH_BACKOFF * attempt ))s: $(head -n 1 "$err")"
-  sleep "$(( GH_BACKOFF * attempt ))"
-  attempt=$(( attempt + 1 ))
-done
+gate="$(review_gh "review_gate at ${prev_sha:0:7}" "whether its verdict passed" \
+  api "repos/$GITHUB_REPOSITORY/commits/$prev_sha/check-runs?check_name=review_gate&per_page=100" \
+  --jq '[.check_runs[] | select(.app.slug == "github-actions" and any(.pull_requests[]; .number == '"$PR_NUMBER"')
+                          and .status == "completed" and (.conclusion != "cancelled" and .conclusion != "skipped"))]
+        | max_by(.completed_at) | .conclusion // "none"')" || exit 1
 [ "$gate" = success ] || fresh "review_gate at ${prev_sha:0:7}, the head the newest verdict read, concluded ${gate:-nothing}, not success"
 
 # The job's checkout is one commit deep, and an ancestry or a merge base is read across history: a
