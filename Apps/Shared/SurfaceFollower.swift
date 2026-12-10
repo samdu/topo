@@ -208,11 +208,14 @@ final class SurfaceCache {
         }
         // A sign-out while this read was out emptied the group and what is kept of it; nothing
         // read before it is kept after.
-        guard standing() else { return false }
+        guard standing() else {
+            Self.log.notice("surfaces: a fetch ended by a sign-out while it read; nothing kept")
+            return false
+        }
         defaults.set(recheck.sorted(), forKey: Self.recheckKey)
         Self.log.notice("surfaces: fetched \(whole ? "from the start" : "since the last"): "
                         + (taken.isEmpty ? "nothing new" : taken.joined(separator: ", "))
-                        + (waiting.isEmpty ? "" : "; left for this device's own write: " + waiting.sorted().joined(separator: ", "))
+                        + (waiting.isEmpty ? "" : "; left for this device's own write: " + waiting.sorted().map { "\($0) (\(writer?.owes($0) == true ? "owed" : "written since the read"))" }.joined(separator: ", "))
                         + (recheck.subtracting(waiting).isEmpty ? "" : "; asked for again: " + recheck.subtracting(waiting).sorted().joined(separator: ", "))
                         + (unconfirmed ? "; the token kept back" : ""))
         if !unconfirmed { keep(token: changes.token) }

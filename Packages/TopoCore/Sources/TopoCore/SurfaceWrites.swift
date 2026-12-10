@@ -295,8 +295,11 @@ public final class SurfaceWrites {
                 case .settled:
                     Self.log.detail("surfaces: \(slot) owed nothing the record lacks, at revision \(read.revision)")
                 case .clear:
-                    try await records.clear(slot: slot, runner: runner, at: now(), over: read)
-                    Self.log.notice("surfaces: \(slot) cleared at revision \(read.revision + 1)")
+                    if try await records.clear(slot: slot, runner: runner, at: now(), over: read) == nil {
+                        Self.log.notice("surfaces: \(slot) had no record to clear")
+                    } else {
+                        Self.log.notice("surfaces: \(slot) cleared at revision \(read.revision + 1)")
+                    }
                 case .save(let document, let images, let own):
                     let revision = max(read.revision + 1, own)
                     try await records.save(SurfaceRecord(slot: slot, document: document, revision: revision, updated: now(),
