@@ -256,11 +256,16 @@ public final class SurfaceWrites {
         do {
             try await ensureZone()
         } catch {
+            Self.log.notice("surfaces: the zone could not be made sure of (\(CloudLog.describe(error))); \(owed.count) slot(s) still owed")
             return
         }
         for slot in owed.keys.sorted() {
             guard logins == login else { return }
-            try? await write(slot, records, login: login)
+            do {
+                try await write(slot, records, login: login)
+            } catch {
+                Self.log.notice("surfaces: \(slot) not written (\(CloudLog.describe(error))); still owed")
+            }
         }
     }
 
@@ -273,7 +278,10 @@ public final class SurfaceWrites {
             let read = try await records.read(slot: slot)
             // Asked after the read: a takeover that wrote the slot before it was read had already
             // said so here.
-            guard try await mayWrite() else { return }
+            guard try await mayWrite() else {
+                Self.log.notice("surfaces: \(slot) not written: this device may not write the slots now (its role says viewer); still owed")
+                return
+            }
             // Made from the read and sent with nothing awaited between: the login is checked, and
             // the device's copy read, as the last steps before the write leaves.
             guard logins == login, let what = owed[slot], expected[slot] == nil else { return }
@@ -282,21 +290,25 @@ public final class SurfaceWrites {
             do {
                 switch compose(slot, what, read) {
                 case .later:
+                    Self.log.notice("surfaces: \(slot) not written: this device's copy cannot be read just now; still owed")
                     return
                 case .settled:
-                    break
+                    Self.log.detail("surfaces: \(slot) owed nothing the record lacks, at revision \(read.revision)")
                 case .clear:
                     try await records.clear(slot: slot, runner: runner, at: now(), over: read)
+                    Self.log.notice("surfaces: \(slot) cleared at revision \(read.revision + 1)")
                 case .save(let document, let images, let own):
                     let revision = max(read.revision + 1, own)
                     try await records.save(SurfaceRecord(slot: slot, document: document, revision: revision, updated: now(),
                                                          runner: runner, images: images), over: read)
+                    Self.log.notice("surfaces: \(slot) saved at revision \(revision)")
                     guard logins == login else { return }
                     saved(slot, revision)
                 }
             } catch RecordDatabaseError.serverRecordChanged {
                 // Another device wrote the slot since the read: read again, and made again over
                 // what it wrote, with everything owed meanwhile.
+                Self.log.notice("surfaces: \(slot) moved since its read at revision \(read.revision); read again")
                 continue
             }
             // Landed, or nothing to send: what was owed since is all that is still owed.
@@ -313,7 +325,12 @@ public final class SurfaceWrites {
             store()
             return
         }
+        Self.log.notice("surfaces: \(slot) moved under three reads in a row; still owed")
     }
+
+    /// The `cloud` category, where a slot's write says what became of it: the slot's name and
+    /// revisions alone, never what the slot holds.
+    static let log = TopoLog(.cloud)
 
     // MARK: Keeping what is owed
 

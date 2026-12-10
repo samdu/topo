@@ -97,11 +97,18 @@ final class SurfaceCache {
             changes = try await records.changes(since: token)
         } catch RecordChangesError.tokenExpired {
             whole = true
-            guard let all = try? await records.changes(since: nil) else { return false }
-            changes = all
+            do {
+                changes = try await records.changes(since: nil)
+            } catch {
+                Self.log.notice("surfaces: the feed could not be read from the start (\(CloudLog.describe(error))); the copy kept")
+                return false
+            }
         } catch {
+            Self.log.notice("surfaces: the feed could not be read (\(CloudLog.describe(error))); the copy kept")
             return false
         }
+        // What this fetch did with each slot it was offered, said in one line at its end.
+        var taken: [String] = []
         var moved = false
         // Something the feed said that did not reach the group: the token stays where it was,
         // so the next read says it again, since a token past it never would.
@@ -128,9 +135,9 @@ final class SurfaceCache {
             guard standing() else { unconfirmed = true; return .done }
             let outcome = store.keep(record: surface, me: writer?.me, counting: writer != nil)
             switch outcome {
-            case .changed: moved = true
-            case .failed: unconfirmed = true
-            case .unchanged: break
+            case .changed: moved = true; taken.append("\(surface.slot) at \(surface.revision)")
+            case .failed: unconfirmed = true; taken.append("\(surface.slot) at \(surface.revision) not written")
+            case .unchanged: taken.append("\(surface.slot) at \(surface.revision) as held")
             }
             return outcome == .failed ? .failed : .done
         }
@@ -146,6 +153,7 @@ final class SurfaceCache {
             do {
                 try store.remove(slot: slot)
                 moved = true
+                taken.append("\(slot) removed")
                 return .done
             } catch {
                 unconfirmed = true
@@ -202,6 +210,11 @@ final class SurfaceCache {
         // read before it is kept after.
         guard standing() else { return false }
         defaults.set(recheck.sorted(), forKey: Self.recheckKey)
+        Self.log.notice("surfaces: fetched \(whole ? "from the start" : "since the last"): "
+                        + (taken.isEmpty ? "nothing new" : taken.joined(separator: ", "))
+                        + (waiting.isEmpty ? "" : "; left for this device's own write: " + waiting.sorted().joined(separator: ", "))
+                        + (recheck.subtracting(waiting).isEmpty ? "" : "; asked for again: " + recheck.subtracting(waiting).sorted().joined(separator: ", "))
+                        + (unconfirmed ? "; the token kept back" : ""))
         if !unconfirmed { keep(token: changes.token) }
         if moved { changed() }
         return true
@@ -236,6 +249,10 @@ final class SurfaceCache {
     enum Taken {
         case done, failed, waits
     }
+
+    /// The `cloud` category, where each fetch says what it did: slot names and revisions alone,
+    /// never what a slot holds.
+    static let log = TopoLog(.cloud)
 
     static func reloadWidgets() {
         #if os(watchOS)

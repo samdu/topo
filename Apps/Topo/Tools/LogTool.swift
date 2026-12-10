@@ -62,8 +62,10 @@ struct LogTool: Tool {
     longer holds" says lines before the page were lost.
 
     The categories are \(LogCategory.allCases.map(\.rawValue).joined(separator: ", ")). cloud is iCloud's: each
-    call that failed, with its mapped case and CloudKit's code, and the chat's failure line put up and
-    taken down; at debug, every call with its time and the records it named. A failed call is an error
+    call that failed, with its mapped case and CloudKit's code, the chat's failure line put up and
+    taken down, and the widgets' slots: each fetch of them (each slot taken at its revision, left
+    for this phone's own write or asked for again) and each write of one (saved, cleared, moved
+    under it or still owed, and why); at debug, every call with its time and the records it named. A failed call is an error
     line, which off keeps. resident is the guest's own
     running: its starts and exits and each trip to the background. --category keeps one category
     and --grep the lines whose message holds TEXT, whatever its case. The lines are this launch's
