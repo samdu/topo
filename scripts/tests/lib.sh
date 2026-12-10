@@ -11,8 +11,9 @@ is() {  # is <case> <got> <want>
   if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: got '$2', wanted '$3'"; fi
 }
 
-# until_true <command…> — runs the command every 0.1 s until it succeeds, for up to 10 s.
-until_true() { local n; for n in $(seq 100); do "$@" && return 0; perl -e 'select(undef,undef,undef,0.1)'; done; return 1; }
+# until_true <command…> — runs the command every 0.1 s until it succeeds, for up to 10 s
+# (UNTIL_TRUE_TRIES, in tenths of a second, for another bound).
+until_true() { local n; for n in $(seq "${UNTIL_TRUE_TRIES:-100}"); do "$@" && return 0; perl -e 'select(undef,undef,undef,0.1)'; done; return 1; }
 
 # repo <script> <dir> <path>... — a scratch repository holding <script> at scripts/<its name>,
 # whose last commit adds each path.

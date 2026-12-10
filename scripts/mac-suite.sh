@@ -391,7 +391,8 @@ run() {
 # Past the bound it stops the command (SIGSTOP, so it starts nothing more), takes the tree under
 # it from one listing of every process, sends KILL to the command and all of the tree, says so on
 # stderr and exits 142, as a process ended by SIGALRM does. The listing has a bound of its own
-# (`ps` given 10 s and then killed): one that does not answer, fails or lists nothing leaves the
+# (`ps` given 10 s on the monotonic clock to answer and exit, then killed and left): one that does
+# not answer or exit in time, fails or lists nothing leaves the
 # command killed and its descendants unlisted, and the line says they may still be running. A
 # process the tree starts between the stop and the listing, or one that left it before (a daemon,
 # reparented to launchd), is not in it; the command itself always is. The command stays in this
@@ -401,6 +402,7 @@ bounded() {
   shift
   exec perl -e '
     use POSIX ();
+    use Time::HiRes ();
     my $bound = shift;
     my $held = POSIX::SigSet->new(POSIX::SIGTERM(), POSIX::SIGINT(), POSIX::SIGHUP());
     my $before = POSIX::SigSet->new;
@@ -410,23 +412,43 @@ bounded() {
       POSIX::sigprocmask(POSIX::SIG_SETMASK(), $before);
       exec { $ARGV[0] } @ARGV; print STDERR "$ARGV[0]: $!\n"; POSIX::_exit(127);
     }
-    # Every process as "pid ppid" lines, or undef when ps does not answer whole inside 10 s.
-    # (TOPO_SUITE_PS names another ps for scripts/tests/mac-suite-test.sh alone.)
+    # Every process as "pid ppid" lines, or undef when ps has not answered whole and exited 0
+    # inside 10 s on the monotonic clock. It is forked by hand onto a plain pipe, so nothing here
+    # (a close, a handle going out of scope) waits on a ps that has not exited; one that has not by
+    # the deadline is killed and left. (TOPO_SUITE_PS names another ps for scripts/tests/mac-suite-test.sh alone.)
+    sub now { Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) }
     sub listing {
-      my $ps = open(my $out, "-|", $ENV{TOPO_SUITE_PS} || "/bin/ps", "-A", "-o", "pid=", "-o", "ppid=") or return undef;
-      my ($text, $bits, $chunk) = ("", "");
-      vec($bits, fileno($out), 1) = 1;
-      my $until = time + 10;
-      while ((my $left = $until - time) > 0) {
-        my $ready = select(my $can = $bits, undef, undef, $left);
-        next if $ready < 0 && $!{EINTR};
-        last if $ready <= 0;
-        my $got = sysread($out, $chunk, 65536);
-        next if !defined $got && $!{EINTR};
-        if (!$got) { close $out; return defined $got && $? == 0 && $text ne "" ? $text : undef }
-        $text .= $chunk;
+      my $until = now() + 10;
+      pipe(my $from, my $to) or return undef;
+      my $ps = fork;
+      if (!defined $ps) { close $from; close $to; return undef }
+      if (!$ps) {
+        close $from; open(STDOUT, ">&", $to) or POSIX::_exit(127);
+        my $cmd = $ENV{TOPO_SUITE_PS} || "/bin/ps";
+        exec { $cmd } $cmd, "-A", "-o", "pid=", "-o", "ppid="; POSIX::_exit(127);
       }
-      kill "KILL", $ps; close $out; return undef;
+      close $to;
+      my ($text, $bits, $chunk, $ended, $status) = ("", "", undef, 0, undef);
+      vec($bits, fileno($from), 1) = 1;
+      while ((my $left = $until - now()) > 0) {
+        if (!$ended) {
+          my $ready = select(my $can = $bits, undef, undef, $left);
+          next if $ready < 0 && $!{EINTR};
+          last if $ready < 0;
+          next if $ready == 0;
+          my $got = sysread($from, $chunk, 65536);
+          next if !defined $got && $!{EINTR};
+          if ($got) { $text .= $chunk; next }
+          $ended = 1;
+        }
+        my $reaped = waitpid($ps, POSIX::WNOHANG());
+        if ($reaped == $ps) { $status = $?; last }
+        last if $reaped < 0;
+        select(undef, undef, undef, 0.05);
+      }
+      close $from;
+      if (!defined $status) { kill "KILL", $ps; waitpid($ps, POSIX::WNOHANG()); return undef }
+      return $ended && $status == 0 && $text ne "" ? $text : undef;
     }
     # The command and every process under it, and whether the listing answered.
     sub tree {

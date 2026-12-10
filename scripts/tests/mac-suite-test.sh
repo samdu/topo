@@ -800,11 +800,33 @@ TOPO_SUITE_PS="$work/stalled-ps" bounded_bg 30 bash -c "echo \$\$ > $work/bound-
 recorded=$!
 until_true test -s "$work/bound-stalled-term.child"
 kill -TERM "$recorded"
-gone_by() { local n; for n in $(seq "$2"); do dead "$1" && return 0; perl -e 'select(undef,undef,undef,0.1)'; done; return 1; }
-gone_by "$(cat "$work/bound-stalled-term.child")" 150 && ok "bounded, a TERM while the listing never answers: the command ends at the listing's bound" || { fail "bounded, a TERM while the listing never answers: the command outlived the listing's bound"; kill "$(cat "$work/bound-stalled-term.child")" 2>/dev/null; }
+UNTIL_TRUE_TRIES=150 until_true dead "$(cat "$work/bound-stalled-term.child")" && ok "bounded, a TERM while the listing never answers: the command ends at the listing's bound" || { fail "bounded, a TERM while the listing never answers: the command outlived the listing's bound"; kill "$(cat "$work/bound-stalled-term.child")" 2>/dev/null; }
 wait "$recorded"; status=$?
 is "bounded, a TERM while the listing never answers: exits as its command did" "$status" 143
 case "$(cat "$work/bound-stalled-term.err")" in *"was sent SIGTERM, but the processes under it could not be listed and may still be running."*) ok "bounded, a TERM while the listing never answers: it is said" ;; *) fail "bounded, a TERM while the listing never answers: $(cat "$work/bound-stalled-term.err")" ;; esac
+# Listings that close their output and hang, fail, or list nothing: each ends the command at
+# its bound and says its descendants may still be running, none taken for a whole tree.
+printf '#!/bin/sh\nexec 1>&-\nexec sleep 60\n' > "$work/closed-ps"
+printf '#!/bin/sh\nexit 1\n' > "$work/failed-ps"
+printf '#!/bin/sh\nexit 0\n' > "$work/empty-ps"
+chmod +x "$work/closed-ps" "$work/failed-ps" "$work/empty-ps"
+for kind in closed failed empty; do
+  started=$(date +%s)
+  said="$(TOPO_SUITE_PS="$work/$kind-ps" bounded_bg 1 bash -c "echo \$\$ > $work/bound-$kind.child; exec sleep 60 >/dev/null 2>&1" 2>&1 >/dev/null)" && status=0 || status=$?
+  elapsed=$(( $(date +%s) - started ))
+  is "bounded, a listing $kind: exits 142" "$status" 142
+  [ "$elapsed" -le 16 ] && ok "bounded, a listing $kind: ends inside the listing's bound" || fail "bounded, a listing $kind: took $elapsed s"
+  until_true dead "$(cat "$work/bound-$kind.child" 2>/dev/null || echo 1)" && ok "bounded, a listing $kind: the command is ended" || fail "bounded, a listing $kind: the command outlived it"
+  case "$said" in *"could not be listed and may still be running."*) ok "bounded, a listing $kind: it is said" ;; *) fail "bounded, a listing $kind: $said" ;; esac
+done
+# A forwarded TERM lists the tree with the command stopped, so none of its children leaves first.
+printf '#!/bin/sh\nps -o stat= -p "$(cat %s/bound-stopped.child)" > %s/bound-stopped.stat\nexec /bin/ps "$@"\n' "$work" "$work" > "$work/watching-ps"
+chmod +x "$work/watching-ps"
+TOPO_SUITE_PS="$work/watching-ps" bounded_bg 30 bash -c "echo \$\$ > $work/bound-stopped.child; exec sleep 60 >/dev/null 2>&1" >/dev/null 2>&1 &
+recorded=$!
+until_true test -s "$work/bound-stopped.child"
+kill -TERM "$recorded"; wait "$recorded"
+case "$(cat "$work/bound-stopped.stat" 2>/dev/null)" in *T*) ok "bounded, a forwarded TERM: the command is stopped while its tree is listed" ;; *) fail "bounded, a forwarded TERM: the command's state while listed was '$(cat "$work/bound-stopped.stat" 2>/dev/null)'" ;; esac
 
 # --check: a Mac with everything, the guest's framework current, is passed with nothing run.
 check() {  # check <case> [suite...] — its exit in $status, what it said in $said
