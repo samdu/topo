@@ -280,7 +280,7 @@ final class SurfaceCache {
     static let log = TopoLog(.cloud)
     static let signedOut = "surfaces: a fetch ended by a sign-out while it read; nothing kept"
 
-    /// What the last fetch said in the `cloud` log.
+    /// The line the last fetch said in the `cloud` log, that one alone.
     private(set) var said = ""
 
     private func say(_ line: String) {

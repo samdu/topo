@@ -260,17 +260,16 @@ public final class SurfaceWrites {
         do {
             try await ensureZone()
         } catch {
+            guard logins == login else { return }
             say("surfaces: the zone could not be made sure of (\(CloudLog.describe(error))); still owed: \(owed.keys.sorted().joined(separator: ", "))")
             return
         }
         for slot in owed.keys.sorted() {
-            guard logins == login else {
-                say("surfaces: the login ended during a pass; what it owed is dropped with it")
-                return
-            }
+            guard logins == login else { return }
             do {
                 try await write(slot, records, login: login)
             } catch {
+                guard logins == login else { return }
                 say("surfaces: \(slot) not written (\(CloudLog.describe(error))); still owed")
             }
         }
@@ -286,6 +285,7 @@ public final class SurfaceWrites {
             // Asked after the read: a takeover that wrote the slot before it was read had already
             // said so here.
             guard try await mayWrite() else {
+                guard logins == login else { return }
                 say("surfaces: \(slot) not written: this device may not write the slots now (its role says viewer); still owed")
                 return
             }
@@ -339,6 +339,7 @@ public final class SurfaceWrites {
             store()
             return
         }
+        guard logins == login else { return }
         say("surfaces: \(slot) moved under three reads in a row; still owed")
     }
 
