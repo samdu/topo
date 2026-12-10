@@ -1746,7 +1746,7 @@ is "the line: empty when all are done" "$(tickets)" ""
 q="$TOPO_VALIDATE_CACHE/queue"
 began() { env LC_ALL=C TZ=UTC ps -o lstart= -p "$1"; }
 sleep 30 & gone=$!; gone_began="$(began "$gone")"; kill "$gone"; wait "$gone" 2>/dev/null
-sleep 30 & alive=$!
+sleep 600 & alive=$!
 printf '%s\n%s\n%s\n' "$gone" "$gone_began" "ended 0000001" > "$q/0000000000000001-0000001"
 printf '%s\n%s\n%s\n' "$alive" "Thu Jan  1 00:00:00 1970" "another 0000002" > "$q/0000000000000002-0000002"
 : > "$q/0000000000000003-0000003"
@@ -1776,7 +1776,7 @@ is "the process ahead ended: its ticket is removed" "$(tickets)" ""
 # The ps on PATH says every live process began in the one second FAKE_LSTART names, this run
 # and the ticket's included, so the ticket is of this run's own second whatever the clock does.
 export FAKE_LSTART="Mon Nov  9 08:00:00 2026"
-sleep 30 & fresh=$!
+sleep 600 & fresh=$!
 printf '%s\n%s\n%s\n' "$fresh" "$FAKE_LSTART" "fresh 0000009" > "$q/0000000000000009-0000009"
 PATH="$work/psbin:$PATH" LOCK_WAIT=2 validate
 unset FAKE_LSTART
@@ -1844,8 +1844,8 @@ looks() { wc -l < "$POLLS" 2>/dev/null | tr -d ' '; }
 # the checkout, where a run sent away at the allowance would come back behind every run that
 # began since.
 two_ahead() {
-  sleep 30 & first_ahead=$!
-  sleep 30 & second_ahead=$!
+  sleep 600 & first_ahead=$!
+  sleep 600 & second_ahead=$!
   printf '%s\n%s\n%s\n' "$first_ahead" "$(began "$first_ahead")" "ahead 0000007" > "$q/0000000000000007-0000007"
   printf '%s\n%s\n%s\n' "$second_ahead" "$(began "$second_ahead")" "ahead 0000008" > "$q/0000000000000008-0000008"
   steps "$1"; step 3 "kill $first_ahead"; step 6 "kill $second_ahead"
@@ -2118,7 +2118,7 @@ is "the line: empty when all are done" "$(tickets)" ""
 scratch named Packages/TopoLink/Package.swift
 sibling named free scripts/janitor.py; free_run="$other"
 q="$TOPO_VALIDATE_CACHE/queue"; mkdir -p "$q" "$TOPO_VALIDATE_CACHE/slots/1"
-sleep 60 & waits=$!
+sleep 600 & waits=$!
 printf '%s\n%s\n%s\n%s\n' "$waits" "$(began "$waits")" "named 0000001" "topo_unit" > "$q/0000000000000001-0000001"
 named_run() { out="$(cd "$free_run" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/named/record" TOPO_VALIDATE_SLOTS=2 LOCK_WAIT="$1" scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?; }
 named_run 2
@@ -2129,7 +2129,7 @@ until_true reached "$work/named/held"
 named_run 0
 is "a ticket whose name is held: a later run waits for nothing" "$status" 0
 kill "$(cat "$work/named/held")" "$name_holder" 2>/dev/null; wait "$name_holder" 2>/dev/null
-sleep 60 & left_going=$!
+sleep 600 & left_going=$!
 printf '%s\n%s\n%s\n' "$left_going" "$(began "$left_going")" topo_unit > "$TOPO_VALIDATE_CACHE/slots/1/suite"
 named_run 0
 is "a ticket whose name is on record as left going: a later run waits for nothing" "$status" 0
@@ -2447,3 +2447,4 @@ if [ "$failures" -ne 0 ]; then
   exit 1
 fi
 echo "all passed"
+

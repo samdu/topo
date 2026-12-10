@@ -1007,7 +1007,7 @@ if [ "$hold" = yes ]; then
   # run's: the lock itself is the kernel's to drop at exit, and a holder left behind would name a
   # finished hold to every run that waits. The limit's timer, the command's group and the
   # hold's simulator go with it, the simulator once the command has ended; no signal cuts that short.
-  timer=""
+  timer="" hold_made=""
   # The functions it calls are defined first, so a signal at any moment after this finds them.
   sim() { perl -e 'alarm shift; exec @ARGV or exit 127' "$HOLD_SIM_BOUND" xcrun simctl "$@"; }
   hold_devices() {
@@ -1015,6 +1015,7 @@ if [ "$hold" = yes ]; then
   }
   hold_simulator_gone() {
     local u
+    [ -n "$hold_made" ] || return 0
     for u in $(hold_devices); do sim shutdown "$u"; sim delete "$u"; done > /dev/null 2>&1 || true
     u="$(hold_devices)"
     [ -z "$u" ] || echo "error: the hold's simulator $(echo $u) is still on $(hostname -s); mac-suite.sh's sweep deletes it once this script has gone." >&2
@@ -1096,6 +1097,7 @@ if [ "$hold" = yes ]; then
     [.devices[$rt] // [] | .[] | select(.name | startswith("iPhone"))]
     | sort_by(.name) | .[0] | if . then .deviceTypeIdentifier else empty end' 2>/dev/null)" || type=""
   [ -n "$type" ] || { echo "error: no iPhone simulator of $HOLD_RUNTIME on $(hostname -s) to make the hold's simulator from; nothing was started." >&2; exit 70; }
+  hold_made=yes
   sim create "topo-validate-hold-$$" "$type" "$HOLD_RUNTIME" > /dev/null 2>&1 \
     || { echo "error: could not make the hold's simulator ($type, $HOLD_RUNTIME) within ${HOLD_SIM_BOUND}s; nothing was started." >&2; exit 70; }
   hold_udid="$(hold_devices)"
