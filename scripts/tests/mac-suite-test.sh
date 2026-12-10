@@ -795,6 +795,16 @@ is "bounded, a listing that never answers: exits 142" "$status" 142
 [ "$elapsed" -le 16 ] && ok "bounded, a listing that never answers: ends at the listing's bound" || fail "bounded, a listing that never answers: took $elapsed s"
 until_true dead "$(cat "$work/bound-stalled.child" 2>/dev/null || echo 1)" && ok "bounded, a listing that never answers: the command is ended" || fail "bounded, a listing that never answers: the command outlived it"
 case "$said" in *"it was ended, but the processes under it could not be listed and may still be running."*) ok "bounded, a listing that never answers: it is said" ;; *) fail "bounded, a listing that never answers: $said" ;; esac
+# A TERM while the listing would never answer: the command has it at the listing's bound, and that is said.
+TOPO_SUITE_PS="$work/stalled-ps" bounded_bg 30 bash -c "echo \$\$ > $work/bound-stalled-term.child; exec sleep 60 >/dev/null 2>&1" 2> "$work/bound-stalled-term.err" &
+recorded=$!
+until_true test -s "$work/bound-stalled-term.child"
+kill -TERM "$recorded"
+gone_by() { local n; for n in $(seq "$2"); do dead "$1" && return 0; perl -e 'select(undef,undef,undef,0.1)'; done; return 1; }
+gone_by "$(cat "$work/bound-stalled-term.child")" 150 && ok "bounded, a TERM while the listing never answers: the command ends at the listing's bound" || { fail "bounded, a TERM while the listing never answers: the command outlived the listing's bound"; kill "$(cat "$work/bound-stalled-term.child")" 2>/dev/null; }
+wait "$recorded"; status=$?
+is "bounded, a TERM while the listing never answers: exits as its command did" "$status" 143
+case "$(cat "$work/bound-stalled-term.err")" in *"was sent SIGTERM, but the processes under it could not be listed and may still be running."*) ok "bounded, a TERM while the listing never answers: it is said" ;; *) fail "bounded, a TERM while the listing never answers: $(cat "$work/bound-stalled-term.err")" ;; esac
 
 # --check: a Mac with everything, the guest's framework current, is passed with nothing run.
 check() {  # check <case> [suite...] — its exit in $status, what it said in $said

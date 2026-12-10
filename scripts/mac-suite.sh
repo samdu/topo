@@ -381,7 +381,10 @@ run() {
 # a simulator's tool) is ended with it rather than left running past the suite. Only ever under
 # `run`, whose background subshell this `exec` replaces with a perl that runs the command as its
 # child and waits on it, so the pid `run` records is that perl's: a TERM or HUP to it is passed on
-# to the command and everything under it, and it exits as the command did (an INT is passed on
+# to the command and everything under it that one listing finds, the command held stopped while
+# it is listed so its children are not orphaned out of the tree first (a listing that does not
+# answer, which has the bound below, sends it to the command alone, late by that bound, and is
+# said on stderr), and it exits as the command did (an INT is passed on
 # too, though a command `run` starts in the background ignores one, as it always has). Those
 # signals are held blocked from before the fork until the perl's own handlers stand, so one that
 # lands in between is passed on rather than ending the perl and leaving the command running.
@@ -435,7 +438,16 @@ bounded() {
       for (my $i = 0; $i < @all; $i++) { push @all, @{$under{$all[$i]} || []} }
       return (1, @all);
     }
-    for my $name (qw(TERM INT HUP)) { $SIG{$name} = sub { local ($?, $!); my (undef, @all) = tree(); kill $name, @all } }
+    for my $name (qw(TERM INT HUP)) {
+      $SIG{$name} = sub {
+        local ($?, $!);
+        kill "STOP", $child;
+        my ($whole, @all) = tree();
+        kill $name, @all;
+        kill "CONT", $child;
+        print STDERR "$ARGV[0] was sent SIG$name, but the processes under it could not be listed and may still be running.\n" unless $whole;
+      };
+    }
     $SIG{ALRM} = sub {
       kill "STOP", $child;
       my ($whole, @all) = tree();
