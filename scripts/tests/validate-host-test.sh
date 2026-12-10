@@ -8,9 +8,10 @@
 # not; two at once leave one hold, which `off` ends; `off` takes the name out wherever on a
 # line it stands, leaves the rest, and ends no process but the hold on record; and the number
 # of validations at once is one unless two is said, written on that Mac and said by `status`;
-# `on` turns the crash reporter of the uid it reaches off (disabled and ended), `off` turns it
-# on (enabled and loaded), a Mac refused is left as it was, and `status` says one on under a
-# hold or still off without one.
+# `on` stops the crash reporter of the uid it reaches (disabled, then booted out), `off` starts it
+# (enabled, then bootstrapped), each judged by whether it is loaded after and saying one that
+# is not as asked, a Mac refused is left as it was, and `status` says one running under a hold
+# or not running without one, whatever its disable says.
 #
 #   scripts/tests/validate-host-test.sh
 set -uo pipefail
@@ -71,12 +72,12 @@ echo "$(basename "$HOME") $*" >> "$LAUNCHCTL_CALLS"
 state="$HOME/.reportcrash"
 loaded="$HOME/.reportcrash-unloaded"
 case "$1" in
-  disable) [ -z "${FAKE_REFUSE-}" ] || exit 1; echo disabled > "$state" ;;
-  enable) [ -z "${FAKE_REFUSE-}" ] || exit 1; echo enabled > "$state" ;;
+  disable) echo disabled > "$state" ;;
+  enable) echo enabled > "$state" ;;
   print-disabled) echo "disabled services = {"; [ "$(cat "$state" 2>/dev/null)" != disabled ] || echo '	"com.apple.ReportCrash" => disabled'; echo "}" ;;
   print) [ ! -e "$loaded" ] || exit 113 ;;
-  bootout) [ ! -e "$loaded" ] || exit 3; : > "$loaded" ;;
-  bootstrap) [ -e "$loaded" ] || exit 5; rm -f "$loaded" ;;
+  bootout) [ -z "${FAKE_STAYS-}" ] || exit 1; [ ! -e "$loaded" ] || exit 3; : > "$loaded" ;;
+  bootstrap) [ -z "${FAKE_NOLOAD-}" ] || exit 5; [ -e "$loaded" ] || exit 5; rm -f "$loaded" ;;
   *) exit 64 ;;
 esac
 LAUNCHCTL
@@ -117,7 +118,7 @@ is "on: exits 0" "$status" 0
 is "on: named" "$(file)" "laptop|"
 is "on: held by the command it says, for the hour asked" "$(args "$first")" "/usr/bin/caffeinate -dimsu -t 3600"
 case "$out" in *"closed lid still sleeps it"*) ok "on: the lid is said" ;; *) fail "on: $out" ;; esac
-case "$out" in *"its crash reporter off"*) ok "on: the crash reporter is said" ;; *) fail "on, crash reporter: $out" ;; esac
+case "$out" in *"its crash reporter stopped"*) ok "on: the crash reporter is said" ;; *) fail "on, crash reporter: $out" ;; esac
 run status
 case "$out" in "laptop: held awake for "[01]" h "*" min more, 1 at once; unlocked, its lid open") ok "status: held, for how long, and one validation at once unless said" ;; *) fail "status: $out" ;; esac
 count() { cat "$FAKE_HOSTS/$1/Library/Caches/topo-validate/slots.count" 2>/dev/null; }
@@ -149,15 +150,11 @@ FAKE_LID=Yes run status
 case "$out" in $held_for"but $shut") ok "status: a held Mac whose lid is since closed is said" ;; *) fail "status, lid closed since: $out" ;; esac
 FAKE_LID=Yes FAKE_LOCKED=1 run status
 case "$out" in $held_for"but $shut; and $locked_encrypted") ok "status: a Mac both shut and locked names both" ;; *) fail "status, shut and locked: $out" ;; esac
-# A crash reporter turned on again under a hold, by hand or a login: status says it.
-echo enabled > "$FAKE_HOSTS/laptop/.reportcrash"
-run status
-case "$out" in $held_for"but its crash reporter is on, so a crash there puts up a dialog") ok "status: a held Mac whose crash reporter is on says so" ;; *) fail "status, crash reporter on: $out" ;; esac
-echo disabled > "$FAKE_HOSTS/laptop/.reportcrash"
-# Disabled and still running (its bootout refused, or loaded again since): said too.
+# A crash reporter running again under a hold (a login since, its disable notwithstanding):
+# status says it, judged by whether it is loaded and not by the disable.
 rm -f "$FAKE_HOSTS/laptop/.reportcrash-unloaded"
 run status
-case "$out" in $held_for"but its crash reporter is disabled but still running until that user next logs in, so a crash there can still put up a dialog") ok "status: a held Mac whose crash reporter is disabled but running says so" ;; *) fail "status, crash reporter running: $out" ;; esac
+case "$out" in $held_for"but its crash reporter is running, so a crash there can put up a dialog (\`on\` again stops it)") ok "status: a held Mac whose crash reporter runs again, though disabled, says so" ;; *) fail "status, crash reporter running: $out" ;; esac
 : > "$FAKE_HOSTS/laptop/.reportcrash-unloaded"
 # What the Mac's own --check refuses, run from its validation checkout, is said after the rest,
 # less the lid and the session already said: here, its disk. The check is asked once, by a login
@@ -227,11 +224,11 @@ case "$out" in *"unlock it there"*) ok "a locked Mac: it is said" ;; *) fail "a 
 FAKE_AWAY=1 run on away 1
 is "another user's session on the screen: exits 1" "$status" 1
 is "another user's session on the screen: nothing started there" "$(awake away)" ""
-# A crash reporter that will not be disabled: the Mac is lent all the same, and that is said.
-FAKE_REFUSE=1 run on refusing 1
-is "a crash reporter that will not be disabled: exits 0" "$status" 0
-case "$out" in *"did not disable com.apple.ReportCrash"*"its crash reporter still on"*) ok "a crash reporter that will not be disabled: said, and not said off" ;; *) fail "a crash reporter that will not be disabled: $out" ;; esac
-grep -qx refusing "$TOPO_VALIDATE_CACHE/hosts" && ok "a crash reporter that will not be disabled: named" || fail "a crash reporter that will not be disabled: not named: $(file)"
+# A crash reporter that will not stop: the Mac is lent all the same, and that is said.
+FAKE_STAYS=1 run on refusing 1
+is "a crash reporter that will not stop: exits 0" "$status" 0
+case "$out" in *"com.apple.ReportCrash is still running for"*"its crash reporter still running"*) ok "a crash reporter that will not stop: said, and not said stopped" ;; *) fail "a crash reporter that will not stop: $out" ;; esac
+grep -qx refusing "$TOPO_VALIDATE_CACHE/hosts" && ok "a crash reporter that will not stop: named" || fail "a crash reporter that will not stop: not named: $(file)"
 run off refusing
 # A Mac that cannot write its own record (a full disk, say) is not named, as before.
 mkdir -p "$FAKE_HOSTS/full/Library/Caches/topo-validate/slots.count"
@@ -283,12 +280,17 @@ is "off: exits 0" "$status" 0
 is "off: out of every line it was on, the rest left" "$(file)" "# the den|macXlocal|# a note|mac.local|"
 is "off: the hold is ended" "$(args "$held")" ""
 is "off: the crash reporter is enabled and loaded again" "$(grep '^laptop ' "$LAUNCHCTL_CALLS" | grep -v -E ' print(-disabled)? ' | tail -n 2 | cut -d' ' -f2- | paste -sd'|' -)" "enable gui/$uid/com.apple.ReportCrash|bootstrap gui/$uid /System/Library/LaunchAgents/com.apple.ReportCrash.plist"
-case "$out" in *"its crash reporter is on"*) ok "off: it is said" ;; *) fail "off, crash reporter: $out" ;; esac
-# Not held with its crash reporter still off (a lapsed hold, an `off` that never reached it): said.
-echo disabled > "$FAKE_HOSTS/laptop/.reportcrash"
+case "$out" in *"its crash reporter is running again"*) ok "off: it is said" ;; *) fail "off, crash reporter: $out" ;; esac
+# Not held with its crash reporter still stopped (a lapsed hold, an `off` that never reached it): said.
+: > "$FAKE_HOSTS/laptop/.reportcrash-unloaded"
 printf 'laptop\n' >> "$TOPO_VALIDATE_CACHE/hosts"
 run status
-case "$out" in *"laptop: not held awake, and its crash reporter is still off, which \`off\` turns back on"*) ok "status: a Mac not held whose crash reporter is still off says so" ;; *) fail "status, not held, reporter off: $out" ;; esac
+case "$out" in *"laptop: not held awake, and its crash reporter is not running, which \`off\` starts again"*) ok "status: a Mac not held whose crash reporter is stopped says so" ;; *) fail "status, not held, reporter stopped: $out" ;; esac
+# An `off` whose bootstrap is refused: the name and the hold go all the same, and that is said.
+FAKE_NOLOAD=1 run off laptop
+is "off, a crash reporter that will not start: exits 0" "$status" 0
+case "$out" in *"did not start again"*"starts at that user's next login"*) ok "off, a crash reporter that will not start: said" ;; *) fail "off, crash reporter will not start: $out" ;; esac
+printf 'laptop\n' >> "$TOPO_VALIDATE_CACHE/hosts"
 unname_laptop() { grep -vx laptop "$TOPO_VALIDATE_CACHE/hosts" > "$TOPO_VALIDATE_CACHE/hosts.t"; mv "$TOPO_VALIDATE_CACHE/hosts.t" "$TOPO_VALIDATE_CACHE/hosts"; }
 unname_laptop
 rm -f "$FAKE_HOSTS/laptop/.reportcrash"

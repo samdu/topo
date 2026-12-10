@@ -12,19 +12,20 @@
 # twelve), so it neither sleeps nor locks for idleness between suites. The Mac is unlocked by
 # its person first: `on` refuses one where the session of the user it reaches is not the one
 # on the screen, or is locked, since nothing here unlocks it, and names nothing. A closed lid
-# still sleeps it, whatever holds it awake. It also turns that user's crash reporter off
-# (`launchctl disable` and `bootout` of com.apple.ReportCrash in the gui domain of the uid it
-# reaches), so a simulator's app that crashes under a suite puts up no "quit unexpectedly"
-# dialog on the laptop's screen. `slots` is how many validations' suites the Mac
+# still sleeps it, whatever holds it awake. It also stops that user's crash reporter
+# (`launchctl bootout` of com.apple.ReportCrash in the gui domain of the uid it reaches, after a
+# `disable`), so that an app that crashes under a suite has no reporter to put a "quit
+# unexpectedly" dialog on the laptop's screen. A login since starts it again, whatever the
+# `disable` says, and `status` then says it is running. `slots` is how many validations' suites the Mac
 # runs at once, each in a checkout of its own and no two of one name: one unless two is
 # said, and written there (slots.count), where the script a validation sends reads it.
 #
 # `off` takes the name out and ends that `caffeinate`: the one whose pid, hours and end `on`
 # left on record there, and only while that pid is still that command and its hours are not
-# up; and turns the crash reporter back on (`enable`, and `bootstrap` of its own plist), whoever
-# turned it off, since lending is what it is off for. `status` says which Macs are named, how
+# up; and starts the crash reporter again (`enable`, and `bootstrap` of its own plist), whoever
+# stopped it, since lending is what it is stopped for. `status` says which Macs are named, how
 # each is held, whether each is unlocked with its lid open now, which a hold does not keep so,
-# a crash reporter on while held or still off while not, and what else that Mac's own
+# a crash reporter running while held or not running while not, and what else that Mac's own
 # `scripts/mac-suite.sh --check` refuses of the suites it takes (its disk, say), which stops
 # every run from sending it a suite. `on` again starts the hours
 # afresh. One `on` or `off` runs at a time on this Mac.
@@ -81,27 +82,25 @@ held() {
     && [ "$(ps -o args= -p "$pid" 2>/dev/null)" = "/usr/bin/caffeinate -dimsu -t $secs" ]
 }
 release() { if held; then kill "$pid" 2>/dev/null; fi; rm -f "$cache/awake"; }
-# The crash reporter of the user this reaches, by uid (502 for sam on thicc-boi): `disable` keeps
-# launchd from starting it again and `bootout` ends the one running now, which `disable` alone
-# leaves up until the next login. `bootstrap` after `enable` brings it back without one. A
-# refusal of `disable` or `enable` is said, and `on` then exits 77 once the rest is done; one of
-# `bootout` (nothing running) or `bootstrap` (already loaded) is the expected answer and is not.
+# The crash reporter of the user this reaches, by uid (502 for sam on thicc-boi). What stops it is
+# `bootout`, which ends the one loaded now; `bootstrap` loads it again. `disable` and `enable` are
+# asked too, but a system agent launchd marks force-enabled is loaded at login whatever they say
+# (the one on thicc-boi ran on in December under a disable from October), so neither is relied on: what is
+# judged, here and by `status`, is whether the reporter is loaded (`launchctl print` answers for
+# it). One still loaded after `on`, or not loaded after `off`, is said, and the side exits 77
+# once the rest is done.
 reporter="com.apple.ReportCrash"
 domain="gui/$(id -u)"
+crash_loaded() { launchctl print "$domain/$reporter" > /dev/null 2>&1; }
 crash_off() {
-  launchctl disable "$domain/$reporter" || { echo "note: on $(hostname -s) launchctl did not disable $reporter for $(id -un), so a crash there can put up a dialog." >&2; return 1; }
-  launchctl bootout "$domain/$reporter" 2>/dev/null || true
+  launchctl disable "$domain/$reporter" 2>/dev/null
+  launchctl bootout "$domain/$reporter" 2>/dev/null
+  ! crash_loaded || { echo "note: on $(hostname -s) $reporter is still running for $(id -un), so a crash there can put up a dialog." >&2; return 1; }
 }
 crash_on() {
-  launchctl enable "$domain/$reporter" || echo "note: on $(hostname -s) launchctl did not enable $reporter for $(id -un) again." >&2
-  launchctl bootstrap "$domain" "/System/Library/LaunchAgents/$reporter.plist" 2>/dev/null || true
-}
-crash_loaded() { launchctl print "$domain/$reporter" > /dev/null 2>&1; }
-crash_disabled() {
-  case "$(launchctl print-disabled "$domain" 2>/dev/null)" in
-    *"\"$reporter\" => disabled"* | *"\"$reporter\" => true"*) return 0 ;;
-    *) return 1 ;;
-  esac
+  launchctl enable "$domain/$reporter" 2>/dev/null
+  crash_loaded || launchctl bootstrap "$domain" "/System/Library/LaunchAgents/$reporter.plist" 2>/dev/null
+  crash_loaded || { echo "note: on $(hostname -s) $reporter did not start again for $(id -un); it starts at the next login of that user." >&2; return 1; }
 }
 # Whether the session of the user this reaches is the one on the screen and not locked, as
 # scripts/mac-suite.sh --check reads it.
@@ -134,7 +133,7 @@ case "$what" in
     echo "$slots" > "$cache/slots.count" || exit 1
     crash_off || exit 77
     ;;
-  off) crash_on; release ;;
+  off) crash_on || owed=yes; release || exit 1; [ -z "${owed-}" ] || exit 77 ;;
   status)
     # A suite running there now is the Mac taking suites, whatever its disk reads mid-suite. It is
     # read as a run there does (scripts/validate-and-push.sh, `going` and `left_in` in what it
@@ -183,16 +182,12 @@ case "$what" in
       fi
     fi
     if held; then
-      if ! crash_disabled; then
-        state="${state:+$state; and }its crash reporter is on, so a crash there puts up a dialog"
-      elif crash_loaded; then
-        state="${state:+$state; and }its crash reporter is disabled but still running until that user next logs in, so a crash there can still put up a dialog"
-      fi
+      ! crash_loaded || state="${state:+$state; and }its crash reporter is running, so a crash there can put up a dialog (\`on\` again stops it)"
       left=$((ends - $(date +%s)))
       state="${state:+but }${state:-unlocked, its lid open}"
       echo "held awake for $((left / 3600)) h $((left % 3600 / 60)) min more, $(cat "$cache/slots.count" 2>/dev/null || echo 1) at once; $state$refuses"
     else
-      ! crash_disabled || state="${state:+$state; and }its crash reporter is still off, which \`off\` turns back on"
+      crash_loaded || state="${state:+$state; and }its crash reporter is not running, which \`off\` starts again"
       echo "not held awake${state:+, and }$state$refuses"
     fi
     ;;
@@ -210,8 +205,8 @@ case "${1-}" in
     status=0
     ssh_to "$host" bash -s -- on "$((hours * 3600))" "$slots" <<<"$there" || status=$?
     case "$status" in
-      0) reporter="its crash reporter off" ;;
-      77) reporter="its crash reporter still on, as the note above says" ;;
+      0) reporter="its crash reporter stopped" ;;
+      77) reporter="its crash reporter still running, as the note above says" ;;
       76) exit 1 ;;
       *)
         # It may have been started there before the connection went: asked to end, once.
@@ -224,18 +219,20 @@ case "${1-}" in
       [ ! -s "$cache/hosts" ] || [ -z "$(tail -c 1 "$cache/hosts")" ] || echo >> "$cache/hosts"
       echo "$host" >> "$cache/hosts"
     fi
-    echo "$host is named in $cache/hosts and held awake for $hours hours with its display on, so it does not lock for idleness, $slots validation(s) at once, $reporter; a closed lid still sleeps it and a lock by hand stops it, and \`$0 status\` says so. \`$0 off $host\` ends the hold and turns the crash reporter back on."
+    echo "$host is named in $cache/hosts and held awake for $hours hours with its display on, so it does not lock for idleness, $slots validation(s) at once, $reporter; a closed lid still sleeps it and a lock by hand stops it, and \`$0 status\` says so. \`$0 off $host\` ends the hold and starts the crash reporter again."
     ;;
   off)
     host="${2-}"
     check_name "$host"
     alone
     unname "$host"
-    if ssh_to "$host" bash -s -- off <<<"$there"; then
-      echo "$host is no longer named, the hold this started there is ended, and its crash reporter is on."
-    else
-      echo "$host is no longer named; it was not reached, so the hold this started there ends by itself when its hours are up, and its crash reporter stays off until \`$0 off $host\` reaches it."
-    fi
+    status=0
+    ssh_to "$host" bash -s -- off <<<"$there" || status=$?
+    case "$status" in
+      0) echo "$host is no longer named, the hold this started there is ended, and its crash reporter is running again." ;;
+      77) echo "$host is no longer named and the hold this started there is ended; its crash reporter starts at that user's next login, as the note above says." ;;
+      *) echo "$host is no longer named; it was not reached, so the hold this started there ends by itself when its hours are up, and its crash reporter stays stopped until \`$0 off $host\` reaches it or that user next logs in." ;;
+    esac
     ;;
   status)
     [ -n "$(named)" ] || { echo "No Mac is named in $cache/hosts."; exit 0; }

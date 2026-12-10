@@ -95,15 +95,17 @@ SUITES=(topo_unit topo_ui others scripts)
 MIC_CLASS="TopoUITests/MicrophonePressTests"
 ORDER=(topo_unit topo_ui:quiet topo_ui topo_ui:mic others scripts)
 # What --check asks of the disk for each suite, as Finder counts it: a runtime's simulators, a
-# cold DerivedData and the pinned downloads are most of a suite's peak. Measured from buddybox's
-# free space (node_exporter's `node_filesystem_avail_bytes`, which leaves purgeable space out)
-# across the 53 full-lane runs that ran whole there from 11-24 to 12-09: a suite's drop from its
-# start to its lowest was at most 4.2 GB for topo_unit, 5.4 for topo_ui and 1.5 for others in
-# nine runs of ten, and 7.1, 7.8 and 2.7 in the cold runs of 12-03, the first after 361 GB of
-# Xcode's state there was cleared. Finder's figure counts purgeable space that macOS frees only as
-# the room is wanted, and less than a writer asks for at once: flat-boi passed this check at 10
-# on 12-06 and its topo_unit ran out of space (`No space left on device`) 18 minutes in. So the
-# floor is twice the cold peak, rounded up, and a Mac somebody else is using is not left full.
+# DerivedData, the package state and the pinned downloads are most of a suite's peak. Measured
+# from buddybox's free space (node_exporter's `node_filesystem_avail_bytes`, purgeable space left
+# out) across the 53 runs from 11-24 to 12-09 whose topo_unit, topo_ui and others all ran there:
+# a suite's drop from its start to its lowest was at most 4.2 GB for topo_unit, 5.4 for topo_ui
+# and 1.5 for others in nine runs of ten, and 7.1, 7.8 and 2.7 in the runs just after 361 GB was
+# freed there on 12-03, which kept 11 to 15 GB each, as state built afresh does. A topo_unit's
+# own lasting state on thicc-boi (its DerivedData, Xcode's module caches, build/packages) and
+# its booted simulator come to about 6 GB. flat-boi passed this check at 10 GB or more on 12-06
+# and its topo_unit ran out of space (`No space left on device`) 18 minutes in, so 10 was short
+# for a laptop whose state was not all built. The floor is twice the largest of those suite
+# peaks, rounded up, which also leaves a Mac somebody else is using not full.
 MIN_FREE_GB=16
 # Every test action runs without the diagnostics xcodebuild otherwise gathers after the last
 # test: `simctl diagnose` of the simulator, which copies every crash report on the Mac and
