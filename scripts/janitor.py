@@ -2476,10 +2476,10 @@ def notice_text(lines):
 
 
 DROPPED = re.compile(r"(\d+) older lines? not delivered in time (?:was|were) dropped\.")   # a notice an older janitor kept as a line
-# A commit as a line names one: hex with a letter, or seven to nine or forty digits (a
-# short hash as the lines print it, or a whole one), and not another number (a run's id
-# is eleven digits).
-SHA = re.compile(r"\b(?:(?=[0-9]*[a-f])[0-9a-f]{7,40}|[0-9]{7,9}|[0-9]{40})\b")
+# A commit as a line names one: hex with a letter, forty digits, or seven to nine digits
+# where the lines put a commit (after "at", "carries" or "head"); any other number (a
+# run's id, a figure in a title) is the line's own and is never folded away.
+SHA = re.compile(r"\b(?:(?=[0-9]*[a-f])[0-9a-f]{7,40}|[0-9]{40}|(?:(?<=\bat )|(?<=\bcarries )|(?<=\bhead ))[0-9]{7,9})\b")
 
 
 SAID = re.compile(r" \(said (\d+) times while the report was undelivered(?:; at ([0-9a-f, ]+?)(?: and more)?)?\)$")
