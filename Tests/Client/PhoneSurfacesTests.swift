@@ -161,6 +161,11 @@ final class PhoneSurfacesTests: XCTestCase {
         XCTAssertEqual(store.read(slot: "agenda")?.document.revision, held)
         XCTAssertEqual(reloads, 0)
         XCTAssertEqual(defaults.stringArray(forKey: SurfaceCache.recheckKey), ["agenda"], "not asked for again")
+        // Asked for by name with nothing new on the feed, it is left again, and said as owed.
+        let follower = cache()
+        await follower.fetch()
+        XCTAssertTrue(follower.said.contains("agenda at 2 left: this device owes it a write"),
+                      "a slot asked for by name and left again was not said as owed: \(follower.said)")
         // A clear on the record while the write is owed is left too.
         try await clears("agenda")
         await cache().fetch()
@@ -371,8 +376,10 @@ final class PhoneSurfacesTests: XCTestCase {
             try? store.removeEverything()
             return false
         }
-        let read = await cache(writer).fetch()
+        let follower = cache(writer)
+        let read = await follower.fetch()
         XCTAssertFalse(read)
+        XCTAssertEqual(follower.said, SurfaceCache.signedOut)
         XCTAssertEqual(store.slots(), [], "a fetch wrote a slot after the sign-out")
         XCTAssertNil(defaults.object(forKey: SurfaceCache.feedKey), "the token outlived the sign-out")
 

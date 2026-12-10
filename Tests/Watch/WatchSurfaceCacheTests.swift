@@ -248,6 +248,8 @@ final class WatchSurfaceCacheTests: XCTestCase {
         try await phoneClears("weather")
         try await locked { await cache.fetch() }
         XCTAssertEqual(store.slots(), ["weather"])
+        XCTAssertTrue(cache.said.contains("weather gone from the records, not removed from this copy ("), cache.said)
+        XCTAssertTrue(cache.said.hasSuffix("; the token kept back"), cache.said)
         await cache.fetch()
         XCTAssertEqual(store.slots(), [], "a deletion whose removal failed was never read again")
     }
@@ -345,12 +347,22 @@ final class WatchSurfaceCacheTests: XCTestCase {
         await zone.fail(feed: false, fetch: true)
         await cache.fetch()
         XCTAssertEqual(store.read(slot: "weather"), before, "a failed fetch was taken for a missing record")
+        XCTAssertTrue(cache.said.contains("weather not read by name (unavailable"), cache.said)
 
         // Unconfirmed, it is asked about again: the next read starts from the beginning, and once
         // the fetch by name answers, the slot goes.
         await zone.fail(feed: false, fetch: false)
         await cache.fetch()
         XCTAssertEqual(store.slots(), [], "a slot left unconfirmed was never asked about again")
+    }
+
+    /// A record whose document this device's reader refuses is said as refused, not as held.
+    func testARefusedDocumentIsSaidAsRefused() async throws {
+        try await phoneSets("agenda", "not a document", revision: 1)
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), [])
+        XCTAssertTrue(cache.said.contains("agenda at 1 refused by this device's reader"), cache.said)
+        XCTAssertFalse(cache.said.contains("not a document"), "a line held what the slot holds")
     }
 
     func testRecordIsReadNotTrusted() async throws {
