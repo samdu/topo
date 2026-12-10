@@ -251,7 +251,11 @@ public final class SurfaceWrites {
 
     private func pass() async {
         if unkept { store() }
-        guard !owed.isEmpty, let records = records() else { return }
+        guard !owed.isEmpty else { return }
+        guard let records = records() else {
+            say("surfaces: no records to reach just now; still owed: \(owed.keys.sorted().joined(separator: ", "))")
+            return
+        }
         let login = logins
         do {
             try await ensureZone()
@@ -260,7 +264,10 @@ public final class SurfaceWrites {
             return
         }
         for slot in owed.keys.sorted() {
-            guard logins == login else { return }
+            guard logins == login else {
+                say("surfaces: the login ended during a pass; what it owed is dropped with it")
+                return
+            }
             do {
                 try await write(slot, records, login: login)
             } catch {
@@ -290,7 +297,11 @@ public final class SurfaceWrites {
             do {
                 switch compose(slot, what, read) {
                 case .later:
-                    say("surfaces: \(slot) not written: its copy here or its record cannot be read just now; still owed")
+                    if case .unreadable = read, what != .whole {
+                        say("surfaces: \(slot) not written: its record cannot be read just now; still owed")
+                    } else {
+                        say("surfaces: \(slot) not written: this device's copy cannot be read just now; still owed")
+                    }
                     return
                 case .settled:
                     say("surfaces: \(slot) settled: the record at revision \(read.revision) already has what was owed, or nothing owed can be laid on it")

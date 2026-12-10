@@ -432,7 +432,7 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
 
         phone.unreadable = ["agenda"]
         await phone.writes.flush()
-        #expect(phone.writes.said.contains("surfaces: agenda not written: its copy here or its record cannot be read just now; still owed"))
+        #expect(phone.writes.said.contains("surfaces: agenda not written: this device's copy cannot be read just now; still owed"))
         phone.unreadable = []
         await phone.writes.flush()
 
