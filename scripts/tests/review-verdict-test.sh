@@ -276,14 +276,9 @@ CARRIED=true CARRIED_FROM=0123456789abcdef0123456789abcdef01234567 CAPPED=false 
 # reviewer_ran on a carry: green once the suites passed, with the carry said; red on a red
 # `test`, named, whatever the carry says, since that is why no reviewer was wanted.
 ran() {  # ran <name> <test result> <want exit> <wanted in the log>
-  local status
   IS_DRAFT=false SUITE_RESULTS="select=success test=$2" CAP_RESULT=success CAPPED=false CODEX_RESULT=skipped \
     FEEDBACK_RESULT=skipped CARRIED=true CARRIED_FROM=0123456789abcdef0123456789abcdef01234567 \
-    bash "$work/reviewer-ran.sh" > "$work/$1.ran.log" 2>&1
-  status=$?
-  if [ "$status" != "$3" ]; then fail "$1: reviewer_ran exited $status, wanted $3"; sed 's/^/    | /' "$work/$1.ran.log"; return; fi
-  if grep -qF "$4" "$work/$1.ran.log"; then echo "ok   $1: reviewer_ran exits $3 and says so"
-  else fail "$1: reviewer_ran's log does not say '$4'"; sed 's/^/    | /' "$work/$1.ran.log"; fi
+    expect_snippet "$3" "$1: reviewer_ran exits $3 and says so" "$4" "$work/reviewer-ran.sh"
 }
 ran carried-suites-green success 0 "The verdict read at 0123456 is carried"
 ran carried-test-red failure 1 "the suite did not pass — test (failure)"
