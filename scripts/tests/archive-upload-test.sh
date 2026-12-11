@@ -25,7 +25,7 @@ fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 
 tree="$work/tree"
 mkdir -p "$tree/scripts" "$tree/Distribution" "$work/bin"
-cp "$here/../archive-upload.sh" "$here/../asc-pem.sh" "$here/../check-built-assets.sh" "$here/../secret-env.sh" "$tree/scripts/"
+cp "$here/../archive-upload.sh" "$here/../mac-suite.sh" "$here/../asc-pem.sh" "$here/../check-built-assets.sh" "$here/../secret-env.sh" "$tree/scripts/"
 # The bundle scripts: `pin` answers VOICE_PIN or EAR_PIN, the bundle the record names unless set.
 cat > "$tree/scripts/phonon-bundles.sh" <<'FAKE'
 #!/bin/sh
@@ -59,6 +59,7 @@ git -C "$tree" update-ref refs/remotes/origin/main HEAD
 # xcodegen: one line per call; with FAKE_DRIFT set, generation writes a project the commit does not hold.
 cat > "$work/bin/xcodegen" <<'FAKE'
 #!/bin/sh
+[ "$1" = --version ] && { echo "Version: ${FAKE_XCODEGEN_VERSION:-2.46.0}"; exit 0; }
 echo "xcodegen $*" >> "$CALLS"
 [ -z "${FAKE_DRIFT-}" ] || { mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj; }
 FAKE
@@ -520,6 +521,12 @@ grep -q '^xcodebuild\|upload-\|build-ish' "$work/drift" && fail "an upload over 
 grep -q 'changes the committed Topo.xcodeproj' "$work/out" && grep -q 'Topo.xcodeproj/project.pbxproj' "$work/out" \
     || fail "a drifted project is not said with its file: $(cat "$work/out")"
 rm -rf "$tree/Topo.xcodeproj/project.pbxproj"
+# Another XcodeGen is refused before it generates anything.
+if FAKE_XCODEGEN_VERSION=2.45.0 ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/xcodegen-version" --upload; then
+    fail "an upload with another XcodeGen went on"
+fi
+grep -q '^xcodegen generate\|^xcodebuild\|build-ish' "$work/xcodegen-version" && fail "another XcodeGen generated or built: $(cat "$work/xcodegen-version")"
+grep -q "not Version: 2.46.0" "$work/out" || fail "another XcodeGen is not said: $(cat "$work/out")"
 
 [ "$failures" -eq 0 ] || { echo "$failures case(s) failed" >&2; exit 1; }
 echo "archive-upload.sh: an upload is refused before anything is built, naming the flag to run with, unless each pack not uploaded with it is served by App Store Connect at the version recorded for the bundle its script pins, and ready; a tree whose generation changes the committed project builds nothing; a pack uploaded with the build is recorded at the version listed after it, and one not ready stops the build's upload; an archive carrying the voice's bundle is refused; --voice packages the voice's pack and uploads it before the build, and --ear the ear's; with a key kept as hex, in the environment or the keychain, or in 1Password where the keychain answers empty, the archive, the export and altool each get it as a .p8 that is a key, and it is gone after; what is not a key builds nothing; with none the archive runs plain and an upload or a validation is refused before anything is built; the packages resolve into build/packages, kept for the pins they were resolved from"

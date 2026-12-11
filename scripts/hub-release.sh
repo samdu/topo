@@ -90,6 +90,10 @@ if [ "${NOTARISE:-1}" != 0 ]; then
   # The committed project is what this builds, and the suites build one generated from project.yml:
   # a tree whose generation changes the committed one is refused, since what was validated is not
   # what would ship (scripts/mac-suite.sh holds the two the same before every suite).
+  # Another XcodeGen writes another project: generation is held to the suites' pin (scripts/mac-suite.sh).
+  xcodegen_pin="$(sed -n 's/^XCODEGEN_VERSION="\(.*\)"$/\1/p' scripts/mac-suite.sh)"
+  [ -n "$xcodegen_pin" ] && [ "$(xcodegen --version 2>/dev/null)" = "Version: $xcodegen_pin" ] \
+    || { echo "xcodegen is '$(xcodegen --version 2>&1 | head -n 1)', not Version: ${xcodegen_pin:-(no pin in scripts/mac-suite.sh)}, so its project cannot be compared with the committed one" >&2; exit 1; }
   xcodegen generate --spec project.yml >/dev/null \
     || { echo "xcodegen could not generate the project, so whether the committed one is current is unknown" >&2; exit 1; }
   drift="$(git -C "$root" status --porcelain -- Topo.xcodeproj/project.pbxproj Topo.xcodeproj/xcshareddata/xcschemes)" \

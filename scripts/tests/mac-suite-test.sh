@@ -680,10 +680,12 @@ grep -q 'git could not say' "$work/drift-unknown.log" && ok "drift unknown: the 
 
 # xcode_app <dir> <name> <version> — an installed Xcode as the locator reads it.
 # Its git is the real one, which the drift check asks through the /usr/bin shim under DEVELOPER_DIR.
+# The fake Xcodes hold no git, and /usr/bin/git asks DEVELOPER_DIR's: the run is given the real one.
 real_git="$(xcrun --find git)"
+printf '#!/bin/sh\nexec %q "$@"\n' "$real_git" > "$work/bin/git"
+chmod +x "$work/bin/git"
 xcode_app() {
   mkdir -p "$1/$2/Contents/Developer/usr/bin"
-  ln -s "$real_git" "$1/$2/Contents/Developer/usr/bin/git"
   plutil -create xml1 "$1/$2/Contents/version.plist"
   plutil -insert CFBundleShortVersionString -string "$3" "$1/$2/Contents/version.plist"
 }

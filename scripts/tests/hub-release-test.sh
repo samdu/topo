@@ -24,27 +24,33 @@ for tool in op security xcodebuild; do
   chmod +x "$work/bin/$tool"
 done
 # xcodegen, which writes a project the commit does not hold when $work/drift exists.
-printf '#!/bin/sh\necho "xcodegen $*" >> "%s"\n[ ! -e "%s" ] || { mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj; }\n' "$work/generated" "$work/drift" > "$work/bin/xcodegen"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "Version: ${FAKE_XCODEGEN_VERSION:-2.46.0}"; exit 0; }\necho "xcodegen $*" >> "%s"\n[ ! -e "%s" ] || { mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj; }\n' "$work/generated" "$work/drift" > "$work/bin/xcodegen"
 chmod +x "$work/bin/xcodegen"
 # xcrun's stapler, which validates an image whose words are "stapled" and no other.
 printf '#!/bin/sh\n[ "$1 $2" = "stapler validate" ] && grep -qx stapled "$3"\n' > "$work/bin/xcrun"
 chmod +x "$work/bin/xcrun"
+# A repository holding the script and mac-suite.sh, whose XcodeGen pin the release reads.
+release_repo() {
+  repo "$here/../hub-release.sh" "$1"
+  cp "$here/../mac-suite.sh" "$1/scripts/mac-suite.sh"
+  git -C "$1" add -A && git -C "$1" -c user.name=t -c user.email=t@t commit -qm 'mac-suite'
+}
 run() { ( cd "$1" && shift && PATH="$work/bin:$PATH" "$@" 2>&1 ); }
 
-repo "$here/../hub-release.sh" "$work/dirty"
+release_repo "$work/dirty"
 echo changed >> "$work/dirty/scripts/hub-release.sh"
 out="$(run "$work/dirty" scripts/hub-release.sh)"; code=$?
 is "a dirty tree is refused" "$code" 1
 case "$out" in *"uncommitted changes"*) ok "and says so" ;; *) fail "a dirty tree: said '$out'" ;; esac
 
-repo "$here/../hub-release.sh" "$work/untracked"
+release_repo "$work/untracked"
 mkdir -p "$work/untracked/Packages" && echo 'let x = 1' > "$work/untracked/Packages/New.swift"
 out="$(run "$work/untracked" scripts/hub-release.sh)"; code=$?
 is "an untracked file is refused" "$code" 1
 case "$out" in *"untracked files"*) ok "and says so" ;; *) fail "an untracked file: said '$out'" ;; esac
 
 # A pushed commit, and a feed answered by a curl of the test's: $work/feed's words and status.
-repo "$here/../hub-release.sh" "$work/pushed"
+release_repo "$work/pushed"
 git -C "$work/pushed" update-ref refs/remotes/origin/scratch HEAD
 printf '#!/bin/sh\ncat "%s"\n' "$work/feed" > "$work/bin/curl"
 chmod +x "$work/bin/curl"
@@ -89,7 +95,7 @@ out="$(run "$work/pushed" env FIRST=1 BUILD=1 scripts/hub-release.sh)"
 grep -q '^op read' "$work/calls" 2>/dev/null && ok "FIRST=1 lets a feed that is not there pass" || fail "a first release: '$out'"
 rm -f "$work/calls"
 
-repo "$here/../hub-release.sh" "$work/local"
+release_repo "$work/local"
 out="$(run "$work/local" scripts/hub-release.sh)"; code=$?
 is "a commit on no remote branch is refused" "$code" 1
 case "$out" in *"on no remote branch"*) ok "and says so" ;; *) fail "an unpushed commit: said '$out'" ;; esac
@@ -159,7 +165,7 @@ out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t scripts/hub-release.sh --publish)"; code=
 rm -rf "$rel"
 
 # A release whose generation changes the committed project is refused before the vault or a build.
-repo "$here/../hub-release.sh" "$work/drifted"
+release_repo "$work/drifted"
 git -C "$work/drifted" update-ref refs/remotes/origin/scratch HEAD
 : > "$work/drift"; rm -f "$work/calls"
 out="$(run "$work/drifted" env BUILD=9999 scripts/hub-release.sh)"; code=$?
@@ -167,6 +173,12 @@ rm -f "$work/drift"
 is "a release whose generation changes the committed project is refused" "$code" 1
 case "$out" in *"changes the committed Topo.xcodeproj"*"Topo.xcodeproj/project.pbxproj"*) ok "and says so, naming the file" ;; *) fail "a drifted project: said '$out'" ;; esac
 [ ! -e "$work/calls" ] && ok "and nothing is read from the vault or built" || fail "a drifted project reached $(cat "$work/calls")"
+rm -f "$work/generated"; rm -r "$work/drifted/Topo.xcodeproj"
+out="$(run "$work/drifted" env FAKE_XCODEGEN_VERSION=2.45.0 BUILD=9999 scripts/hub-release.sh)"; code=$?
+is "a release with another XcodeGen is refused" "$code" 1
+case "$out" in *"not Version: 2.46.0"*) ok "and says which" ;; *) fail "another XcodeGen: said '$out'" ;; esac
+[ ! -e "$work/generated" ] && ok "and generates nothing" || fail "another XcodeGen generated"
+: > "$work/generated"; run "$work/drifted" env BUILD=9999 scripts/hub-release.sh >/dev/null
 grep -q "^xcodegen generate --spec project.yml$" "$work/generated" && ok "a release generates the project to compare" || fail "no generation: $(cat "$work/generated" 2>/dev/null)"
 
 seed="$(printf '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60' | xxd -r -p | base64)"

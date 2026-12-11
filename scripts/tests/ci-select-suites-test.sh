@@ -544,43 +544,94 @@ pair "the hub's setting beside the hub's pin" "$OTHERS" "others for" \
   "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml); $(pin_edit '(.pins[] | select(.identity == "sparkle") | .state.version) = "9.9.9"')"
 [ "$pairs" -gt 60 ] || fail "only $pairs pairs ran"
 
-# No rule sends to fewer than the three a package the Topo scheme's targets link, or a directory
-# their sources name (the class of #909). Packages: each rule naming one directory under Packages/
-# with fewer than the three is held to the manifest reader's own verdict on a change to that
-# package's code, which follows project.yml and the .package(path:) chain. Directories: each such
-# rule under Apps/ or Tests/ is held against every source and resource path of every target the scheme reaches,
-# but the watch's (Apps/TopoWatch, Apps/TopoWatchWidgets), which the app embeds and which the
-# others suite builds and tests, and which the iOS suites load none of.
+# No rule sends to fewer than the three a path the Topo scheme compiles (the class of #909). What
+# it compiles is worked out here, apart from the selector's readers: every path named anywhere in
+# the definition of a target the scheme reaches (as the project reader reaches them) that exists
+# in the checkout, and every package those targets name, with each package a linked one's
+# manifest names by .package(path:). A rule is held against that when it sends its paths to
+# fewer than the three and is not read by content: one whose glob's literal part lies inside such
+# a path or holds one, or names a linked package, or any package by a wildcard outside a Tests
+# folder, narrows what the app is built from. Two exceptions: the watch's folders
+# (Apps/TopoWatch, Apps/TopoWatchWidgets), which the app embeds and which the others suite builds
+# and tests, and which neither iOS suite loads; and a Tests folder sent to an iOS suite, which is
+# that suite's choice of what it loads. The guard runs on the rules and on lists made wrong on
+# purpose, which it has to refuse.
 embedded=(Apps/TopoWatch Apps/TopoWatchWidgets)
-reached_sources="$("$yq_real" -o json '.' "$real/project.yml" | jq -r '
-  (.targets // {}) as $t | ($t | keys) as $names
+project_json="$("$yq_real" -o json '.' "$real/project.yml")" || fail "project.yml could not be read for the guard"
+reach_jq='(.targets // {}) as $t | ($t | keys) as $names
   | def texts: [(.. | strings), (.. | objects | keys[])];
     def grow($s): ([$s[] as $n | $t[$n] | texts[] | select(IN($names[]))] + $s | unique) as $m | if ($m | length) == ($s | length) then $s else grow($m) end;
-  grow([.schemes.Topo | texts[] | select(IN($names[]))] | unique)[] as $n | $t[$n].sources[]? | if type == "string" then . else .path end')" \
-  || fail "project.yml's reached sources could not be read"
-[ -n "$reached_sources" ] || fail "project.yml's reached targets name no sources"
-for rule in "${expected[@]}"; do
-  glob="${rule%% *}"; want=" ${rule#* } "
-  # Only a rule sending its paths to neither iOS suite narrows them away from the app: a test
-  # directory sent to the suite that loads it is the iOS suites' own choice.
-  case "$want" in *" topo_unit "* | *" topo_ui "* | " all " | " read ") continue ;; esac
-  case "$glob" in
-    Packages/\** | Packages/*/Tests/*) continue ;;
-    Packages/*/\*)
-      package="${glob#Packages/}"; package="${package%%/*}"
-      pair "the rule $glob, held to the manifest reader" "$OTHERS" "no target the Topo scheme reaches links Packages/$package" \
-        "printf 'let extra = 1\n' >> Packages/$package/Package.swift" ;;
-    Apps/*/\* | Tests/*/\*)
-      dir="${glob%/\*}"
-      case " ${embedded[*]} " in *" $dir "*) continue ;; esac
-      clash=""
-      while IFS= read -r source; do
-        case "$source/" in "$dir"/*) clash="$source" ;; esac
-        case "$dir/" in "$source"/*) clash="$source" ;; esac
-      done <<<"$reached_sources"
-      if [ -n "$clash" ]; then fail "the rule $glob sends $dir to fewer than the three, and the Topo scheme compiles $clash"
-      else echo "ok   the rule $glob names nothing the Topo scheme compiles"; fi ;;
-  esac
+  grow([.schemes.Topo | texts[] | select(IN($names[]))] | unique)'
+compiled=()
+while IFS= read -r path; do
+  path="${path#./}"; path="${path%/}"
+  [ -n "$path" ] && [ -e "$real/$path" ] && compiled+=("$path")
+done < <(jq -r "$reach_jq"' as $r | [$r[] as $n | $t[$n] | texts[]] | unique[]' <<<"$project_json")
+linked=()
+while IFS= read -r package; do
+  path="$(jq -r --arg p "$package" '.packages[$p].path // empty' <<<"$project_json")"
+  [ -n "$path" ] && linked+=("${path%/}")
+done < <(jq -r "$reach_jq"' as $r | (.packages // {} | keys) as $p | [$r[] as $n | $t[$n] | texts[] | select(IN($p[]))] | unique[]' <<<"$project_json")
+top="$(cd "$real" && pwd -P)"
+grown=1
+while [ "$grown" = 1 ]; do
+  grown=0
+  for package in "${linked[@]}"; do
+    while IFS= read -r dep; do
+      dep="$(cd "$real/$package" 2>/dev/null && cd "$dep" 2>/dev/null && pwd -P)" || continue
+      dep="${dep#"$top/"}"
+      case " ${linked[*]} " in *" $dep "*) ;; *) linked+=("$dep"); grown=1 ;; esac
+    done < <(sed -n 's/.*\.package( *path: *"\([^"]*\)".*/\1/p' "$real/$package/Package.swift" 2>/dev/null)
+  done
+done
+[ "${#compiled[@]}" -gt 5 ] && [ "${#linked[@]}" -gt 3 ] \
+  || fail "the guard found too little the Topo scheme compiles: ${#compiled[@]} paths, packages ${linked[*]}"
+case " ${linked[*]} " in *" Packages/TopoLink "*) ;; *) fail "the guard does not count TopoLink as linked: ${linked[*]}" ;; esac
+case " ${linked[*]} " in *" Packages/TopoMind "*) fail "the guard counts TopoMind as linked" ;; esac
+compiled_files="$(cd "$real" && git ls-files -- "${compiled[@]}")"
+[ -n "$compiled_files" ] || fail "git has no file under what the Topo scheme compiles"
+narrowing() { # rules on stdin, one "glob suites..." a line; prints each that narrows what the app compiles
+  local glob suites prefix path package watch
+  while read -r glob suites; do
+    [ -n "$glob" ] || continue
+    case " $suites " in *" topo_unit "*" topo_ui "*" others "* | " all " | " read ") continue ;; esac
+    prefix="${glob%%[*?[]*}"
+    case "$glob" in Tests/*) case " $suites " in *" topo_unit "* | *" topo_ui "*) continue ;; esac ;; esac
+    case "$glob" in
+      Packages/*)
+        package="${prefix#Packages/}"
+        case "$package" in
+          */Tests/*) continue ;;
+          */*) case " ${linked[*]} " in *" Packages/${package%%/*} "*) echo "$glob $suites"; continue ;; esac ;;
+          *) case "$glob" in Packages/*/Tests/*) continue ;; *) echo "$glob $suites"; continue ;; esac ;;
+        esac ;;
+    esac
+    # A file git has under what the app compiles that the glob matches, as the selector matches.
+    while IFS= read -r path; do
+      for watch in "${embedded[@]}"; do case "$path/" in "$watch"/*) continue 2 ;; esac; done
+      # shellcheck disable=SC2053 # the glob is matched as a pattern, as the selector does
+      if [[ "$path" == $glob ]]; then echo "$glob $suites"; continue 2; fi
+    done <<<"$compiled_files"
+    # A path not yet in git: the glob's literal part inside a compiled path or holding one.
+    [ -n "$prefix" ] || continue
+    for path in "${compiled[@]}"; do
+      for watch in "${embedded[@]}"; do case "$path/" in "$watch"/*) continue 2 ;; esac; done
+      case "$prefix" in "$path"/* | "$path") echo "$glob $suites"; continue 2 ;; esac
+      case "$path/" in "$prefix"*) echo "$glob $suites"; continue 2 ;; esac
+    done
+  done
+}
+found="$(printf '%s\n' "${expected[@]}" | narrowing)"
+[ -z "$found" ] && echo "ok   no rule sends what the Topo scheme compiles to fewer than the three" \
+  || fail "rules that send what the Topo scheme compiles to fewer than the three: $found"
+for wrong in "Apps/Client/* others" "Apps/Shared/*.swift topo_unit" "Apps/Topo/Info.plist others" "Apps/* others" \
+  "Packages/TopoLink/* others" "Packages/TopoCore/Sources/x.swift none" "Packages/* others" "Packages/*/Sources/* others" \
+  "Tests/Client/* others" "Tests/* scripts" "Packages/*/Sources/x.swift others" "*.swift others" "*/Client/* none"; do
+  [ -n "$(printf '%s\n' "$wrong" | narrowing)" ] && echo "ok   the guard refuses '$wrong'" || fail "the guard lets '$wrong' through"
+done
+for right in "Packages/*/Tests/* others" "Apps/TopoHub/* others" "Apps/TopoWatch/* others" "Packages/TopoMind/* others" "Packages/TopoCore/Tests/* others" \
+  "Tests/Client/* topo_unit" "Tests/SimulatorSignIn/* others" "docs/* none" "*.md none"; do
+  [ -z "$(printf '%s\n' "$right" | narrowing)" ] && echo "ok   the guard lets '$right' through" || fail "the guard refuses '$right'"
 done
 
 # The select step with the fetcher present: what it prints is the selector's yq. A fetcher that
