@@ -45,8 +45,9 @@
 #   Packages/<name>/Package.swift — compared with whole-line comments, and trailing ones on lines
 #     with nothing but code before them, taken out; the first line (the swift-tools-version
 #     directive, which is SwiftPM's and not a comment) and any line naming swift-tools-version are
-#     kept. A side with a block comment, a multi-line or raw string, a regex literal (any slash
-#     outside a string literal and a // comment) or a carriage return is not judged: all three. Equal texts select nothing; a package no Topo-scheme target links, following the manifests'
+#     kept. A side with a block comment, a multi-line or raw string, a regex literal or division
+#     (a slash or unpaired quote outside string literals and // comments) or a carriage return is
+#     not judged: all three. Equal texts select nothing; a package no Topo-scheme target links, following the manifests'
 #     `.package(path:)` on both sides, selects `others`; any other all three.
 #   Package.resolved — compared pin by pin without `originHash`. A pin of a package project.yml
 #     names only for targets outside the Topo scheme selects `others`; any other pin (one
@@ -216,10 +217,11 @@ project_docs() {
     || { because="project.yml has no Topo scheme, or a target with several platforms, on one side"; return 1; }
   # What XcodeGen resolves beyond the targets as written (an included file, a template, an implicit
   # framework, another project's targets) is out of the reach the readers work out: refused.
-  jq -e --slurpfile a "$scratch_dir/project.base.json" --slurpfile b "$scratch_dir/project.head.json" -n '
+  local reaches
+  reaches="$(jq --slurpfile a "$scratch_dir/project.base.json" --slurpfile b "$scratch_dir/project.head.json" -n '
     [$a[0], $b[0]] | any(.[]; has("include") or has("targetTemplates") or has("schemeTemplates") or has("projectReferences") or has("aggregateTargets")
-      or ([.targets, .schemes | .. | objects | select(has("templates") or has("implicit") or has("template"))] | length) > 0)' >/dev/null 2>&1 \
-    && { because="project.yml uses include, templates, aggregate targets, implicit frameworks or project references on one side, which the reach read from its targets does not follow"; return 1; }
+      or ([.targets, .schemes | .. | objects | select(has("templates") or has("implicit") or has("template"))] | length) > 0)' 2>/dev/null)" && [ "$reaches" = false ] \
+    || { because="project.yml uses include, templates, aggregate targets, implicit frameworks or project references on one side, which the reach read from its targets does not follow"; return 1; }
   : > "$scratch_dir/project.ok"
 }
 
@@ -366,11 +368,14 @@ read_manifest() {
   [[ "$path" =~ ^Packages/[^/]+/Package\.swift$ ]] || { because="$path is not a package's own manifest"; return 1; }
   dir="${path%/Package.swift}"
   both "$path" manifest || return 1
-  # Text the comment stripping could misread is not judged at all: a slash left once string
-  # literals and // comments are taken out is a regex literal (or a division), and is refused too.
+  # Text the comment stripping could misread is not judged at all: a slash or a quote left once
+  # each string literal is put out of the way and // comments are taken out is a regex literal, a
+  # division or a string the readers do not pair, and is refused too. Each check reads a whole
+  # captured text, since a grep -q that stops early would end its pipe's writer under pipefail.
+  local bare
   for which in base head; do
-    if grep -q '/\*\|"""\|#"\|#/' "$scratch_dir/manifest.$which" || tr -d '\n' < "$scratch_dir/manifest.$which" | grep -q $'\r' \
-      || sed -E 's/"([^"\\]|\\.)*"//g; s#//.*##' "$scratch_dir/manifest.$which" | grep -q /; then
+    bare="$(sed -E 's/"([^"\\]|\\.)*"/S/g; s#//.*##' "$scratch_dir/manifest.$which")" || { because="its text could not be read"; return 1; }
+    if grep -q '/\*\|"""\|#"\|#/\|'$'\r' "$scratch_dir/manifest.$which" || grep -q '[/"]' <<<"$bare"; then
       because="$path holds a block comment, a raw or multi-line string, a regex literal or a carriage return at the $which commit, which the readers do not take apart"
       return 1
     fi
