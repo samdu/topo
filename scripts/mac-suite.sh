@@ -531,7 +531,8 @@ new_simulator() {
 
 # What every suite needs before its own work: the pinned toolchain, the XcodeGen projects
 # generated from project.yml, so a file on disk the committed project does not list is still
-# compiled, and the guest's framework every Topo scheme resolves.
+# compiled, the committed Topo.xcodeproj the same as the one generated, and the guest's framework
+# every Topo scheme resolves.
 prepare() {
   say "Toolchain"
   [ "$(uname -m)" = arm64 ] || { err "this Mac is $(uname -m), not arm64."; return 1; }
@@ -542,11 +543,28 @@ prepare() {
   swift --version
 
   say "Generate Xcode projects (XcodeGen)"
+  # XcodeGen writes <name>.xcodeproj, and a name with a folder in it can put that where git ignores
+  # it, so the project's name is held to Topo before anything is compared.
+  local generates
+  generates="$(xcodegen dump --spec project.yml --type json 2>/dev/null | jq -r '.name // empty' 2>/dev/null)" || generates=""
+  [ "$generates" = Topo ] \
+    || { err "project.yml generates ${generates:-(a name xcodegen dump could not say)}.xcodeproj, not the Topo.xcodeproj the suites and releases build."; return 1; }
   xcodegen generate --spec project.yml || return 1
   (cd Womble && xcodegen generate --spec project.yml) || return 1
-  # Informational: what generation changed against the committed projects. Not a gate —
-  # Womble's generation reorders resource IDs.
-  git status --short -- '*.xcodeproj'
+  # The suites build the project generated here, and archive-upload.sh and hub-release.sh build the
+  # committed one, so the two are held the same: generation that changes the committed project
+  # fails every suite (Package.resolved, whose originHash a resolution rewrites, is compared by pin
+  # instead). A git that cannot say is a failure too. Womble's generation reorders resource IDs,
+  # so its project is reported and not gated.
+  local drift
+  drift="$(git status --porcelain --untracked-files=all -- '*.xcodeproj/*' ':(exclude)Womble/*' ':(exclude)*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')" \
+    || { err "git could not say whether generation changed the committed Topo.xcodeproj."; return 1; }
+  if [ -n "$drift" ]; then
+    err "generating from project.yml changes the committed Topo.xcodeproj; run \`xcodegen generate\` and commit what it writes:"
+    echo "$drift" >&2
+    return 1
+  fi
+  git status --short -- Womble/Womble.xcodeproj || true
 
   # The guest's kernel: OpenMinis/ish-arm64 at its pin with Topo's patches, never committed.
   # The script keeps a framework whose inputs stamp matches.
@@ -902,7 +920,8 @@ suite_scripts() {
     started=()
     for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload hub-dev-build hub-release hub-mind \
                 suite-gate ci-require-tests check-built-plist check-built-assets maps-opens-nothing places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
-                model-manifest review-prompt review-cap review-carry validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall; do
+                model-manifest review-prompt review-cap review-carry validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall \
+                fetch-yq; do
       if [ ! -x "scripts/tests/$test-test.sh" ]; then
         say "scripts/tests/$test-test.sh"
         err "scripts/tests/$test-test.sh is missing."
@@ -988,6 +1007,10 @@ suite_others() {
   scripts/check-built-plist.sh --watch build/watch/Build/Products/Debug-watchsimulator/TopoWatch.app || status=1
   run "$RESULTS/TopoTV-build.log" xcodebuild build -project Topo.xcodeproj -scheme TopoTV "${PACKAGES[@]}" \
     -destination 'generic/platform=tvOS Simulator' || status=1
+  # The simulator's sign-in (Tests/SimulatorSignIn), which runs only by hand (`simulator-run.sh
+  # --sign-in`): compiled here, so a change to it is not first found when it is needed.
+  run "$RESULTS/TopoSimulatorSignIn-build.log" xcodebuild build-for-testing -project Topo.xcodeproj -scheme TopoSimulatorSignIn "${PACKAGES[@]}" \
+    -destination 'generic/platform=iOS Simulator' || status=1
 
   # The watch's own suite (TopoWatchTests), hosted by the watch app on a watch simulator from
   # the pinned runtime, in the watch build's derived data. Booted and finished booting before

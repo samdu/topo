@@ -218,6 +218,22 @@ if [ "$upload" = yes ]; then
   [ "$voice" = yes ] || pack_check phonon-40m-en --voice phonon-bundles.sh
 fi
 
+# The committed project is what this builds, and the suites build one generated from project.yml:
+# a tree whose generation changes the committed one is refused, since what was validated is not
+# what would ship (scripts/mac-suite.sh holds the two the same before every suite).
+# Another XcodeGen writes another project: generation is held to the suites' pin (scripts/mac-suite.sh).
+xcodegen_pin="$(sed -n 's/^XCODEGEN_VERSION="\(.*\)"$/\1/p' scripts/mac-suite.sh)"
+[ -n "$xcodegen_pin" ] && [ "$(xcodegen --version 2>/dev/null)" = "Version: $xcodegen_pin" ] \
+  || { echo "xcodegen is '$(xcodegen --version 2>&1 | head -n 1)', not Version: ${xcodegen_pin:-(no pin in scripts/mac-suite.sh)}, so its project cannot be compared with the committed one" >&2; exit 1; }
+generates="$(xcodegen dump --spec project.yml --type json 2>/dev/null | jq -r '.name // empty' 2>/dev/null)" || generates=""
+[ "$generates" = Topo ] \
+  || { echo "project.yml generates ${generates:-(a name xcodegen dump could not say)}.xcodeproj, not the Topo.xcodeproj this builds" >&2; exit 1; }
+xcodegen generate --spec project.yml >/dev/null \
+  || { echo "xcodegen could not generate the project, so whether the committed one is current is unknown" >&2; exit 1; }
+drift="$(git status --porcelain --untracked-files=all -- '*.xcodeproj/*' ':(exclude)Womble/*' ':(exclude)*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')" \
+  || { echo "git could not say whether generation changed the committed Topo.xcodeproj" >&2; exit 1; }
+[ -z "$drift" ] || { echo "generating from project.yml changes the committed Topo.xcodeproj; commit what \`xcodegen generate\` writes:" >&2; echo "$drift" >&2; exit 1; }
+
 # The guest's kernel is built from the fork at its pin, never committed; the archive links it.
 "$(dirname "${BASH_SOURCE[0]}")/build-ish.sh"
 # The voice's compiled core, fetched by checksum and never committed; the archive links it.
