@@ -142,7 +142,7 @@ final class WidgetDocumentTests: XCTestCase {
         // The reader holds a toggle's call to being one in both completed forms; which values a
         // characteristic takes is the tool's judgement, at `set` (`WidgetToolTests`). A door's
         // target is kept, and asks for unlock.
-        let reading = read(#"{"kind": "toggle", "id": "t", "on": true, "action": {"kind": "run", "topo": ["home", "set", "4F2A", "target-door-state"]}}"#)
+        let reading = read(#"{"kind": "toggle", "id": "t", "label": "Door", "on": true, "action": {"kind": "run", "topo": ["home", "set", "4F2A", "target-door-state"]}}"#)
         guard case .control(let control) = try tree(reading) else { return XCTFail("the toggle was dropped") }
         XCTAssertEqual(reading.notes, [])
         XCTAssertEqual(control.action, .run(["home", "set", "4F2A", "target-door-state"]))
@@ -169,7 +169,7 @@ final class WidgetDocumentTests: XCTestCase {
             (#"{"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on", "headers": {"Authorization": "${secret:ha}"}, "body": "{}"}"#, true),
         ]
         for (action, unlock) in cases {
-            let reading = read(#"{"kind": "button", "id": "b", "action": \#(action)}"#)
+            let reading = read(#"{"kind": "button", "id": "b", "label": "Go", "action": \#(action)}"#)
             XCTAssertEqual(reading.notes, [], action)
             guard case .control(let control) = try tree(reading) else { XCTFail("the button was dropped: \(action)"); continue }
             XCTAssertNotEqual(control.action, .open, "the action was refused: \(action)")
@@ -183,7 +183,7 @@ final class WidgetDocumentTests: XCTestCase {
     /// A widget's request is the controls' request, read by the same reader: a toggle's on and off
     /// forms, the secret referred to and never held, and kept the same way through a round trip.
     func testARequestIsTheControlsRequest() throws {
-        let reading = read(#"{"kind": "toggle", "id": "norm", "action": {"kind": "request", "on": {"method": "POST", "url": "http://ha.lan/api/services/input_boolean/turn_on", "headers": {"Authorization": "${secret:ha}"}, "body": "{}"}, "off": {"method": "POST", "url": "http://ha.lan/api/services/input_boolean/turn_off", "headers": {"Authorization": "${secret:ha}"}, "body": "{}"}}}"#)
+        let reading = read(#"{"kind": "toggle", "id": "norm", "label": "Norm", "action": {"kind": "request", "on": {"method": "POST", "url": "http://ha.lan/api/services/input_boolean/turn_on", "headers": {"Authorization": "${secret:ha}"}, "body": "{}"}, "off": {"method": "POST", "url": "http://ha.lan/api/services/input_boolean/turn_off", "headers": {"Authorization": "${secret:ha}"}, "body": "{}"}}}"#)
         XCTAssertEqual(reading.notes, [])
         guard case .control(let control) = try tree(reading), case .request(.toggle(let on, let off)) = control.action else {
             return XCTFail("the toggle's request was not kept")

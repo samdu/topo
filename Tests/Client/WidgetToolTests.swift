@@ -75,8 +75,10 @@ final class WidgetToolTests: XCTestCase {
                                runner: "phone-test",
                                defaults: UserDefaults(suiteName: "widget-tool-\(UUID().uuidString)")!, login: LoginLife())
         self.sync = sync
-        // The table a call names a tool of: `calendar` and `widget` with no reader of their own.
-        let tools: [any Tool] = [homeTool, notify, NamedTool(name: "calendar"), NamedTool(name: "widget")]
+        // The table a call names a tool of, as the app's has them: `calendar`, `widget` and `timer`
+        // with no reader of their own, and `look`, which the judge holds to `LookTool.refusal`.
+        let tools: [any Tool] = [homeTool, notify, NamedTool(name: "calendar"), NamedTool(name: "widget"),
+                                 NamedTool(name: "timer"), NamedTool(name: "look")]
         return WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { tools }),
                           store: { store }, reloader: { reloader }, sync: { sync }, home: { home }, placed: { [("systemSmall", "demo")] },
                           askLocal: { _ in })
@@ -105,7 +107,6 @@ final class WidgetToolTests: XCTestCase {
         let tool = try await tool(loaded: true)
         let kept: [(String, [String], Bool)] = [
             ("lock-by-name", ["home", "set", House.lockID, "lock", "1"], true),
-            ("lock-by-plan-name", ["home", "set", House.lockID, "lock-target-state", "1"], true),
             ("lock-by-id", ["home", "set", House.lockID, "D-target", "1"], true),
             ("calendar", ["calendar", "add", "Dinner"], true),
             ("widget", ["widget", "clear"], false),
@@ -118,7 +119,10 @@ final class WidgetToolTests: XCTestCase {
             XCTAssertEqual(store.read(slot: "demo")?.document.controls[id]?.unlock, unlock, "\(id): \(reply.text)")
             XCTAssertEqual(reply.text.contains("unlock: \(id)"), unlock, "\(id): \(reply.text)")
         }
-        for (id, argv) in [("nothing", ["maps", "search", "x"]), ("malformed", ["notify"])] {
+        // A lock's target by a name the lock has no characteristic of (its target is `lock`) is a
+        // call `topo home` would refuse at the tap, so it is refused here, not kept for unlock.
+        for (id, argv) in [("nothing", ["maps", "search", "x"]), ("malformed", ["notify"]),
+                           ("lock-by-plan-name", ["home", "set", House.lockID, "lock-target-state", "1"])] {
             let reply = await tool.run(["set", "demo", Self.document(Self.button(id, argv))])
             XCTAssertEqual(reply.status, ToolReply.refused, "\(id): \(reply.text)")
             XCTAssertEqual(action(id), .open, "\(id) kept its run")
