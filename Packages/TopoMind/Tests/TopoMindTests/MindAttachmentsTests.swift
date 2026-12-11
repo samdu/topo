@@ -105,6 +105,21 @@ import TopoTurn
         await brain.shutdown()
     }
 
+    /// A turn told as context whose file did not come is said so too, so the mind is never handed
+    /// a path in the phone's guest with nothing to say it is not here.
+    @Test func aContextTurnsFileThatNeverCameIsSaidSo() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let brain = NativeBrain(configured(rig, database))
+        let picture = turn("phone", 1, .person, Self.said)
+        let more = turn("phone", 2, .person, "and the one behind it?", parents: [picture.ref])
+        await brain.prepare([more], context: [picture])
+        _ = try await brain.answer(request(more, context: [picture]))
+        let input = try #require(rig.inputs.first)
+        #expect(input.contains("/home/topo/shared/\(Self.nonce)/IMG_0022.jpeg (5 bytes)]\n[It is not on this Mac: no copy of it came with the turn."))
+        await brain.shutdown()
+    }
+
     /// A pass stopped while the file comes places nothing in the mind's home.
     @Test func aPassStoppedWhileTheFileComesPlacesNothing() async throws {
         let rig = try Rig()
@@ -299,8 +314,6 @@ import TopoTurn
         // Released, then changed by the mind: not the file any more.
         #expect(await eventually { (try? MindLedger.load(rig.config.appending(path: "mind.json")))?.files?[Self.nonce]?.released == true })
         try Data("edited".utf8).write(to: file)
-        let next = turn("phone", 2, .person, "and now?", parents: [person.ref])
-        await brain.prepare([next], context: [person])
         let forgot = NativeBrain(configured(rig, database))
         await forgot.prepare([person], context: [])
         _ = try await forgot.answer(request(person))

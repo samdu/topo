@@ -1395,6 +1395,8 @@ final class Harness {
                     status = "Sending what you attached…"
                     // Bounded as a whole, the read included: at the bound the turn goes without it.
                     if await Bounded.within(.seconds(attachmentBound), { await sending.value; return true }) == nil {
+                        // Too late to go before the turn: not sent after it either.
+                        sending.cancel()
                         Perf.mark("turn.attachment.late")
                     }
                 }
