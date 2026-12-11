@@ -385,10 +385,11 @@ public actor NativeBrain: Brain {
             switch outcome {
             case .placed(_, let copy):
                 Perf.mark("hub.attachment.placed")
-                // Placed again (the mind moved its copy away): told stays as it was, so a delete
-                // owed for it is still owed.
-                let told = ledger.files?[line.nonce]?.told
-                ledger.files = (ledger.files ?? [:]).merging([line.nonce: .init(ref: turn.ref, name: line.name, copy: copy, told: told)]) { $1 }
+                // Placed again (the mind moved its copy away): what was owed for it is still owed.
+                // A removal answered while the file came stays answered.
+                let was = ledger.files?[line.nonce]
+                ledger.files = (ledger.files ?? [:]).merging([line.nonce: .init(ref: turn.ref, name: line.name, copy: copy,
+                                                                                released: was?.released ?? false, told: was?.told)]) { $1 }
                 try? save()
             case .notSent: Perf.mark("hub.attachment.notSent")
             case .unreachable: Perf.mark("hub.attachment.unreachable")
@@ -399,12 +400,12 @@ public actor NativeBrain: Brain {
         }
     }
 
-    /// The records of the files placed in the mind's home whose paths an input the conversation
-    /// took up named (`MindLedger.File.told`), removed: a reply over each is in the log, and a
-    /// turn told again finds its copy in the home (`prepare`). A turn only counted seen, as a
-    /// fresh conversation counts the history it was not told, keeps its record. What is owed is the ledger's, so a removal that failed, or that a
-    /// relaunch cut short, is asked again at the next reply. Each is asked in a task of its own:
-    /// nothing of the pass waits on the delete.
+    /// The records of the files placed in the mind's home whose paths an input named that a
+    /// conversation which goes on took up (`MindLedger.File.told`), removed: a turn told again
+    /// finds its copy in the home (`prepare`). A turn only counted seen, as a fresh conversation
+    /// counts the history it was not told, keeps its record. What is owed is the ledger's, so a
+    /// removal that failed, or that a relaunch cut short, is asked again at the next reply. Each
+    /// is asked in a task of its own: nothing of the pass waits on the delete.
     private func letAttachmentsGo() {
         guard let done = configuration.attachmentsDone, let files = ledger.files else { return }
         let nonces = files.filter { !$0.value.released && $0.value.told == true && !letGo.contains($0.key) }

@@ -55,9 +55,9 @@ struct MindLedger: Codable, Equatable, Sendable {
         var copy: MindAttachments.Copy
         /// Its record is removed: the copy in the home is the only one.
         var released = false
-        /// An input that named the copy's path has been counted to the conversation: taken up,
-        /// and answered in the log or moved past by it. Only then is its record let go. Nil is
-        /// not yet.
+        /// An input that named the copy's path has been counted to a conversation that goes on:
+        /// taken up under a known session, and answered in the log or moved past by it. Only then
+        /// is its record let go. Nil is not yet.
         var told: Bool?
     }
 
@@ -88,7 +88,8 @@ struct MindLedger: Codable, Equatable, Sendable {
     }
 
     /// `pending` counted to the conversation: what it covers is seen (a session it began replacing
-    /// the one before, and what that saw), and the files whose paths it named are told.
+    /// the one before, and what that saw), and the files whose paths it named are told when the
+    /// conversation it went to is known (`session`).
     mutating func count(_ pending: Pending) {
         if let session = pending.session, session != self.session {
             self.session = session
@@ -96,6 +97,8 @@ struct MindLedger: Codable, Equatable, Sendable {
         } else {
             seen.formUnion(pending.covers)
         }
+        // With no session the next input starts a conversation that never had it.
+        guard pending.session != nil else { return }
         for nonce in pending.files ?? [] { files?[nonce]?.told = true }
     }
 

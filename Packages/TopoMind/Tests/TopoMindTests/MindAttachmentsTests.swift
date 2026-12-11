@@ -603,4 +603,29 @@ import TopoTurn
         #expect(try await eventually { try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) == nil })
         await brain.shutdown()
     }
+
+    @Test func aFirstInputCutOffBeforeItsSessionWasKnownKeepsItsRecord() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let said = Self.said + "\n\nHANG"
+        let line = try #require(AttachmentLine.find(in: said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        let brain = NativeBrain(configured(rig, database))
+        let p1 = turn("phone", 1, .person, said)
+        await brain.prepare([p1], context: [])
+        let asking = Task { try await brain.answer(request(p1)) }
+        #expect(await eventually { ledger(rig)?.pending?.state == .received })
+        #expect(await brain.cutTurnInFlight())
+        _ = try? await asking.value
+        #expect(ledger(rig)?.pending?.session == nil)
+        let p2 = turn("phone", 2, .person, "again", parents: [p1.ref])
+        await brain.prepare([p2], context: [p1])
+        let ask = request(p2, context: [p1])
+        let reply = try await brain.answer(ask)
+        await brain.landed(turn("mac-hub", 2, .assistant, reply.text, parents: [p2.ref]), nonce: ask.nonce)
+        try await Task.sleep(for: .seconds(1))
+        #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) != nil)
+        #expect(ledger(rig)?.files?[Self.nonce]?.told == nil)
+        await brain.shutdown()
+    }
 }

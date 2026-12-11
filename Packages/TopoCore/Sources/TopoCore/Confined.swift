@@ -86,8 +86,11 @@ public enum Bounded {
                                    answer(nil)
                                }]
                 tasks.withLock { $0 = started }
-                // A cancel that landed while the tasks were made.
-                if Task.isCancelled { started.forEach { $0.cancel() } }
+                // A cancel that landed while the tasks were made, whose handler may not have run yet.
+                if Task.isCancelled {
+                    answer(nil)
+                    started.forEach { $0.cancel() }
+                }
             }
         } onCancel: {
             resolve.withLock { $0 }?(nil)
