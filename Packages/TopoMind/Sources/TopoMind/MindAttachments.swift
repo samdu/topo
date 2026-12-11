@@ -31,6 +31,8 @@ public enum MindAttachments {
             return .unreachable
         }
         guard case .file(let data) = fetched else { return .notSent }
+        // A pass stopped while the file came writes nothing into the home.
+        guard !Task.isCancelled else { return .unreachable }
         return place(data, nonce: line.nonce, name: line.name, under: work).map(Outcome.placed) ?? .unwritable
     }
 

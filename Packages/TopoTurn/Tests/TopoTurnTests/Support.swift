@@ -35,7 +35,7 @@ final class ScriptedBrain: Brain, @unchecked Sendable {
     private var _prepared: [[TurnRef]] = []
     var prepared: [[TurnRef]] { lock.withLock { _prepared } }
 
-    func prepare(_ answering: [Turn]) async {
+    func prepare(_ answering: [Turn], context: [Turn]) async {
         lock.withLock { _prepared.append(answering.map(\.ref)) }
         await duringPrepare?()
     }

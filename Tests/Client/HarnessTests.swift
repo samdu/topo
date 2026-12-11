@@ -1459,6 +1459,38 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertNil(none)
     }
 
+    /// The file goes before the turn: while it is being read and sent the turn is not in the log.
+    /// A sign-out meanwhile sends neither.
+    func testALimbsTurnWaitsForItsFileAndASignOutSendsNeither() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
+        let words = "[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(nonce)/IMG.jpeg (5 bytes)]"
+        let reading = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        phone.attachmentData = { _ in
+            reading.signal()
+            release.wait()
+            return Data("jpeg!".utf8)
+        }
+        XCTAssertTrue(phone.willSend(words, nonce: nonce, whole: true))
+        let sending = Task { await phone.retry() }
+        try await eventually("the file being read") { reading.wait(timeout: .now()) == .success }
+        for _ in 0..<50 { await Task.yield() }
+        // Mutant: the turn saved before its file is.
+        let meanwhile = try await log(db).map(\.text)
+        XCTAssertEqual(meanwhile, [])
+        XCTAssertEqual(phone.status, "Sending what you attached…")
+        await phone.forget()
+        release.signal()
+        await sending.value
+        for _ in 0..<200 { await Task.yield() }
+        let after = try await log(db).map(\.text)
+        XCTAssertEqual(after, [])
+        let record = try await db.fetch(TurnAttachment.recordID(nonce: nonce))
+        XCTAssertNil(record)
+    }
+
     /// A hub's lease that names no endpoint has nowhere to be told: no nudge, and the turn is the
     /// hub's to find by its poll as before.
     func testAHubWithNoEndpointIsNotNudged() async throws {

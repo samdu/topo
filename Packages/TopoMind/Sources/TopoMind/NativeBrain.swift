@@ -253,7 +253,8 @@ public actor NativeBrain: Brain {
         let fresh = ledger.session == nil
         let unseen = request.context.filter { !ledger.seen.contains($0.ref) }
         let told = fresh ? Array(unseen.suffix(Self.contextLimit)) : unseen
-        let input = Self.render(unseen: told, answering: request.answering.map(given), fresh: fresh)
+        let input = Self.render(unseen: told.map { given($0, answering: false) },
+                                answering: request.answering.map { given($0, answering: true) }, fresh: fresh)
         var covers = MindCoverage(told.map(\.ref) + request.answering.map(\.ref))
         if fresh { covers.insert(request.context.map(\.ref)) }
         let id = UUID().uuidString.lowercased()
@@ -318,22 +319,26 @@ public actor NativeBrain: Brain {
         wanted = model
     }
 
-    /// Brings the file each answering turn names into the mind's home (`MindAttachments`), before
-    /// the runner judges the lease for the ask. A file already placed for a turn is not fetched
-    /// again; one that did not come is asked for again at the next pass.
-    public func prepare(_ answering: [Turn]) async {
+    /// Brings the file each turn the mind is about to be given names into the mind's home
+    /// (`MindAttachments`), before the runner judges the lease for the ask: the turns being
+    /// answered, and the person's turns of the log the conversation has not seen, which it is told
+    /// as context. A file already placed for a turn is not fetched again; one that did not come is
+    /// asked for again at the next pass.
+    public func prepare(_ answering: [Turn], context: [Turn]) async {
         guard let fetch = configuration.attachments else { return }
         let epoch = self.epoch
+        let unseen = context.filter { $0.role == .person && !ledger.seen.contains($0.ref) }.suffix(Self.contextLimit)
         var next: [TurnRef: (line: AttachmentLine, outcome: MindAttachments.Outcome)] = [:]
-        for turn in answering where turn.role == .person {
+        for turn in unseen + answering.filter({ $0.role == .person }) {
             guard let line = AttachmentLine.find(in: turn.text) else { continue }
             if let kept = brought[turn.ref], case .placed = kept.outcome {
                 next[turn.ref] = kept
                 continue
             }
             let outcome = await MindAttachments.bring(line, under: configuration.workingDirectory, fetch: fetch)
-            // A forget while the file came: what it brought is not this conversation's.
-            guard self.epoch == epoch else { return }
+            // A forget while the file came: what it brought is not this conversation's. A pass
+            // stopped meanwhile asks nothing, and places nothing more.
+            guard self.epoch == epoch, !Task.isCancelled else { return }
             switch outcome {
             case .placed: Perf.mark("hub.attachment.placed")
             case .notSent: Perf.mark("hub.attachment.notSent")
@@ -346,11 +351,14 @@ public actor NativeBrain: Brain {
     }
 
     /// `turn` as the mind is given it: the words of a turn whose file `prepare` brought made to say
-    /// what became of it here.
-    private func given(_ turn: Turn) -> Turn {
-        guard let kept = brought[turn.ref], AttachmentLine.find(in: turn.text) == kept.line else { return turn }
+    /// what became of it here. A turn told as context (`answering` false) is changed only where its
+    /// file was placed; one it could not bring keeps the phone's words.
+    private func given(_ turn: Turn, answering: Bool) -> Turn {
+        guard let kept = brought[turn.ref], let line = AttachmentLine.find(in: turn.text), line.nonce == kept.line.nonce,
+              line.name == kept.line.name else { return turn }
+        if case .placed = kept.outcome {} else if !answering { return turn }
         return Turn(ref: turn.ref, parents: turn.parents, role: turn.role,
-                    text: MindAttachments.words(turn.text, line: kept.line, outcome: kept.outcome), at: turn.at, nonce: turn.nonce)
+                    text: MindAttachments.words(turn.text, line: line, outcome: kept.outcome), at: turn.at, nonce: turn.nonce)
     }
 
     public func forget() async {

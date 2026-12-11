@@ -29,7 +29,7 @@ import TopoTurn
         configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
         let brain = NativeBrain(configuration)
         let person = turn("phone", 1, .person, Self.said)
-        await brain.prepare([person])
+        await brain.prepare([person], context: [])
         _ = try await brain.answer(request(person))
         let placed = rig.work.appending(path: "shared/\(Self.nonce)/IMG_0022.jpeg")
         #expect(try Data(contentsOf: placed) == Self.bytes)
@@ -48,11 +48,55 @@ import TopoTurn
         configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
         let brain = NativeBrain(configuration)
         let person = turn("phone", 1, .person, Self.said)
-        await brain.prepare([person])
+        await brain.prepare([person], context: [])
         _ = try await brain.answer(request(person))
         let input = try #require(rig.inputs.first)
         // The phone's line stands as written, and the line under it says why the file is not here.
         #expect(input.contains("/home/topo/shared/\(Self.nonce)/IMG_0022.jpeg (5 bytes)]\n[It is not on this Mac: no copy of it came with the turn."))
+        await brain.shutdown()
+    }
+
+    /// The person attached a picture, then said more before the Mac answered: the picture's turn is
+    /// told as context, and its path is this Mac's too.
+    @Test func aFileOnATurnToldAsContextIsBroughtToo() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
+                                                      claude: rig.claude, environment: rig.environment)
+        configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
+        let brain = NativeBrain(configuration)
+        let picture = turn("phone", 1, .person, Self.said)
+        let more = turn("phone", 2, .person, "and the one behind it?", parents: [picture.ref])
+        await brain.prepare([more], context: [picture])
+        _ = try await brain.answer(request(more, context: [picture]))
+        let placed = rig.work.appending(path: "shared/\(Self.nonce)/IMG_0022.jpeg")
+        #expect(try Data(contentsOf: placed) == Self.bytes)
+        let input = try #require(rig.inputs.first)
+        #expect(input.contains("kept at \(placed.path) (5 bytes)]"))
+        #expect(!input.contains("/home/topo/"))
+        await brain.shutdown()
+    }
+
+    /// A pass stopped while the file comes places nothing in the mind's home.
+    @Test func aPassStoppedWhileTheFileComesPlacesNothing() async throws {
+        let rig = try Rig()
+        let gate = AsyncStream<Void>.makeStream()
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
+                                                      claude: rig.claude, environment: rig.environment)
+        configuration.attachments = { _ in
+            for await _ in gate.stream {}
+            return .file(Self.bytes)
+        }
+        let brain = NativeBrain(configuration)
+        let person = turn("phone", 1, .person, Self.said)
+        let pass = Task { await brain.prepare([person], context: []) }
+        try await Task.sleep(for: .milliseconds(50))
+        pass.cancel()
+        gate.continuation.finish()
+        await pass.value
+        #expect(!FileManager.default.fileExists(atPath: rig.work.appending(path: "shared/\(Self.nonce)").path))
         await brain.shutdown()
     }
 
@@ -69,7 +113,7 @@ import TopoTurn
         let rig = try Rig()
         let brain = rig.brain()
         let person = turn("phone", 1, .person, Self.said)
-        await brain.prepare([person])
+        await brain.prepare([person], context: [])
         _ = try await brain.answer(request(person))
         #expect(rig.inputs == [Self.said])
         await brain.shutdown()

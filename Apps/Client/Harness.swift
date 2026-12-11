@@ -686,6 +686,8 @@ final class Harness {
             let writer: TurnWriter
             if let existing = self.writer { writer = existing } else { writer = try await log.writer(for: device) }
             while let next = pending.first {
+                // A file the words name goes before them, as on any limb's turn (`sendAttachment`).
+                if let sending = sendAttachment(of: next.text) { await sending.value }
                 let transcript = try await log.read()
                 let person = try await writer.append(.person, next.text, continuing: transcript, nonce: next.nonce)
                 show(person)
@@ -1437,6 +1439,8 @@ final class Harness {
         let database = self.database.answering(within: Self.attachmentPatience), device = self.device
         return Task.detached(priority: .userInitiated) {
             guard let data = read(line) else { Perf.mark("turn.attachment.unread"); return }
+            // A sign-out or a demotion while the file was read sends nothing.
+            guard !Task.isCancelled else { return }
             do {
                 try await TurnAttachment.save(line, data: data, by: device, to: database)
                 Perf.mark("turn.attachment.sent")

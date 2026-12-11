@@ -722,7 +722,7 @@ public actor TurnRunner {
         // for before the lease is judged: nothing is awaited between the lease's last word and the
         // ask but the lease itself.
         let model = await choosing(said)
-        await brain.prepare(answering)
+        await brain.prepare(answering, context: transcript.ordered.filter { turn in !answering.contains { $0.ref == turn.ref } })
         // The brain is asked only once this pass has heard the lease answer that it is this
         // device's, within `askWithin` of the ask, with nothing since having found it lost (a
         // heartbeat that met another device's claim: `isPrimary`, which asks nothing). A word
