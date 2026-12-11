@@ -93,6 +93,8 @@ private struct Tapped {
     var url: URL? = nil
     /// Whether a tap runs only once the phone is unlocked.
     var unlock = false
+    /// Whether a tap runs only with Topo in front (`WidgetAction.needsFront`).
+    var front = false
     /// A turn's words, given the state a toggle is turning to; nil when the action is no turn.
     var turn: (Bool?) -> String?
     /// Asks for what shows the slot to be drawn again.
@@ -117,7 +119,7 @@ private struct Tapped {
             guard id == ControlSlot.control, let document = store.readControl(slot: control)?.document else { return nil }
             return Tapped(revision: document.revision, isControl: true, isToggle: document.kind == .toggle, on: document.on,
                           argv: { document.argv(turningOn: $0) }, request: { document.request(turningOn: $0) },
-                          url: Self.url(document.action), unlock: document.needsUnlock,
+                          url: Self.url(document.action), unlock: document.needsUnlock, front: document.action.needsFront,
                           turn: { document.turn(slot: control, turningOn: $0) },
                           reload: { $0.reloadControls(kind: document.kind.controlKind) })
         }
@@ -130,6 +132,7 @@ private struct Tapped {
         return Tapped(revision: document.revision, isControl: true, isToggle: control.kind == .toggle, on: control.on,
                       argv: { control.argv(turningOn: $0) }, request: { control.request(turningOn: $0) },
                       url: Self.url(control.action), unlock: control.unlock || control.action.unlockReason != nil,
+                      front: control.action.needsFront,
                       turn: { document.turn(slot: slot, control: id, turningOn: $0) }, reload: reload)
     }
 
@@ -352,7 +355,8 @@ final class WidgetActions {
 
     /// A tap: `unlocked` when it came through the system's unlock, `inFront` when Topo is in front,
     /// where a permission can be asked for. Answers `again` when it is to be made again in front
-    /// (it needs the phone unlocked, or a permission asked for), having done nothing, and `open`
+    /// (it needs the phone unlocked, a permission asked for, or Topo in front to put something up
+    /// on the screen, `WidgetAction.needsFront`), having done nothing, and `open`
     /// for a URL.
     func tap(slot: String, control id: String, revision: Int, turningOn: Bool?, unlocked: Bool, inFront: Bool) async -> TapOutcome {
         guard let store = store() else { return .background }
@@ -383,7 +387,9 @@ final class WidgetActions {
         }
         // Nothing is flipped or run before the system's unlock: the tap is made again once it has
         // come through it, and a control's drawn state is read again meanwhile.
-        if tapped.unlock && !unlocked {
+        // Nor is a call that puts something up on the screen run in the background, where nothing
+        // can show: the tap is made again with Topo in front, which runs it.
+        if (tapped.unlock && !unlocked) || (tapped.front && !inFront) {
             tapped.reload(reloader)
             return .again
         }

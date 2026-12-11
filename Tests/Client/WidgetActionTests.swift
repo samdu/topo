@@ -313,6 +313,23 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(store.taps().map(\.status), ["0"])
     }
 
+    /// A call that puts something up on the screen (`files pick`, the phone's file picker) runs
+    /// nothing in the background, even on a tap that came through the system's unlock, since
+    /// nothing can show there: it is recorded nowhere and made again in front, where it runs.
+    func testACallThatShowsSomethingIsMadeAgainInFront() async throws {
+        let files = CountingTool("files")
+        let revision = try set(["files", "pick"])
+        let actions = actions([files])
+        let background = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: true, inFront: false)
+        XCTAssertEqual(background, .again)
+        XCTAssertEqual(files.calls, [], "the picker's call ran in the background")
+        XCTAssertEqual(store.taps(), [], "a tap waiting to come forward was recorded")
+        let front = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: true, inFront: true)
+        XCTAssertEqual(front, .background)
+        XCTAssertEqual(files.calls, [["pick"]])
+        XCTAssertEqual(store.taps().map(\.status), ["0"])
+    }
+
     /// A toggle whose call waits on a prompt is put back as it was, so the tap made again in
     /// front turns it to the same state.
     func testAToggleWaitingOnAPromptIsPutBack() async throws {

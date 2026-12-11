@@ -339,6 +339,19 @@ enum WidgetAction: Equatable, Sendable {
         }
     }
 
+    /// The tools whose every call puts something up on the screen for the person, which only Topo in
+    /// front can do: `files` (its one call, `pick`, puts up the phone's file picker). A tap made in
+    /// the background runs none of them; it continues in the foreground and is made again there
+    /// (`needsFront`). A call that only asks a permission is not here: `PermissionBroker.unasked`
+    /// brings that one forward when it would ask.
+    static let frontTools: Set<String> = ["files"]
+
+    /// Whether a tap of this action runs only with Topo in front: a run of one of `frontTools`.
+    var needsFront: Bool {
+        guard case .run(let argv) = self, let tool = argv.first else { return false }
+        return Self.frontTools.contains(tool)
+    }
+
     static let urlLimit = 2048
 
     /// A `url` action's URL, or why it is not one: text with a scheme, on one line, at most
