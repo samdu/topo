@@ -112,11 +112,13 @@ actor Beats {
         let marks = Marks()
         await Perf.$observer.withValue({ marks.add($0) }) { await hub.turnOn() }
         #expect(await eventually { await hub.snapshot().phase == .deferring })
-        // Mutant: a takeover before the bound. The clock has not moved, so none is due.
+        // Mutant: a takeover before the bound. Short of it by a tenth of a second none is due, over
+        // the several looks (`holdCheck`, 0.1 s) the hub makes meanwhile.
+        clock.advance(1.9)
         try await Task.sleep(for: .milliseconds(500))
         #expect(await h.lease()?.holder == h.phoneID)
         #expect(await hub.snapshot().takeovers == 0)
-        clock.advance(2)
+        clock.advance(0.1)
         #expect(await eventually { await h.lease()?.holder == h.hubID })
         #expect(marks.all.contains { $0.hasPrefix("hub.lease.holdOff.end bound ") })
         #expect(try await eventually { try await h.replies().count == 1 })

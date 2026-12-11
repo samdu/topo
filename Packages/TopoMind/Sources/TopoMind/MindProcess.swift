@@ -8,16 +8,26 @@ import Foundation
 final class LineQueue: @unchecked Sendable {
     enum Next: Sendable, Equatable { case line(String), end, cancelled, timedOut }
 
-    /// Whether bytes the process wrote are in the pipe still, not yet taken by the reading thread.
-    /// A bound that runs out with some there is not silence: the process wrote within it and this
-    /// one read late, as after a stall of its own (swap, a debugger) the timer and the reading
-    /// thread wake together and the timer can run first. Such a bound looks again in a moment,
-    /// once the thread has taken them.
-    private let unread: @Sendable () -> Bool
-    /// How long a bound that found bytes unread waits before it looks again.
+    /// What the process wrote that the reading thread has not yet made lines of, as a bound runs
+    /// out. `behind` names a mark past every byte written by then, in the pipe or read and not yet
+    /// pushed, or nil when there is none; `reached` says whether the thread has pushed every line
+    /// up to a mark. A bound that runs out with bytes behind is not silence: the process wrote
+    /// within it and this one read late, as after a stall of its own (swap, a debugger) the timer
+    /// and the reading thread wake together and the timer can run first. Such a bound waits until
+    /// the thread has reached the mark taken as it ran out, and no further, so a process that
+    /// goes on writing with no line is silent once what it had written by the bound is read.
+    struct Backlog: Sendable {
+        let behind: @Sendable () -> UInt64?
+        let reached: @Sendable (UInt64) -> Bool
+
+        static let none = Backlog(behind: { nil }, reached: { _ in true })
+    }
+
+    private let backlog: Backlog
+    /// How long a bound that found bytes behind waits before it looks again.
     static let recheck: DispatchTimeInterval = .milliseconds(10)
 
-    init(unread: @escaping @Sendable () -> Bool = { false }) { self.unread = unread }
+    init(backlog: Backlog = .none) { self.backlog = backlog }
 
     private let lock = NSLock()
     private var lines: [String] = []
@@ -86,11 +96,14 @@ final class LineQueue: @unchecked Sendable {
     }
 
     /// Answers the wait `wait` `.timedOut` at `deadline`, unless it has been answered by then or
-    /// bytes are waiting in the pipe (`unread`), when it looks again after `recheck`.
-    private func expire(_ wait: Int, at deadline: DispatchTime) {
+    /// bytes were behind as it ran out (`backlog`), when it looks again every `recheck` until the
+    /// reading thread has reached `mark`, the backlog's mark at the first look.
+    private func expire(_ wait: Int, at deadline: DispatchTime, mark: UInt64? = nil) {
         DispatchQueue.global().asyncAfter(deadline: deadline) { [self] in
             guard lock.withLock({ waits == wait && waiter != nil }) else { return }
-            if unread() { return expire(wait, at: .now() + Self.recheck) }
+            if let mark = mark ?? backlog.behind(), !backlog.reached(mark) {
+                return expire(wait, at: .now() + Self.recheck, mark: mark)
+            }
             lock.lock()
             guard waits == wait, let waiter else { return lock.unlock() }
             self.waiter = nil
@@ -100,26 +113,57 @@ final class LineQueue: @unchecked Sendable {
     }
 }
 
-/// The read end of a pipe that a thread reads to its end, and whether bytes wait in it: asked
-/// from other threads, so the end is closed under the same lock and never asked once closed (its
-/// number may by then be another file's).
+/// The read end of a pipe that one thread reads to its end, and how far behind the process's
+/// writes that thread is (`LineQueue.Backlog`), asked from other threads. A read is counted
+/// under the lock it is made under, once `poll` has said there is something to read, so a byte
+/// is always either in the pipe or counted read; the end is closed under the same lock and never
+/// asked once closed, when its number may be another file's.
 final class PipeEnd: @unchecked Sendable {
-    let fd: Int32
+    private let fd: Int32
     private let lock = NSLock()
     private var closed = false
+    /// Bytes read so far, and how many of them the reading thread has made lines of and pushed.
+    private var taken: UInt64 = 0
+    private var pushed: UInt64 = 0
 
     init(_ fd: Int32) { self.fd = fd }
 
     /// `FIONREAD`, `_IOR('f', 127, int)`, which Swift does not import: the bytes waiting.
     static let bytesWaiting: UInt = 0x4004_667F
 
-    var unread: Bool {
+    /// Waits until there is something to read or the pipe has ended, then reads what is there:
+    /// the count read (0 at the end) and `errno` when it is negative.
+    func read(into buffer: UnsafeMutableRawBufferPointer) -> (count: Int, error: Int32) {
+        var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        while poll(&ready, 1, -1) < 0, errno == EINTR {}
+        return lock.withLock {
+            guard !closed else { return (0, 0) }
+            let count = Darwin.read(fd, buffer.baseAddress, buffer.count)
+            let error = count < 0 ? errno : 0
+            if count > 0 { taken &+= UInt64(count) }
+            return (count, error)
+        }
+    }
+
+    /// Every line in what has been read is pushed; what is left is part of a line.
+    func caughtUp() { lock.withLock { pushed = taken } }
+
+    /// A mark past every byte written to the pipe by now, or nil when every one is pushed.
+    func behind() -> UInt64? {
         lock.withLock {
-            guard !closed else { return false }
+            guard !closed else { return nil }
             var count: Int32 = 0
             let asked = withUnsafeMutablePointer(to: &count) { ioctl(fd, Self.bytesWaiting, $0) }
-            return asked == 0 && count > 0
+            let mark = taken &+ UInt64(asked == 0 ? max(count, 0) : 0)
+            return mark > pushed ? mark : nil
         }
+    }
+
+    /// Whether every line up to `mark` is pushed, or the pipe has ended.
+    func reached(_ mark: UInt64) -> Bool { lock.withLock { closed || pushed >= mark } }
+
+    var backlog: LineQueue.Backlog {
+        LineQueue.Backlog(behind: { [self] in behind() }, reached: { [self] in reached($0) })
     }
 
     func close() {
@@ -230,7 +274,7 @@ final class MindProcess: @unchecked Sendable {
             throw MindProcessError.spawn(executable, code)
         }
         let outEnd = PipeEnd(stdoutPipe[0])
-        stdout = LineQueue(unread: { outEnd.unread })
+        stdout = LineQueue(backlog: outEnd.backlog)
         self.pid = pid
         input = stdinPipe[1]
         watcher = lifeline ? Self.watch(pid) : nil
@@ -349,19 +393,19 @@ final class MindProcess: @unchecked Sendable {
     /// Reads `fd` to its end on a thread of its own, a line at a time, split on newline bytes.
     private static func reader(_ pipe: PipeEnd, name: String, line: @escaping @Sendable (String) -> Void,
                                end: @escaping @Sendable () -> Void) {
-        let fd = pipe.fd
         let thread = Thread {
             var pending = Data()
             var buffer = [UInt8](repeating: 0, count: 65_536)
             while true {
-                let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
-                if count < 0, errno == EINTR { continue }
+                let (count, error) = buffer.withUnsafeMutableBytes { pipe.read(into: $0) }
+                if count < 0, error == EINTR { continue }
                 guard count > 0 else { break }
                 pending.append(contentsOf: buffer[0..<count])
                 while let newline = pending.firstIndex(of: 0x0A) {
                     line(String(decoding: pending[pending.startIndex..<newline], as: UTF8.self))
                     pending.removeSubrange(pending.startIndex...newline)
                 }
+                pipe.caughtUp()
             }
             if !pending.isEmpty { line(String(decoding: pending, as: UTF8.self)) }
             pipe.close()
