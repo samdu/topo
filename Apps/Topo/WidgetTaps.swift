@@ -36,8 +36,9 @@ final class WidgetTaps: WidgetTapHandler {
     /// A control's tap, as the slot's document at the tap's revision says: a turn's cue recorded
     /// (under a nonce minted here, once) and a drain of it started, then Topo in front; `open` in
     /// front; a `url` opened in front; a `run` or a `request` through `WidgetActions`, in the
-    /// background, or in front first when the press needs the phone unlocked
-    /// (`ControlDocument.needsUnlock`) or a permission asked for. A slot holding no document is a
+    /// background, or in front first when a permission is to be asked for. A press that needs the
+    /// phone unlocked (`ControlDocument.needsUnlock`) does nothing, records no cue and runs
+    /// nothing, until it is pressed again in front. A slot holding no document is a
     /// signed-out phone's, whose tap opens Topo and records nothing; a tap on another revision is
     /// `WidgetActions`' to refuse, whatever either revision's action is.
     func controlTapped(slot: String, revision: Int, turningOn: Bool?, inFront: Bool = false) async -> TapOutcome {
@@ -48,6 +49,13 @@ final class WidgetTaps: WidgetTapHandler {
         guard document.revision == revision else {
             return await actions.tap(slot: stored, control: ControlSlot.control, revision: revision, turningOn: turningOn,
                                      unlocked: inFront, inFront: inFront)
+        }
+        // A press that needs unlock records and sends nothing before the system's unlock, whatever
+        // its action: it comes forward first, which on a locked phone is the unlock, and is pressed
+        // again there. A turn's cue, once recorded, is drained in the background and sent, so it
+        // would go out before the unlock, and cancelling the unlock could not take it back.
+        if document.needsUnlock && !inFront {
+            return .again
         }
         switch document.action {
         case .turn:

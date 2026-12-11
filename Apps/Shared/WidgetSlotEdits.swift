@@ -9,12 +9,30 @@ import TopoTools
 import UniformTypeIdentifiers
 
 /// What a control's `run` is judged to be when its slot is set: the tap judges it again in full.
-enum WidgetRunVerdict: Equatable, Sendable {
-    case ok
-    case unchecked(String)
+/// Whether the call could be checked and whether a tap asks for unlock are apart: a sensitive call
+/// with no reader, or a lock's target with no home loaded, is both unchecked and asks for unlock,
+/// and is said as both.
+struct WidgetRunVerdict: Equatable, Sendable {
+    /// Why the call was kept without being read through its tool's reader; nil when it was.
+    var unchecked: String?
+    /// Why a tap asks for the phone to be unlocked before it runs; nil when it runs as tapped.
+    var unlock: String?
+    /// Why the call is refused, for being malformed; a refused call is neither of the others.
+    var refused: String?
+
+    static let ok = WidgetRunVerdict()
+    static func unchecked(_ why: String, unlock: String? = nil) -> Self { Self(unchecked: why, unlock: unlock) }
     /// A call that is well formed and asks for the phone to be unlocked at the tap, and why.
-    case unlock(String)
-    case refused(String)
+    static func unlock(_ why: String) -> Self { Self(unlock: why) }
+    static func refused(_ why: String) -> Self { Self(refused: why) }
+
+    /// Both forms of a toggle's call as one: a refusal of either refuses it, and either's
+    /// unchecked or unlock stands.
+    func and(_ other: Self) -> Self {
+        if refused != nil { return self }
+        if other.refused != nil { return other }
+        return Self(unchecked: unchecked ?? other.unchecked, unlock: unlock ?? other.unlock)
+    }
 }
 
 /// `topo widget set`, `image` and `clear` over a `SurfaceStore`, this device's copy of the
@@ -65,18 +83,17 @@ struct WidgetSlotEdits: Sendable {
         var unlocks: [String] = []
         for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
             var unlock = control.unlock ? (control.action.unlockReason ?? "the document asks for it") : nil
-            switch await judge(control) {
-            case .ok:
-                break
-            case .unchecked(let why):
-                unchecked.append("unchecked: \(control.id): \(why)")
-            case .unlock(let why):
-                unlock = why
-                document.setUnlock(ofControl: control.id)
-            case .refused(let why):
+            let verdict = await judge(control)
+            if let why = verdict.refused {
                 notes.append("\(control.id): its run \(why); it opens Topo instead")
                 document.setAction(.open, ofControl: control.id)
                 unlock = nil
+            } else {
+                if let why = verdict.unchecked { unchecked.append("unchecked: \(control.id): \(why)") }
+                if let why = verdict.unlock {
+                    unlock = why
+                    document.setUnlock(ofControl: control.id)
+                }
             }
             if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
         }
@@ -264,6 +281,7 @@ struct WidgetSlotEdits: Sendable {
     "unlock": true on a control asks for Face ID or the passcode before a tap on a locked phone runs it; a request,
     a run of \(WidgetAction.unlockTools.sorted().joined(separator: ", ")),
     and a home set of a lock's or a door's target (or a scene that sets one) ask for it whatever the document says.
+    A run set cannot read (no reader, or no home loaded) is said as unchecked:, and as unlock: as well when it asks.
     When a slot matters: "relevant": up to \(WidgetDocument.relevantLimit) of {"from": ISO 8601, "to": ISO 8601},
     {"place": "home"|"work"|"school"|"commute"}, {"near": {"lat": …, "lon": …, "radius": 50–50000 metres}},
     {"sleep": "bedtime"|"wakeup"}, {"headphones": true}. The watch's Smart Stack decides, and may bring the

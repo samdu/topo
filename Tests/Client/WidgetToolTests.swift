@@ -76,9 +76,10 @@ final class WidgetToolTests: XCTestCase {
                                defaults: UserDefaults(suiteName: "widget-tool-\(UUID().uuidString)")!, login: LoginLife())
         self.sync = sync
         // The table a call names a tool of, as the app's has them: `calendar`, `widget` and `timer`
-        // with no reader of their own, and `look`, which the judge holds to `LookTool.refusal`.
+        // with no reader of their own, `control`, which has none in the app either, and `look`,
+        // which the judge holds to `LookTool.refusal`.
         let tools: [any Tool] = [homeTool, notify, NamedTool(name: "calendar"), NamedTool(name: "widget"),
-                                 NamedTool(name: "timer"), NamedTool(name: "look")]
+                                 NamedTool(name: "timer"), NamedTool(name: "look"), NamedTool(name: "control")]
         return WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { tools }),
                           store: { store }, reloader: { reloader }, sync: { sync }, home: { home }, placed: { [("systemSmall", "demo")] },
                           askLocal: { _ in })
@@ -170,6 +171,27 @@ final class WidgetToolTests: XCTestCase {
         let later = await unloaded.run(["set", "demo", Self.document(Self.button("leave", ["home", "scene", "SC-LEAVE"]))])
         XCTAssertEqual(later.status, ToolReply.ok, later.text)
         XCTAssertTrue(later.text.contains("unchecked: leave"), later.text)
+    }
+
+    /// A sensitive call the judge cannot read is both: listed as unchecked, as every call kept
+    /// unread is, and asking for unlock. A tool with no reader (`control`), and a lock's target
+    /// with no home loaded, each say `unchecked:` and `unlock:` and keep the control's unlock.
+    func testASensitiveUncheckedCallSaysBoth() async throws {
+        let unloaded = try await tool(loaded: false)
+        let cases: [(String, [String])] = [
+            ("secret", ["control", "secret", "set"]),
+            ("door", ["home", "set", House.lockID, "lock", "1"]),
+        ]
+        for (id, argv) in cases {
+            let reply = await unloaded.run(["set", "demo", Self.document(Self.button(id, argv))])
+            XCTAssertEqual(reply.status, ToolReply.ok, "\(id): \(reply.text)")
+            XCTAssertEqual(action(id), .run(argv), "\(id) lost its run")
+            XCTAssertTrue(reply.text.contains("unchecked: \(id): "), "\(id) lost its unchecked line: \(reply.text)")
+            XCTAssertTrue(reply.text.contains("unlock: \(id): "), "\(id) lost its unlock line: \(reply.text)")
+            XCTAssertEqual(store.read(slot: "demo")?.document.controls[id]?.unlock, true, "\(id): \(reply.text)")
+            XCTAssertTrue(store.notes(slot: "demo").contains { $0.hasPrefix("unchecked: \(id): ") }, "\(id): the notes lost it")
+        }
+        XCTAssertEqual(made, 0, "the judge made HomeKit's store, which is what asks the person")
     }
 
     func testToggleJudgedBothWays() async throws {

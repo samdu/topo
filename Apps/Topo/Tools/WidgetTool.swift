@@ -203,7 +203,8 @@ struct WidgetRunJudge: Sendable {
     typealias Verdict = WidgetRunVerdict
 
     /// A control's run, a toggle's in both of the forms a tap can give it; anything else is ok.
-    /// A refusal of either form refuses it; else unlock in either asks for unlock.
+    /// A refusal of either form refuses it; else unchecked in either is said, and unlock in either
+    /// asks for unlock.
     func judge(_ control: WidgetControl) async -> Verdict {
         guard case .run = control.action else { return .ok }
         let forms = control.kind == .toggle ? [control.argv(turningOn: true), control.argv(turningOn: false)] : [control.argv()]
@@ -213,12 +214,8 @@ struct WidgetRunJudge: Sendable {
     func judge(forms: [[String]]) async -> Verdict {
         var verdict = Verdict.ok
         for argv in forms {
-            switch await judge(argv) {
-            case .ok: break
-            case .unchecked(let why): if verdict == .ok { verdict = .unchecked(why) }
-            case .unlock(let why): if case .unlock = verdict {} else { verdict = .unlock(why) }
-            case .refused(let why): return .refused(why)
-            }
+            verdict = verdict.and(await judge(argv))
+            if verdict.refused != nil { return verdict }
         }
         return verdict
     }
@@ -229,20 +226,20 @@ struct WidgetRunJudge: Sendable {
         let rest = Array(argv.dropFirst())
         let tools = await tools()
         if name == "help" { return .ok }
-        guard !tools.isEmpty else { return .unchecked("topo \(name) is judged at the tap") }
+        let unlock = WidgetAction.run(argv).unlockReason
+        guard !tools.isEmpty else { return .unchecked("topo \(name) is judged at the tap", unlock: unlock) }
         guard let tool = tools.first(where: { $0.name == name }) else {
             return .refused("names topo \(name), and there is no such tool: " + tools.map(\.name).joined(separator: ", "))
         }
-        let unlock = WidgetAction.run(argv).unlockReason
         do {
             switch name {
             case "home":
                 let home = self.home ?? (tool as? HomeTool)
-                guard let home else { return .unchecked("home is judged at the tap") }
+                guard let home else { return .unchecked("home is judged at the tap", unlock: unlock) }
                 let call = try home.parse(rest)
                 guard let homes = await MainActor.run(body: { home.home.loadedHomes }) else {
-                    return unlock.map(Verdict.unlock)
-                        ?? .unchecked("HomeKit has not loaded a home on this launch, so it is judged in full at the tap; a lock's or a door's target named by id runs only unlocked")
+                    return .unchecked("HomeKit has not loaded a home on this launch, so it is judged in full at the tap; a lock's or a door's target named by id runs only unlocked",
+                                      unlock: unlock)
                 }
                 guard !homes.isEmpty else { return .refused("names a home, and no home is set up on this phone") }
                 try HomeTool.judge(call, in: homes, refusing: [])
@@ -255,7 +252,8 @@ struct WidgetRunJudge: Sendable {
                 if let refusal = LookTool.refusal(rest) { return .refused(refusal) }
             default:
                 guard let reading = tool as? any ArgumentReading else {
-                    return unlock.map(Verdict.unlock) ?? .unchecked("topo \(name) has no reader to judge a call by before it runs, so it is judged at the tap")
+                    return .unchecked("topo \(name) has no reader to judge a call by before it runs, so it is judged at the tap",
+                                      unlock: unlock)
                 }
                 try reading.read(rest)
             }

@@ -177,15 +177,16 @@ struct ControlTool: Tool {
         var unlockWhy = document.action.unlockReason
         if case .run(let argv) = document.action {
             // A toggle's in both of the forms a tap can give it: a refusal of either refuses the run.
-            switch await judge.judge(forms: document.kind == .toggle ? [argv + ["on"], argv + ["off"]] : [argv]) {
-            case .ok: break
-            case .unchecked(let why): unchecked.append("unchecked: \(why)")
-            case .unlock(let why):
-                document.unlock = true
-                unlockWhy = why
-            case .refused(let why):
+            let verdict = await judge.judge(forms: document.kind == .toggle ? [argv + ["on"], argv + ["off"]] : [argv])
+            if let why = verdict.refused {
                 notes.append("action.topo " + why + ControlReader.refused)
                 document.action = ControlDocument.standard(slot: slot).action
+            } else {
+                if let why = verdict.unchecked { unchecked.append("unchecked: \(why)") }
+                if let why = verdict.unlock {
+                    document.unlock = true
+                    unlockWhy = why
+                }
             }
         }
         if document.needsUnlock {
