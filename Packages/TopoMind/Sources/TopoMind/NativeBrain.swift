@@ -401,7 +401,7 @@ public actor NativeBrain: Brain {
     }
 
     /// The records of the files placed in the mind's home whose paths an input named that a
-    /// conversation which goes on took up (`MindLedger.File.told`), removed: a turn told again
+    /// conversation took up under a session the ledger knew (`MindLedger.File.told`), removed: a turn told again
     /// finds its copy in the home (`prepare`). A turn only counted seen, as a fresh conversation
     /// counts the history it was not told, keeps its record. What is owed is the ledger's, so a
     /// removal that failed, or that a relaunch cut short, is asked again at the next reply. Each

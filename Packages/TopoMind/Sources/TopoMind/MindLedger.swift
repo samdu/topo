@@ -55,9 +55,9 @@ struct MindLedger: Codable, Equatable, Sendable {
         var copy: MindAttachments.Copy
         /// Its record is removed: the copy in the home is the only one.
         var released = false
-        /// An input that named the copy's path has been counted to a conversation that goes on:
-        /// taken up under a known session, and answered in the log or moved past by it. Only then
-        /// is its record let go. Nil is not yet.
+        /// An input that named the copy's path has been counted to the conversation under a
+        /// session the ledger knew: taken up, and answered in the log or moved past by it. Only
+        /// then is its record let go. Nil is not yet.
         var told: Bool?
     }
 

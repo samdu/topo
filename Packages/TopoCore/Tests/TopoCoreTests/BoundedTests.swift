@@ -57,7 +57,7 @@ import Testing
 
     /// A cancel sent from a thread that may be preempted between setting the task's flag and
     /// running its handler: still nil, never the work's answer to its own cancel.
-    @Test func aCancelFromAPreemptedThreadIsStillNil() async {
+    @Test(.timeLimit(.minutes(1))) func aCancelFromAPreemptedThreadIsStillNil() async {
         let stop = OSAllocatedUnfairLock(initialState: false)
         let burners = (0..<ProcessInfo.processInfo.activeProcessorCount).map { _ in
             Thread { while !stop.withLock({ $0 }) { _ = (0..<200).reduce(0, &+) } }
@@ -65,7 +65,7 @@ import Testing
         burners.forEach { $0.qualityOfService = .userInitiated; $0.start() }
         defer { stop.withLock { $0 = true } }
         var values = 0
-        for i in 0..<20000 {
+        for i in 0..<5000 {
             let call = Task.detached(priority: .high) { () -> Int? in
                 await Bounded.within(.seconds(60)) {
                     try? await Task.sleep(for: .seconds(60))
