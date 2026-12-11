@@ -12,11 +12,12 @@ import Testing
         private let lock = NSLock()
         private var mark: UInt64?
         private var pushed: UInt64 = 0
-        private(set) var asked = 0
+        private var looks = 0
+        var asked: Int { lock.withLock { looks } }
         init(_ mark: UInt64?) { self.mark = mark }
         func push(to value: UInt64) { lock.withLock { pushed = value } }
         var backlog: LineQueue.Backlog {
-            LineQueue.Backlog(behind: { [self] in lock.withLock { asked += 1; return mark } },
+            LineQueue.Backlog(behind: { [self] in lock.withLock { looks += 1; return mark } },
                               reached: { [self] mark in lock.withLock { pushed >= mark } })
         }
     }

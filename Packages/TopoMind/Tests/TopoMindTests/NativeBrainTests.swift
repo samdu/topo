@@ -57,7 +57,7 @@ func request(_ person: Turn, context: [Turn] = []) -> BrainRequest {
 
 func gone(_ pid: pid_t) -> Bool { !MindProcess.alive(pid) }
 
-@Suite(.serialized) struct NativeBrainTests {
+@Suite(.serialized, .timeLimit(.minutes(1))) struct NativeBrainTests {
     @Test func oneTurnIsAnsweredByTheResidentInItsOwnHome() async throws {
         let rig = try Rig()
         let brain = rig.brain()

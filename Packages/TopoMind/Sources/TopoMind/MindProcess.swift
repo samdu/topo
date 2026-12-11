@@ -135,7 +135,14 @@ final class PipeEnd: @unchecked Sendable {
     /// the count read (0 at the end) and `errno` when it is negative.
     func read(into buffer: UnsafeMutableRawBufferPointer) -> (count: Int, error: Int32) {
         var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        while poll(&ready, 1, -1) < 0, errno == EINTR {}
+        while true {
+            let polled = poll(&ready, 1, -1)
+            if polled > 0 { break }
+            if polled == 0 || errno == EINTR || errno == EAGAIN { continue }
+            // A poll that failed otherwise ends the reading, rather than a read under the lock that
+            // might never return.
+            return (-1, errno)
+        }
         return lock.withLock {
             guard !closed else { return (0, 0) }
             let count = Darwin.read(fd, buffer.baseAddress, buffer.count)
