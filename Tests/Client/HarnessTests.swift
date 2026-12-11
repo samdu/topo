@@ -1467,15 +1467,15 @@ final class HarnessIntegrationTests: XCTestCase {
         let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
         let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
         let words = "[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(nonce)/IMG.jpeg (5 bytes)]"
-        let reading = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let reading = OrderedCalls(), release = DispatchSemaphore(value: 0)
         phone.attachmentData = { _ in
-            reading.signal()
+            reading.record("read")
             release.wait()
             return Data("jpeg!".utf8)
         }
         XCTAssertTrue(phone.willSend(words, nonce: nonce, whole: true))
         let sending = Task { await phone.retry() }
-        try await eventually("the file being read") { reading.wait(timeout: .now()) == .success }
+        try await eventually("the file being read") { !reading.calls.isEmpty }
         for _ in 0..<50 { await Task.yield() }
         // Mutant: the turn saved before its file is.
         let meanwhile = try await log(db).map(\.text)
