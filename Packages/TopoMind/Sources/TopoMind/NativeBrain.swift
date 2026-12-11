@@ -164,10 +164,12 @@ public actor NativeBrain: Brain {
     /// Moves at every `forget`: an answer begun before it records nothing and returns nothing.
     private var epoch = 0
     private var wanted = ClaudeModel.default
-    /// What became of the file each turn being answered names, by the turn's ref (`prepare`):
-    /// what the words handed to the mind say of it. Only the turns of the last `prepare` are kept.
+    /// What became of the file each turn the mind may be given names, by the turn's ref
+    /// (`prepare`): what the words handed to the mind say of it. A file placed is the ledger's
+    /// (`MindLedger.files`); this keeps each outcome for the conversation, so a turn it has seen
+    /// is not asked of iCloud again at every pass.
     private var brought: [TurnRef: (line: AttachmentLine, outcome: MindAttachments.Outcome)] = [:]
-    /// The nonces whose records this brain has asked to remove (`letAttachmentsGo`).
+    /// The nonces whose records this brain is asking to remove (`letAttachmentsGo`).
     private var letGo: Set<String> = []
     /// Told each piece of a turn's reply as Claude Code writes it, once the turn is its own: a
     /// message begun, its words, a tool call begun, that it is thinking, a tool call's name, the
@@ -259,10 +261,8 @@ public actor NativeBrain: Brain {
 
         let process = try await running(model: model, epoch: epoch)
         let fresh = ledger.session == nil
-        let unseen = request.context.filter { !ledger.seen.contains($0.ref) }
-        let told = fresh ? Array(unseen.suffix(Self.contextLimit)) : unseen
-        let input = Self.render(unseen: told.map { given($0, answering: false) },
-                                answering: request.answering.map { given($0, answering: true) }, fresh: fresh)
+        let told = Self.told(request.context, seen: ledger.seen, fresh: fresh)
+        let input = Self.render(unseen: told.map(given), answering: request.answering.map(given), fresh: fresh)
         var covers = MindCoverage(told.map(\.ref) + request.answering.map(\.ref))
         if fresh { covers.insert(request.context.map(\.ref)) }
         let id = UUID().uuidString.lowercased()
@@ -328,67 +328,91 @@ public actor NativeBrain: Brain {
         wanted = model
     }
 
-    /// Brings the file each turn the mind is about to be given names into the mind's home
+    /// The turns of `context` an input tells the mind: every one its conversation has not seen,
+    /// or for a fresh conversation the last `contextLimit` of those.
+    static func told(_ context: [Turn], seen: MindCoverage, fresh: Bool) -> [Turn] {
+        let unseen = context.filter { !seen.contains($0.ref) }
+        return fresh ? Array(unseen.suffix(contextLimit)) : unseen
+    }
+
+    /// Brings the file each turn the mind may be about to be given names into the mind's home
     /// (`MindAttachments`), before the runner judges the lease for the ask: the turns being
-    /// answered, and the person's turns of the log the conversation has not seen, which it is told
-    /// as context. A file already placed for a turn is not fetched again; one that did not come is
-    /// asked for again at the next pass.
+    /// answered, and every context turn `answer` could tell, as this conversation stands or as a
+    /// fresh one should Claude Code no longer have it (`told`). A copy placed earlier and still
+    /// standing as it was is the file, with nothing fetched; one whose record was let go and that
+    /// is gone or changed is said gone. A turn the conversation has seen keeps what it was found
+    /// to be this run; one it has not is asked of iCloud again until its file is placed.
     public func prepare(_ answering: [Turn], context: [Turn]) async {
-        guard let fetch = configuration.attachments else { return }
+        guard let fetch = configuration.attachments, readLedger() else { return }
         let epoch = self.epoch
-        let unseen = context.filter { $0.role == .person && !ledger.seen.contains($0.ref) }.suffix(Self.contextLimit)
-        var next: [TurnRef: (line: AttachmentLine, outcome: MindAttachments.Outcome)] = [:]
-        for turn in unseen + answering.filter({ $0.role == .person }) {
+        var seenRefs = Set<TurnRef>()
+        let candidates = (Self.told(context, seen: ledger.seen, fresh: ledger.session == nil)
+                          + Self.told(context, seen: MindCoverage(), fresh: true) + answering)
+            .filter { $0.role == .person && seenRefs.insert($0.ref).inserted }
+        for turn in candidates {
             guard let line = AttachmentLine.find(in: turn.text) else { continue }
-            if let kept = brought[turn.ref], case .placed = kept.outcome {
-                next[turn.ref] = kept
+            if let file = ledger.files?[line.nonce], file.name == line.name {
+                if let path = MindAttachments.kept(line, as: file.copy, under: configuration.workingDirectory) {
+                    brought[turn.ref] = (line, .placed(path, file.copy))
+                    continue
+                }
+                if file.released {
+                    brought[turn.ref] = (line, .gone)
+                    continue
+                }
+            } else if ledger.seen.contains(turn.ref), let kept = brought[turn.ref], kept.line == line {
                 continue
             }
             let outcome = await MindAttachments.bring(line, under: configuration.workingDirectory, fetch: fetch)
             // A forget while the file came: what it brought is not this conversation's. A pass
-            // stopped meanwhile asks nothing, and places nothing more.
+            // stopped meanwhile asks nothing more.
             guard self.epoch == epoch, !Task.isCancelled else { return }
             switch outcome {
-            case .placed: Perf.mark("hub.attachment.placed")
+            case .placed(_, let copy):
+                Perf.mark("hub.attachment.placed")
+                ledger.files = (ledger.files ?? [:]).merging([line.nonce: .init(ref: turn.ref, name: line.name, copy: copy)]) { $1 }
+                try? save()
             case .notSent: Perf.mark("hub.attachment.notSent")
             case .unreachable: Perf.mark("hub.attachment.unreachable")
             case .unwritable: Perf.mark("hub.attachment.unwritable")
+            case .gone: break
             }
-            next[turn.ref] = (line, outcome)
+            brought[turn.ref] = (line, outcome)
         }
-        brought = next
     }
 
-    /// The records of the files `prepare` placed in the mind's home, removed: a reply over them is
-    /// in the log, and a turn asked again finds its file in the home (`MindAttachments.bring`).
-    /// Each is asked for once, in a task of its own: nothing of the pass waits on the delete.
+    /// The records of the files placed in the mind's home for turns its conversation has now
+    /// seen, removed: a reply over each is in the log, and a turn told again finds its copy in the
+    /// home (`prepare`). What is owed is the ledger's, so a removal that failed, or that a
+    /// relaunch cut short, is asked again at the next reply. Each is asked in a task of its own:
+    /// nothing of the pass waits on the delete.
     private func letAttachmentsGo() {
-        guard let done = configuration.attachmentsDone else { return }
-        let nonces = brought.values.compactMap { kept -> String? in
-            if case .placed = kept.outcome, !letGo.contains(kept.line.nonce) { return kept.line.nonce } else { return nil }
-        }
+        guard let done = configuration.attachmentsDone, let files = ledger.files else { return }
+        let nonces = files.filter { !$0.value.released && ledger.seen.contains($0.value.ref) && !letGo.contains($0.key) }
+            .map(\.key).sorted()
         guard !nonces.isEmpty else { return }
         letGo.formUnion(nonces)
         let epoch = self.epoch
         Task {
-            guard !(await done(nonces)) else { return }
-            await self.keep(nonces, epoch: epoch)
+            let gone = await done(nonces)
+            await self.settle(nonces, gone: gone, epoch: epoch)
         }
     }
 
-    /// Records that did not go: asked again at the next reply, under the same conversation.
-    private func keep(_ nonces: [String], epoch: Int) {
+    /// The answer to a removal: records that went are released in the ledger; ones that did not
+    /// are asked again at the next reply, under the same conversation.
+    private func settle(_ nonces: [String], gone: Bool, epoch: Int) {
         guard self.epoch == epoch else { return }
         letGo.subtract(nonces)
+        guard gone else { return }
+        for nonce in nonces { ledger.files?[nonce]?.released = true }
+        try? save()
     }
 
     /// `turn` as the mind is given it: the words of a turn whose file `prepare` brought made to say
-    /// what became of it here. A turn told as context (`answering` false) is changed only where its
-    /// file was placed; one it could not bring keeps the phone's words.
-    private func given(_ turn: Turn, answering: Bool) -> Turn {
-        guard let kept = brought[turn.ref], let line = AttachmentLine.find(in: turn.text), line.nonce == kept.line.nonce,
-              line.name == kept.line.name else { return turn }
-        if case .placed = kept.outcome {} else if !answering { return turn }
+    /// what became of it here, the path in this Mac's home or why it is not here.
+    private func given(_ turn: Turn) -> Turn {
+        guard let kept = brought[turn.ref], let line = AttachmentLine.find(in: turn.text), line == kept.line else { return turn }
         return Turn(ref: turn.ref, parents: turn.parents, role: turn.role,
                     text: MindAttachments.words(turn.text, line: line, outcome: kept.outcome), at: turn.at, nonce: turn.nonce)
     }

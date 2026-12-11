@@ -1349,14 +1349,6 @@ final class HarnessIntegrationTests: XCTestCase {
         return (hubID, lease)
     }
 
-    /// What the app's nudge was asked, and when it is answered.
-    private final class OrderedCalls: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _calls: [String] = []
-        var calls: [String] { lock.withLock { _calls } }
-        func record(_ call: String) { lock.withLock { _calls.append(call) } }
-    }
-
     private final class Nudges: @unchecked Sendable {
         private let lock = NSLock()
         private var asked: [(Lease, String)] = []
@@ -1431,23 +1423,23 @@ final class HarnessIntegrationTests: XCTestCase {
         let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
         let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
         let words = "what is this\n\n[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(nonce)/IMG.jpeg (5 bytes)]"
-        let order = OrderedCalls()
+        let order = LockedBox<[String]>([])
         phone.attachmentData = { line in
-            order.record("read \(line.nonce)/\(line.name)")
+            order.with { $0.append("read \(line.nonce)/\(line.name)") }
             return Data("jpeg!".utf8)
         }
         XCTAssertTrue(phone.willSend(words, nonce: nonce, whole: true))
         await phone.retry()
         let logged = try await log(db).map(\.text)
         XCTAssertEqual(logged, [words])
-        XCTAssertEqual(order.calls, ["read \(nonce)/IMG.jpeg"])
+        XCTAssertEqual(order.with { $0 }, ["read \(nonce)/IMG.jpeg"])
         let line = try XCTUnwrap(AttachmentLine.find(in: words))
         let fetched = try await TurnAttachment.fetch(line, from: db)
         XCTAssertEqual(fetched, .file(Data("jpeg!".utf8)))
 
         // Words that name no file read nothing and save nothing beside the turn.
         await phone.send("and?")
-        XCTAssertEqual(order.calls.count, 1)
+        XCTAssertEqual(order.with { $0.count }, 1)
         // A file this phone cannot read leaves the turn to go without it.
         phone.attachmentData = { _ in nil }
         let other = "[Attached in Topo from this phone: a file, kept at /home/topo/shared/ffff/a.pdf (1 bytes)]"
@@ -1459,28 +1451,91 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertNil(none)
     }
 
-    /// The file goes before the turn: while it is being read and sent the turn is not in the log.
-    /// A sign-out meanwhile sends neither.
+    static let attachedNonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
+    static let attached = "[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(attachedNonce)/IMG.jpeg (5 bytes)]"
+
+    /// The file goes before the turn: while its save is outstanding the turn is not in the log,
+    /// and once the save has landed the turn follows.
+    func testALimbsTurnWaitsForItsFilesSave() async throws {
+        let inner = InMemoryRecordDatabase()
+        let db = AttachmentSaves(inner, holding: true)
+        _ = try await hubClaim(inner, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        phone.attachmentData = { _ in Data("jpeg!".utf8) }
+        XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
+        let sending = Task { await phone.retry() }
+        try await eventually("the file's save under way") { await db.arrived == 1 }
+        for _ in 0..<200 { await Task.yield() }
+        // Mutant: the save started and not waited for.
+        let meanwhile = try await log(inner).map(\.text)
+        XCTAssertEqual(meanwhile, [])
+        await db.release()
+        await sending.value
+        let after = try await log(inner).map(\.text)
+        XCTAssertEqual(after, [Self.attached])
+        let record = try await inner.fetch(TurnAttachment.recordID(nonce: Self.attachedNonce))
+        XCTAssertNotNil(record)
+    }
+
+    /// A file iCloud refuses (a schema the production environment lacks, iCloud away) leaves the
+    /// turn to go without it: the turn lands.
+    func testALimbsTurnWhoseFileIsRefusedStillLands() async throws {
+        let inner = InMemoryRecordDatabase()
+        let db = AttachmentSaves(inner, refusing: true)
+        _ = try await hubClaim(inner, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        phone.attachmentData = { _ in Data("jpeg!".utf8) }
+        XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
+        await phone.retry()
+        let arrived = await db.arrived
+        XCTAssertEqual(arrived, 1)
+        let logged = try await log(inner).map(\.text)
+        XCTAssertEqual(logged, [Self.attached])
+        XCTAssertNil(phone.error)
+    }
+
+    /// The turn waits for its file no longer than its bound, the read included: a read that never
+    /// answers leaves the turn to go without it, and nothing is saved after.
+    func testALimbsTurnGoesWithoutAFileThatTakesPastItsBound() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        phone.attachmentBound = 0.3
+        let (held, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        phone.attachmentData = { _ in
+            for await _ in held {}
+            return Data("jpeg!".utf8)
+        }
+        XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
+        await phone.retry()
+        let logged = try await log(db).map(\.text)
+        XCTAssertEqual(logged, [Self.attached])
+        release.finish()
+        for _ in 0..<200 { await Task.yield() }
+        let record = try await db.fetch(TurnAttachment.recordID(nonce: Self.attachedNonce))
+        XCTAssertNil(record)
+    }
+
+    /// While the file is read the turn is not in the log. A sign-out meanwhile sends neither, and
+    /// leaves no word of the attempt's on the screen.
     func testALimbsTurnWaitsForItsFileAndASignOutSendsNeither() async throws {
         let db = InMemoryRecordDatabase()
         _ = try await hubClaim(db, endpoint: nil)
         let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
-        let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
-        let words = "[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(nonce)/IMG.jpeg (5 bytes)]"
-        let reading = OrderedCalls()
+        let reading = LockedBox<[String]>([])
         let (held, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
         phone.attachmentData = { _ in
-            reading.record("read")
+            reading.with { $0.append("read") }
             // Held until the test lets it go, or until the send is cancelled.
             for await _ in held {}
             return Data("jpeg!".utf8)
         }
-        XCTAssertTrue(phone.willSend(words, nonce: nonce, whole: true))
+        XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
         let sending = Task { await phone.retry() }
-        try await eventually("the file being read") { !reading.calls.isEmpty }
+        try await eventually("the file being read") { !reading.with { $0.isEmpty } }
         try await eventually("the turn waiting on its file") { phone.status == "Sending what you attached…" }
-        // Mutant: the turn saved before its file is.
         let meanwhile = try await log(db).map(\.text)
         XCTAssertEqual(meanwhile, [])
         await phone.forget()
@@ -1489,7 +1544,51 @@ final class HarnessIntegrationTests: XCTestCase {
         for _ in 0..<200 { await Task.yield() }
         let after = try await log(db).map(\.text)
         XCTAssertEqual(after, [])
-        let record = try await db.fetch(TurnAttachment.recordID(nonce: nonce))
+        let record = try await db.fetch(TurnAttachment.recordID(nonce: Self.attachedNonce))
+        XCTAssertNil(record)
+        XCTAssertNil(phone.status)
+    }
+
+    /// A demotion while a limb's turn reads its file cancels the file: the demotion writes the
+    /// turn into the log as a limb's, and no file is saved for it, then or after.
+    func testADemotionDuringAFilesReadSavesTheTurnAndNoFile() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let reads = LockedBox(0)
+        let (held, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        phone.attachmentData = { _ in
+            reads.with { $0 += 1 }
+            for await _ in held {}
+            return Data("jpeg!".utf8)
+        }
+        XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
+        let sending = Task { await phone.retry() }
+        try await eventually("the file being read") { reads.with { $0 } == 1 }
+        await phone.demote()
+        release.finish()
+        await sending.value
+        for _ in 0..<200 { await Task.yield() }
+        let logged = try await log(db).map(\.text)
+        XCTAssertEqual(logged, [Self.attached])
+        let record = try await db.fetch(TurnAttachment.recordID(nonce: Self.attachedNonce))
+        XCTAssertNil(record)
+        XCTAssertEqual(reads.with { $0 }, 1, "the demotion's own writing of the line reads no file")
+    }
+
+    /// A turn this device answers itself sends no file: its own guest has it.
+    func testATurnAnsweredHereSendsNoFile() async throws {
+        let db = InMemoryRecordDatabase()
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport((200, reply("A dog."))))
+        let reads = LockedBox(0)
+        phone.attachmentData = { _ in reads.with { $0 += 1 }; return Data("jpeg!".utf8) }
+        XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
+        await phone.retry()
+        let logged = try await log(db).map(\.text)
+        XCTAssertEqual(logged, [Self.attached, "A dog."])
+        XCTAssertEqual(reads.with { $0 }, 0)
+        let record = try await db.fetch(TurnAttachment.recordID(nonce: Self.attachedNonce))
         XCTAssertNil(record)
     }
 
@@ -4062,4 +4161,37 @@ private struct TakesTheRowOnWithdrawal: Brain, @unchecked Sendable {
     func answer(_ request: BrainRequest) async throws -> Reply { throw CancellationError() }
     func withdrawn(nonce: String) async { await MainActor.run { taker.act() } }
     func describe() async -> String { "takes the row on withdrawal" }
+}
+
+/// Holds or refuses the saves of `Attachment` records (`TurnAttachment`); every other call passes.
+private actor AttachmentSaves: ForwardingDatabase {
+    private struct Refused: Error {}
+    private let inner: InMemoryRecordDatabase
+    nonisolated var base: any RecordDatabase { inner }
+    private var holding: Bool
+    private let refusing: Bool
+    private var parked: [CheckedContinuation<Void, Never>] = []
+    /// The saves of `Attachment` records that have arrived.
+    private(set) var arrived = 0
+
+    init(_ inner: InMemoryRecordDatabase, holding: Bool = false, refusing: Bool = false) {
+        self.inner = inner
+        self.holding = holding
+        self.refusing = refusing
+    }
+
+    func release() {
+        holding = false
+        parked.forEach { $0.resume() }
+        parked = []
+    }
+
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        if records.contains(where: { $0.type == TurnAttachment.recordType }) {
+            arrived += 1
+            if holding { await withCheckedContinuation { parked.append($0) } }
+            if refusing { throw RecordDatabaseError.unavailable(underlying: Refused()) }
+        }
+        return try await base.save(records)
+    }
 }

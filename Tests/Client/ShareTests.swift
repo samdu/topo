@@ -97,6 +97,18 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(ShareInbox.fileData(nonce: "n", name: "a.pdf", under: home), Data("pdf".utf8))
         try FileManager.default.createSymbolicLink(at: folder.appending(path: "b.pdf"), withDestinationURL: folder.appending(path: "a.pdf"))
         XCTAssertNil(ShareInbox.fileData(nonce: "n", name: "b.pdf", under: home))
+        // Nor through a link anywhere on the way: the nonce's folder, or `shared` itself.
+        let outside = FileManager.default.temporaryDirectory.appending(path: "share-outside-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("secret".utf8).write(to: outside.appending(path: "a.pdf"))
+        try FileManager.default.createSymbolicLink(at: home.appending(path: "shared/m"), withDestinationURL: outside)
+        XCTAssertNil(ShareInbox.fileData(nonce: "m", name: "a.pdf", under: home))
+        let other = FileManager.default.temporaryDirectory.appending(path: "share-read-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside.appending(path: "n"), withIntermediateDirectories: true)
+        try Data("secret".utf8).write(to: outside.appending(path: "n/a.pdf"))
+        try FileManager.default.createSymbolicLink(at: other.appending(path: "shared"), withDestinationURL: outside)
+        XCTAssertNil(ShareInbox.fileData(nonce: "n", name: "a.pdf", under: other))
     }
 
     func testNothingIsKeptWhileSignedOutAndASignOutTakesWhatWasKept() throws {

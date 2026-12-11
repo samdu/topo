@@ -37,9 +37,14 @@ struct TurnAttachmentTests {
         let line = try #require(AttachmentLine.find(in: "[Attached in Topo from this phone: a file, kept at /home/topo/shared/\(Self.nonce)/a.pdf (3 bytes)]"))
         #expect(try await TurnAttachment.fetch(line, from: database) == .none)
         try await TurnAttachment.save(line, data: Data("pdf".utf8), by: DeviceID("phone"), to: database)
-        // A turn sent again saves again under the same nonce: the record there is taken as done.
-        try await TurnAttachment.save(line, data: Data("pdf".utf8), by: DeviceID("phone"), to: database)
+        let first = try #require(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)))
+        // A turn sent again saves again under the same nonce: the record there is taken as done,
+        // and nothing is written over it, whatever the second save carries.
+        try await TurnAttachment.save(line, data: Data("PDF".utf8), by: DeviceID("pad"), to: database)
         #expect(try await TurnAttachment.fetch(line, from: database) == .file(Data("pdf".utf8)))
+        let after = try #require(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)))
+        #expect(after.changeTag == first.changeTag)
+        #expect(after.fields["device"] == first.fields["device"])
         #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce))?.type == TurnAttachment.recordType)
         // A line naming another file under the same nonce is not given this one.
         let other = try #require(AttachmentLine.find(in: "[Attached in Topo from this phone: a file, kept at /home/topo/shared/\(Self.nonce)/b.pdf (3 bytes)]"))

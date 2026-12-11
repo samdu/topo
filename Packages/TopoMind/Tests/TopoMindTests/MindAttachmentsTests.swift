@@ -8,13 +8,6 @@ import TopoTurn
 
 /// A file attached on the phone reaches the mind on the Mac: the phone's record (`TurnAttachment`)
 /// is fetched, placed in the mind's home, and the words the mind is given name that path (#859).
-final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    func add() { lock.withLock { count += 1 } }
-    var value: Int { lock.withLock { count } }
-}
-
 @Suite(.serialized) struct MindAttachmentsTests {
     static let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
     static let said = "what is this\n\n[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(nonce)/IMG_0022.jpeg (5 bytes)]"
@@ -152,10 +145,7 @@ final class Counter: @unchecked Sendable {
         // Nothing goes before the reply is in the log.
         #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) != nil)
         await brain.landed(turn("mac-hub", 1, .assistant, reply.text, parents: [person.ref]), nonce: asked.nonce)
-        for _ in 0..<200 where try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) != nil {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) == nil)
+        #expect(try await eventually { try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) == nil })
         // A fresh brain, as after a relaunch, asked of the same turn: the home's copy, not "no copy came".
         let again = NativeBrain(configuration)
         await again.prepare([person], context: [])
@@ -173,12 +163,12 @@ final class Counter: @unchecked Sendable {
         let database = InMemoryRecordDatabase()
         let line = try #require(AttachmentLine.find(in: Self.said))
         try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
-        let asks = Counter()
+        let asks = Marks()
         var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
                                                       claude: rig.claude, environment: rig.environment)
         configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
         configuration.attachmentsDone = { _ in
-            asks.add()
+            asks.add("delete")
             try? await Task.sleep(for: .seconds(3600))
             return true
         }
@@ -190,8 +180,8 @@ final class Counter: @unchecked Sendable {
         let landed = turn("mac-hub", 1, .assistant, reply.text, parents: [person.ref])
         await brain.landed(landed, nonce: asked.nonce)
         await brain.landed(landed, nonce: asked.nonce)
-        for _ in 0..<200 where asks.value == 0 { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(asks.value == 1)
+        #expect(await eventually { !asks.all.isEmpty })
+        #expect(asks.all.count == 1)
         #expect(await brain.owed() == nil)
         await brain.shutdown()
     }
@@ -219,7 +209,7 @@ final class Counter: @unchecked Sendable {
         let work = try scratch()
         let elsewhere = try scratch()
         try FileManager.default.createSymbolicLink(at: work.appending(path: "shared"), withDestinationURL: elsewhere)
-        #expect(MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "a.jpeg", under: work) == nil)
+        #expect(try MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "a.jpeg", under: work) == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
     }
 
@@ -228,19 +218,198 @@ final class Counter: @unchecked Sendable {
         let folder = work.appending(path: "shared/\(Self.nonce)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("mine".utf8).write(to: folder.appending(path: "a.jpeg"))
-        #expect(MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "a.jpeg", under: work) == nil)
+        #expect(try MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "a.jpeg", under: work) == nil)
         #expect(try Data(contentsOf: folder.appending(path: "a.jpeg")) == Data("mine".utf8))
         // The same bytes already there are an earlier pass's: the answer, and written again by nobody.
-        let again = MindAttachments.place(Data("mine".utf8), nonce: Self.nonce, name: "a.jpeg", under: work)
-        #expect(again == folder.appending(path: "a.jpeg").path)
+        let again = try MindAttachments.place(Data("mine".utf8), nonce: Self.nonce, name: "a.jpeg", under: work)
+        #expect(again?.0 == folder.appending(path: "a.jpeg").path)
         // Nothing half-written is left beside it.
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["a.jpeg"])
     }
 
     @Test func placingRefusesANameOrNonceThatIsAPath() throws {
         let work = try scratch()
-        #expect(MindAttachments.place(Self.bytes, nonce: "..", name: "a", under: work) == nil)
-        #expect(MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "../a", under: work) == nil)
-        #expect(MindAttachments.place(Self.bytes, nonce: Self.nonce, name: ".hidden", under: work) == nil)
+        #expect(try MindAttachments.place(Self.bytes, nonce: "..", name: "a", under: work) == nil)
+        #expect(try MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "../a", under: work) == nil)
+        #expect(try MindAttachments.place(Self.bytes, nonce: Self.nonce, name: ".hidden", under: work) == nil)
+    }
+
+    /// A call cancelled while it waited or wrote leaves nothing under the name, and no part file.
+    @Test func placingCancelledLeavesNothing() throws {
+        let work = try scratch()
+        let cancellation = Cancellation()
+        cancellation.cancel()
+        #expect(throws: CancellationError.self) {
+            try MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "a.jpeg", under: work, cancellation: cancellation)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: work.appending(path: "shared/\(Self.nonce)").path).isEmpty)
+    }
+
+    func configured(_ rig: Rig, _ database: InMemoryRecordDatabase, done: (@Sendable ([String]) async -> Bool)? = nil) -> NativeBrain.Configuration {
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
+                                                      claude: rig.claude, environment: rig.environment)
+        configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
+        configuration.attachmentsDone = done ?? { (try? await database.delete($0.map(TurnAttachment.recordID(nonce:)))) != nil }
+        return configuration
+    }
+
+    var placed: String { "shared/\(Self.nonce)/IMG_0022.jpeg" }
+
+    /// A file of other bytes standing at the name before the record came is not the file: the mind
+    /// is told it could not be placed, and the record is not let go.
+    @Test func aFileOfOtherBytesAtTheNameIsNotTakenAndTheRecordStays() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        let folder = rig.work.appending(path: "shared/\(Self.nonce)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: folder.appending(path: "IMG_0022.jpeg"))
+        let brain = NativeBrain(configured(rig, database))
+        let person = turn("phone", 1, .person, Self.said)
+        await brain.prepare([person], context: [])
+        let asked = request(person)
+        let reply = try await brain.answer(asked)
+        #expect(rig.inputs.last?.hasSuffix("[It is not on this Mac: it came, and could not be written into this Mac's home.]") == true)
+        await brain.landed(turn("mac-hub", 1, .assistant, reply.text, parents: [person.ref]), nonce: asked.nonce)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) != nil)
+        #expect(try Data(contentsOf: folder.appending(path: "IMG_0022.jpeg")) == Data("other".utf8))
+        await brain.shutdown()
+    }
+
+    /// The home's copy is the file only while it is the copy placed: taken away before its record
+    /// went, it is fetched again; taken away after, the mind is told it is gone.
+    @Test func aCopyTakenFromTheHomeIsFetchedAgainOrSaidGone() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        let brain = NativeBrain(configured(rig, database))
+        let person = turn("phone", 1, .person, Self.said)
+        let file = rig.work.appending(path: placed)
+        await brain.prepare([person], context: [])
+        try FileManager.default.removeItem(at: file)
+        await brain.prepare([person], context: [])
+        #expect(try Data(contentsOf: file) == Self.bytes)
+        let asked = request(person)
+        let reply = try await brain.answer(asked)
+        await brain.landed(turn("mac-hub", 1, .assistant, reply.text, parents: [person.ref]), nonce: asked.nonce)
+        #expect(try await eventually { try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) == nil })
+        // Released, then changed by the mind: not the file any more.
+        #expect(await eventually { (try? MindLedger.load(rig.config.appending(path: "mind.json")))?.files?[Self.nonce]?.released == true })
+        try Data("edited".utf8).write(to: file)
+        let next = turn("phone", 2, .person, "and now?", parents: [person.ref])
+        await brain.prepare([next], context: [person])
+        let forgot = NativeBrain(configured(rig, database))
+        await forgot.prepare([person], context: [])
+        _ = try await forgot.answer(request(person))
+        #expect(rig.inputs.last?.hasSuffix("[It is not on this Mac any more: the copy this Mac kept of it is gone from its home or was changed.]") == true)
+        await brain.shutdown()
+        await forgot.shutdown()
+    }
+
+    /// A removal that failed is the ledger's to ask again: at the next reply, whichever turn it
+    /// answers, and after a relaunch.
+    @Test func aRemovalThatFailedIsAskedAgainAtTheNextReplyAndAfterARelaunch() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        let asks = Marks()
+        let refuse: @Sendable ([String]) async -> Bool = { nonces in asks.add(nonces.joined(separator: ",")); return false }
+        let brain = NativeBrain(configured(rig, database, done: refuse))
+        let person = turn("phone", 1, .person, Self.said)
+        await brain.prepare([person], context: [])
+        let asked = request(person)
+        let reply = try await brain.answer(asked)
+        let answer = turn("mac-hub", 1, .assistant, reply.text, parents: [person.ref])
+        await brain.landed(answer, nonce: asked.nonce)
+        #expect(await eventually { asks.all.count == 1 })
+        // An ordinary turn after it: its reply asks again for the record still owed.
+        try await Task.sleep(for: .milliseconds(100))
+        let ordinary = turn("phone", 2, .person, "thanks", parents: [answer.ref])
+        await brain.prepare([ordinary], context: [person, answer])
+        let second = request(ordinary, context: [person, answer])
+        let thanks = try await brain.answer(second)
+        await brain.landed(turn("mac-hub", 2, .assistant, thanks.text, parents: [ordinary.ref]), nonce: second.nonce)
+        #expect(await eventually { asks.all.count == 2 })
+        #expect(asks.all == [Self.nonce, Self.nonce])
+        await brain.shutdown()
+        // Relaunched: what is owed is on disk, and the next reply asks it.
+        let again = NativeBrain(configured(rig, database))
+        let third = turn("phone", 3, .person, "bye", parents: [ordinary.ref])
+        let context = [person, answer, ordinary, turn("mac-hub", 2, .assistant, thanks.text, parents: [ordinary.ref])]
+        await again.prepare([third], context: context)
+        let bye = request(third, context: context)
+        let said = try await again.answer(bye)
+        await again.landed(turn("mac-hub", 3, .assistant, said.text, parents: [third.ref]), nonce: bye.nonce)
+        #expect(try await eventually { try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) == nil })
+        await again.shutdown()
+    }
+
+    /// A resumed conversation is told every turn it has not seen, more than a fresh one's forty:
+    /// the file on the oldest of them is brought too.
+    @Test func aFileOnTheOldestOfManyUnseenTurnsIsBrought() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        let brain = NativeBrain(configured(rig, database))
+        let first = turn("phone", 1, .person, "hello")
+        let asked = request(first)
+        let hello = try await brain.answer(asked)
+        let answer = turn("mac-hub", 1, .assistant, hello.text, parents: [first.ref])
+        await brain.landed(answer, nonce: asked.nonce)
+        var context = [first, answer, turn("phone", 2, .person, Self.said, parents: [answer.ref])]
+        for sequence in 3...(Int64(NativeBrain.contextLimit) + 2) {
+            context.append(turn("phone", sequence, .person, "more \(sequence)", parents: [context.last!.ref]))
+        }
+        let last = turn("phone", Int64(NativeBrain.contextLimit) + 3, .person, "well?", parents: [context.last!.ref])
+        await brain.prepare([last], context: context)
+        _ = try await brain.answer(request(last, context: context))
+        let input = try #require(rig.inputs.last)
+        #expect(input.contains("kept at \(rig.work.appending(path: placed).path) (5 bytes)]"))
+        #expect(!input.contains("/home/topo/"))
+        await brain.shutdown()
+    }
+
+    /// A conversation Claude Code no longer has starts fresh, told turns the old one had seen: a
+    /// file on one of those is brought though the old conversation was told the phone's words.
+    @Test func aFreshConversationAfterOneWasLostIsGivenItsSeenTurnsFiles() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        let picture = turn("phone", 1, .person, Self.said)
+        let asked = request(picture)
+        let answer: Turn
+        do {
+            // A brain with nothing to fetch with: the conversation is told the phone's words.
+            let brain = rig.brain()
+            let reply = try await brain.answer(asked)
+            answer = turn("mac-hub", 1, .assistant, reply.text, parents: [picture.ref])
+            await brain.landed(answer, nonce: asked.nonce)
+            await brain.shutdown()
+        }
+        try FileManager.default.removeItem(at: rig.config.appending(path: "fake-sessions"))
+        let brain = NativeBrain(configured(rig, database))
+        let next = turn("phone", 2, .person, "and?", parents: [answer.ref])
+        await brain.prepare([next], context: [picture, answer])
+        _ = try await brain.answer(request(next, context: [picture, answer]))
+        let input = try #require(rig.inputs.last)
+        #expect(input.hasPrefix("[The conversation so far"))
+        #expect(input.contains("kept at \(rig.work.appending(path: placed).path) (5 bytes)]"))
+        await brain.shutdown()
+    }
+
+    /// A ledger written before there were files reads, rather than stopping the mind.
+    @Test func aLedgerWithNoFilesReads() throws {
+        let work = try scratch()
+        let url = work.appending(path: "mind.json")
+        try Data(#"{"session":"s","seen":{"runs":{}}}"#.utf8).write(to: url)
+        let ledger = try MindLedger.load(url)
+        #expect(ledger.session == "s")
+        #expect(ledger.files == nil)
     }
 }

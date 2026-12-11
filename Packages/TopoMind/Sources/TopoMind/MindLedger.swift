@@ -42,6 +42,20 @@ struct MindLedger: Codable, Equatable, Sendable {
     var session: String?
     var seen = MindCoverage()
     var pending: Pending?
+    /// The files brought into the mind's home for turns (`MindAttachments`), by the turn's nonce;
+    /// optional, so a ledger written before there were any still reads.
+    var files: [String: File]?
+
+    /// One file placed in the mind's home from its record (`TurnAttachment`).
+    struct File: Codable, Equatable, Sendable {
+        /// The turn whose words name it.
+        var ref: TurnRef
+        var name: String
+        /// The copy placed, which the home's file is taken for only while it still is.
+        var copy: MindAttachments.Copy
+        /// Its record is removed: the copy in the home is the only one.
+        var released = false
+    }
 
     struct Pending: Codable, Equatable, Sendable {
         enum State: String, Codable, Sendable {

@@ -293,9 +293,11 @@ final class Harness {
     /// The person's choice of model being said for the turn in flight, begun with it when this
     /// device last found another answering (`sayChoice`).
     private var choiceSaid: Task<Void, Never>?
-    /// The file a limb's turn names being sent for it (`sendAttachment`), which a sign-out or a
-    /// demotion cancels with the turn.
-    private var carrying: Task<Void, Never>?
+    /// The files limbs' turns name being sent for them (`sendAttachment`), each cancelled as its
+    /// attempt ends and all of them by a sign-out or a demotion.
+    private var carrying: Set<Task<Void, Never>> = []
+    /// How long a limb's turn waits for its file (`attachmentPatience`; a suite's is shorter).
+    var attachmentBound: TimeInterval = Harness.attachmentPatience
     /// The answering passes running now, which a sign-out cancels as it cancels the turn in flight.
     private var passes: Set<Task<Void, Never>> = []
     /// Tells the hub that holds the lease that the log moved, and answers true once the hub's pass
@@ -652,8 +654,8 @@ final class Harness {
         reads += 1
         inFlight?.cancel()
         inFlight = nil
-        carrying?.cancel()
-        carrying = nil
+        carrying.forEach { $0.cancel() }
+        carrying = []
         attempting = nil
         passes.forEach { $0.cancel() }
         passes = []
@@ -1373,7 +1375,15 @@ final class Harness {
                 // The file the words name goes before them, so the device that answers finds it
                 // when it reads the turn (`sendAttachment`); the turn goes either way.
                 let sending = sendAttachment(of: text)
-                carrying = sending
+                if let sending { carrying.insert(sending) }
+                // However this attempt ends — saved, failed, signed out — its file is no longer
+                // wanted once it has: one still being read or sent is cancelled.
+                defer {
+                    if let sending {
+                        sending.cancel()
+                        carrying.remove(sending)
+                    }
+                }
                 // The read the runner made beside the lease, moments ago, is the one the turn
                 // continues; with none kept, the log is read now.
                 let kept = await self.runner?.takeRead()
@@ -1381,9 +1391,12 @@ final class Harness {
                 if let kept { transcript = kept } else { transcript = try await log.read() }
                 await saying.value
                 if let sending {
+                    guard inFlight == generation else { return false }
                     status = "Sending what you attached…"
-                    await sending.value
-                    if carrying == sending { carrying = nil }
+                    // Bounded as a whole, the read included: at the bound the turn goes without it.
+                    if await Bounded.within(.seconds(attachmentBound), { await sending.value; return true }) == nil {
+                        Perf.mark("turn.attachment.late")
+                    }
                 }
                 // A sign-out during the read: the outbox went with it, and so do these words.
                 guard inFlight == generation, !Task.isCancelled, let writer else { return false }
@@ -1429,12 +1442,13 @@ final class Harness {
 
     /// The file `text` names (`AttachmentLine`) saved in the zone for the device that answers the
     /// turn (`TurnAttachment`, `attachment/<nonce>`, create-only), or nil when the words name none
-    /// or nothing here can read it. Bounded by `attachmentPatience`, since a file is up to 20 MB;
-    /// a file that cannot be read or sent is marked and left out, and the answering device says
-    /// it never arrived. The file's name is in no mark.
+    /// or nothing here can read it. The turn waits for it no longer than `attachmentPatience`,
+    /// read and save together, since a file is up to 20 MB; a file that cannot be read or sent in
+    /// that time is marked and left out, and the answering device says it never arrived. The
+    /// file's name is in no mark.
     private func sendAttachment(of text: String) -> Task<Void, Never>? {
         guard let read = attachmentData, let line = AttachmentLine.find(in: text) else { return nil }
-        let database = self.database.answering(within: Self.attachmentPatience), device = self.device
+        let database = self.database.answering(within: attachmentBound), device = self.device
         return Task.detached(priority: .userInitiated) {
             guard let data = await read(line) else { Perf.mark("turn.attachment.unread"); return }
             // A sign-out or a demotion while the file was read sends nothing.
