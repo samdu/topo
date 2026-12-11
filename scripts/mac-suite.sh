@@ -543,6 +543,12 @@ prepare() {
   swift --version
 
   say "Generate Xcode projects (XcodeGen)"
+  # XcodeGen writes <name>.xcodeproj, and a name with a folder in it can put that where git ignores
+  # it, so the project's name is held to Topo before anything is compared.
+  local generates
+  generates="$(xcodegen dump --spec project.yml --type json 2>/dev/null | jq -r '.name // empty' 2>/dev/null)" || generates=""
+  [ "$generates" = Topo ] \
+    || { err "project.yml generates ${generates:-(a name xcodegen dump could not say)}.xcodeproj, not the Topo.xcodeproj the suites and releases build."; return 1; }
   xcodegen generate --spec project.yml || return 1
   (cd Womble && xcodegen generate --spec project.yml) || return 1
   # The suites build the project generated here, and archive-upload.sh and hub-release.sh build the
@@ -551,7 +557,7 @@ prepare() {
   # instead). A git that cannot say is a failure too. Womble's generation reorders resource IDs,
   # so its project is reported and not gated.
   local drift
-  drift="$(git status --porcelain --untracked-files=all -- '*.xcodeproj/*' ':(exclude)Womble/*' ':(exclude)*.xcodeproj/project.xcworkspace/*')" \
+  drift="$(git status --porcelain --untracked-files=all -- '*.xcodeproj/*' ':(exclude)Womble/*' ':(exclude)*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')" \
     || { err "git could not say whether generation changed the committed Topo.xcodeproj."; return 1; }
   if [ -n "$drift" ]; then
     err "generating from project.yml changes the committed Topo.xcodeproj; run \`xcodegen generate\` and commit what it writes:"

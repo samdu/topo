@@ -20,6 +20,8 @@ printf '#!/bin/sh\necho "yq (fake) version v0"\n' > "$work/payload"
 size="$(wc -c < "$work/payload" | tr -d ' ')"
 sha="$(digest "$work/payload")"
 printf 'not the payload\n' > "$work/other"
+sed 's/v0/v1/' "$work/payload" > "$work/same-size"   # the payload's size, other bytes: only the digest tells
+[ "$(wc -c < "$work/same-size" | tr -d ' ')" = "$size" ] && [ "$(digest "$work/same-size")" != "$sha" ] || fail "the same-size double is not"
 
 mkdir -p "$work/scripts" "$work/bin"
 sed -E "s/size=[0-9]+ sha=[0-9a-f]{64}/size=$size sha=$sha/" "$here/../fetch-yq.sh" > "$work/scripts/fetch-yq.sh"
@@ -68,6 +70,13 @@ SERVE="$work/other" fetch "$work/mismatch"
 is "other bytes: exits 1 and prints nothing" "$status:$out" "1:"
 is "other bytes: nothing admitted or left behind" "$(ls -A "$work/mismatch" | tr '\n' ' ')" ""
 grep -q 'the pin says' "$work/err" && ok "other bytes: says what it got against the pin" || fail "other bytes: $(cat "$work/err")"
+
+SERVE="$work/same-size" fetch "$work/same-size-dir"
+is "other bytes of the pin's size: exits 1 and prints nothing" "$status:$out" "1:"
+is "other bytes of the pin's size: nothing admitted or left behind" "$(ls -A "$work/same-size-dir" 2>/dev/null | tr '\n' ' ')" ""
+cp "$work/same-size" "$work/cache/yq-$version-yq_darwin_arm64"
+SERVE="$work/payload" fetch "$work/cache"
+is "a kept file of the pin's size with other bytes is fetched again" "$status:$(wc -l < "$CALLS" | tr -d ' '):$(digest "$work/cache/yq-$version-yq_darwin_arm64")" "0:1:$sha"
 
 SERVE="" fetch "$work/offline"
 is "a download that fails: exits 1 and prints nothing" "$status:$out" "1:"

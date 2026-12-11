@@ -39,12 +39,14 @@
 #     one of those, followed on both sides), to other schemes, and to packages that only such
 #     targets name, selects `others`. Anything else — a target the scheme reaches, the Topo
 #     scheme, a top-level key (`options`, `settings`, `include`, …), a package no target names or
-#     one the scheme's targets name, a target given several platforms — runs all three.
+#     one the scheme's targets name, a target given several platforms, an unreached target writing
+#     a file a reached one owns — runs all three, and so do include, templates, aggregate targets,
+#     implicit frameworks and project references, which reach past the targets as written.
 #   Packages/<name>/Package.swift — compared with whole-line comments, and trailing ones on lines
 #     with nothing but code before them, taken out; the first line (the swift-tools-version
 #     directive, which is SwiftPM's and not a comment) and any line naming swift-tools-version are
-#     kept. When either side has a block comment, a multi-line or raw string, nothing is taken out.
-#     Equal texts select nothing; a package no Topo-scheme target links, following the manifests'
+#     kept. A side with a block comment, a multi-line or raw string, a regex literal or a carriage
+#     return is not judged: all three. Equal texts select nothing; a package no Topo-scheme target links, following the manifests'
 #     `.package(path:)` on both sides, selects `others`; any other all three.
 #   Package.resolved — compared pin by pin without `originHash`. A pin of a package project.yml
 #     names only for targets outside the Topo scheme selects `others`; any other pin (one
@@ -54,7 +56,8 @@
 # Anything that cannot be read or judged runs all three and says why: no commits (paths on stdin),
 # a side missing (added, deleted), git or yq or jq failing or printing nothing, no yq or a yq not
 # at the pin, YAML anchors, aliases or merge keys (through which an edit under one key changes
-# another), more than one document, a path the readers do not know.
+# another), more than one document, a path the readers do not know, a `.package` call not written
+# as a plain `.package(` with literal arguments.
 set -euo pipefail
 
 jobs=(topo_unit topo_ui others scripts)
@@ -152,11 +155,14 @@ both() {
 # yaml_json <in> <out> — the YAML document as JSON with every scalar written as
 # "<tag>|<style>|<source text>", keys sorted. Refuses no yq, a yq not at the pin, a file yq cannot
 # read, an anchor, an alias or a merge key, and anything but one mapping.
-yaml_json() {
-  local marks
+yq_ok() {
   [ -n "${YQ:-}" ] || { because="no yq was given to read YAML with (YQ)"; return 1; }
   "$YQ" --version 2>/dev/null | grep -q "version $yq_pin\$" \
     || { because="the yq given ($YQ) is not $yq_pin"; return 1; }
+}
+yaml_json() {
+  local marks
+  yq_ok || return 1
   marks="$("$YQ" '[(.., (..|key)) | select(kind == "alias" or anchor != "" or (kind == "scalar" and tag == "!!merge"))] | length' "$1" 2>/dev/null)" \
     || { because="yq could not read it"; return 1; }
   case "$marks" in
@@ -186,6 +192,7 @@ def reach:
 def names($kind; $d): ($d[$kind] // {}) | keys;
 def changed($kind; $a; $b): [names($kind; $a) + names($kind; $b) | unique[] | select($a[$kind][.] != $b[$kind][.])];
 def named($targets; $d): [$targets[] as $n | ($d.targets // {})[$n] | texts[]] | unique;
+def plain: ascii_downcase | reduce (split("/")[]) as $s ([]; if $s == "" or $s == "." then . elif $s == ".." then (if length > 0 then .[:-1] else . + [".."] end) else . + [$s] end) | join("/");
 '
 
 # project_docs — project.yml at both commits, as $scratch_dir/project.{base,head}.json.
@@ -207,9 +214,9 @@ project_docs() {
   # What XcodeGen resolves beyond the targets as written (an included file, a template, an implicit
   # framework, another project's targets) is out of the reach the readers work out: refused.
   jq -e --slurpfile a "$scratch_dir/project.base.json" --slurpfile b "$scratch_dir/project.head.json" -n '
-    [$a[0], $b[0]] | any(.[]; has("include") or has("targetTemplates") or has("schemeTemplates") or has("projectReferences")
+    [$a[0], $b[0]] | any(.[]; has("include") or has("targetTemplates") or has("schemeTemplates") or has("projectReferences") or has("aggregateTargets")
       or ([.targets, .schemes | .. | objects | select(has("templates") or has("implicit") or has("template"))] | length) > 0)' >/dev/null 2>&1 \
-    && { because="project.yml uses include, templates, implicit frameworks or project references on one side, which the reach read from its targets does not follow"; return 1; }
+    && { because="project.yml uses include, templates, aggregate targets, implicit frameworks or project references on one side, which the reach read from its targets does not follow"; return 1; }
   : > "$scratch_dir/project.ok"
 }
 
@@ -227,10 +234,10 @@ read_project() {
     | (named($reach; $a) + named($reach; $b)) as $reached
     | (named(names("targets"; $a); $a) + named(names("targets"; $b); $b)) as $anywhere
     | [$targets[] | select(IN($reach[]))] as $inside
-    | def files($d; $n): ($d.targets // {})[$n] | [(.info.path?, .entitlements.path?) | select(. != null) | v];
+    | def files($d; $n): ($d.targets // {})[$n] | [(.info.path?, .entitlements.path?) | select(. != null) | v | plain];
       def owned($d): [$reach[] as $n | ($d.targets // {})[$n] | select(. != null)
         | ((.sources? // []) | if type == "array" then .[] else . end | if type == "object" then .path else . end), .info.path?, .entitlements.path?
-        | select(. != null) | v | sub("/+$"; "")];
+        | select(. != null) | v | plain];
       (owned($a) + owned($b) | unique) as $owned
     | [$targets[] | select(IN($reach[]) | not) as $n | (files($a; $n) + files($b; $n))[]
         | select(. as $f | any($owned[] as $o | ($f == $o or ($f | startswith($o + "/"))); .))] as $clobbers
@@ -249,10 +256,10 @@ read_project() {
   because="project.yml: ${out#*|}"
 }
 
-# manifest_text <judge> — a manifest on stdin, its comments taken out when judge is yes.
+# manifest_text — a manifest on stdin, its // comments taken out.
 manifest_text() {
-  awk -v judge="$1" '
-    NR == 1 || judge != "yes" { print; next }
+  awk '
+    NR == 1 { print; next }
     tolower($0) ~ /swift-tools-version/ { print; next }
     /^[[:space:]]*\/\// { next }
     {
@@ -289,6 +296,9 @@ lower() { tr '[:upper:]' '[:lower:]'; }
 deps() {
   local flat call rel
   flat="$(tr '\r\n' '  ' < "$2")"
+  # A .package written any other way than .package( (a space or a comment before the parenthesis,
+  # a space after the dot) is a call the grep below would not see.
+  [ "$(grep -oE '\.[^A-Za-z0-9_"]*package([^A-Za-z0-9_]|$)' <<<"$flat" | grep -c .)" = "$(grep -o '\.package(' <<<"$flat" | grep -c .)" ] || return 1
   while IFS= read -r call; do
     [ -n "$call" ] || continue
     case "$(sed 's/"[^"]*"//g' <<<"$call")" in *//* | */\**) return 1 ;; esac
@@ -349,15 +359,19 @@ linked_set() {
 }
 
 read_manifest() {
-  local path="$1" dir judge=yes which base head
+  local path="$1" dir which base head
   [[ "$path" =~ ^Packages/[^/]+/Package\.swift$ ]] || { because="$path is not a package's own manifest"; return 1; }
   dir="${path%/Package.swift}"
   both "$path" manifest || return 1
+  # Text the comment stripping could misread is not judged at all.
   for which in base head; do
-    if grep -q '/\*\|"""\|#"\|#/' "$scratch_dir/manifest.$which" || tr -d '\n' < "$scratch_dir/manifest.$which" | grep -q $'\r'; then judge=no; fi
+    if grep -q '/\*\|"""\|#"\|#/' "$scratch_dir/manifest.$which" || tr -d '\n' < "$scratch_dir/manifest.$which" | grep -q $'\r'; then
+      because="$path holds a block comment, a raw or multi-line string, a regex literal or a carriage return at the $which commit, which the readers do not take apart"
+      return 1
+    fi
   done
-  base="$(manifest_text "$judge" < "$scratch_dir/manifest.base")" || { because="its text could not be read"; return 1; }
-  head="$(manifest_text "$judge" < "$scratch_dir/manifest.head")" || { because="its text could not be read"; return 1; }
+  base="$(manifest_text < "$scratch_dir/manifest.base")" || { because="its text could not be read"; return 1; }
+  head="$(manifest_text < "$scratch_dir/manifest.head")" || { because="its text could not be read"; return 1; }
   if [ -n "$base" ] && [ "$base" = "$head" ]; then
     verdict=none
     because="$path: the two are equal but for comments"
@@ -376,6 +390,8 @@ url_key() { tr '[:upper:]' '[:lower:]' | sed -e 's#/*$##' -e 's#\.git$##'; }
 read_pins() {
   local path="$1" changed urls location key line url linked app="" outside=""
   both "$path" pins || return 1
+  [ "$(jq -s length "$scratch_dir/pins.base" 2>/dev/null)" = 1 ] && [ "$(jq -s length "$scratch_dir/pins.head" 2>/dev/null)" = 1 ] \
+    || { because="$path is not one JSON document at both commits"; return 1; }
   changed="$(jq -r --slurpfile a "$scratch_dir/pins.base" --slurpfile b "$scratch_dir/pins.head" -n '
     ($a[0] | del(.originHash)) as $a | ($b[0] | del(.originHash)) as $b
     | if ($a.pins | type) != "array" or ($b.pins | type) != "array"
@@ -448,6 +464,8 @@ read_by_content() {
   [ -n "$base_rev" ] && [ -n "$head_rev" ] \
     || { because="it is read by what changed in it, and no commits were given to read it at"; return 1; }
   scratch || { because="no scratch directory could be made to read it in"; return 1; }
+  # Every reader comes to project.yml in the end, so with no yq at the pin nothing is judged.
+  yq_ok || return 1
   case "$1" in
     project.yml) read_project ;;
     Packages/*/Package.swift) read_manifest "$1" ;;

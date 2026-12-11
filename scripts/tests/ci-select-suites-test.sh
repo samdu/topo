@@ -396,7 +396,8 @@ mkdir -p "$scratch/yq"
 printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefarah/yq/) version v4.54.3" ;; *) exit 1 ;; esac\n' > "$scratch/yq/fails"
 printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefarah/yq/) version v4.54.3" ;; *) exit 0 ;; esac\n' > "$scratch/yq/silent"
 printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefarah/yq/) version v4.0.0" ;; *) exec "%s" "$@" ;; esac\n' "$yq_real" > "$scratch/yq/other"
-chmod +x "$scratch/yq/fails" "$scratch/yq/silent" "$scratch/yq/other"
+printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefarah/yq/) version v4.54.3" ;; *) echo "{not: [json" ;; esac\n' > "$scratch/yq/garbage"
+chmod +x "$scratch/yq/fails" "$scratch/yq/silent" "$scratch/yq/other" "$scratch/yq/garbage"
 
 # pair <case> <want "unit ui others scripts"> <reason pattern> <edit> — the edit is a bash snippet run
 # in the repository with YQ set to the real yq; YQ_GIVEN, when set, is the yq the selector is given.
@@ -493,8 +494,8 @@ pair "TopoLink's manifest, which the app links (#909)" "$ALL" "the app links Pac
 pair "TopoTurn's manifest, linked by the app" "$ALL" "the app links Packages/TopoTurn" 'printf "let extra = 1\n" >> Packages/TopoTurn/Package.swift'
 pair "a manifest's // inside a string" "$ALL" "the app links Packages/TopoCore" \
   'printf "let u = \"https://a.example/x\"\n" >> Packages/TopoCore/Package.swift; git add -A; git -c user.name=t -c user.email=t@t commit -qm u; perl -pi -e "s/a\.example\/x/b.example\/x/" Packages/TopoCore/Package.swift'
-pair "a manifest with a block comment: nothing taken out" "$ALL" "the app links Packages/TopoCore" 'printf "/* a block comment */\n" >> Packages/TopoCore/Package.swift'
-pair "a manifest with a multi-line string: nothing taken out" "$ALL" "the app links Packages/TopoCore" 'printf "let s = \"\"\"\n// inside\n\"\"\"\n" >> Packages/TopoCore/Package.swift'
+pair "a manifest with a block comment: not judged" "$ALL" "holds a block comment" 'printf "/* a block comment */\n" >> Packages/TopoCore/Package.swift'
+pair "a manifest with a multi-line string: not judged" "$ALL" "holds a block comment" 'printf "let s = \"\"\"\n// inside\n\"\"\"\n" >> Packages/TopoCore/Package.swift'
 # A package the app reaches only through another's .package(path:), and one only the hub's reaches.
 pair "a package linked only through TopoCore's .package(path:)" "$ALL" "the app links Packages/TopoDeep" \
   'mkdir -p Packages/TopoDeep && printf "// swift-tools-version: 6.0\nlet a = 1\n" > Packages/TopoDeep/Package.swift && perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package(path: \"..\/TopoDeep\"),/" Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm deep && printf "let b = 2\n" >> Packages/TopoDeep/Package.swift'
@@ -515,7 +516,8 @@ pair "the app's pin (FluidAudio)" "$ALL" "the app's" "$(pin_edit '(.pins[] | sel
 pair "a pin project.yml names no package for" "$ALL" "names no package for" "$(pin_edit ".pins += [$unknown_pin]")"
 pair "the hub's pin beside one project.yml does not name" "$ALL" "names no package for" "$(pin_edit "(.pins[] | select(.identity == \"sparkle\") | .state.version) = \"9.9.9\" | .pins += [$unknown_pin]")"
 pair "the pins' format version" "$ALL" "changed outside its pins" "$(pin_edit '.version = 99')"
-pair "pins that are not JSON" "$ALL" "not a list of pins" "printf 'not json\n' > $pins"
+pair "pins that are not JSON" "$ALL" "not one JSON document" "printf 'not json\n' > $pins"
+pair "pins with no list of pins" "$ALL" "not a list of pins" "printf '{}\n' > $pins"
 pair "the pins deleted" "$ALL" "not at the head commit" "git rm -q $pins"
 
 # The workflow: at least scripts. Its rule lists and review jobs are scripts; anything else the three.
@@ -549,8 +551,8 @@ pair "project.yml, a hub edit beside an include" "$ALL" "uses include, templates
   "printf 'targets: {}\n' > extra.yml && $(yq_set '.include = ["extra.yml"]' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && $(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
 pair "project.yml, a hub edit beside an implicit framework" "$ALL" "uses include, templates" \
   "$(yq_set '.targets.Topo.dependencies += [{"framework": "TopoHub.framework", "implicit": true}]' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && $(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
-pair "project.yml, the TV's target writing the app's Info.plist" "$ALL" "writes Apps/Topo/Info.plist" "$(yq_set '.targets.TopoTV.info.path = "Apps/Topo/Info.plist"' project.yml)"
-pair "project.yml, the TV's target writing a file in the app's sources" "$ALL" "writes Apps/Client/x.entitlements" "$(yq_set '.targets.TopoTV.entitlements.path = "Apps/Client/x.entitlements"' project.yml)"
+pair "project.yml, the TV's target writing the app's Info.plist" "$ALL" "writes apps/topo/info.plist" "$(yq_set '.targets.TopoTV.info.path = "Apps/Topo/Info.plist"' project.yml)"
+pair "project.yml, the TV's target writing a file in the app's sources" "$ALL" "writes apps/client/x.entitlements" "$(yq_set '.targets.TopoTV.entitlements.path = "Apps/Client/x.entitlements"' project.yml)"
 # A link the readers cannot follow is refused rather than taken for no link.
 pair "a comment inside a linked manifest's .package(path:)" "$ALL" "not a plain literal" \
   'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package( \/\/ the mind (hub only)\n            path: \"..\/TopoMind\"),/" Packages/TopoProxy/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf "let extra = 1\n" >> Packages/TopoMind/Package.swift'
@@ -560,15 +562,31 @@ pair "a linked package's path spelt in another case" "$ALL" "no Package.swift gi
   "$(yq_set '.packages.TopoMascot.path = "packages/topomascot"' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf 'let extra = 1\n' >> Packages/TopoMascot/Package.swift"
 pair "the hub's pin, which a linked manifest also names" "$ALL" "the app's" \
   'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package(url: \"https:\/\/github.com\/sparkle-project\/Sparkle\", exact: \"2.10.1\"),/" Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && '"$(pin_edit '(.pins[] | select(.identity == "sparkle") | .state.version) = "9.9.9"')"
-# Text the comment stripping would misread turns it off, so a change inside it is a change.
-pair "a linked manifest's code after a lone carriage return" "$ALL" "the app links Packages/TopoCore" \
+# Text the comment stripping would misread is not judged: all three.
+pair "a linked manifest's code after a lone carriage return" "$ALL" "holds a block comment" \
   'printf "let a = 1\r// comment\rlet b = 2\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/let b = 2/let b = 3/" Packages/TopoCore/Package.swift'
-pair "a linked manifest's extended regex literal" "$ALL" "the app links Packages/TopoCore" \
+pair "a linked manifest's extended regex literal" "$ALL" "holds a block comment" \
   'printf "let r = #/\n  // foo\n/#\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/\/\/ foo/\/\/ bar/" Packages/TopoCore/Package.swift'
-pair "a linked manifest's multi-line string" "$ALL" "the app links Packages/TopoCore" \
+pair "a linked manifest's multi-line string" "$ALL" "holds a block comment" \
   'printf "let s = \"\"\"\n// inside\n\"\"\"\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/\/\/ inside/\/\/ outside/" Packages/TopoCore/Package.swift'
-pair "a linked manifest's block comment" "$ALL" "the app links Packages/TopoCore" \
+pair "a linked manifest's block comment" "$ALL" "holds a block comment" \
   'printf "/* a\n// b\n*/\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/^\/\/ b$/\/\/ c/" Packages/TopoCore/Package.swift'
+YQ_GIVEN="$scratch/yq/garbage" pair "project.yml, a hub edit with a yq that prints garbage" "$ALL" "" "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
+YQ_GIVEN="" pair "TopoCore's manifest, a comment with no yq given" "$ALL" "no yq was given" 'printf "// a comment\n" >> Packages/TopoCore/Package.swift'
+YQ_GIVEN="" pair "the pins' originHash alone with no yq given" "$ALL" "no yq was given" "$(pin_edit '.originHash = "0000"')"
+pair "pins with a second JSON document after them" "$ALL" "not one JSON document" "printf '{}\n' >> $pins"
+pair "project.yml, project references" "$ALL" "project references" "$(yq_set '.projectReferences.Other = {"path": "Other.xcodeproj"}' project.yml)"
+pair "project.yml, scheme templates" "$ALL" "uses include, templates" "$(yq_set '.schemeTemplates.S = {"build": {"targets": {"TopoHub": "all"}}}' project.yml)"
+pair "project.yml, a hub edit beside an aggregate target the Topo scheme builds" "$ALL" "aggregate targets" \
+  "$(yq_set '.aggregateTargets.Group = {"targets": ["TopoHub"]} | .schemes.Topo.build.targets.Group = "all"' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && $(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
+pair "project.yml, the TV's target writing ./Apps/Topo/Info.plist" "$ALL" "writes" "$(yq_set '.targets.TopoTV.info.path = "./Apps/Topo/Info.plist"' project.yml)"
+pair "project.yml, the TV's target writing the app's plist through .. and another case" "$ALL" "writes" "$(yq_set '.targets.TopoTV.info.path = "Apps/TopoTV/../topo/Info.plist"' project.yml)"
+pair "TopoMind's manifest, a block comment (not linked, still refused)" "$ALL" "holds a block comment" 'printf "/* a block comment */\n" >> Packages/TopoMind/Package.swift'
+pair "TopoMind's manifest, a raw string (not linked, still refused)" "$ALL" "holds a block comment" 'printf "let s = #\"x\"#\n" >> Packages/TopoMind/Package.swift'
+pair "a linked manifest's .package with a space before its parenthesis" "$ALL" "not a plain literal" \
+  'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package (path: \"..\/TopoMind\"),/" Packages/TopoProxy/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf "let extra = 1\n" >> Packages/TopoMind/Package.swift'
+pair "a linked manifest's .package path outside the repository" "$ALL" "not a plain literal" \
+  'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package(path: \"..\/..\/..\/Elsewhere\"),/" Packages/TopoProxy/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf "let extra = 1\n" >> Packages/TopoMind/Package.swift'
 [ "$pairs" -gt 70 ] || fail "only $pairs pairs ran"
 
 # No rule sends to fewer than the three a path the Topo scheme compiles (the class of #909). What
@@ -616,6 +634,10 @@ done
 case " ${linked[*]} " in *" Packages/TopoLink "*) ;; *) fail "the guard does not count TopoLink as linked: ${linked[*]}" ;; esac
 case " ${linked[*]} " in *" Packages/TopoMind "*) fail "the guard counts TopoMind as linked" ;; esac
 compiled_files="$(cd "$real" && git ls-files -- "${compiled[@]}")"
+# What a linked package compiles: its manifest and its Sources, whatever a glob spells them as.
+linked_sources=()
+for package in "${linked[@]}"; do linked_sources+=("$package/Package.swift" "$package/Sources"); done
+compiled_files="$compiled_files"$'\n'"$(cd "$real" && git ls-files -- "${linked_sources[@]}")"
 [ -n "$compiled_files" ] || fail "git has no file under what the Topo scheme compiles"
 narrowing() { # rules on stdin, one "glob suites..." a line; prints each that narrows what the app compiles
   local glob suites prefix path package watch
@@ -653,7 +675,8 @@ found="$(printf '%s\n' "${expected[@]}" | narrowing)"
   || fail "rules that send what the Topo scheme compiles to fewer than the three: $found"
 for wrong in "Apps/Client/* others" "Apps/Shared/*.swift topo_unit" "Apps/Topo/Info.plist others" "Apps/* others" \
   "Packages/TopoLink/* others" "Packages/TopoCore/Sources/x.swift none" "Packages/* others" "Packages/*/Sources/* others" \
-  "Tests/Client/* others" "Tests/* scripts" "Packages/*/Sources/x.swift others" "*.swift others" "*/Client/* none"; do
+  "Tests/Client/* others" "Tests/* scripts" "Packages/*/Sources/x.swift others" "*.swift others" "*/Client/* none" \
+  "*/TopoLink/* others" "*/TopoCore/Sources/* none"; do
   [ -n "$(printf '%s\n' "$wrong" | narrowing)" ] && echo "ok   the guard refuses '$wrong'" || fail "the guard lets '$wrong' through"
 done
 for right in "Packages/*/Tests/* others" "Apps/TopoHub/* others" "Apps/TopoWatch/* others" "Packages/TopoMind/* others" "Packages/TopoCore/Tests/* others" \

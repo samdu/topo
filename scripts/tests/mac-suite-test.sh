@@ -119,14 +119,18 @@ case "$*" in
 esac'
 # Generation changes the committed project when FAKE_DRIFT says how: `pbxproj` edits it, `scheme`
 # writes a scheme the commit does not hold, `renamed` writes the project under another name (a
-# renamed project), and `resolved` rewrites the workspace's pins, which a resolution does too.
+# renamed project; `ignored` the same in a folder git ignores), `workspace` rewrites the workspace's
+# own contents, and `resolved` rewrites the workspace's pins, which a resolution does too.
 fake "$work/bin/xcodegen" 'case "$1" in
   --version) echo "Version: 2.46.0" ;;
+  dump) case "${FAKE_DRIFT-}" in renamed) echo "{\"name\":\"TopoNext\"}" ;; ignored) echo "{\"name\":\"build/TopoNext\"}" ;; *) echo "{\"name\":\"Topo\"}" ;; esac ;;
   generate) [ -z "${FAKE_DRIFT-}" ] || [ "$PWD" != "$TREE" ] || case "$FAKE_DRIFT" in
       pbxproj) echo drift >> Topo.xcodeproj/project.pbxproj ;;
       scheme) mkdir -p Topo.xcodeproj/xcshareddata/xcschemes; : > Topo.xcodeproj/xcshareddata/xcschemes/New.xcscheme ;;
       renamed) mkdir -p TopoNext.xcodeproj; : > TopoNext.xcodeproj/project.pbxproj ;;
-      resolved) mkdir -p Topo.xcodeproj/project.xcworkspace; echo pins > Topo.xcodeproj/project.xcworkspace/Package.resolved ;;
+      ignored) mkdir -p build/TopoNext.xcodeproj; : > build/TopoNext.xcodeproj/project.pbxproj ;;
+      workspace) mkdir -p Topo.xcodeproj/project.xcworkspace; echo "<Workspace/>" >> Topo.xcodeproj/project.xcworkspace/contents.xcworkspacedata ;;
+      resolved) mkdir -p Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm; echo pins > Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved ;;
     esac ;;
 esac'
 fake "$work/bin/swift" "$secret"'
@@ -665,15 +669,21 @@ is "off the pin: nothing built or tested" "$(grep -c '^xcodebuild .*\(build\|tes
 # Generation that changes the committed project: no suite runs, each one asked for is a failure,
 # and the log names the file. The same for a scheme the commit does not hold, and for a git that
 # cannot say.
-for drift in pbxproj scheme renamed; do
+for drift in pbxproj scheme workspace renamed ignored; do
   FAKE_DRIFT="$drift" suite "drift-$drift" topo_unit others
   is "drift ($drift): exits 1" "$status" 1
   is "drift ($drift): each suite a failure" "$(results)" "topo_unit=failure others=failure "
   is "drift ($drift): nothing built or tested" "$(grep -c '^xcodebuild .*\(build\|test\)' "$CALLS")" 0
-  grep -q 'changes the committed Topo.xcodeproj' "$work/drift-$drift.log" && grep -q '\.xcodeproj/' "$work/drift-$drift.log" \
-    && ok "drift ($drift): the log says so and names the file" || fail "drift ($drift): the log does not say so: $(cat "$work/drift-$drift.log")"
+  case "$drift" in
+    renamed | ignored) said='generates .*TopoNext\.xcodeproj, not the Topo\.xcodeproj' ;;
+    *) said='changes the committed Topo.xcodeproj' ;;
+  esac
+  grep -q "$said" "$work/drift-$drift.log" && grep -q '\.xcodeproj' "$work/drift-$drift.log" \
+    && ok "drift ($drift): the log says so and names the project" || fail "drift ($drift): the log does not say so: $(cat "$work/drift-$drift.log")"
   git -C "$tree" checkout -q -- Topo.xcodeproj
-  rm -f "$tree/Topo.xcodeproj/xcshareddata/xcschemes/New.xcscheme" "$tree/TopoNext.xcodeproj/project.pbxproj"
+  git -C "$tree" ls-files --error-unmatch Topo.xcodeproj/project.xcworkspace/contents.xcworkspacedata >/dev/null 2>&1 \
+    || rm -f "$tree/Topo.xcodeproj/project.xcworkspace/contents.xcworkspacedata"
+  rm -f "$tree/Topo.xcodeproj/xcshareddata/xcschemes/New.xcscheme" "$tree/TopoNext.xcodeproj/project.pbxproj" "$tree/build/TopoNext.xcodeproj/project.pbxproj"
 done
 # Untracked files hidden by the configuration are still drift; the workspace's pins are not.
 git -C "$tree" config status.showUntrackedFiles no
@@ -682,8 +692,9 @@ is "drift (renamed, untracked files hidden): exits 1" "$status" 1
 git -C "$tree" config --unset status.showUntrackedFiles
 rm -f "$tree/TopoNext.xcodeproj/project.pbxproj"
 FAKE_DRIFT=resolved suite drift-resolved topo_unit
-is "the workspace's pins rewritten: not drift" "$status" 0
-rm -f "$tree/Topo.xcodeproj/project.xcworkspace/Package.resolved"
+is "the workspace's pins rewritten: not drift" "$status" 0 || cat "$work/drift-resolved.log" >&2
+git -C "$tree" checkout -q -- Topo.xcodeproj 2>/dev/null || true
+rm -f "$tree/Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 GIT_DIR="$work/no-repository" suite drift-unknown topo_unit
 is "drift unknown (git cannot say): exits 1" "$status" 1
 is "drift unknown: the suite a failure" "$(results)" "topo_unit=failure "

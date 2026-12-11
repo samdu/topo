@@ -24,7 +24,8 @@ for tool in op security xcodebuild; do
   chmod +x "$work/bin/$tool"
 done
 # xcodegen, which writes a project the commit does not hold when $work/drift exists.
-printf '#!/bin/sh\n[ "$1" = --version ] && { echo "Version: ${FAKE_XCODEGEN_VERSION:-2.46.0}"; exit 0; }\necho "xcodegen $*" >> "%s"\n[ ! -e "%s" ] || { mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj; }\n' "$work/generated" "$work/drift" > "$work/bin/xcodegen"
+# Its dump names the project FAKE_NAME (Topo unless set).
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "Version: ${FAKE_XCODEGEN_VERSION:-2.46.0}"; exit 0; }\n[ "$1" = dump ] && { echo "{\\"name\\":\\"${FAKE_NAME:-Topo}\\"}"; exit 0; }\necho "xcodegen $*" >> "%s"\n[ ! -e "%s" ] || { mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj; }\n' "$work/generated" "$work/drift" > "$work/bin/xcodegen"
 chmod +x "$work/bin/xcodegen"
 # xcrun's stapler, which validates an image whose words are "stapled" and no other.
 printf '#!/bin/sh\n[ "$1 $2" = "stapler validate" ] && grep -qx stapled "$3"\n' > "$work/bin/xcrun"
@@ -178,6 +179,11 @@ out="$(run "$work/drifted" env FAKE_XCODEGEN_VERSION=2.45.0 BUILD=9999 scripts/h
 is "a release with another XcodeGen is refused" "$code" 1
 case "$out" in *"not Version: 2.46.0"*) ok "and says which" ;; *) fail "another XcodeGen: said '$out'" ;; esac
 [ ! -e "$work/generated" ] && ok "and generates nothing" || fail "another XcodeGen generated"
+rm -f "$work/generated"
+out="$(run "$work/drifted" env FAKE_NAME=build/TopoNext BUILD=9999 scripts/hub-release.sh)"; code=$?
+is "a release whose project.yml names a project under build/ is refused" "$code" 1
+case "$out" in *"generates build/TopoNext.xcodeproj, not the Topo.xcodeproj"*) ok "and says which" ;; *) fail "a project under build/: said '$out'" ;; esac
+[ ! -e "$work/generated" ] && ok "and generates nothing" || fail "a project under build/ was generated"
 : > "$work/generated"; run "$work/drifted" env BUILD=9999 scripts/hub-release.sh >/dev/null
 grep -q "^xcodegen generate --spec project.yml$" "$work/generated" && ok "a release generates the project to compare" || fail "no generation: $(cat "$work/generated" 2>/dev/null)"
 

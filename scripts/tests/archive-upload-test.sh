@@ -60,6 +60,7 @@ git -C "$tree" update-ref refs/remotes/origin/main HEAD
 cat > "$work/bin/xcodegen" <<'FAKE'
 #!/bin/sh
 [ "$1" = --version ] && { echo "Version: ${FAKE_XCODEGEN_VERSION:-2.46.0}"; exit 0; }
+[ "$1" = dump ] && { case "${FAKE_DRIFT-}" in renamed) echo '{"name":"TopoNext"}' ;; ignored) echo '{"name":"build/TopoNext"}' ;; *) echo '{"name":"Topo"}' ;; esac; exit 0; }
 echo "xcodegen $*" >> "$CALLS"
 case "${FAKE_DRIFT-}" in
   pbxproj) mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj ;;
@@ -528,8 +529,13 @@ rm -rf "$tree/Topo.xcodeproj/project.pbxproj"
 if FAKE_DRIFT=renamed ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/drift-renamed" --upload; then
     fail "an upload whose generation writes another project went on"
 fi
-grep -q 'TopoNext.xcodeproj/project.pbxproj' "$work/out" || fail "a project under another name is not said: $(cat "$work/out")"
-rm -f "$tree/TopoNext.xcodeproj/project.pbxproj"
+grep -q 'generates TopoNext.xcodeproj, not the Topo.xcodeproj' "$work/out" || fail "a project under another name is not said: $(cat "$work/out")"
+grep -q '^xcodegen generate\|^xcodebuild\|build-ish' "$work/drift-renamed" && fail "a project under another name was generated or built: $(cat "$work/drift-renamed")"
+# And one whose name puts it in a folder git ignores.
+if FAKE_DRIFT=ignored ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/drift-ignored" --upload; then
+    fail "an upload whose generation writes a project under build/ went on"
+fi
+grep -q 'generates build/TopoNext.xcodeproj, not the Topo.xcodeproj' "$work/out" || fail "a project in an ignored folder is not said: $(cat "$work/out")"
 # Another XcodeGen is refused before it generates anything.
 if FAKE_XCODEGEN_VERSION=2.45.0 ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/xcodegen-version" --upload; then
     fail "an upload with another XcodeGen went on"
