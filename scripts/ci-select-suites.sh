@@ -45,8 +45,8 @@
 #   Packages/<name>/Package.swift — compared with whole-line comments, and trailing ones on lines
 #     with nothing but code before them, taken out; the first line (the swift-tools-version
 #     directive, which is SwiftPM's and not a comment) and any line naming swift-tools-version are
-#     kept. A side with a block comment, a multi-line or raw string, a regex literal or a carriage
-#     return is not judged: all three. Equal texts select nothing; a package no Topo-scheme target links, following the manifests'
+#     kept. A side with a block comment, a multi-line or raw string, a regex literal (any slash
+#     outside a string literal and a // comment) or a carriage return is not judged: all three. Equal texts select nothing; a package no Topo-scheme target links, following the manifests'
 #     `.package(path:)` on both sides, selects `others`; any other all three.
 #   Package.resolved — compared pin by pin without `originHash`. A pin of a package project.yml
 #     names only for targets outside the Topo scheme selects `others`; any other pin (one
@@ -157,9 +157,10 @@ both() {
 # read, an anchor, an alias or a merge key, and anything but one mapping.
 yq_ok() {
   [ -n "${YQ:-}" ] || { because="no yq was given to read YAML with (YQ)"; return 1; }
-  "$YQ" --version 2>/dev/null | grep -q "version $yq_pin\$" \
+  local said
+  said="$("$YQ" --version 2>/dev/null)" && grep -q "version $yq_pin\$" <<<"$said" \
     || { because="the yq given ($YQ) is not $yq_pin"; return 1; }
-  [ "$("$YQ" -o json -I0 '.' <<<'read: [1, "a"]' 2>/dev/null)" = '{"read":[1,"a"]}' ] \
+  said="$("$YQ" -o json -I0 '.' <<<'read: [1, "a"]' 2>/dev/null)" && [ "$said" = '{"read":[1,"a"]}' ] \
     || { because="the yq given ($YQ) does not read a line of YAML"; return 1; }
 }
 yaml_json() {
@@ -365,9 +366,11 @@ read_manifest() {
   [[ "$path" =~ ^Packages/[^/]+/Package\.swift$ ]] || { because="$path is not a package's own manifest"; return 1; }
   dir="${path%/Package.swift}"
   both "$path" manifest || return 1
-  # Text the comment stripping could misread is not judged at all.
+  # Text the comment stripping could misread is not judged at all: a slash left once string
+  # literals and // comments are taken out is a regex literal (or a division), and is refused too.
   for which in base head; do
-    if grep -q '/\*\|"""\|#"\|#/' "$scratch_dir/manifest.$which" || tr -d '\n' < "$scratch_dir/manifest.$which" | grep -q $'\r'; then
+    if grep -q '/\*\|"""\|#"\|#/' "$scratch_dir/manifest.$which" || tr -d '\n' < "$scratch_dir/manifest.$which" | grep -q $'\r' \
+      || sed -E 's/"([^"\\]|\\.)*"//g; s#//.*##' "$scratch_dir/manifest.$which" | grep -q /; then
       because="$path holds a block comment, a raw or multi-line string, a regex literal or a carriage return at the $which commit, which the readers do not take apart"
       return 1
     fi

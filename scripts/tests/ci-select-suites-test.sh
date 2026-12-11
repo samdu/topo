@@ -397,7 +397,8 @@ printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefara
 printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefarah/yq/) version v4.54.3" ;; *) exit 0 ;; esac\n' > "$scratch/yq/silent"
 printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefarah/yq/) version v4.0.0" ;; *) exec "%s" "$@" ;; esac\n' "$yq_real" > "$scratch/yq/other"
 printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefarah/yq/) version v4.54.3" ;; *) echo "{not: [json" ;; esac\n' > "$scratch/yq/garbage"
-chmod +x "$scratch/yq/fails" "$scratch/yq/silent" "$scratch/yq/other" "$scratch/yq/garbage"
+printf '#!/bin/sh\ncase "$1" in --version) echo "yq (https://github.com/mikefarah/yq/) version v4.54.3" ;; *) echo '"'"'{"read":[1,"a"]}'"'"'; exit 1 ;; esac\n' > "$scratch/yq/lies"
+chmod +x "$scratch/yq/fails" "$scratch/yq/silent" "$scratch/yq/other" "$scratch/yq/garbage" "$scratch/yq/lies"
 
 # pair <case> <want "unit ui others scripts"> <reason pattern> <edit> — the edit is a bash snippet run
 # in the repository with YQ set to the real yq; YQ_GIVEN, when set, is the yq the selector is given.
@@ -567,6 +568,9 @@ pair "a linked manifest's code after a lone carriage return" "$ALL" "holds a blo
   'printf "let a = 1\r// comment\rlet b = 2\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/let b = 2/let b = 3/" Packages/TopoCore/Package.swift'
 pair "a linked manifest's extended regex literal" "$ALL" "holds a block comment" \
   'printf "let r = #/\n  // foo\n/#\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/\/\/ foo/\/\/ bar/" Packages/TopoCore/Package.swift'
+pair "an unlinked manifest's bare regex literal" "$ALL" "holds a block comment" 'printf "let r = /foo/\n" >> Packages/TopoMind/Package.swift'
+pair "an unlinked manifest's division" "$ALL" "holds a block comment" 'printf "let half = 4 / 2\n" >> Packages/TopoMind/Package.swift'
+pair "an unlinked manifest's string holding slashes and a trailing comment, its neighbour" "false false true false" "TopoMind" 'printf "let u = \"a/b//c\" // d/e\n" >> Packages/TopoMind/Package.swift'
 pair "a linked manifest's multi-line string" "$ALL" "holds a block comment" \
   'printf "let s = \"\"\"\n// inside\n\"\"\"\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/\/\/ inside/\/\/ outside/" Packages/TopoCore/Package.swift'
 pair "a linked manifest's block comment" "$ALL" "holds a block comment" \
@@ -593,6 +597,9 @@ YQ_GIVEN="$scratch/yq/silent" pair "TopoCore's manifest, a comment with the sile
 YQ_GIVEN="$scratch/yq/silent" pair "the pins' originHash alone with the silent yq" "$ALL" "does not read a line of YAML" "$(pin_edit '.originHash = "0000"')"
 YQ_GIVEN="$scratch/yq/garbage" pair "TopoCore's manifest, a comment with the garbage yq" "$ALL" "does not read a line of YAML" 'printf "// a comment\n" >> Packages/TopoCore/Package.swift'
 YQ_GIVEN="$scratch/yq/garbage" pair "the pins' originHash alone with the garbage yq" "$ALL" "does not read a line of YAML" "$(pin_edit '.originHash = "0000"')"
+# A yq that prints the right answer and then fails has not read it.
+YQ_GIVEN="$scratch/yq/lies" pair "TopoCore's manifest, a comment with a yq that answers and fails" "$ALL" "does not read a line of YAML" 'printf "// a comment\n" >> Packages/TopoCore/Package.swift'
+YQ_GIVEN="$scratch/yq/lies" pair "the pins' originHash alone with a yq that answers and fails" "$ALL" "does not read a line of YAML" "$(pin_edit '.originHash = "0000"')"
 [ "$pairs" -gt 70 ] || fail "only $pairs pairs ran"
 
 # No rule sends to fewer than the three a path the Topo scheme compiles (the class of #909). What
