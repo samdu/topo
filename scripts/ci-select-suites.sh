@@ -159,6 +159,8 @@ yq_ok() {
   [ -n "${YQ:-}" ] || { because="no yq was given to read YAML with (YQ)"; return 1; }
   "$YQ" --version 2>/dev/null | grep -q "version $yq_pin\$" \
     || { because="the yq given ($YQ) is not $yq_pin"; return 1; }
+  [ "$("$YQ" -o json -I0 '.' <<<'read: [1, "a"]' 2>/dev/null)" = '{"read":[1,"a"]}' ] \
+    || { because="the yq given ($YQ) does not read a line of YAML"; return 1; }
 }
 yaml_json() {
   local marks
@@ -464,7 +466,7 @@ read_by_content() {
   [ -n "$base_rev" ] && [ -n "$head_rev" ] \
     || { because="it is read by what changed in it, and no commits were given to read it at"; return 1; }
   scratch || { because="no scratch directory could be made to read it in"; return 1; }
-  # Every reader comes to project.yml in the end, so with no yq at the pin nothing is judged.
+  # With no yq that reads, no path read by content is judged, even one a reader could settle without it.
   yq_ok || return 1
   case "$1" in
     project.yml) read_project ;;

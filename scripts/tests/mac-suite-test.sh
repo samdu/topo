@@ -687,10 +687,10 @@ for drift in pbxproj scheme workspace renamed ignored; do
 done
 # Untracked files hidden by the configuration are still drift; the workspace's pins are not.
 git -C "$tree" config status.showUntrackedFiles no
-FAKE_DRIFT=renamed suite drift-hidden topo_unit
-is "drift (renamed, untracked files hidden): exits 1" "$status" 1
+FAKE_DRIFT=scheme suite drift-hidden topo_unit
+is "drift (an untracked scheme, untracked files hidden): exits 1" "$status" 1
 git -C "$tree" config --unset status.showUntrackedFiles
-rm -f "$tree/TopoNext.xcodeproj/project.pbxproj"
+rm -f "$tree/Topo.xcodeproj/xcshareddata/xcschemes/New.xcscheme"
 FAKE_DRIFT=resolved suite drift-resolved topo_unit
 is "the workspace's pins rewritten: not drift" "$status" 0 || cat "$work/drift-resolved.log" >&2
 git -C "$tree" checkout -q -- Topo.xcodeproj 2>/dev/null || true

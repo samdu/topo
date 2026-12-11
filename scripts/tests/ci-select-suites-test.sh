@@ -474,8 +474,8 @@ pair "project.yml, not a mapping" "$ALL" "not one YAML mapping\|yq could not rea
 pair "project.yml, deleted" "$ALL" "not at the head commit" 'git rm -q project.yml'
 pair "project.yml, the Topo scheme gone" "$ALL" "no Topo scheme" "$(yq_set 'del(.schemes.Topo)' project.yml)"
 YQ_GIVEN="" pair "project.yml, a hub edit with no yq given" "$ALL" "no yq was given" "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
-YQ_GIVEN="$scratch/yq/fails" pair "project.yml, a hub edit with a yq that exits non-zero" "$ALL" "yq could not read it" "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
-YQ_GIVEN="$scratch/yq/silent" pair "project.yml, a hub edit with a yq that prints nothing" "$ALL" "" "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
+YQ_GIVEN="$scratch/yq/fails" pair "project.yml, a hub edit with a yq that exits non-zero" "$ALL" "does not read a line of YAML" "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
+YQ_GIVEN="$scratch/yq/silent" pair "project.yml, a hub edit with a yq that prints nothing" "$ALL" "does not read a line of YAML" "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
 YQ_GIVEN="$scratch/yq/other" pair "project.yml, a hub edit with a yq not at the pin" "$ALL" "is not v4.54.3" "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
 YQ_GIVEN="$scratch/yq/silent" pair "project.yml, a comment with a yq that prints nothing (never equal by being empty)" "$ALL" "" 'printf "# a comment\n" >> project.yml'
 
@@ -571,7 +571,7 @@ pair "a linked manifest's multi-line string" "$ALL" "holds a block comment" \
   'printf "let s = \"\"\"\n// inside\n\"\"\"\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/\/\/ inside/\/\/ outside/" Packages/TopoCore/Package.swift'
 pair "a linked manifest's block comment" "$ALL" "holds a block comment" \
   'printf "/* a\n// b\n*/\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/^\/\/ b$/\/\/ c/" Packages/TopoCore/Package.swift'
-YQ_GIVEN="$scratch/yq/garbage" pair "project.yml, a hub edit with a yq that prints garbage" "$ALL" "" "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
+YQ_GIVEN="$scratch/yq/garbage" pair "project.yml, a hub edit with a yq that prints garbage" "$ALL" "does not read a line of YAML" "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
 YQ_GIVEN="" pair "TopoCore's manifest, a comment with no yq given" "$ALL" "no yq was given" 'printf "// a comment\n" >> Packages/TopoCore/Package.swift'
 YQ_GIVEN="" pair "the pins' originHash alone with no yq given" "$ALL" "no yq was given" "$(pin_edit '.originHash = "0000"')"
 pair "pins with a second JSON document after them" "$ALL" "not one JSON document" "printf '{}\n' >> $pins"
@@ -587,6 +587,12 @@ pair "a linked manifest's .package with a space before its parenthesis" "$ALL" "
   'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package (path: \"..\/TopoMind\"),/" Packages/TopoProxy/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf "let extra = 1\n" >> Packages/TopoMind/Package.swift'
 pair "a linked manifest's .package path outside the repository" "$ALL" "not a plain literal" \
   'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package(path: \"..\/..\/..\/Elsewhere\"),/" Packages/TopoProxy/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf "let extra = 1\n" >> Packages/TopoMind/Package.swift'
+YQ_GIVEN="$scratch/yq/fails" pair "TopoCore's manifest, a comment with the fails yq" "$ALL" "does not read a line of YAML" 'printf "// a comment\n" >> Packages/TopoCore/Package.swift'
+YQ_GIVEN="$scratch/yq/fails" pair "the pins' originHash alone with the fails yq" "$ALL" "does not read a line of YAML" "$(pin_edit '.originHash = "0000"')"
+YQ_GIVEN="$scratch/yq/silent" pair "TopoCore's manifest, a comment with the silent yq" "$ALL" "does not read a line of YAML" 'printf "// a comment\n" >> Packages/TopoCore/Package.swift'
+YQ_GIVEN="$scratch/yq/silent" pair "the pins' originHash alone with the silent yq" "$ALL" "does not read a line of YAML" "$(pin_edit '.originHash = "0000"')"
+YQ_GIVEN="$scratch/yq/garbage" pair "TopoCore's manifest, a comment with the garbage yq" "$ALL" "does not read a line of YAML" 'printf "// a comment\n" >> Packages/TopoCore/Package.swift'
+YQ_GIVEN="$scratch/yq/garbage" pair "the pins' originHash alone with the garbage yq" "$ALL" "does not read a line of YAML" "$(pin_edit '.originHash = "0000"')"
 [ "$pairs" -gt 70 ] || fail "only $pairs pairs ran"
 
 # No rule sends to fewer than the three a path the Topo scheme compiles (the class of #909). What
@@ -634,10 +640,8 @@ done
 case " ${linked[*]} " in *" Packages/TopoLink "*) ;; *) fail "the guard does not count TopoLink as linked: ${linked[*]}" ;; esac
 case " ${linked[*]} " in *" Packages/TopoMind "*) fail "the guard counts TopoMind as linked" ;; esac
 compiled_files="$(cd "$real" && git ls-files -- "${compiled[@]}")"
-# What a linked package compiles: its manifest and its Sources, whatever a glob spells them as.
-linked_sources=()
-for package in "${linked[@]}"; do linked_sources+=("$package/Package.swift" "$package/Sources"); done
-compiled_files="$compiled_files"$'\n'"$(cd "$real" && git ls-files -- "${linked_sources[@]}")"
+# What a linked package holds outside its tests, whatever a glob spells it as.
+compiled_files="$compiled_files"$'\n'"$(cd "$real" && git ls-files -- "${linked[@]}" | grep -v '^Packages/[^/]*/Tests/')"
 [ -n "$compiled_files" ] || fail "git has no file under what the Topo scheme compiles"
 narrowing() { # rules on stdin, one "glob suites..." a line; prints each that narrows what the app compiles
   local glob suites prefix path package watch
