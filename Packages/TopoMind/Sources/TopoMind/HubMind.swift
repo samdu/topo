@@ -160,6 +160,8 @@ public actor HubMind {
     private let holdBound: TimeInterval
     private let holdCheck: Duration
     private let pause: @Sendable (Duration) async throws -> Void
+    private let now: @Sendable () -> Date
+    private let monotonic: @Sendable () -> TimeInterval
     private let observe: @Sendable (Snapshot) -> Void
 
     private var on = false
@@ -208,6 +210,9 @@ public actor HubMind {
     ///   - model: the menu's picker: the model where no device has said one (`ModelChoice`).
     ///   - poll: the backstop interval between passes.
     ///   - leaseSleep: how the lease's heartbeats wait; tests drive it.
+    ///   - now: the wall clock the lease's expiry and the start's hold-off are judged on (`PrimaryLease`).
+    ///   - monotonic: the clock the lease's local expiry and the age of its word at the ask are
+    ///     judged on (`PrimaryLease`, `TurnRunner`). Tests hold both still.
     ///   - pause: how the loop and its retries wait; tests drive it.
     ///   - observe: told every change, on no particular actor.
     public init(database: any RecordDatabase, device: DeviceID, endpoint: String?, probe: any LeaseProbe,
@@ -218,6 +223,8 @@ public actor HubMind {
                 holdBound: Duration = HubMind.standardHoldBound, holdCheck: Duration = HubMind.standardHoldCheck,
                 comingBound: Duration = HubMind.standardComingBound,
                 leaseSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+                now: @escaping @Sendable () -> Date = { Date() },
+                monotonic: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime,
                 pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 replied: @escaping @Sendable (Turn) async -> Void = { _ in },
                 observe: @escaping @Sendable (Snapshot) -> Void = { _ in }) {
@@ -228,7 +235,9 @@ public actor HubMind {
         self.brain = brain
         self.timed = TimedBrain(inner: brain, clock: clock, cast: cast)
         self.lease = PrimaryLease(database: timedDatabase, device: device, endpoint: endpoint, answers: true, probe: probe,
-                                  timing: timing, sleep: leaseSleep)
+                                  timing: timing, now: now, monotonic: monotonic, sleep: leaseSleep)
+        self.now = now
+        self.monotonic = monotonic
         self.log = TurnLog(database: timedDatabase)
         self.login = login
         self.prepare = prepare
@@ -667,7 +676,7 @@ public actor HubMind {
             do {
                 let writer = try await log.writer(for: device)
                 guard current(g) else { return nil }
-                let made = TurnRunner(log: log, writer: writer, lease: lease, brain: timed)
+                let made = TurnRunner(log: log, writer: writer, lease: lease, brain: timed, now: monotonic)
                 runner = made
                 self.writer = writer
                 return made
@@ -719,9 +728,12 @@ public actor HubMind {
     /// the log's head is unanswered and young, the hub claims nothing and asks nothing, reading the
     /// lease and the log every `holdCheck`, until the phone's reply lands, its lease lapses or the
     /// bound passes; then the takeover goes. The loop has not started, so no pass's `acquire()`
-    /// can claim over the phone meanwhile. False once the session is over.
+    /// can claim over the phone meanwhile. Each look is judged at the moment its lease was read:
+    /// judged after the log's read instead, a read slower than the phone's margin between
+    /// renewals would find a phone that is renewing lapsed, and take over mid-answer. False once
+    /// the session is over.
     private func heldOff(_ g: Int) async -> Bool {
-        let began = Date()
+        let began = now()
         var holding = false
         while current(g) {
             var lease: Lease?, leaseRead = true, transcript: Transcript?
@@ -730,14 +742,15 @@ public actor HubMind {
             } catch {
                 leaseRead = false
             }
-            if leaseRead, let lease, lease.holder != device, !HubLeaseProbe.isHub(lease.holder), !lease.isExpired(at: Date()) {
+            let read = now()
+            if leaseRead, let lease, lease.holder != device, !HubLeaseProbe.isHub(lease.holder), !lease.isExpired(at: read) {
                 transcript = try? await log.read()
             }
             guard current(g) else { return false }
             switch Self.holdOff(lease: lease, leaseRead: leaseRead, transcript: transcript, device: device,
-                                now: Date(), began: began, bound: holdBound, holding: holding) {
+                                now: read, began: began, bound: holdBound, holding: holding) {
             case .go(let why):
-                if holding { Perf.mark("hub.lease.holdOff.end \(why) ms=\(Int(Date().timeIntervalSince(began) * 1000))") }
+                if holding { Perf.mark("hub.lease.holdOff.end \(why) ms=\(Int(now().timeIntervalSince(began) * 1000))") }
                 return true
             case .hold:
                 if !holding {
