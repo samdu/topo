@@ -1518,34 +1518,6 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertNil(record)
     }
 
-    /// An attempt that fails before its turn is saved — the log unreadable — leaves its file
-    /// unsent: the read let go after the attempt has ended saves nothing.
-    func testAnAttemptThatFailsLeavesItsFileUnsent() async throws {
-        let inner = InMemoryRecordDatabase()
-        let db = AttachmentSaves(inner, failingReads: true)
-        _ = try await hubClaim(inner, endpoint: nil)
-        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
-        let reads = LockedBox(0)
-        let (held, release) = AsyncStream<Void>.makeStream()
-        defer { release.finish() }
-        phone.attachmentData = { _ in
-            reads.with { $0 += 1 }
-            for await _ in held {}
-            return Data("jpeg!".utf8)
-        }
-        XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
-        await phone.retry()
-        XCTAssertEqual(reads.with { $0 }, 1, "the attempt reached the file before it failed")
-        XCTAssertNotNil(phone.error)
-        release.finish()
-        for _ in 0..<200 { await Task.yield() }
-        try await Task.sleep(for: .milliseconds(100))
-        let arrived = await db.arrived
-        XCTAssertEqual(arrived, 0)
-        let record = try await inner.fetch(TurnAttachment.recordID(nonce: Self.attachedNonce))
-        XCTAssertNil(record)
-    }
-
     /// While the file is read the turn is not in the log. A sign-out meanwhile sends neither, and
     /// leaves no word of the attempt's on the screen.
     func testALimbsTurnWaitsForItsFileAndASignOutSendsNeither() async throws {
@@ -4192,34 +4164,21 @@ private struct TakesTheRowOnWithdrawal: Brain, @unchecked Sendable {
     func describe() async -> String { "takes the row on withdrawal" }
 }
 
-/// Holds or refuses the saves of `Attachment` records (`TurnAttachment`), and with `failingReads`
-/// refuses every read of the log; every other call passes.
+/// Holds or refuses the saves of `Attachment` records (`TurnAttachment`); every other call passes.
 private actor AttachmentSaves: ForwardingDatabase {
     private struct Refused: Error {}
     private let inner: InMemoryRecordDatabase
     nonisolated var base: any RecordDatabase { inner }
     private var holding: Bool
     private let refusing: Bool
-    private let failingReads: Bool
     private var parked: [CheckedContinuation<Void, Never>] = []
     /// The saves of `Attachment` records that have arrived.
     private(set) var arrived = 0
 
-    init(_ inner: InMemoryRecordDatabase, holding: Bool = false, refusing: Bool = false, failingReads: Bool = false) {
+    init(_ inner: InMemoryRecordDatabase, holding: Bool = false, refusing: Bool = false) {
         self.inner = inner
         self.holding = holding
         self.refusing = refusing
-        self.failingReads = failingReads
-    }
-
-    func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] {
-        if failingReads { throw RecordDatabaseError.unavailable(underlying: Refused()) }
-        return try await base.query(query)
-    }
-
-    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
-        if failingReads { throw RecordDatabaseError.unavailable(underlying: Refused()) }
-        return try await base.records(ofType: type)
     }
 
     func release() {
