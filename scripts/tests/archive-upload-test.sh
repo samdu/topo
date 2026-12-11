@@ -61,7 +61,10 @@ cat > "$work/bin/xcodegen" <<'FAKE'
 #!/bin/sh
 [ "$1" = --version ] && { echo "Version: ${FAKE_XCODEGEN_VERSION:-2.46.0}"; exit 0; }
 echo "xcodegen $*" >> "$CALLS"
-[ -z "${FAKE_DRIFT-}" ] || { mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj; }
+case "${FAKE_DRIFT-}" in
+  pbxproj) mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj ;;
+  renamed) mkdir -p TopoNext.xcodeproj; : > TopoNext.xcodeproj/project.pbxproj ;;
+esac
 FAKE
 chmod +x "$work/bin/xcodegen"
 
@@ -514,13 +517,19 @@ grep -q "carries a model or weights" "$work/out" || fail "the refusal does not s
 # The committed project is what the archive builds: one that generation changes is refused before
 # anything is built, and a clean generation is asked for on every run.
 grep -q '^xcodegen generate --spec project.yml$' "$work/with" || fail "an upload did not generate the project to compare: $(cat "$work/with")"
-if FAKE_DRIFT=1 ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/drift" --upload; then
+if FAKE_DRIFT=pbxproj ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/drift" --upload; then
     fail "an upload whose generation changes the committed project went on"
 fi
 grep -q '^xcodebuild\|upload-\|build-ish' "$work/drift" && fail "an upload over a drifted project built something: $(cat "$work/drift")"
 grep -q 'changes the committed Topo.xcodeproj' "$work/out" && grep -q 'Topo.xcodeproj/project.pbxproj' "$work/out" \
     || fail "a drifted project is not said with its file: $(cat "$work/out")"
 rm -rf "$tree/Topo.xcodeproj/project.pbxproj"
+# A project generated under another name is drift too: the archive builds Topo.xcodeproj.
+if FAKE_DRIFT=renamed ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/drift-renamed" --upload; then
+    fail "an upload whose generation writes another project went on"
+fi
+grep -q 'TopoNext.xcodeproj/project.pbxproj' "$work/out" || fail "a project under another name is not said: $(cat "$work/out")"
+rm -f "$tree/TopoNext.xcodeproj/project.pbxproj"
 # Another XcodeGen is refused before it generates anything.
 if FAKE_XCODEGEN_VERSION=2.45.0 ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/xcodegen-version" --upload; then
     fail "an upload with another XcodeGen went on"

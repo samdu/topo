@@ -96,7 +96,7 @@ if [ "${NOTARISE:-1}" != 0 ]; then
     || { echo "xcodegen is '$(xcodegen --version 2>&1 | head -n 1)', not Version: ${xcodegen_pin:-(no pin in scripts/mac-suite.sh)}, so its project cannot be compared with the committed one" >&2; exit 1; }
   xcodegen generate --spec project.yml >/dev/null \
     || { echo "xcodegen could not generate the project, so whether the committed one is current is unknown" >&2; exit 1; }
-  drift="$(git -C "$root" status --porcelain -- Topo.xcodeproj/project.pbxproj Topo.xcodeproj/xcshareddata/xcschemes)" \
+  drift="$(git -C "$root" status --porcelain --untracked-files=all -- '*.xcodeproj/*' ':(exclude)Womble/*' ':(exclude)*.xcodeproj/project.xcworkspace/*')" \
     || { echo "git could not say whether generation changed the committed Topo.xcodeproj" >&2; exit 1; }
   [ -z "$drift" ] || { echo "generating from project.yml changes the committed Topo.xcodeproj; commit what \`xcodegen generate\` writes:" >&2; echo "$drift" >&2; exit 1; }
 fi

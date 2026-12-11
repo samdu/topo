@@ -551,7 +551,7 @@ prepare() {
   # instead). A git that cannot say is a failure too. Womble's generation reorders resource IDs,
   # so its project is reported and not gated.
   local drift
-  drift="$(git status --porcelain -- Topo.xcodeproj/project.pbxproj Topo.xcodeproj/xcshareddata/xcschemes)" \
+  drift="$(git status --porcelain --untracked-files=all -- '*.xcodeproj/*' ':(exclude)Womble/*' ':(exclude)*.xcodeproj/project.xcworkspace/*')" \
     || { err "git could not say whether generation changed the committed Topo.xcodeproj."; return 1; }
   if [ -n "$drift" ]; then
     err "generating from project.yml changes the committed Topo.xcodeproj; run \`xcodegen generate\` and commit what it writes:"

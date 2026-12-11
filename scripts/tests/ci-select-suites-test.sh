@@ -451,7 +451,7 @@ pair "project.yml, a hub target the app comes to depend on" "$ALL" "the target T
 pair "project.yml, the Topo scheme" "$ALL" "the Topo scheme" "$(yq_set '.schemes.Topo.run.config = "Release"' project.yml)"
 pair "project.yml, a project-wide setting" "$ALL" "project-wide key settings" "$(yq_set '.settings.base.X = "y"' project.yml)"
 pair "project.yml, an option" "$ALL" "project-wide key options" "$(yq_set '.options.createIntermediateGroups = false' project.yml)"
-pair "project.yml, an include" "$ALL" "project-wide key include" "$(yq_set '.include = ["other.yml"]' project.yml)"
+pair "project.yml, an include" "$ALL" "uses include, templates" "$(yq_set '.include = ["other.yml"]' project.yml)"
 pair "project.yml, a target given several platforms" "$ALL" "several platforms" "$(yq_set '.targets.TopoTV.platform = ["tvOS", "iOS"]' project.yml)"
 # A scalar spelt differently is a difference: XcodeGen's reader may not agree that it is the same value.
 pair "project.yml, a value of the unit tests' quoted" "$ALL" "the target TopoTests," \
@@ -500,7 +500,7 @@ pair "a package linked only through TopoCore's .package(path:)" "$ALL" "the app 
   'mkdir -p Packages/TopoDeep && printf "// swift-tools-version: 6.0\nlet a = 1\n" > Packages/TopoDeep/Package.swift && perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package(path: \"..\/TopoDeep\"),/" Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm deep && printf "let b = 2\n" >> Packages/TopoDeep/Package.swift'
 pair "a package only TopoMind's .package(path:) names" "$OTHERS" "no target the Topo scheme reaches links Packages/TopoDeep" \
   'mkdir -p Packages/TopoDeep && printf "// swift-tools-version: 6.0\nlet a = 1\n" > Packages/TopoDeep/Package.swift && perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package(path: \"..\/TopoDeep\"),/" Packages/TopoMind/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm deep && printf "let b = 2\n" >> Packages/TopoDeep/Package.swift'
-pair "a linked manifest with a .package(path:) that is not a literal" "$ALL" "not a literal" \
+pair "a linked manifest with a .package(path:) that is not a literal" "$ALL" "not a plain literal" \
   'perl -0pi -e "s/\.package\(path: \"..\/TopoCore\"\)/.package(path: root + \"\/TopoCore\")/" Packages/TopoTurn/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm v && printf "let extra = 1\n" >> Packages/TopoMind/Package.swift'
 pair "a new package's manifest" "$ALL" "not at the base commit" 'mkdir -p Packages/TopoNew && printf "// swift-tools-version: 6.0\n" > Packages/TopoNew/Package.swift'
 pair "a manifest deleted" "$ALL" "not at the head commit" 'git rm -q Packages/TopoMind/Package.swift'
@@ -542,7 +542,34 @@ pair "the hub's setting beside the app's manifest" "$ALL" "the app links Package
   "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml); printf 'let extra = 1\n' >> Packages/TopoCore/Package.swift"
 pair "the hub's setting beside the hub's pin" "$OTHERS" "others for" \
   "$(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml); $(pin_edit '(.pins[] | select(.identity == "sparkle") | .state.version) = "9.9.9"')"
-[ "$pairs" -gt 60 ] || fail "only $pairs pairs ran"
+# What XcodeGen resolves past the targets as written: refused, whatever the edit.
+pair "project.yml, a hub target the app reaches through a template" "$ALL" "uses include, templates" \
+  "$(yq_set '.targetTemplates.T = {"dependencies": [{"target": "TopoHub"}]} | .targets.Topo.templates = ["T"]' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && $(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
+pair "project.yml, a hub edit beside an include" "$ALL" "uses include, templates" \
+  "printf 'targets: {}\n' > extra.yml && $(yq_set '.include = ["extra.yml"]' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && $(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
+pair "project.yml, a hub edit beside an implicit framework" "$ALL" "uses include, templates" \
+  "$(yq_set '.targets.Topo.dependencies += [{"framework": "TopoHub.framework", "implicit": true}]' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && $(yq_set '.targets.TopoHub.settings.base.X = "y"' project.yml)"
+pair "project.yml, the TV's target writing the app's Info.plist" "$ALL" "writes Apps/Topo/Info.plist" "$(yq_set '.targets.TopoTV.info.path = "Apps/Topo/Info.plist"' project.yml)"
+pair "project.yml, the TV's target writing a file in the app's sources" "$ALL" "writes Apps/Client/x.entitlements" "$(yq_set '.targets.TopoTV.entitlements.path = "Apps/Client/x.entitlements"' project.yml)"
+# A link the readers cannot follow is refused rather than taken for no link.
+pair "a comment inside a linked manifest's .package(path:)" "$ALL" "not a plain literal" \
+  'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package( \/\/ the mind (hub only)\n            path: \"..\/TopoMind\"),/" Packages/TopoProxy/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf "let extra = 1\n" >> Packages/TopoMind/Package.swift'
+pair "a linked package's path spelt with ./" "$ALL" "the app links Packages/TopoMascot" \
+  "$(yq_set '.packages.TopoMascot.path = "Packages/./TopoMascot"' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf 'let extra = 1\n' >> Packages/TopoMascot/Package.swift"
+pair "a linked package's path spelt in another case" "$ALL" "no Package.swift git has" \
+  "$(yq_set '.packages.TopoMascot.path = "packages/topomascot"' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf 'let extra = 1\n' >> Packages/TopoMascot/Package.swift"
+pair "the hub's pin, which a linked manifest also names" "$ALL" "the app's" \
+  'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package(url: \"https:\/\/github.com\/sparkle-project\/Sparkle\", exact: \"2.10.1\"),/" Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && '"$(pin_edit '(.pins[] | select(.identity == "sparkle") | .state.version) = "9.9.9"')"
+# Text the comment stripping would misread turns it off, so a change inside it is a change.
+pair "a linked manifest's code after a lone carriage return" "$ALL" "the app links Packages/TopoCore" \
+  'printf "let a = 1\r// comment\rlet b = 2\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/let b = 2/let b = 3/" Packages/TopoCore/Package.swift'
+pair "a linked manifest's extended regex literal" "$ALL" "the app links Packages/TopoCore" \
+  'printf "let r = #/\n  // foo\n/#\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/\/\/ foo/\/\/ bar/" Packages/TopoCore/Package.swift'
+pair "a linked manifest's multi-line string" "$ALL" "the app links Packages/TopoCore" \
+  'printf "let s = \"\"\"\n// inside\n\"\"\"\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/\/\/ inside/\/\/ outside/" Packages/TopoCore/Package.swift'
+pair "a linked manifest's block comment" "$ALL" "the app links Packages/TopoCore" \
+  'printf "/* a\n// b\n*/\n" >> Packages/TopoCore/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && perl -pi -e "s/^\/\/ b$/\/\/ c/" Packages/TopoCore/Package.swift'
+[ "$pairs" -gt 70 ] || fail "only $pairs pairs ran"
 
 # No rule sends to fewer than the three a path the Topo scheme compiles (the class of #909). What
 # it compiles is worked out here, apart from the selector's readers: every path named anywhere in
@@ -581,7 +608,7 @@ while [ "$grown" = 1 ]; do
       dep="$(cd "$real/$package" 2>/dev/null && cd "$dep" 2>/dev/null && pwd -P)" || continue
       dep="${dep#"$top/"}"
       case " ${linked[*]} " in *" $dep "*) ;; *) linked+=("$dep"); grown=1 ;; esac
-    done < <(sed -n 's/.*\.package( *path: *"\([^"]*\)".*/\1/p' "$real/$package/Package.swift" 2>/dev/null)
+    done < <(sed -n 's/.*path: *"\([^"]*\)".*/\1/p' "$real/$package/Package.swift" 2>/dev/null)
   done
 done
 [ "${#compiled[@]}" -gt 5 ] && [ "${#linked[@]}" -gt 3 ] \

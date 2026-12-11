@@ -204,6 +204,12 @@ project_docs() {
       and ((.packages // {}) | type) == "object" and ((.schemes // {}) | type) == "object"
       and all((.targets // {})[]; type == "object" and (.platform | type) != "array"))' >/dev/null 2>&1 \
     || { because="project.yml has no Topo scheme, or a target with several platforms, on one side"; return 1; }
+  # What XcodeGen resolves beyond the targets as written (an included file, a template, an implicit
+  # framework, another project's targets) is out of the reach the readers work out: refused.
+  jq -e --slurpfile a "$scratch_dir/project.base.json" --slurpfile b "$scratch_dir/project.head.json" -n '
+    [$a[0], $b[0]] | any(.[]; has("include") or has("targetTemplates") or has("schemeTemplates") or has("projectReferences")
+      or ([.targets, .schemes | .. | objects | select(has("templates") or has("implicit") or has("template"))] | length) > 0)' >/dev/null 2>&1 \
+    && { because="project.yml uses include, templates, implicit frameworks or project references on one side, which the reach read from its targets does not follow"; return 1; }
   : > "$scratch_dir/project.ok"
 }
 
@@ -221,9 +227,17 @@ read_project() {
     | (named($reach; $a) + named($reach; $b)) as $reached
     | (named(names("targets"; $a); $a) + named(names("targets"; $b); $b)) as $anywhere
     | [$targets[] | select(IN($reach[]))] as $inside
+    | def files($d; $n): ($d.targets // {})[$n] | [(.info.path?, .entitlements.path?) | select(. != null) | v];
+      def owned($d): [$reach[] as $n | ($d.targets // {})[$n] | select(. != null)
+        | ((.sources? // []) | if type == "array" then .[] else . end | if type == "object" then .path else . end), .info.path?, .entitlements.path?
+        | select(. != null) | v | sub("/+$"; "")];
+      (owned($a) + owned($b) | unique) as $owned
+    | [$targets[] | select(IN($reach[]) | not) as $n | (files($a; $n) + files($b; $n))[]
+        | select(. as $f | any($owned[] as $o | ($f == $o or ($f | startswith($o + "/"))); .))] as $clobbers
     | [$packages[] | select(IN($reached[]) or (IN($anywhere[]) | not))] as $linked
     | if ($tops | length) > 0 then "all|the project-wide key \($tops | join(", ")) changed"
       elif ($inside | length) > 0 then "all|the target \($inside | join(", ")), which the Topo scheme reaches, changed"
+      elif ($clobbers | length) > 0 then "all|a target outside the Topo scheme writes \($clobbers | unique | join(", ")), which a target it reaches owns"
       elif ($schemes | index("Topo")) then "all|the Topo scheme changed"
       elif ($linked | length) > 0 then "all|the package \($linked | join(", ")), which a target the Topo scheme reaches names or no target names, changed"
       elif ($targets + $schemes + $packages | length) > 0 then
@@ -251,37 +265,96 @@ manifest_text() {
     }'
 }
 
-# path_deps <dir> <file> — the directories the manifest names in .package(path:), relative to the
-# repository, one per line; non-zero when a .package( names a path it cannot read as a literal, or
-# one outside the repository.
-path_deps() {
-  local flat call rel part
-  local -a joined
-  flat="$(tr '\n' ' ' < "$2")"
+# norm_path <path> — a path inside the repository written plainly: no ./, no doubled or trailing
+# slash, each .. taken back; non-zero for one that leaves the repository.
+norm_path() {
+  local part
+  local -a joined=()
+  for part in $(tr '/' ' ' <<<"$1"); do
+    case "$part" in
+      .) ;;
+      ..) [ "${#joined[@]}" -gt 0 ] || return 1; unset "joined[$((${#joined[@]} - 1))]"; joined=("${joined[@]}") ;;
+      *) joined+=("$part") ;;
+    esac
+  done
+  [ "${#joined[@]}" -gt 0 ] || return 1
+  (IFS=/; echo "${joined[*]}")
+}
+lower() { tr '[:upper:]' '[:lower:]'; }
+
+# deps <dir> <file> — what the manifest names in its .package( calls: "path<tab><dir>" for a
+# .package(path:), relative to the repository and plain, and "url<tab><key>" for a .package(url:).
+# Non-zero for a call it cannot read: one with a comment inside, or a path or URL that is not a
+# literal, or a path outside the repository.
+deps() {
+  local flat call rel
+  flat="$(tr '\r\n' '  ' < "$2")"
   while IFS= read -r call; do
     [ -n "$call" ] || continue
-    case "$call" in *path:*) ;; *) continue ;; esac
-    [[ "$call" =~ path:[[:space:]]*\"([^\"]+)\" ]] || return 1
-    rel="${BASH_REMATCH[1]}"
-    joined=()
-    for part in $(tr '/' ' ' <<<"$1/$rel"); do
-      case "$part" in
-        .) ;;
-        ..) [ "${#joined[@]}" -gt 0 ] || return 1; unset "joined[$((${#joined[@]} - 1))]" ;;
-        *) joined+=("$part") ;;
-      esac
-    done
-    (IFS=/; echo "${joined[*]}")
+    case "$(sed 's/"[^"]*"//g' <<<"$call")" in *//* | */\**) return 1 ;; esac
+    case "$call" in
+      *path:*)
+        [[ "$call" =~ path:[[:space:]]*\"([^\"]+)\"[[:space:]]*\)?$ ]] || return 1
+        rel="$(norm_path "$1/${BASH_REMATCH[1]}")" || return 1
+        printf 'path\t%s\n' "$rel" ;;
+      *url:*)
+        [[ "$call" =~ url:[[:space:]]*\"([^\"]+)\" ]] || return 1
+        printf 'url\t%s\n' "$(url_key <<<"${BASH_REMATCH[1]}")" ;;
+    esac
   done < <(grep -o '\.package([^)]*)\{0,1\}' <<<"$flat" || true)
 }
 
+# linked_set — the packages a target the Topo scheme reaches links, on either side: those
+# project.yml names for its targets and each one's .package(path:), followed, as plain paths in
+# $linked; the URLs their manifests name in $linked_urls. Non-zero, saying why, when a linked
+# package's manifest cannot be read at either commit or names what deps cannot read.
+linked_set() {
+  local dirs dep rev seen more found line kind
+  [ -n "${linked_done:-}" ] && return 0
+  project_docs || { because="which packages the app links could not be read: $because"; return 1; }
+  dirs="$(jq -r --slurpfile a "$scratch_dir/project.base.json" --slurpfile b "$scratch_dir/project.head.json" -n "$jq_lib"'
+    [$a[0], $b[0] | . as $d | named(reach; $d) as $n | ($d.packages // {}) | to_entries[] | select(IN(.key; $n[]))
+      | (.value.path // empty) | v] | unique[]' 2>/dev/null)" \
+    || { because="which packages the app links could not be read"; return 1; }
+  linked=""
+  linked_urls=""
+  while [ -n "$dirs" ]; do
+    dep="${dirs%%$'\n'*}"
+    if [ "$dep" = "$dirs" ]; then dirs=""; else dirs="${dirs#*$'\n'}"; fi
+    dep="$(norm_path "$dep")" || { because="project.yml or a manifest names a package path outside the repository"; return 1; }
+    case $'\n'"$linked" in *$'\n'"$dep"$'\n'*) continue ;; esac
+    linked="$linked$dep"$'\n'
+    found=0
+    for rev in "$base_rev" "$head_rev"; do
+      side "$rev" "$dep/Package.swift" "$scratch_dir/dep" && seen=0 || seen=$?
+      case "$seen" in
+        0) found=1
+           more="$(deps "$dep" "$scratch_dir/dep")" \
+             || { because="$dep/Package.swift names a .package( that is not a plain literal inside the repository"; return 1; }
+           while IFS=$'\t' read -r kind line; do
+             case "$kind" in
+               path) dirs="$dirs${dirs:+$'\n'}$line" ;;
+               url) linked_urls="$linked_urls$line"$'\n' ;;
+             esac
+           done <<<"$more" ;;
+        1) ;;
+        *) because="$dep/Package.swift could not be read"; return 1 ;;
+      esac
+    done
+    # The path as git has it: one spelt in another case, or a folder with no manifest, is not followed.
+    [ "$found" = 1 ] || { because="the linked package $dep has no Package.swift git has at either commit under that spelling"; return 1; }
+  done
+  [ -n "$linked" ] || { because="project.yml names no package a Topo-scheme target links"; return 1; }
+  linked_done=1
+}
+
 read_manifest() {
-  local path="$1" dir judge=yes which base head dirs dep rev seen more linked=""
+  local path="$1" dir judge=yes which base head
   [[ "$path" =~ ^Packages/[^/]+/Package\.swift$ ]] || { because="$path is not a package's own manifest"; return 1; }
   dir="${path%/Package.swift}"
   both "$path" manifest || return 1
   for which in base head; do
-    if grep -q '/\*\|"""\|#"' "$scratch_dir/manifest.$which"; then judge=no; fi
+    if grep -q '/\*\|"""\|#"\|#/' "$scratch_dir/manifest.$which" || tr -d '\n' < "$scratch_dir/manifest.$which" | grep -q $'\r'; then judge=no; fi
   done
   base="$(manifest_text "$judge" < "$scratch_dir/manifest.base")" || { because="its text could not be read"; return 1; }
   head="$(manifest_text "$judge" < "$scratch_dir/manifest.head")" || { because="its text could not be read"; return 1; }
@@ -290,33 +363,9 @@ read_manifest() {
     because="$path: the two are equal but for comments"
     return 0
   fi
-  project_docs || { because="$path changed, and which packages the app links could not be read: $because"; return 1; }
-  dirs="$(jq -r --slurpfile a "$scratch_dir/project.base.json" --slurpfile b "$scratch_dir/project.head.json" -n "$jq_lib"'
-    [$a[0], $b[0] | . as $d | named(reach; $d) as $n | ($d.packages // {}) | to_entries[] | select(IN(.key; $n[]))
-      | (.value.path // empty) | v] | unique[]' 2>/dev/null)" \
-    || { because="$path changed, and which packages the app links could not be read"; return 1; }
-  # Each linked package's own .package(path:) on both sides, followed.
-  while [ -n "$dirs" ]; do
-    dep="${dirs%%$'\n'*}"
-    if [ "$dep" = "$dirs" ]; then dirs=""; else dirs="${dirs#*$'\n'}"; fi
-    dep="${dep#./}"
-    dep="${dep%/}"
-    case $'\n'"$linked" in *$'\n'"$dep"$'\n'*) continue ;; esac
-    linked="$linked$dep"$'\n'
-    for rev in "$base_rev" "$head_rev"; do
-      side "$rev" "$dep/Package.swift" "$scratch_dir/dep" && seen=0 || seen=$?
-      case "$seen" in
-        0) more="$(path_deps "$dep" "$scratch_dir/dep")" \
-             || { because="$path changed, and $dep/Package.swift names a .package(path:) that is not a literal inside the repository"; return 1; }
-           [ -z "$more" ] || dirs="$dirs${dirs:+$'\n'}$more" ;;
-        1) ;;
-        *) because="$path changed, and $dep/Package.swift could not be read"; return 1 ;;
-      esac
-    done
-  done
-  [ -n "$linked" ] || { because="$path changed, and project.yml names no package a Topo-scheme target links"; return 1; }
-  case $'\n'"$linked" in
-    *$'\n'"$dir"$'\n'*) verdict=all; because="$path changed, and the app links $dir" ;;
+  linked_set || { because="$path changed, and $because"; return 1; }
+  case $'\n'"$(lower <<<"$linked")"$'\n' in
+    *$'\n'"$(lower <<<"$dir")"$'\n'*) verdict=all; because="$path changed, and the app links $dir" ;;
     *) verdict=others; because="$path changed, and no target the Topo scheme reaches links $dir" ;;
   esac
 }
@@ -339,7 +388,7 @@ read_pins() {
     || { because="$path is not a list of pins jq can read"; return 1; }
   if [ -z "$changed" ]; then verdict=none; because="$path: the pins are equal but for originHash"; return 0; fi
   [ "$changed" != "*" ] || { because="$path changed outside its pins"; return 1; }
-  project_docs || { because="$path changed, and which packages the app links could not be read: $because"; return 1; }
+  linked_set || { because="$path changed, and $because"; return 1; }
   # <url> <tab> yes when a target the Topo scheme reaches names the package, or no target does.
   urls="$(jq -r --slurpfile a "$scratch_dir/project.base.json" --slurpfile b "$scratch_dir/project.head.json" -n "$jq_lib"'
     [$a[0], $b[0] | . as $d | named(reach; $d) as $r | named(names("targets"; $d); $d) as $any
@@ -353,6 +402,7 @@ read_pins() {
       [ -n "$url" ] || continue
       [ "$(url_key <<<"$url")" != "$key" ] || line="$line $linked"
     done <<<"$urls"
+    case $'\n'"$linked_urls" in *$'\n'"$key"$'\n'*) line="$line yes" ;; esac
     case "$line" in
       "") app="$app, $location (which project.yml names no package for)" ;;
       *yes*) app="$app, $location (the app's)" ;;
