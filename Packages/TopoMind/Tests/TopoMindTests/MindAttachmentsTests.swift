@@ -47,6 +47,32 @@ final class Counter: @unchecked Sendable {
         await brain.shutdown()
     }
 
+    /// The whole hub, as `HubModel` makes it: the pass reaches the brain through the hub's own
+    /// wrapper (`TimedBrain`), so a file a limb's turn names is in the mind's home and named in its
+    /// input, and its record is gone once the reply is in the log.
+    @Test func theHubsPassBringsTheFileThroughItsOwnWrapper() async throws {
+        let h = try HubRig()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: h.phoneID, to: h.db)
+        var configuration = h.configuration
+        configuration.attachments = { [db = h.db] in try await TurnAttachment.fetch($0, from: db) }
+        configuration.attachmentsDone = { [db = h.db] in (try? await db.delete($0.map(TurnAttachment.recordID(nonce:)))) != nil }
+        let login = h.configuration
+        let hub = HubMind(database: h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
+                          brain: NativeBrain(configuration), login: { await MindLogin.check(login) },
+                          model: { .sonnet }, timing: fast, poll: .milliseconds(100))
+        await hub.turnOn()
+        #expect(await eventually { await h.lease()?.holder == h.hubID })
+        try await h.phoneSays(Self.said)
+        #expect(try await eventually { try await h.replies().count == 1 })
+        let placed = h.rig.work.appending(path: "shared/\(Self.nonce)/IMG_0022.jpeg")
+        // Mutant: `TimedBrain` without `prepare`, which reaches the protocol's empty default.
+        #expect(try Data(contentsOf: placed) == Self.bytes)
+        #expect(h.rig.inputs.last?.contains("kept at \(placed.path) (5 bytes)]") == true)
+        #expect(await eventually { (try? await h.db.fetch(TurnAttachment.recordID(nonce: Self.nonce))) == nil })
+        await hub.turnOff()
+    }
+
     @Test func aFileThatNeverCameIsSaidSoToTheMind() async throws {
         let rig = try Rig()
         let database = InMemoryRecordDatabase()

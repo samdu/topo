@@ -169,6 +169,7 @@ struct TimedBrain: Brain {
     func withdrawn(nonce: String) async { await inner.withdrawn(nonce: nonce) }
     func stopHearing(nonce: String) async { await inner.stopHearing(nonce: nonce) }
     func landed(_ reply: Turn, nonce: String) async { await inner.landed(reply, nonce: nonce) }
+    func prepare(_ answering: [Turn], context: [Turn]) async { await inner.prepare(answering, context: context) }
     func unresolved() async -> Set<TurnRef> { await inner.unresolved() }
     func owed() async -> OwedReply? { await inner.owed() }
     func use(model: ClaudeModel) async { await inner.use(model: model) }
