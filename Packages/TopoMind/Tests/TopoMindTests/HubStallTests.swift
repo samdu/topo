@@ -214,8 +214,7 @@ func defaults(_ arguments: String...) throws -> Int32 {
         // Kept on before the launch: the launch's follow starts the mind.
         #expect(try defaults("write", domain, "mind.on", "-bool", "true") == 0)
         #expect(await mindSwitch.follow())
-        #expect(await eventually { await hub.snapshot().holds })
-        try await h.phoneSays("hello")
+        #expect(await eventually { await hub.snapshot().holds })        try await h.phoneSays("hello")
         #expect(try await eventually { try await h.replies().count == 1 })
         let pid = try #require(await hub.pid)
 

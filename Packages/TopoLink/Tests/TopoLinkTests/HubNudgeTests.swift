@@ -123,9 +123,7 @@ import TopoCore
         defer { Task { await server.stop(); passes.release() } }
         let began = Date()
         #expect(await HubNudge.send(for: lease(port: port), mark: "ab", key: key, answerBound: 0.5) == .unreached("answer"))
-        // Given up at the bound it was handed, not the phone's (`HubNudge.answerBound`, ten
-        // minutes): a tenth of that leaves room for a host that stalls the process.
-        #expect(Date().timeIntervalSince(began) < HubNudge.answerBound / 10)
+        #expect(Date().timeIntervalSince(began) < 2)
     }
 
     /// A connection that says nothing is closed by the listener at its bound.
