@@ -558,6 +558,8 @@ pair "project.yml, the TV's target writing a file in the app's sources" "$ALL" "
 # A link the readers cannot follow is refused rather than taken for no link.
 pair "a comment inside a linked manifest's .package(path:)" "$ALL" "not a plain literal" \
   'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package( \/\/ the mind (hub only)\n            path: \"..\/TopoMind\"),/" Packages/TopoProxy/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf "let extra = 1\n" >> Packages/TopoMind/Package.swift'
+pair "a space before the colon of a linked manifest's .package(path :)" "$ALL" "not a plain literal" \
+  'perl -0pi -e "s/dependencies: \[/dependencies: [\n        .package(path : \"..\/TopoMind\"),/" Packages/TopoProxy/Package.swift && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf "let extra = 1\n" >> Packages/TopoMind/Package.swift'
 pair "a linked package's path spelt with ./" "$ALL" "the app links Packages/TopoMascot" \
   "$(yq_set '.packages.TopoMascot.path = "Packages/./TopoMascot"' project.yml) && git add -A && git -c user.name=t -c user.email=t@t commit -qm base2 && printf 'let extra = 1\n' >> Packages/TopoMascot/Package.swift"
 pair "a linked package's path spelt in another case" "$ALL" "no Package.swift git has" \

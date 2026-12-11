@@ -315,6 +315,9 @@ deps() {
       *url:*)
         [[ "$call" =~ url:[[:space:]]*\"([^\"]+)\" ]] || return 1
         printf 'url\t%s\n' "$(url_key <<<"${BASH_REMATCH[1]}")" ;;
+      # A call naming neither as a label written plainly (path : with a space, a registry id) is
+      # one these cases do not read, and so not taken for no dependency.
+      *) return 1 ;;
     esac
   done < <(grep -o '\.package([^)]*)\{0,1\}' <<<"$flat" || true)
 }
