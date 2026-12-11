@@ -493,6 +493,12 @@ public actor NativeBrain: Brain {
             }
             recordResident(process.pid)
             let outcome = await Self.ready(process, within: configuration.startBound)
+            // A turn cancelled while the process starts ends the wait before its bound: that is the
+            // cancel, said as one, and not a process that gave no answer.
+            if case .timedOut = outcome, Task.isCancelled {
+                _ = await process.terminate()
+                throw CancellationError()
+            }
             guard self.epoch == epoch else {
                 _ = await process.terminate()
                 throw CancellationError()
