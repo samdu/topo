@@ -59,6 +59,40 @@ final class ControlCueTests: XCTestCase {
         XCTAssertEqual(store.cues(), [])
     }
 
+    /// A turn control whose document says `"unlock": true`, pressed on a locked phone (not in
+    /// front): no cue recorded, no drain started, nothing sent, and the press is to be made again
+    /// in front, through the system's unlock. Made there, it records its cue and sends the turn once.
+    func testALockedUnlockTurnRecordsAndSendsNothing() async throws {
+        let db = InMemoryRecordDatabase()
+        let harness = harness(db, defaults: makeDefaults(), transport: ScriptedTransport(), ensureZone: { throw Unexpected() })
+        await harness.refresh()
+        let revision = try set("button-1", #"{"title": "Door", "unlock": true, "action": {"kind": "turn", "say": "unlock the front door"}}"#)
+        XCTAssertEqual(store.readControl(slot: "button-1")?.document.needsUnlock, true)
+        let taps = taps(harness)
+        let locked = await taps.controlTapped(slot: "button-1", revision: revision, turningOn: nil, inFront: false)
+        XCTAssertEqual(locked, .again)
+        XCTAssertEqual(store.cues(), [], "a locked press recorded a cue")
+        XCTAssertNil(taps.draining, "a locked press started a drain")
+        await taps.cues.drain()
+        XCTAssertEqual(harness.owed.count, 0, "a locked press sent a turn")
+        XCTAssertEqual(store.taps(), [])
+        let unlocked = await taps.controlTapped(slot: "button-1", revision: revision, turningOn: nil, inFront: true)
+        XCTAssertEqual(unlocked, .foreground)
+        await taps.cues.drain()
+        XCTAssertEqual(harness.owed.map(\.text), ["control button-1: unlock the front door"])
+
+        // A run with `"unlock": true` likewise runs nothing and records nothing until pressed in front.
+        let notify = RecordingTool()
+        let run = try set("button-2", #"{"title": "Bins", "unlock": true, "action": {"kind": "run", "topo": ["notify", "Bins"]}}"#)
+        let runTaps = self.taps(harness, tools: [notify])
+        let lockedRun = await runTaps.controlTapped(slot: "button-2", revision: run, turningOn: nil, inFront: false)
+        XCTAssertEqual(lockedRun, .again)
+        XCTAssertEqual(notify.calls, [], "a locked press ran its call")
+        // button-1's press in front above recorded its own tap; button-2's locked press records none.
+        XCTAssertEqual(store.taps().filter { $0.slot == "button-2" }, [])
+        XCTAssertEqual(store.cues(), [])
+    }
+
     /// A turn toggle says the state its intent asked for, not the opposite of the stored one.
     func testATurnToggleSaysWhatWasAsked() async throws {
         let db = InMemoryRecordDatabase()

@@ -13,8 +13,8 @@ import TopoTools
 /// it last, and nothing is refused for being another device's. The copy is read whole from the
 /// records before each call (`SurfaceStore.follow(all:me:owes:)`), so the listing and the slot
 /// limit are the person's slots, and an image is added to the slot as the record has it. A `run`
-/// control is judged against the allowlist and its call left to the phone, which judges it in full
-/// at the tap, since the call runs there.
+/// control is checked to be a call and left to the phone, which judges it in full at the tap,
+/// since the call runs there.
 struct HubWidgetTool: Tool {
     let store: SurfaceStore
     let records: SurfaceRecords
@@ -170,7 +170,7 @@ struct HubWidgetTool: Tool {
         return ToolReply(status: reply.status, text: reply.text + behind.joined(separator: "\n") + "\n")
     }
 
-    /// A control's `run` against the allowlist, in both of a toggle's forms. What passes is left to
+    /// A control's `run`, checked to be a call in both of a toggle's forms. What passes is left to
     /// the phone, where the call runs and is judged in full at the tap.
     static func judge(_ control: WidgetControl) -> WidgetRunVerdict {
         guard case .run = control.action else { return .ok }
@@ -178,7 +178,7 @@ struct HubWidgetTool: Tool {
         for argv in forms.compactMap({ $0 }) {
             if let refusal = WidgetAction.refusal(argv) { return .refused(refusal) }
         }
-        return .unchecked("its call runs on the phone, which judges it in full at the tap")
+        return .unchecked("its call runs on the phone, which judges it in full at the tap; a lock's or a door's target named by id runs there only on a tap that asked for unlock, so give such a control \"unlock\": true")
     }
 
     /// The image at `path` on this Mac, re-encoded as PNG with the phone's limits.

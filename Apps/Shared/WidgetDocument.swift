@@ -264,20 +264,28 @@ enum WidgetColour: Equatable, Sendable {
     }
 }
 
-/// What a control does when tapped, as the mind wired it.
+/// What a control does when tapped, as the mind wired it: a widget's control, or a control slot's
+/// whole document (`ControlAction`).
 enum WidgetAction: Equatable, Sendable {
     /// Cue a turn: `widget <slot>: <say>`, or `widget <slot>: tapped <id>` with nothing to say.
     case turn(say: String?)
     /// Bring the app forward, no turn.
     case open
-    /// One `topo` call from the allowlist, run in the app with no turn.
+    /// Any one `topo` call, run in the app with no turn.
     case run([String])
+    /// One HTTP request, made by the app with no turn.
+    case request(ControlRequest)
+    /// Open a URL: a page, another app, or a Shortcut (`shortcuts://run-shortcut?name=…`), with
+    /// Topo continuing in the foreground first, since only an app in front opens one.
+    case url(String)
 
     var kind: String {
         switch self {
         case .turn: "turn"
         case .open: "open"
         case .run: "run"
+        case .request: "request"
+        case .url: "url"
         }
     }
 
@@ -286,31 +294,243 @@ enum WidgetAction: Equatable, Sendable {
         case .turn(let say): say.map { ["kind": "turn", "say": $0] } ?? ["kind": "turn"]
         case .open: ["kind": "open"]
         case .run(let argv): ["kind": "run", "topo": argv]
+        case .request(.one(let form)): form.json.merging(["kind": "request"]) { $1 }
+        case .request(.toggle(let on, let off)): ["kind": "request", "on": on.json, "off": off.json]
+        case .url(let url): ["kind": "url", "url": url]
         }
     }
 
-    /// The `topo` calls a `run` action may make, and what of them is refused: a door lock's or a
-    /// garage door's target state is never a widget's to set, however the characteristic is
-    /// named (`WidgetTool` resolves a name or an id to the characteristic before this list is
-    /// asked again). Widening it is a plan.
-    static let allowed: [[String]] = [
-        ["home", "scene"], ["home", "set"], ["notify"], ["reminders", "done"], ["reminders", "add"],
-        ["look", "set"], ["look", "reset"],
-    ]
-    /// By the short names `topo home` gives them (`HomeNames`): a lock's target is `lock`.
-    static let refusedCharacteristics: Set<String> = ["lock", "lock-target-state", "target-door-state"]
-
-    /// Why `argv` is not a call a `run` action may make, or nil when it is on the allowlist.
+    /// Why `argv` is not a `topo` call at all, or nil when it is one. Nothing is refused for what
+    /// it does: each call is judged by its own tool's argument reader (`WidgetRunJudge`), and one
+    /// that touches something sensitive asks for the phone to be unlocked (`unlockReason`).
     static func refusal(_ argv: [String]) -> String? {
-        guard !argv.isEmpty else { return "names no topo call" }
-        guard allowed.contains(where: { argv.starts(with: $0) }) else {
-            return "is topo \(argv.prefix(2).joined(separator: " ")), which a widget may not run; it may run "
-                + allowed.map { "topo " + $0.joined(separator: " ") }.joined(separator: ", ")
-        }
-        if argv.starts(with: ["home", "set"]), argv.count > 3, refusedCharacteristics.contains(argv[3].lowercased()) {
-            return "sets \(argv[3]), which a widget may not set; a lock or a door goes through a turn"
-        }
+        guard let first = argv.first else { return "names no topo call" }
+        guard !first.isEmpty, !first.hasPrefix("-") else { return "names \(first), which is not a tool" }
         return nil
+    }
+
+    /// The tools whose every call asks for the phone to be unlocked before a widget runs it: each
+    /// reads the person's private data or a secret, or hands one out, or changes what the mind
+    /// keeps or sends (a control's secret, the conversation's threads). A widget can be on the
+    /// lock screen, where anyone holding the phone can tap it.
+    static let unlockTools: Set<String> = ["secret", "contacts", "location", "calendar", "log", "perf", "screen",
+                                          "photos", "files", "github", "maps", "context", "control"]
+    /// A lock's or a garage door's target by the short names `topo home` gives them (`HomeNames`):
+    /// a lock's target is `lock`. A target named by id is resolved against HomeKit at `set` and at
+    /// the tap (`HomeTool.unlockTargets`).
+    static let unlockCharacteristics: Set<String> = ["lock", "lock-target-state", "target-door-state"]
+
+    /// Why a tap of this action asks for the phone to be unlocked first, from the action alone, or
+    /// nil when it runs straight away: any request, a run of one of `unlockTools`, and a `home set`
+    /// of a lock's or a door's target by its short name.
+    var unlockReason: String? {
+        switch self {
+        case .request:
+            return "makes a request, which may carry a secret"
+        case .run(let argv):
+            guard let tool = argv.first else { return nil }
+            if Self.unlockTools.contains(tool) { return "runs topo \(tool), which reads private data or a secret" }
+            if argv.starts(with: ["home", "set"]), argv.count > 3, Self.unlockCharacteristics.contains(argv[3].lowercased()) {
+                return "sets \(argv[3]), a lock's or a door's target"
+            }
+            return nil
+        case .turn, .open, .url:
+            return nil
+        }
+    }
+
+    /// The tools whose every call puts something up on the screen for the person, which only Topo in
+    /// front can do: `files` (its one call, `pick`, puts up the phone's file picker). A tap made in
+    /// the background runs none of them; it continues in the foreground and is made again there
+    /// (`needsFront`). A call that only asks a permission is not here: `PermissionBroker.unasked`
+    /// brings that one forward when it would ask.
+    static let frontTools: Set<String> = ["files"]
+
+    /// Whether a tap of this action runs only with Topo in front: a run of one of `frontTools`.
+    var needsFront: Bool {
+        guard case .run(let argv) = self, let tool = argv.first else { return false }
+        return Self.frontTools.contains(tool)
+    }
+
+    static let urlLimit = 2048
+
+    /// A `url` action's URL, or why it is not one: text with a scheme, on one line, at most
+    /// `urlLimit` characters, carrying no user or password (which the document would keep).
+    static func url(_ raw: Any?) -> (url: String?, why: String?) {
+        guard let text = raw as? String else { return (nil, "is not text") }
+        guard text.count <= urlLimit else { return (nil, "is \(text.count) characters, over the \(urlLimit) a URL holds") }
+        guard !text.contains(where: { $0.isNewline || $0.isWhitespace }),
+              let parsed = URL(string: text), let scheme = parsed.scheme, !scheme.isEmpty else {
+            return (nil, "is not a URL with a scheme (https://…, shortcuts://run-shortcut?name=…)")
+        }
+        guard !ControlRequest.hasUserinfo(text) else { return (nil, "carries a user or password, which the document would keep") }
+        return (text, nil)
+    }
+}
+
+/// A control's `request`: a button's one form, or a toggle's two, one for each state asked for.
+/// The widgets' and the controls' both (`ControlRequest.read`): every form was judged by the
+/// reader (Review Focus 12); what it may never keep is `ControlRequest.perform`'s (13).
+enum ControlRequest: Equatable, Sendable {
+    case one(Form)
+    case toggle(on: Form, off: Form)
+
+    static let methods = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+    static let urlLimit = 2048
+    static let headerLimit = 16
+    /// A header's name or value, in bytes.
+    static let headerByteLimit = 1024
+    static let bodyByteLimit = 8 * 1024
+    /// The headers that carry a credential, whose whole value has to be one secret's reference,
+    /// the secret holding all of it (`Bearer <token>` included), so nothing literal sits beside it.
+    static let credentialHeaders: Set<String> = ["authorization", "cookie", "proxy-authorization", "x-api-key", "x-auth-token", "api-key"]
+    /// `${secret:<name>}`, a reference to a control secret the app resolves at the tap.
+    static var reference: Regex<(Substring, Substring)> { /\$\{secret:([A-Za-z0-9_.-]{1,64})\}/ }
+
+    /// Whether `url` carries userinfo (`user:password@host`, or an empty `@` before the host).
+    static func hasUserinfo(_ url: String) -> Bool {
+        guard let components = URLComponents(string: url) else { return false }
+        return components.user != nil || components.password != nil
+    }
+
+    struct Form: Hashable, Sendable {
+        var method: String
+        var url: String
+        /// In the order the reader sorted them, which is the order they are sent in.
+        var headers: [Header] = []
+        var body: String?
+
+        var json: [String: Any] {
+            var object: [String: Any] = ["method": method, "url": url]
+            if !headers.isEmpty { object["headers"] = Dictionary(uniqueKeysWithValues: headers.map { ($0.name, $0.value) }) }
+            if let body { object["body"] = body }
+            return object
+        }
+
+        /// The secret names the form refers to, in its headers and body.
+        var secrets: Set<String> {
+            Set((headers.map(\.value) + [body].compactMap { $0 }).flatMap { text in
+                text.matches(of: ControlRequest.reference).map { String($0.output.1) }
+            })
+        }
+    }
+
+    struct Header: Hashable, Sendable {
+        var name: String
+        var value: String
+    }
+
+    /// Every form the request may send.
+    var forms: [Form] {
+        switch self {
+        case .one(let form): [form]
+        case .toggle(let on, let off): [on, off]
+        }
+    }
+
+    /// The form a tap sends: a toggle's for the state asked for, or the opposite of `on` when none was.
+    func form(turningOn: Bool?, on: Bool) -> Form {
+        switch self {
+        case .one(let form): form
+        case .toggle(let whenOn, let whenOff): (turningOn ?? !on) ? whenOn : whenOff
+        }
+    }
+
+    // MARK: Reading
+
+    /// The first rule a request broke: the field, from the action (`url`, `on.headers.Authorization`),
+    /// and why.
+    struct Refusal: Error, Equatable {
+        var key: String
+        var why: String
+    }
+
+    /// A `request` action read whole, as the widgets' and the controls' readers both take it: a
+    /// button's one form, whose fields are the action's own, or a toggle's `on` and `off` forms,
+    /// both needed. `besides` are the action's other fields (`kind`). One form refused refuses
+    /// the action.
+    static func read(_ object: [String: Any], toggle: Bool, besides: Set<String>) throws(Refusal) -> ControlRequest {
+        if !toggle {
+            let fields: Set<String> = besides.union(["method", "url", "headers", "body"])
+            if let key = object.keys.sorted().first(where: { !fields.contains($0) }) {
+                throw Refusal(key: key, why: "is not a field of a button's request")
+            }
+            return .one(try form(object, at: nil, strict: false))
+        }
+        if let key = object.keys.sorted().first(where: { !besides.union(["on", "off"]).contains($0) }) {
+            throw Refusal(key: key, why: "is not a field of a toggle's request, which is an on and an off form")
+        }
+        var forms: [Form] = []
+        for state in ["on", "off"] {
+            guard let form = object[state] as? [String: Any] else {
+                throw Refusal(key: state, why: "is not a request form, and a toggle's request needs one for on and one for off")
+            }
+            forms.append(try self.form(form, at: state, strict: true))
+        }
+        return .toggle(on: forms[0], off: forms[1])
+    }
+
+    /// One request form, or the first rule it broke (Review Focus 12).
+    private static func form(_ object: [String: Any], at path: String?, strict: Bool) throws(Refusal) -> Form {
+        func refuse(_ key: String, _ why: String) -> Refusal { Refusal(key: path.map { "\($0).\(key)" } ?? key, why: why) }
+        if strict, let key = object.keys.sorted().first(where: { !["method", "url", "headers", "body"].contains($0) }) {
+            throw refuse(key, "is not a field of a request form")
+        }
+        guard let url = object["url"] as? String else { throw refuse("url", "is not text") }
+        guard url.count <= urlLimit else { throw refuse("url", "is \(url.count) characters, over the \(urlLimit) a request's holds") }
+        guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
+            throw refuse("url", "is not an http or https URL")
+        }
+        guard let host = parsed.host(), !host.isEmpty else { throw refuse("url", "names no host") }
+        guard !hasUserinfo(url) else {
+            throw refuse("url", "carries a user or password, which the document would keep; name a secret in a header instead")
+        }
+        var body: String?
+        if let raw = object["body"] {
+            guard let text = raw as? String else { throw refuse("body", "is not text") }
+            guard text.utf8.count <= bodyByteLimit else {
+                throw refuse("body", "is \(text.utf8.count) bytes, over the \(bodyByteLimit / 1024) KB a request's holds")
+            }
+            body = text
+        }
+        let method: String
+        if let raw = object["method"] {
+            guard let text = raw as? String, methods.contains(text) else {
+                throw refuse("method", "is not one of \(methods.joined(separator: ", "))")
+            }
+            method = text
+        } else {
+            // A body defaults to POST, which the transport never resends (Review Focus 13).
+            method = body == nil ? "GET" : "POST"
+        }
+        var headers: [Header] = []
+        if let raw = object["headers"] {
+            guard let table = raw as? [String: Any] else { throw refuse("headers", "is not an object of names and values") }
+            guard table.count <= headerLimit else {
+                throw refuse("headers", "holds \(table.count) headers, over the \(headerLimit) a request holds")
+            }
+            for name in table.keys.sorted() {
+                guard let value = table[name] as? String else { throw refuse("headers.\(name)", "is not text") }
+                guard isToken(name), name.utf8.count <= headerByteLimit else {
+                    throw refuse("headers", "names a header that is not an HTTP token of at most \(headerByteLimit) bytes")
+                }
+                guard !value.contains(where: \.isNewline), value.utf8.count <= headerByteLimit else {
+                    throw refuse("headers.\(name)", "holds a line break or is over \(headerByteLimit) bytes")
+                }
+                if credentialHeaders.contains(name.lowercased()), value.wholeMatch(of: reference) == nil {
+                    throw refuse("headers.\(name)", "carries a credential, whose whole value is one ${secret:<name>} and nothing else; the secret holds all of it, Bearer and the token included")
+                }
+                headers.append(Header(name: name, value: value))
+            }
+        }
+        return Form(method: method, url: url, headers: headers, body: body)
+    }
+
+    /// An HTTP token (RFC 9110): one or more of the letters, digits and ``!#$%&'*+-.^_`|~``.
+    static func isToken(_ name: String) -> Bool {
+        !name.isEmpty && name.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "!#$%&'*+-.^_`|~".unicodeScalars.contains(scalar))
+        }
     }
 }
 
@@ -324,12 +544,22 @@ struct WidgetControl: Equatable, Sendable {
     var action: WidgetAction
     /// The state a toggle draws; a toggle's `run` gets `on` or `off`, the new state, appended.
     var on = false
+    /// Whether a tap asks for the phone to be unlocked (Face ID or the passcode) before it runs:
+    /// asked for by the document (`"unlock": true`), by the action itself (`unlockReason`), or
+    /// found by `WidgetRunJudge` at `set` (a lock's target named by id).
+    var unlock = false
 
     /// The argv a tap runs: a toggle's with the new state appended.
     func argv(turningOn: Bool? = nil) -> [String]? {
         guard case .run(let argv) = action else { return nil }
         guard kind == .toggle else { return argv }
         return argv + [(turningOn ?? !on) ? "on" : "off"]
+    }
+
+    /// The request a tap sends, as `argv(turningOn:)` chooses a run's call.
+    func request(turningOn: Bool? = nil) -> ControlRequest.Form? {
+        guard case .request(let request) = action else { return nil }
+        return request.form(turningOn: turningOn, on: on)
     }
 }
 
@@ -584,6 +814,7 @@ extension WidgetNode {
             object["label"] = control.label.map(\.json)
             object["action"] = control.action.json
             if control.kind == .toggle { object["on"] = control.on }
+            if control.unlock { object["unlock"] = true }
         }
         return object
     }
@@ -962,29 +1193,29 @@ final class WidgetReader {
     private func control(_ kind: WidgetControl.Kind, _ fields: Fields, depth: Int) -> WidgetNode? {
         guard !activity else {
             fields.note("kind", "is \(kind.rawValue), and an activity draws no control, so it was dropped")
-            fields.skip(["id", "label", "action", "on"])
+            fields.skip(["id", "label", "action", "on", "unlock"])
             return nil
         }
         guard let id = fields.string("id"), WidgetDocument.isName(id) else {
             fields.note("id", "is not a control id ([a-z0-9-], 1 to 32 characters), and the \(kind.rawValue) was dropped")
-            fields.skip(["label", "action", "on"])
+            fields.skip(["label", "action", "on", "unlock"])
             return nil
         }
         guard !idsInFamily.contains(id) else {
             fields.note("id", "is \(id), which another control in this family has, and the \(kind.rawValue) was dropped")
-            fields.skip(["label", "action", "on"])
+            fields.skip(["label", "action", "on", "unlock"])
             return nil
         }
         guard controls < WidgetDocument.controlLimit else {
             fields.note("id", "is \(id), past the \(WidgetDocument.controlLimit) controls a family holds, and the \(kind.rawValue) was dropped")
-            fields.skip(["label", "action", "on"])
+            fields.skip(["label", "action", "on", "unlock"])
             return nil
         }
         // The control counts before its label, as a stack before its children, and each word of
         // the label is a node against the same budget; a control needs room for one word.
         guard nodes + 1 < WidgetDocument.nodeLimit else {
             fields.note("id", "is \(id), and a control and its label are past the \(WidgetDocument.nodeLimit) nodes a document holds, so the \(kind.rawValue) was cut")
-            fields.skip(["label", "action", "on"])
+            fields.skip(["label", "action", "on", "unlock"])
             return nil
         }
         nodes += 1
@@ -1016,10 +1247,14 @@ final class WidgetReader {
             label = [.text(.init(text: id))]
             nodes += 1
         }
-        let allowing: Set<String> = kind == .link ? ["turn", "open"] : ["turn", "open", "run"]
+        let allowing: Set<String> = switch kind {
+        case .link: ["turn", "open"]
+        case .button: ["turn", "open", "run", "request", "url"]
+        case .toggle: ["turn", "open", "run", "request"]
+        }
         var action = WidgetAction.open
         if let raw = fields.take("action") {
-            action = self.action(raw, "\(fields.path).action", allowing: allowing)
+            action = self.action(raw, "\(fields.path).action", allowing: allowing, toggle: kind == .toggle)
         } else {
             fields.note("action", "is missing, so a tap opens Topo")
         }
@@ -1039,6 +1274,8 @@ final class WidgetReader {
         } else {
             fields.skip(["on"])
         }
+        // What the document asked for, or what the action asks for itself; a kept copy says it.
+        control.unlock = (fields.bool("unlock") ?? false) || control.action.unlockReason != nil
         if let earlier = ids[id], earlier != control {
             fields.note("id", "is \(id), which another family uses for a different control, and the \(kind.rawValue) was dropped")
             return nil
@@ -1051,26 +1288,26 @@ final class WidgetReader {
 
     /// An action, or `open` with a note: a tap on a control whose action was refused brings Topo
     /// forward and does nothing else.
-    private func action(_ raw: Any, _ path: String, allowing: Set<String>) -> WidgetAction {
+    private func action(_ raw: Any, _ path: String, allowing: Set<String>, toggle: Bool = false) -> WidgetAction {
         guard let object = raw as? [String: Any] else {
             note(path, "is not an object naming a kind, so a tap opens Topo")
             return .open
         }
         let fields = Fields(object, path, self)
         defer { fields.finish() }
-        guard let kind = fields.string("kind"), ["turn", "open", "run"].contains(kind) else {
-            fields.note("kind", "is not turn, open or run, so a tap opens Topo")
-            fields.skip(["say", "topo"])
+        let every = ["turn", "open", "run", "request", "url"]
+        guard let kind = fields.string("kind"), every.contains(kind) else {
+            fields.note("kind", "is not one of \(every.joined(separator: ", ")), so a tap opens Topo")
+            fields.skip(Array(object.keys))
             return .open
         }
         guard allowing.contains(kind) else {
             fields.note("kind", "is \(kind), which this takes no \(kind) of, so a tap opens Topo")
-            fields.skip(["say", "topo"])
+            fields.skip(Array(object.keys))
             return .open
         }
         switch kind {
         case "turn":
-            fields.skip(["topo"])
             guard let say = fields.string("say") else { return .turn(say: nil) }
             guard (1...WidgetDocument.sayLimit).contains(say.count) else {
                 fields.note("say", "is \(say.count) characters, and a turn says 1 to \(WidgetDocument.sayLimit), so it says it was tapped")
@@ -1078,7 +1315,6 @@ final class WidgetReader {
             }
             return .turn(say: say)
         case "run":
-            fields.skip(["say"])
             guard let list = fields.take("topo") as? [Any], let argv = list as? [String] else {
                 fields.note("topo", "is not a list of the words after topo, so a tap opens Topo")
                 return .open
@@ -1088,8 +1324,23 @@ final class WidgetReader {
                 return .open
             }
             return .run(argv)
+        case "request":
+            // The request's reader judges every field of it, an unknown one included.
+            fields.skip(Array(object.keys))
+            do {
+                return .request(try ControlRequest.read(object, toggle: toggle, besides: ["kind"]))
+            } catch {
+                fields.note(error.key, "\(error.why), so a tap opens Topo")
+                return .open
+            }
+        case "url":
+            let (url, why) = WidgetAction.url(fields.take("url"))
+            guard let url else {
+                fields.note("url", "\(why ?? "is not a URL"), so a tap opens Topo")
+                return .open
+            }
+            return .url(url)
         default:
-            fields.skip(["say", "topo"])
             return .open
         }
     }

@@ -33,6 +33,36 @@ private final class CountingTool: Tool, @unchecked Sendable {
     }
 }
 
+/// A permission never asked for, which the prompt grants, counting its prompts.
+private final class Undetermined: Authorizer, @unchecked Sendable {
+    let name = "Alarms"
+    private let lock = NSLock()
+    private var granted = false
+    private var _prompts = 0
+    var prompts: Int { lock.withLock { _prompts } }
+    func access() async -> Access { lock.withLock { granted ? .granted : .undetermined } }
+    func request() async -> Bool { lock.withLock { _prompts += 1; granted = true }; return true }
+}
+
+/// `timer` as AlarmKit's first start makes it: the permission asked for through the broker,
+/// then the effect.
+private final class AskingTool: Tool, @unchecked Sendable {
+    let name = "timer"
+    let summary = "a timer that needs a permission"
+    let usage = "anything"
+    let authorizer = Undetermined()
+    let broker = PermissionBroker()
+    private let lock = NSLock()
+    private var _effects = 0
+    var effects: Int { lock.withLock { _effects } }
+
+    func run(_ arguments: [String]) async -> ToolReply {
+        if let refusal = await broker.admit(authorizer) { return refusal }
+        lock.withLock { _effects += 1 }
+        return .ok("started\n")
+    }
+}
+
 /// `home` whose `on` is slow and `off` quick, recording each effect as it lands.
 private final class EffectTool: Tool, @unchecked Sendable {
     let name = "home"
@@ -96,6 +126,14 @@ private final class LockedHome: HomeStore {
         }
         return (fake, HomeTool(home: access, authorizer: HomeAuthorizer(home: access), broker: PermissionBroker()))
     }
+}
+
+/// The forms a suite's `perform` was handed.
+private final class Sent: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _forms: [ControlRequest.Form] = []
+    var forms: [ControlRequest.Form] { lock.withLock { _forms } }
+    func add(_ form: ControlRequest.Form) { lock.withLock { _forms.append(form) } }
 }
 
 /// Review Focus 6 and 12: a `run` control's tap goes through `ToolService.bounded` once, answers
@@ -223,9 +261,10 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(reloads, [SurfaceStore.kind], "a stale tap reloads the widget onto the slot as it is")
     }
 
-    /// The tap judges the allowlist itself, whatever the document it is handed: here one the
-    /// reader would have turned to `open`, handed past it.
-    func testARunOffTheAllowlistIsRefusedAtTheTap() async throws {
+    /// A sensitive call is run only on a tap that came through the system's unlock, whatever the
+    /// document it is handed: here one whose `unlock` the reader would have set, handed past it
+    /// with the flag off. A tap that did not come unlocked runs nothing and is made again in front.
+    func testASensitiveRunWaitsForUnlock() async throws {
         let calendar = CountingTool("calendar")
         var document = WidgetDocument()
         document.revision = 4
@@ -234,9 +273,111 @@ final class WidgetActionTests: XCTestCase {
         let actions = WidgetActions(table: ToolTable([calendar]), store: { store },
                                     reloader: SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, schedule: { _, _ in }),
                                     read: { _, _ in document }, changed: { _, _ in })
-        await actions.run(slot: "demo", control: "go", revision: 4, turningOn: nil)
-        XCTAssertEqual(calendar.calls, [], "the tap ran a call off the allowlist")
-        XCTAssertEqual(store.taps().map(\.status), [String(ToolReply.refused)])
+        let locked = await actions.tap(slot: "demo", control: "go", revision: 4, turningOn: nil, unlocked: false, inFront: false)
+        XCTAssertEqual(locked, .again)
+        XCTAssertEqual(calendar.calls, [], "the tap ran a sensitive call before the phone was unlocked")
+        XCTAssertEqual(store.taps(), [], "a tap waiting on unlock was recorded")
+        let unlocked = await actions.tap(slot: "demo", control: "go", revision: 4, turningOn: nil, unlocked: true, inFront: false)
+        XCTAssertEqual(unlocked, .background)
+        XCTAssertEqual(calendar.calls, [["add", "x"]])
+        XCTAssertEqual(store.taps().map(\.status), ["0"])
+    }
+
+    /// Any call runs, whichever tool it names, with no allowlist: `topo timer 3m` from a button,
+    /// straight away, with no unlock.
+    func testAnyCallRunsStraightAway() async throws {
+        let timer = CountingTool("timer")
+        let revision = try set(["timer", "3m"])
+        let outcome = await actions([timer]).tap(slot: "demo", control: "go", revision: revision, turningOn: nil,
+                                                 unlocked: false, inFront: false)
+        XCTAssertEqual(outcome, .background)
+        XCTAssertEqual(timer.calls, [["3m"]])
+        XCTAssertEqual(store.taps().map(\.status), ["0"])
+    }
+
+    /// A call that needs a permission never asked for asks nothing in the background: it does
+    /// nothing, is recorded nowhere, and the tap is made again in front, where it asks and runs.
+    func testACallThatNeedsAPromptIsMadeAgainInFront() async throws {
+        let timer = AskingTool()
+        let revision = try set(["timer", "3m"])
+        let actions = actions([timer])
+        let background = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: false, inFront: false)
+        XCTAssertEqual(background, .again)
+        XCTAssertEqual(timer.authorizer.prompts, 0, "a prompt was raised in the background")
+        XCTAssertEqual(timer.effects, 0)
+        XCTAssertEqual(store.taps(), [])
+        let front = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: true, inFront: true)
+        XCTAssertEqual(front, .background)
+        XCTAssertEqual(timer.authorizer.prompts, 1)
+        XCTAssertEqual(timer.effects, 1)
+        XCTAssertEqual(store.taps().map(\.status), ["0"])
+    }
+
+    /// A call that puts something up on the screen (`files pick`, the phone's file picker) runs
+    /// nothing in the background, even on a tap that came through the system's unlock, since
+    /// nothing can show there: it is recorded nowhere and made again in front, where it runs.
+    func testACallThatShowsSomethingIsMadeAgainInFront() async throws {
+        let files = CountingTool("files")
+        let revision = try set(["files", "pick"])
+        let actions = actions([files])
+        let background = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: true, inFront: false)
+        XCTAssertEqual(background, .again)
+        XCTAssertEqual(files.calls, [], "the picker's call ran in the background")
+        XCTAssertEqual(store.taps(), [], "a tap waiting to come forward was recorded")
+        let front = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: true, inFront: true)
+        XCTAssertEqual(front, .background)
+        XCTAssertEqual(files.calls, [["pick"]])
+        XCTAssertEqual(store.taps().map(\.status), ["0"])
+    }
+
+    /// A toggle whose call waits on a prompt is put back as it was, so the tap made again in
+    /// front turns it to the same state.
+    func testAToggleWaitingOnAPromptIsPutBack() async throws {
+        let timer = AskingTool()
+        let revision = try set(["timer", "3m"], kind: "toggle")
+        let actions = actions([timer])
+        _ = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: false, inFront: false)
+        XCTAssertEqual(store.read(slot: "demo")?.document.controls["go"]?.on, false)
+        _ = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: true, inFront: true)
+        XCTAssertEqual(store.read(slot: "demo")?.document.controls["go"]?.on, true)
+        XCTAssertEqual(timer.effects, 1)
+    }
+
+    /// A widget's request is the controls' (#283): made by `perform`, the form a toggle's state
+    /// chose, only once unlocked, and recorded with its HTTP code and nothing it carried.
+    func testAWidgetsRequestIsMadeOnceUnlocked() async throws {
+        let text = #"{"families": {"systemSmall": {"kind": "button", "id": "go", "label": "Treat", "action": {"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on", "headers": {"Authorization": "${secret:ha}"}, "body": "{\"entity_id\": \"script.give_daphne_a_treat\"}"}}}}"#
+        let reading = WidgetDocument.read(text)
+        XCTAssertEqual(reading.notes, [])
+        let revision = try store.write(reading.document, slot: "demo")
+        let store = store
+        let sent = Sent()
+        var asked: [URL] = []
+        let actions = WidgetActions(table: ToolTable([]), store: { store },
+                                    reloader: SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, schedule: { _, _ in }),
+                                    perform: { form in sent.add(form); return ControlRequest.Answer(status: 0, code: 200) },
+                                    changed: { _, _ in }, askLocal: { asked.append($0) })
+        let locked = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: false, inFront: false)
+        XCTAssertEqual(locked, .again)
+        XCTAssertEqual(sent.forms, [], "a request went before the phone was unlocked")
+        let unlocked = await actions.tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: true, inFront: false)
+        XCTAssertEqual(unlocked, .background)
+        XCTAssertEqual(sent.forms.map(\.url), ["http://homeassistant.local:8123/api/services/script/turn_on"])
+        XCTAssertEqual(sent.forms.first?.headers, [ControlRequest.Header(name: "Authorization", value: "${secret:ha}")],
+                       "the document's form, its secret still a reference for perform to resolve")
+        let tap = try XCTUnwrap(store.taps().last)
+        XCTAssertEqual([tap.kind, tap.status], ["request", "0"])
+        XCTAssertEqual(tap.code, 200)
+        XCTAssertEqual(asked.map(\.host), ["homeassistant.local"], "a home-network host was not asked for")
+    }
+
+    /// A `url` button (#284) runs nothing and records nothing: the intent opens it with Topo in front.
+    func testAURLIsHandedBackToOpen() async throws {
+        let text = #"{"families": {"systemSmall": {"kind": "button", "id": "go", "label": "Podcasts", "action": {"kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"}}}}"#
+        let revision = try store.write(WidgetDocument.read(text).document, slot: "demo")
+        let outcome = await actions([]).tap(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: false, inFront: false)
+        XCTAssertEqual(outcome, .open(URL(string: "shortcuts://run-shortcut?name=Play%20Podcasts")!))
+        XCTAssertEqual(store.taps(), [])
     }
 
     /// Runs a lock's target set by id, a scene that unlocks the lock, a scene holding an action
@@ -265,6 +406,21 @@ final class WidgetActionTests: XCTestCase {
     func testTheWidgetsTableRefusesALockAndASceneThatUnlocksOne() async throws {
         let (fake, home) = LockedHome.tool()
         try await assertRefusesLocks(WidgetActions.table([home]), fake)
+    }
+
+    /// A tap that came through the system's unlock runs on the guest's table as it is: the lock's
+    /// target named by id is set, which the locked table refused.
+    func testAnUnlockedTapSetsALock() async throws {
+        let (fake, home) = LockedHome.tool()
+        let store = store
+        let actions = WidgetActions(table: WidgetActions.table([home]), unlocked: ToolTable([home]), store: { store },
+                                    reloader: SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, schedule: { _, _ in }),
+                                    changed: { _, _ in })
+        let revision = try set(["home", "set", "LOCK-1", "LOCK-T", "0"])
+        await actions.run(slot: "demo", control: "go", revision: revision, turningOn: nil)
+        XCTAssertEqual(fake.writes, [], "a lock was set on a tap that had not come unlocked")
+        await actions.run(slot: "demo", control: "go", revision: revision, turningOn: nil, unlocked: true)
+        XCTAssertEqual(fake.writes, ["LOCK-T"])
     }
 
     /// The handler the running app set at launch (`TopoApp.init`, which hosts this suite) runs

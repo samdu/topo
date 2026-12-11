@@ -47,6 +47,12 @@ public actor PermissionBroker {
             let prompt: Task<Bool, Never>
             if let pending = asking[authorizer.name] {
                 prompt = pending
+            } else if let unasked = Self.unasked {
+                // Where no prompt can show (a widget's tap run in the background), nothing is
+                // asked: the call is answered as one that needs Topo in front, and the tap that
+                // made it brings Topo forward and makes it again there.
+                unasked.add(authorizer.name)
+                return Self.needsAsking(authorizer.name)
             } else {
                 prompt = Task { await authorizer.request() }
                 asking[authorizer.name] = prompt
@@ -55,6 +61,16 @@ public actor PermissionBroker {
             asking[authorizer.name] = nil
             return granted ? nil : refusal(authorizer.name)
         }
+    }
+
+    /// Set around a call made where no prompt can show — a widget's or a control's tap run in the
+    /// background — so a permission never asked for is not asked for there, and its name is kept.
+    /// The call answers `needsAsking`, having done nothing, and the tap brings Topo forward and
+    /// makes the call again, where the prompt can show.
+    @TaskLocal public static var unasked: Unasked?
+
+    static func needsAsking(_ name: String) -> ToolReply {
+        .denied("topo: Topo has not asked for \(name) yet, and asks only with Topo in front; nothing was done\n")
     }
 
     private func refusal(_ name: String) -> ToolReply {
@@ -86,4 +102,17 @@ public actor PermissionBroker {
         return .denied(
             "topo: Topo is not allowed to use \(name) on this phone. The person can allow it in the Settings app, under \(place); ask them, rather than trying again.\n")
     }
+}
+
+/// The permissions a call made under `PermissionBroker.unasked` needed and did not ask for.
+public final class Unasked: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _names: [String] = []
+
+    public init() {}
+
+    public var names: [String] { lock.withLock { _names } }
+    public var isEmpty: Bool { names.isEmpty }
+
+    func add(_ name: String) { lock.withLock { if !_names.contains(name) { _names.append(name) } } }
 }

@@ -56,7 +56,8 @@ final class ControlToolTests: XCTestCase {
                                        reloadControlKind: { [unowned self] in reloads.append($0) }, reloadEveryControl: {},
                                        schedule: { [unowned self] _, body in scheduled.append(body) })
         let store = store
-        return ControlTool(judge: WidgetRunJudge(home: homeTool, notify: nil, reminders: nil), store: { store }, reloader: { reloader },
+        let tools: [any Tool] = [homeTool]
+        return ControlTool(judge: WidgetRunJudge(home: homeTool, tools: { tools }), store: { store }, reloader: { reloader },
                            secrets: secrets, leftBehind: leftBehind,
                            confirm: { [unowned self] on, slot, revision in confirmed.append("\(slot) \(on) \(revision)") },
                            askLocal: { [unowned self] in asked.append($0) }, localState: { .notAsked })
@@ -148,15 +149,14 @@ final class ControlToolTests: XCTestCase {
         XCTAssertEqual(noSlot.status, ToolReply.refused)
     }
 
-    /// The same judge as `topo widget set`: off the allowlist, a lock's target, a scene that
-    /// unlocks, a toggle one of whose forms is refused — each refused at `set`.
+    /// The same judge as `topo widget set`: a call its tool's reader refuses, a tool the table
+    /// lacks, or a toggle one of whose forms is refused, each refused at `set`; a lock's target
+    /// or a scene that unlocks is kept, and a press of it asks for unlock.
     func testRunJudgedAsAWidgetsIs() async throws {
         let tool = try await tool(loaded: true)
         let cases: [(String, [String])] = [
-            ("button-1", ["home", "set", House.lockID, "lock", "1"]),
             ("button-2", ["home", "set", "Attic fan", "power", "on"]),
-            ("button-3", ["home", "scene", "SC-LEAVE"]),
-            ("button-4", ["calendar", "add", "Dinner"]),
+            ("button-4", ["nowhere", "add", "Dinner"]),
             ("toggle-1", ["home", "set", House.lampID, "wake"]),
         ]
         for (slot, argv) in cases {
@@ -164,9 +164,17 @@ final class ControlToolTests: XCTestCase {
             XCTAssertEqual(reply.status, ToolReply.refused, "\(slot): \(reply.text)")
             XCTAssertEqual(action(slot), .turn(say: nil), "\(slot) kept its run")
         }
+        for (slot, argv) in [("button-1", ["home", "set", House.lockID, "lock", "1"]), ("button-3", ["home", "scene", "SC-LEAVE"])] {
+            let reply = await tool.run(["set", slot, Self.run(argv)])
+            XCTAssertEqual(reply.status, ToolReply.ok, "\(slot): \(reply.text)")
+            XCTAssertTrue(reply.text.contains("unlock: "), "\(slot): \(reply.text)")
+            XCTAssertEqual(action(slot), .run(argv))
+            XCTAssertEqual(store.readControl(slot: slot)?.document.needsUnlock, true, slot)
+        }
         let night = await tool.run(["set", "button-5", Self.run(["home", "scene", "SC-1111"])])
         XCTAssertEqual(night.status, ToolReply.ok, night.text)
         XCTAssertFalse(night.text.contains("unchecked"), night.text)
+        XCTAssertFalse(night.text.contains("unlock"), night.text)
         let lamp = await tool.run(["set", "toggle-2", Self.run(["home", "set", House.lampID, "power"])])
         XCTAssertEqual(lamp.status, ToolReply.ok, lamp.text)
         XCTAssertEqual(action("toggle-2"), .run(["home", "set", House.lampID, "power"]))
