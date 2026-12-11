@@ -118,7 +118,7 @@ actor Beats {
         try await Task.sleep(for: .milliseconds(500))
         #expect(await h.lease()?.holder == h.phoneID)
         #expect(await hub.snapshot().takeovers == 0)
-        clock.advance(0.1)
+        clock.advance(0.2)
         #expect(await eventually { await h.lease()?.holder == h.hubID })
         #expect(marks.all.contains { $0.hasPrefix("hub.lease.holdOff.end bound ") })
         #expect(try await eventually { try await h.replies().count == 1 })
