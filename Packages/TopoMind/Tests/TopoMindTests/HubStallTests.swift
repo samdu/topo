@@ -205,7 +205,7 @@ func defaults(_ arguments: String...) throws -> Int32 {
                 .appending(path: "Library/Preferences/\(domain).plist"))
         }
         let h = try HubRig()
-        let hub = h.hub()
+        let hub = h.hub(still: StillClock(), poll: .milliseconds(100), answeringPoll: .milliseconds(100))
         let mindSwitch = MindSwitch(mind: hub, domain: domain, key: "mind.on")
         // Unset is off.
         #expect(await mindSwitch.follow() == false)
