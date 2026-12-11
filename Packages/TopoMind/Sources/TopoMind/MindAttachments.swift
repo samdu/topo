@@ -18,12 +18,17 @@ public enum MindAttachments {
         case unwritable
     }
 
+    /// Where a file is written into the home: a write blocks, so it is kept off the cooperative pool.
+    private static let writing = DispatchQueue(label: "zone.hexagon.topo.mind-attachments", qos: .userInitiated)
+
     /// The home's folder shared files are kept under, as the phone's guest keeps them.
     public static let folder = "shared"
 
     /// Fetches `line`'s file with `fetch` and places it under `work`.
     public static func bring(_ line: AttachmentLine, under work: URL,
                              fetch: @Sendable (AttachmentLine) async throws -> TurnAttachment.Fetched) async -> Outcome {
+        // Placed by an earlier pass, whose reply may have let the record go: the home's copy is the file.
+        if let path = existing(line, under: work) { return .placed(path) }
         let fetched: TurnAttachment.Fetched
         do {
             fetched = try await fetch(line)
@@ -33,7 +38,11 @@ public enum MindAttachments {
         guard case .file(let data) = fetched else { return .notSent }
         // A pass stopped while the file came writes nothing into the home.
         guard !Task.isCancelled else { return .unreachable }
-        return place(data, nonce: line.nonce, name: line.name, under: work).map(Outcome.placed) ?? .unwritable
+        // Up to 20 MB written and synced: on a queue of its own, not the cooperative pool.
+        let placed = await withCheckedContinuation { (answer: CheckedContinuation<String?, Never>) in
+            writing.async { answer.resume(returning: place(data, nonce: line.nonce, name: line.name, under: work)) }
+        }
+        return placed.map(Outcome.placed) ?? .unwritable
     }
 
     /// The words `text` holds with `line` made to say what became of its file here: the path in
@@ -92,6 +101,19 @@ public enum MindAttachments {
             return read(name, in: directory) == data ? path : nil
         }
         return path
+    }
+
+    /// The path of `line`'s file in the mind's home when a regular file stands there, reached with
+    /// no link followed; nil otherwise.
+    static func existing(_ line: AttachmentLine, under work: URL) -> String? {
+        guard AttachmentLine.isNonce(Substring(line.nonce)), AttachmentLine.isPlain(Substring(line.name)) else { return nil }
+        let base = open(work.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard base >= 0 else { return nil }
+        defer { close(base) }
+        var status = stat()
+        guard fstatat(base, [folder, line.nonce, line.name].joined(separator: "/"), &status, AT_SYMLINK_NOFOLLOW_ANY) == 0,
+              status.st_mode & S_IFMT == S_IFREG else { return nil }
+        return work.appending(path: folder).appending(path: line.nonce).appending(path: line.name).path
     }
 
     /// The bytes of the regular file `name` in `directory`, with no link followed and no more read

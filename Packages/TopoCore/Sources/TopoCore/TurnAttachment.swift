@@ -41,7 +41,10 @@ public struct AttachmentLine: Equatable, Sendable {
 
     private static func read(_ line: Substring, range: Range<String.Index>) -> AttachmentLine? {
         guard line.hasPrefix("["), line.hasSuffix(" bytes)]") else { return nil }
-        guard let (marker, kind) = kinds.lazy.compactMap({ k in line.range(of: k.marker).map { ($0, k.kind) } }).first else { return nil }
+        // The first marker in the line: the how stands before it, and a name may hold the words of
+        // either marker after it.
+        guard let (marker, kind) = kinds.compactMap({ k in line.range(of: k.marker).map { ($0, k.kind) } })
+            .min(by: { $0.0.lowerBound < $1.0.lowerBound }) else { return nil }
         let how = String(line[line.index(after: line.startIndex)..<marker.lowerBound])
         guard hows.contains(how) else { return nil }
         // The marker's last space can be the suffix's first, so the two are judged to stand apart
@@ -83,8 +86,9 @@ public struct AttachmentLine: Equatable, Sendable {
 ///
 /// A record of its own rather than a field of the turn: the turn's record is read by every device
 /// with every read of the log and rides in the lease's batch, which a file of up to 20 MB has no
-/// place in; and a save the schema refuses loses only the file, never the person's turn. Never
-/// deleted: a turn answered again after a crash finds it as the first answer did.
+/// place in; and a save the schema refuses loses only the file, never the person's turn. The hub
+/// deletes it once its reply is in the log, since the zone's feed carries every field to every
+/// device while it stands; a turn answered again finds the file in the mind's home.
 public enum TurnAttachment {
     public static let recordType = "Attachment"
     /// The most a file may be, as the phone's share store keeps it (`Share.fileLimit`).

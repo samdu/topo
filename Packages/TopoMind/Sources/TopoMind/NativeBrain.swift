@@ -92,6 +92,11 @@ public actor NativeBrain: Brain {
         /// (`TurnAttachment.fetch`), bounded; the hub sets it over its database. Nil: a file a turn
         /// names is left where the turn says it is.
         public var attachments: (@Sendable (AttachmentLine) async throws -> TurnAttachment.Fetched)?
+        /// Removes the records of files now in the mind's home (`TurnAttachment`, by the turns'
+        /// nonces), once a reply over them is in the log; the hub sets it over its database. Each
+        /// device's feed downloads a record's file while it stands, so it stands no longer than
+        /// the turn needs it.
+        public var attachmentsDone: (@Sendable ([String]) async -> Void)?
 
         public static let defaultClaude = URL(fileURLWithPath: NSHomeDirectory()).appending(path: ".local/bin/claude")
 
@@ -280,6 +285,7 @@ public actor NativeBrain: Brain {
     }
 
     public func landed(_ reply: Turn, nonce: String) async {
+        await letAttachmentsGo()
         guard readLedger(), let pending = ledger.pending, pending.nonce == nonce else { return }
         // Another device's reply under the nonce, for an input never known taken up, counts nothing.
         if pending.state != .sent { count(pending) }
@@ -348,6 +354,17 @@ public actor NativeBrain: Brain {
             next[turn.ref] = (line, outcome)
         }
         brought = next
+    }
+
+    /// The records of the files `prepare` placed in the mind's home, removed: a reply over them is
+    /// in the log, and a turn asked again finds its file in the home (`MindAttachments.bring`).
+    private func letAttachmentsGo() async {
+        guard let done = configuration.attachmentsDone else { return }
+        let nonces = brought.values.compactMap { kept -> String? in
+            if case .placed = kept.outcome { return kept.line.nonce } else { return nil }
+        }
+        guard !nonces.isEmpty else { return }
+        await done(nonces)
     }
 
     /// `turn` as the mind is given it: the words of a turn whose file `prepare` brought made to say

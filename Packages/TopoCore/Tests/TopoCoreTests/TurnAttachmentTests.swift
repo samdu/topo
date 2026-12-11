@@ -13,6 +13,9 @@ struct TurnAttachmentTests {
         let file = try #require(AttachmentLine.find(in: "[Shared with Topo from another app: a file, kept at /home/topo/shared/\(Self.nonce)/a.pdf (3 bytes)]"))
         #expect(file.kind == .file && file.how == "Shared with Topo from another app")
         #expect(AttachmentLine.find(in: file.path, kind: .image) == nil)
+        // A file's name may carry the other marker's words: the first marker in the line is the one.
+        let odd = try #require(AttachmentLine.find(in: "[Attached in Topo from this phone: a file, kept at /home/topo/shared/\(Self.nonce)/x: an image, kept at y (1 bytes)]"))
+        #expect(odd.kind == .file && odd.name == "x: an image, kept at y")
     }
 
     @Test func onlyThePhonesOwnLineIsTaken() {

@@ -318,7 +318,7 @@ final class Harness {
     /// keeps it (the guest's home, `ShareInbox.fileData`); the app sets it on the phone the guest
     /// lives on. A limb's turn that names one carries it to the device that answers
     /// (`sendAttachment`). Called off the main actor. Nil: no file is carried.
-    var attachmentData: (@Sendable (AttachmentLine) -> Data?)?
+    var attachmentData: (@Sendable (AttachmentLine) async -> Data?)?
     /// The heads-up sent for words on the line, by their nonce, until the turn's save says what
     /// becomes of it (`nudgeHub`): its connection carries the nudge, or it is closed.
     private var comings: [String: any HubHeadsUp] = [:]
@@ -1438,7 +1438,7 @@ final class Harness {
         guard let read = attachmentData, let line = AttachmentLine.find(in: text) else { return nil }
         let database = self.database.answering(within: Self.attachmentPatience), device = self.device
         return Task.detached(priority: .userInitiated) {
-            guard let data = read(line) else { Perf.mark("turn.attachment.unread"); return }
+            guard let data = await read(line) else { Perf.mark("turn.attachment.unread"); return }
             // A sign-out or a demotion while the file was read sends nothing.
             guard !Task.isCancelled else { return }
             do {

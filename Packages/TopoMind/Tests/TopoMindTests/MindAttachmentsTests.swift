@@ -100,6 +100,36 @@ import TopoTurn
         await brain.shutdown()
     }
 
+    /// Once a reply over the file is in the log its record goes, since every device's feed downloads
+    /// it while it stands; the turn asked again finds the file in the mind's home.
+    @Test func theRecordGoesOnceTheReplyLandsAndTheHomesCopyServesAfter() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
+                                                      claude: rig.claude, environment: rig.environment)
+        configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
+        configuration.attachmentsDone = { try? await database.delete($0.map(TurnAttachment.recordID(nonce:))) }
+        let brain = NativeBrain(configuration)
+        let person = turn("phone", 1, .person, Self.said)
+        await brain.prepare([person], context: [])
+        let asked = request(person)
+        let reply = try await brain.answer(asked)
+        // Nothing goes before the reply is in the log.
+        #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) != nil)
+        await brain.landed(turn("mac-hub", 1, .assistant, reply.text, parents: [person.ref]), nonce: asked.nonce)
+        #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) == nil)
+        // A fresh brain, as after a relaunch, asked of the same turn: the home's copy, not "no copy came".
+        let again = NativeBrain(configuration)
+        await again.prepare([person], context: [])
+        _ = try await again.answer(request(person))
+        let placed = rig.work.appending(path: "shared/\(Self.nonce)/IMG_0022.jpeg")
+        #expect(rig.inputs.last?.contains("kept at \(placed.path) (5 bytes)]") == true)
+        await brain.shutdown()
+        await again.shutdown()
+    }
+
     @Test func aStoreThatDoesNotAnswerIsToldApartFromAFileNeverSent() async throws {
         let line = try #require(AttachmentLine.find(in: Self.said))
         let work = try scratch()

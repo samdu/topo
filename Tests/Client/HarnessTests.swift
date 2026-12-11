@@ -1459,6 +1459,22 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertNil(none)
     }
 
+    /// A demotion writes what was waiting as a limb's turns, and a waiting turn's file goes with it.
+    func testADemotionCarriesTheFileOfAWaitingTurn() async throws {
+        let db = InMemoryRecordDatabase()
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
+        let words = "[Attached in Topo from this phone: a file, kept at /home/topo/shared/\(nonce)/a.pdf (3 bytes)]"
+        phone.attachmentData = { _ in Data("pdf".utf8) }
+        XCTAssertTrue(phone.willSend(words, nonce: nonce, whole: true))
+        await phone.demote()
+        let logged = try await log(db).map(\.text)
+        XCTAssertEqual(logged, [words])
+        let line = try XCTUnwrap(AttachmentLine.find(in: words))
+        let fetched = try await TurnAttachment.fetch(line, from: db)
+        XCTAssertEqual(fetched, .file(Data("pdf".utf8)))
+    }
+
     /// The file goes before the turn: while it is being read and sent the turn is not in the log.
     /// A sign-out meanwhile sends neither.
     func testALimbsTurnWaitsForItsFileAndASignOutSendsNeither() async throws {
@@ -1467,22 +1483,24 @@ final class HarnessIntegrationTests: XCTestCase {
         let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
         let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
         let words = "[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(nonce)/IMG.jpeg (5 bytes)]"
-        let reading = OrderedCalls(), release = DispatchSemaphore(value: 0)
+        let reading = OrderedCalls()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
         phone.attachmentData = { _ in
             reading.record("read")
-            release.wait()
+            // Held until the test lets it go, or until the send is cancelled.
+            for await _ in held {}
             return Data("jpeg!".utf8)
         }
         XCTAssertTrue(phone.willSend(words, nonce: nonce, whole: true))
         let sending = Task { await phone.retry() }
         try await eventually("the file being read") { !reading.calls.isEmpty }
-        for _ in 0..<50 { await Task.yield() }
+        try await eventually("the turn waiting on its file") { phone.status == "Sending what you attached…" }
         // Mutant: the turn saved before its file is.
         let meanwhile = try await log(db).map(\.text)
         XCTAssertEqual(meanwhile, [])
-        XCTAssertEqual(phone.status, "Sending what you attached…")
         await phone.forget()
-        release.signal()
+        release.finish()
         await sending.value
         for _ in 0..<200 { await Task.yield() }
         let after = try await log(db).map(\.text)

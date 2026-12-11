@@ -543,6 +543,12 @@ final class HubModel {
         // as long as a 20 MB file takes on a slow link.
         let files = database.answering(within: Self.attachmentPatience)
         made.attachments = { try await TurnAttachment.fetch($0, from: files) }
+        if let zone = database as? any ZoneDatabase {
+            // A record that will not go stays for the next reply to take away; nothing waits on it.
+            made.attachmentsDone = { nonces in
+                do { try await zone.delete(nonces.map(TurnAttachment.recordID(nonce:))) } catch { Perf.mark("hub.attachment.kept") }
+            }
+        }
         let configuration = made
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory
