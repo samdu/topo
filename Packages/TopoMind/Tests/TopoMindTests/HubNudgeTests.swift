@@ -64,10 +64,7 @@ func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async
     }
 
     func quiet(_ h: HubRig, over database: (any RecordDatabase)? = nil) -> HubMind {
-        let configuration = h.configuration
-        return HubMind(database: database ?? h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
-                       brain: h.brain, login: { await MindLogin.check(configuration) },
-                       model: { .sonnet }, timing: fast, poll: .seconds(3600), answeringPoll: .seconds(3600))
+        h.hub(still: StillClock(), over: database)
     }
 
     func started(_ hub: HubMind) async -> Bool {
