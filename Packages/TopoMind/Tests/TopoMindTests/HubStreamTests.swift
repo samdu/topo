@@ -30,12 +30,7 @@ final class Frames: @unchecked Sendable {
 }
 
 @Suite(.serialized) struct HubStreamTests {
-    func quiet(_ h: HubRig) -> HubMind {
-        let configuration = h.configuration
-        return HubMind(database: h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
-                       brain: h.brain, login: { await MindLogin.check(configuration) },
-                       model: { .sonnet }, timing: fast, poll: .seconds(3600), answeringPoll: .seconds(3600))
-    }
+    func quiet(_ h: HubRig) -> HubMind { h.hub(still: StillClock()) }
 
     func started(_ hub: HubMind) async -> Bool {
         await eventually { let s = await hub.snapshot(); return s.holds && s.passes == 1 && s.lastPass != nil }

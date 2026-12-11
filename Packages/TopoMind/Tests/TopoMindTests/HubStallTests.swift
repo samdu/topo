@@ -122,7 +122,8 @@ func defaults(_ arguments: String...) throws -> Int32 {
     /// Mutant: a mind whose every turn ends in Claude Code's error keeps the lease, and nobody answers.
     @Test func aMindThatFailsTurnAfterTurnStopsAndLetsTheLeaseGo() async throws {
         let h = try HubRig()
-        let hub = h.hub()
+        // Alone on the log: the lease it holds is let go by the stop, never by a stalled host.
+        let hub = h.hub(still: StillClock(), poll: .milliseconds(100), answeringPoll: .milliseconds(100))
         await hub.turnOn()
         #expect(await eventually { await hub.snapshot().holds })
         for n in 1...HubMind.failuresBeforeStop {

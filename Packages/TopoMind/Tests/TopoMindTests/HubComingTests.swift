@@ -33,10 +33,11 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
 @Suite(.serialized) struct HubComingTests {
     func quiet(_ h: HubRig, over database: (any RecordDatabase)? = nil, bound: Duration = .seconds(30)) -> HubMind {
         let configuration = h.configuration
+        let still = StillClock()
         return HubMind(database: database ?? h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
                        brain: h.brain, login: { await MindLogin.check(configuration) },
                        model: { .sonnet }, timing: fast, poll: .seconds(3600), answeringPoll: .seconds(3600),
-                       comingBound: bound)
+                       comingBound: bound, now: still.now, monotonic: still.monotonic)
     }
 
     /// Whether the heads-up's pass has read the log: a read mark after its trigger's, since the

@@ -8,6 +8,17 @@ import Foundation
 final class LineQueue: @unchecked Sendable {
     enum Next: Sendable, Equatable { case line(String), end, cancelled, timedOut }
 
+    /// Whether bytes the process wrote are in the pipe still, not yet taken by the reading thread.
+    /// A bound that runs out with some there is not silence: the process wrote within it and this
+    /// one read late, as after a stall of its own (swap, a debugger) the timer and the reading
+    /// thread wake together and the timer can run first. Such a bound looks again in a moment,
+    /// once the thread has taken them.
+    private let unread: @Sendable () -> Bool
+    /// How long a bound that found bytes unread waits before it looks again.
+    static let recheck: DispatchTimeInterval = .milliseconds(10)
+
+    init(unread: @escaping @Sendable () -> Bool = { false }) { self.unread = unread }
+
     private let lock = NSLock()
     private var lines: [String] = []
     private var head = 0
@@ -62,15 +73,7 @@ final class LineQueue: @unchecked Sendable {
                     waits &+= 1
                     let wait = waits
                     lock.unlock()
-                    if let bound {
-                        DispatchQueue.global().asyncAfter(deadline: .now() + bound.seconds) { [self] in
-                            lock.lock()
-                            guard waits == wait, let waiter else { return lock.unlock() }
-                            self.waiter = nil
-                            lock.unlock()
-                            waiter.resume(returning: .timedOut)
-                        }
-                    }
+                    if let bound { expire(wait, at: .now() + bound.seconds) }
                 }
             }
         } onCancel: {
@@ -79,6 +82,51 @@ final class LineQueue: @unchecked Sendable {
             self.waiter = nil
             lock.unlock()
             waiter?.resume(returning: .cancelled)
+        }
+    }
+
+    /// Answers the wait `wait` `.timedOut` at `deadline`, unless it has been answered by then or
+    /// bytes are waiting in the pipe (`unread`), when it looks again after `recheck`.
+    private func expire(_ wait: Int, at deadline: DispatchTime) {
+        DispatchQueue.global().asyncAfter(deadline: deadline) { [self] in
+            guard lock.withLock({ waits == wait && waiter != nil }) else { return }
+            if unread() { return expire(wait, at: .now() + Self.recheck) }
+            lock.lock()
+            guard waits == wait, let waiter else { return lock.unlock() }
+            self.waiter = nil
+            lock.unlock()
+            waiter.resume(returning: .timedOut)
+        }
+    }
+}
+
+/// The read end of a pipe that a thread reads to its end, and whether bytes wait in it: asked
+/// from other threads, so the end is closed under the same lock and never asked once closed (its
+/// number may by then be another file's).
+final class PipeEnd: @unchecked Sendable {
+    let fd: Int32
+    private let lock = NSLock()
+    private var closed = false
+
+    init(_ fd: Int32) { self.fd = fd }
+
+    /// `FIONREAD`, `_IOR('f', 127, int)`, which Swift does not import: the bytes waiting.
+    static let bytesWaiting: UInt = 0x4004_667F
+
+    var unread: Bool {
+        lock.withLock {
+            guard !closed else { return false }
+            var count: Int32 = 0
+            let asked = withUnsafeMutablePointer(to: &count) { ioctl(fd, Self.bytesWaiting, $0) }
+            return asked == 0 && count > 0
+        }
+    }
+
+    func close() {
+        lock.withLock {
+            guard !closed else { return }
+            closed = true
+            Darwin.close(fd)
         }
     }
 }
@@ -119,7 +167,7 @@ final class Flag: @unchecked Sendable {
 
 final class MindProcess: @unchecked Sendable {
     let pid: pid_t
-    let stdout = LineQueue()
+    let stdout: LineQueue
     private let input: Int32
     let writes = DispatchQueue(label: "topo.mind.stdin")
     private let lock = NSLock()
@@ -181,13 +229,15 @@ final class MindProcess: @unchecked Sendable {
             ours.forEach { close($0) }
             throw MindProcessError.spawn(executable, code)
         }
+        let outEnd = PipeEnd(stdoutPipe[0])
+        stdout = LineQueue(unread: { outEnd.unread })
         self.pid = pid
         input = stdinPipe[1]
         watcher = lifeline ? Self.watch(pid) : nil
 
         let out = stdout
-        Self.reader(stdoutPipe[0], name: "topo.mind.stdout") { out.push($0) } end: { out.finish() }
-        Self.reader(stderrPipe[0], name: "topo.mind.stderr") { [weak self] line in
+        Self.reader(outEnd, name: "topo.mind.stdout") { out.push($0) } end: { out.finish() }
+        Self.reader(PipeEnd(stderrPipe[0]), name: "topo.mind.stderr") { [weak self] line in
             self?.keepError(line)
         } end: {}
         let child = pid
@@ -297,8 +347,9 @@ final class MindProcess: @unchecked Sendable {
     }
 
     /// Reads `fd` to its end on a thread of its own, a line at a time, split on newline bytes.
-    private static func reader(_ fd: Int32, name: String, line: @escaping @Sendable (String) -> Void,
+    private static func reader(_ pipe: PipeEnd, name: String, line: @escaping @Sendable (String) -> Void,
                                end: @escaping @Sendable () -> Void) {
+        let fd = pipe.fd
         let thread = Thread {
             var pending = Data()
             var buffer = [UInt8](repeating: 0, count: 65_536)
@@ -313,7 +364,7 @@ final class MindProcess: @unchecked Sendable {
                 }
             }
             if !pending.isEmpty { line(String(decoding: pending, as: UTF8.self)) }
-            close(fd)
+            pipe.close()
             end()
         }
         thread.name = name
