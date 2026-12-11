@@ -3,7 +3,8 @@
 # is refused from a tree with uncommitted changes or an untracked file, from a commit on no remote
 # branch, for a URL that is not https, and at a build number not after the newest the published
 # feed names or with a feed that cannot be read (missing, an error, no XML, no build), before anything is read from the vault or built; a build number that is no number, a URL with no
-# closing slash and an argument it does not know are refused; and scripts/ed-public.swift gives
+# closing slash and an argument it does not know are refused; a notarised release whose generation
+# from project.yml changes the committed project is refused before the vault or a build; and scripts/ed-public.swift gives
 # the public half of a seed (RFC 8032's first test vector) and refuses what is no seed. What the
 # script builds, signs, notarises and writes is proved by a release (docs/hub.md, *Updates*).
 # --publish is run in launchd's environment as far as the vault, which the test's op refuses.
@@ -22,6 +23,9 @@ for tool in op security xcodebuild; do
   printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$tool" "$work/calls" > "$work/bin/$tool"
   chmod +x "$work/bin/$tool"
 done
+# xcodegen, which writes a project the commit does not hold when $work/drift exists.
+printf '#!/bin/sh\necho "xcodegen $*" >> "%s"\n[ ! -e "%s" ] || { mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj; }\n' "$work/generated" "$work/drift" > "$work/bin/xcodegen"
+chmod +x "$work/bin/xcodegen"
 # xcrun's stapler, which validates an image whose words are "stapled" and no other.
 printf '#!/bin/sh\n[ "$1 $2" = "stapler validate" ] && grep -qx stapled "$3"\n' > "$work/bin/xcrun"
 chmod +x "$work/bin/xcrun"
@@ -153,6 +157,17 @@ printf '{"build": 499, "commit": "0000000"}\n' > "$rel/version.json"; rm -f "$wo
 out="$(bare OP_SERVICE_ACCOUNT_TOKEN=t scripts/hub-release.sh --publish)"; code=$?
 [ "$code" -ne 0 ] && [ ! -e "$work/published" ] && ok "a folder that holds another commit's release is not published for this one" || fail "another commit's release was published"
 rm -rf "$rel"
+
+# A release whose generation changes the committed project is refused before the vault or a build.
+repo "$here/../hub-release.sh" "$work/drifted"
+git -C "$work/drifted" update-ref refs/remotes/origin/scratch HEAD
+: > "$work/drift"; rm -f "$work/calls"
+out="$(run "$work/drifted" env BUILD=9999 scripts/hub-release.sh)"; code=$?
+rm -f "$work/drift"
+is "a release whose generation changes the committed project is refused" "$code" 1
+case "$out" in *"changes the committed Topo.xcodeproj"*"Topo.xcodeproj/project.pbxproj"*) ok "and says so, naming the file" ;; *) fail "a drifted project: said '$out'" ;; esac
+[ ! -e "$work/calls" ] && ok "and nothing is read from the vault or built" || fail "a drifted project reached $(cat "$work/calls")"
+grep -q "^xcodegen generate --spec project.yml$" "$work/generated" && ok "a release generates the project to compare" || fail "no generation: $(cat "$work/generated" 2>/dev/null)"
 
 seed="$(printf '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60' | xxd -r -p | base64)"
 want="$(printf 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a' | xxd -r -p | base64)"

@@ -301,7 +301,15 @@ if [ "$hold" = no ]; then
   for selector in ci-select-suites.sh ci-select-lane.sh; do
     git show "$sha:scripts/$selector" > "$selectors/$selector" || die "$short has no scripts/$selector."
   done
-  selection="$(SUITE_RULES="$rules" bash "$selectors/ci-select-suites.sh" --git "$base" "$sha" 2>/dev/null)" || die "scripts/ci-select-suites.sh failed."
+  # yq, which the selector reads project.yml and the workflow with for the paths SUITE_RULES says
+  # `read`, fetched by the commit's own fetcher at its pin. A commit with none, or a fetch that
+  # fails, gives the selector no yq, and those paths run every suite.
+  yq=""
+  if git show "$sha:scripts/fetch-yq.sh" > "$selectors/fetch-yq.sh" 2>/dev/null; then
+    yq="$(bash "$selectors/fetch-yq.sh" "$cache/yq" 2>/dev/null)" \
+      || { yq=""; echo "warning: yq could not be fetched; a path read by its content runs every suite." >&2; }
+  fi
+  selection="$(YQ="$yq" SUITE_RULES="$rules" bash "$selectors/ci-select-suites.sh" --git "$base" "$sha" 2>/dev/null)" || die "scripts/ci-select-suites.sh failed."
   lane="$(VOICE_PATHS="$voice" bash "$selectors/ci-select-lane.sh" --git "$base" "$sha" 2>/dev/null | sed -n 's/^lane=//p')"
   case "$lane" in full | fast) ;; *) die "scripts/ci-select-lane.sh gave no lane." ;; esac
   chosen=()
@@ -343,7 +351,7 @@ if [ "$hold" = no ]; then
     [ "$green" != "$sha" ] || green="$(git rev-parse --verify --quiet "$sha^1" || true)"
     if [ -n "$green" ] && git merge-base --is-ancestor "$green" "$sha" 2>/dev/null \
       && { git diff --quiet "$green" "$sha" 2>/dev/null \
-           || { between="$(SUITE_RULES="$rules" bash "$selectors/ci-select-suites.sh" --git "$green" "$sha" 2>/dev/null)" \
+           || { between="$(YQ="$yq" SUITE_RULES="$rules" bash "$selectors/ci-select-suites.sh" --git "$green" "$sha" 2>/dev/null)" \
                 && ! grep -q '=true$' <<<"$between"; }; } \
       && statuses="$(gh api "repos/$repo_slug/commits/$green/status?per_page=100" \
            --jq '.statuses[] | "\(.context)\t\(.state)\t\(.description)"' 2>/dev/null)"; then

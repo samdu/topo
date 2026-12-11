@@ -218,6 +218,15 @@ if [ "$upload" = yes ]; then
   [ "$voice" = yes ] || pack_check phonon-40m-en --voice phonon-bundles.sh
 fi
 
+# The committed project is what this builds, and the suites build one generated from project.yml:
+# a tree whose generation changes the committed one is refused, since what was validated is not
+# what would ship (scripts/mac-suite.sh holds the two the same before every suite).
+xcodegen generate --spec project.yml >/dev/null \
+  || { echo "xcodegen could not generate the project, so whether the committed one is current is unknown" >&2; exit 1; }
+drift="$(git status --porcelain -- Topo.xcodeproj/project.pbxproj Topo.xcodeproj/xcshareddata/xcschemes)" \
+  || { echo "git could not say whether generation changed the committed Topo.xcodeproj" >&2; exit 1; }
+[ -z "$drift" ] || { echo "generating from project.yml changes the committed Topo.xcodeproj; commit what \`xcodegen generate\` writes:" >&2; echo "$drift" >&2; exit 1; }
+
 # The guest's kernel is built from the fork at its pin, never committed; the archive links it.
 "$(dirname "${BASH_SOURCE[0]}")/build-ish.sh"
 # The voice's compiled core, fetched by checksum and never committed; the archive links it.

@@ -56,6 +56,14 @@ git -C "$tree" -c user.name=test -c user.email=test@example.com add -A
 git -C "$tree" -c user.name=test -c user.email=test@example.com commit -q -m tree
 git -C "$tree" update-ref refs/remotes/origin/main HEAD
 
+# xcodegen: one line per call; with FAKE_DRIFT set, generation writes a project the commit does not hold.
+cat > "$work/bin/xcodegen" <<'FAKE'
+#!/bin/sh
+echo "xcodegen $*" >> "$CALLS"
+[ -z "${FAKE_DRIFT-}" ] || { mkdir -p Topo.xcodeproj; echo drift >> Topo.xcodeproj/project.pbxproj; }
+FAKE
+chmod +x "$work/bin/xcodegen"
+
 # xcodebuild: one line per call, and whether the key it was pointed at is a key as it runs.
 cat > "$work/bin/xcodebuild" <<'FAKE'
 #!/usr/bin/env bash
@@ -502,5 +510,16 @@ fi
 grep -q -- 'altool --\(validate\|upload\)' "$work/stray" && fail "an archive carrying the voice's bundle reached altool: $(cat "$work/stray")"
 grep -q "carries a model or weights" "$work/out" || fail "the refusal does not say the archive carries the bundle: $(cat "$work/out")"
 
+# The committed project is what the archive builds: one that generation changes is refused before
+# anything is built, and a clean generation is asked for on every run.
+grep -q '^xcodegen generate --spec project.yml$' "$work/with" || fail "an upload did not generate the project to compare: $(cat "$work/with")"
+if FAKE_DRIFT=1 ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/drift" --upload; then
+    fail "an upload whose generation changes the committed project went on"
+fi
+grep -q '^xcodebuild\|upload-\|build-ish' "$work/drift" && fail "an upload over a drifted project built something: $(cat "$work/drift")"
+grep -q 'changes the committed Topo.xcodeproj' "$work/out" && grep -q 'Topo.xcodeproj/project.pbxproj' "$work/out" \
+    || fail "a drifted project is not said with its file: $(cat "$work/out")"
+rm -rf "$tree/Topo.xcodeproj/project.pbxproj"
+
 [ "$failures" -eq 0 ] || { echo "$failures case(s) failed" >&2; exit 1; }
-echo "archive-upload.sh: an upload is refused before anything is built, naming the flag to run with, unless each pack not uploaded with it is served by App Store Connect at the version recorded for the bundle its script pins, and ready; a pack uploaded with the build is recorded at the version listed after it, and one not ready stops the build's upload; an archive carrying the voice's bundle is refused; --voice packages the voice's pack and uploads it before the build, and --ear the ear's; with a key kept as hex, in the environment or the keychain, or in 1Password where the keychain answers empty, the archive, the export and altool each get it as a .p8 that is a key, and it is gone after; what is not a key builds nothing; with none the archive runs plain and an upload or a validation is refused before anything is built; the packages resolve into build/packages, kept for the pins they were resolved from"
+echo "archive-upload.sh: an upload is refused before anything is built, naming the flag to run with, unless each pack not uploaded with it is served by App Store Connect at the version recorded for the bundle its script pins, and ready; a tree whose generation changes the committed project builds nothing; a pack uploaded with the build is recorded at the version listed after it, and one not ready stops the build's upload; an archive carrying the voice's bundle is refused; --voice packages the voice's pack and uploads it before the build, and --ear the ear's; with a key kept as hex, in the environment or the keychain, or in 1Password where the keychain answers empty, the archive, the export and altool each get it as a .p8 that is a key, and it is gone after; what is not a key builds nothing; with none the archive runs plain and an upload or a validation is refused before anything is built; the packages resolve into build/packages, kept for the pins they were resolved from"

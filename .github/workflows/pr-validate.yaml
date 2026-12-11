@@ -152,14 +152,16 @@ jobs:
   # The suites are the ones the changed paths need
   # (scripts/ci-select-suites.sh against SUITE_RULES below, whose test reads
   # the rules and runs that step): documentation and tooling no suite covers
-  # need none, a change only the hub, watch, TV, Womble or TopoLink compile,
-  # or to a check only `others` runs, needs `others` alone, a change to the
+  # need none, a change only the hub, watch, TV, Womble, TopoMind or the
+  # simulator's sign-in compile, or to a check only `others` runs, needs
+  # `others` alone, a change to the
   # harness alone — a script no product suite runs, named below one by one
   # with its test — needs `scripts` alone, which is those tests with no
   # simulator and no build, a test file alone needs the suites that load it,
   # or compile it where no other chosen suite does, and anything
-  # else — the app, a package the app links, a test file no rule names, the project,
-  # this workflow, a script a build or a product suite runs, a path no rule
+  # else — the app, a package the app links, a test file no rule names, the project
+  # or the pins where what changed reaches the app, this workflow outside its
+  # rule lists and review jobs, a script a build or a product suite runs, a path no rule
   # names, or a diff that cannot be read — needs `topo_unit`, `topo_ui` and
   # `others`. `others` runs the scripts' tests too, so `scripts` is `false`
   # beside it.
@@ -226,13 +228,17 @@ jobs:
         id: suites
         env:
           # A glob (`*` crosses `/`) and the suites a path matching it
-          # needs: suite names, `all` or `none`. First match wins; a path no rule
+          # needs: suite names, `all`, `none` or `read`. First match wins; a path no rule
           # matches needs all three, so the list only ever has to name what
-          # may be skipped. The app target compiles Apps/Client, Apps/Shared,
-          # Apps/Topo and every package but TopoLink (project.yml), so those
-          # stay `all`; the hub, watch and TV targets (the watch's widgets and
-          # suite included), Womble and TopoLink are built and tested only in
-          # `others`, as are the janitor and validate-and-push.sh, whose tests
+          # may be skipped. `read` is a path judged by what changed in it
+          # (project.yml, a package's manifest, the pins, this workflow;
+          # scripts/ci-select-suites.sh says how), with the yq the step
+          # fetches. The app target compiles Apps/Client, Apps/Shared,
+          # Apps/Topo and every package but TopoMind (project.yml), so those
+          # stay `all`; the hub (its launch agent included), watch and TV targets (the watch's widgets and
+          # suite included), Womble, TopoMind and the simulator's sign-in are built and tested only in
+          # `others`, as is the committed project's pbxproj and schemes, which
+          # the suites' preparation holds to project.yml, as are the janitor and validate-and-push.sh, whose tests
           # run there, and the two product checks and the manifest's script,
           # which `others` alone runs (on its builds, and as `--check`). A
           # script no build and no product suite runs (the simulator run and
@@ -257,16 +263,20 @@ jobs:
           # other package's; smartturn-mel-test.sh, run in `scripts` (and so
           # in `others`), reads its chirp; and mac-suite-test.sh, run there
           # too, scans the repository's own Tests/ClientUI. Tests/ClientTalk,
-          # which no PR suite runs, stays `all`.
+          # which no PR suite runs, stays `all`. Tests/Fixtures/hub-wire is the
+          # hub-to-phone fixture: a TopoMind test makes it and a TopoTests
+          # class reads it, so it runs all three.
           SUITE_RULES: |
-            .github/workflows/pr-validate.yaml all
+            .github/workflows/pr-validate.yaml read
             .github/* none
             Apps/TopoHub/* others
+            Apps/TopoHubAgent/* others
             Apps/TopoTV/* others
             Apps/TopoWatch/* others
             Apps/TopoWatchWidgets/* others
             Apps/* all
-            Packages/TopoLink/* others
+            Packages/*/Package.swift read
+            Packages/TopoMind/* others
             Packages/TopoUserland/Tests/* topo_unit
             Packages/*/Tests/* others
             Packages/* all
@@ -276,8 +286,14 @@ jobs:
             Tests/Client/* topo_unit
             Tests/ClientUI/* topo_ui scripts
             Tests/Fixtures/smartturn-mel-chirp.bin all
+            Tests/Fixtures/hub-wire/* topo_unit topo_ui others
             Tests/Fixtures/* topo_unit topo_ui
+            Tests/SimulatorSignIn/* others
             Tests/* all
+            project.yml read
+            Topo.xcodeproj/project.pbxproj others
+            Topo.xcodeproj/xcshareddata/xcschemes/* others
+            Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved read
             Womble/* others
             docs/* none
             *.md none
@@ -300,6 +316,8 @@ jobs:
             scripts/tests/ci-select-suites-test.sh scripts
             scripts/ci-select-lane.sh scripts
             scripts/tests/ci-select-lane-test.sh scripts
+            scripts/fetch-yq.sh scripts
+            scripts/tests/fetch-yq-test.sh scripts
             scripts/review-cap.sh scripts
             scripts/tests/review-cap-test.sh scripts
             scripts/review-carry.sh scripts
@@ -350,7 +368,11 @@ jobs:
             scripts/tests/lib.sh scripts
         run: |
           set -euo pipefail
-          # A diff that cannot be read selects every suite, inside the script.
+          # A diff that cannot be read selects every suite, inside the script. yq reads project.yml
+          # and this workflow for the paths SUITE_RULES says `read`; with none, those run every suite.
+          if YQ="$(scripts/fetch-yq.sh "$RUNNER_TEMP/yq")"; then export YQ; else
+            echo "::warning::yq could not be fetched; a path read by its content runs every suite."
+          fi
           scripts/ci-select-suites.sh --git HEAD^1 HEAD > "$RUNNER_TEMP/suites.txt"
           cat "$RUNNER_TEMP/suites.txt" >> "$GITHUB_OUTPUT"
           run="$(grep -E '^(topo_unit|topo_ui|others|scripts)=true$' "$RUNNER_TEMP/suites.txt" | cut -d= -f1 | tr '\n' ' ' || true)"

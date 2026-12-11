@@ -477,6 +477,27 @@ for case in fast "full no-ear" "full ear"; do
 done
 unset FAKE_STATUSES
 
+# The commit's own yq fetcher is run with the validation's cache, and what it prints is the selector's
+# YQ; a fetcher that fails gives the selector none. The commit's selector here says which it saw.
+for fetched in yes no; do
+  scratch "yq-$fetched" docs/yq.md
+  if [ "$fetched" = yes ]; then
+    printf '#!/usr/bin/env bash\necho "$1" > "%s"\necho /fetched/yq\n' "$work/yq-$fetched/fetch.arg" > "$repo/scripts/fetch-yq.sh"
+  else
+    printf '#!/usr/bin/env bash\necho "$1" > "%s"\nexit 1\n' "$work/yq-$fetched/fetch.arg" > "$repo/scripts/fetch-yq.sh"
+  fi
+  printf '#!/usr/bin/env bash\nif [ "$YQ" = /fetched/yq ]; then printf "topo_unit=false\\ntopo_ui=false\\nothers=false\\nscripts=true\\nreason=yq\\n"; else printf "topo_unit=false\\ntopo_ui=false\\nothers=true\\nscripts=false\\nreason=no yq\\n"; fi\n' > "$repo/scripts/ci-select-suites.sh"
+  g -C "$repo" add -A && g -C "$repo" commit -qm yq
+  sha="$(git -C "$repo" rev-parse HEAD)"
+  validate
+  is "yq ($fetched): the commit's fetcher is given the validation's cache" "$(cat "$work/yq-$fetched/fetch.arg" 2>/dev/null)" "$TOPO_VALIDATE_CACHE/yq"
+  case "$fetched" in
+    yes) is "yq fetched: the selector is given it" "$status:$(recorded suites)" "0:scripts" ;;
+    no) is "yq not fetched: the selector is given none" "$status:$(recorded suites)" "0:others"
+        grep -q 'yq could not be fetched' <<<"$out" && ok "yq not fetched: said" || fail "yq not fetched: no warning: $out" ;;
+  esac
+done
+
 # An app change off the voice path: every suite, the fast lane, at the commit and nothing else.
 scratch app Apps/Client/SettingsView.swift
 echo dirty > "$repo/Apps/Client/SettingsView.swift"
@@ -560,11 +581,11 @@ FAKE_SUITES="topo_ui=failure" validate
 is "voice, topo_ui red on a pushed head: exits 1" "$status" 1
 is "voice, topo_ui red: failure for it, no real ear" "$(posted)" "local/topo_unit=success local/topo_ui=failure local/others=success "
 
-# TopoLink: `others` alone.
-scratch link Packages/TopoLink/Sources/TopoLink/Probe.swift
+# The hub: `others` alone.
+scratch hub Apps/TopoHub/HubApp.swift
 validate
-is "link: others alone" "$(recorded suites)" others
-is "link: one status" "$(posted)" "local/others=success "
+is "hub: others alone" "$(recorded suites)" others
+is "hub: one status" "$(posted)" "local/others=success "
 # The harness alone: the scripts' tests, one status, and no other suite.
 scratch harness scripts/janitor.py scripts/tests/janitor_test.py
 validate
@@ -577,16 +598,16 @@ FAKE_SUITES="scripts=failure" validate
 is "harness, red: exits 1" "$status" 1
 is "harness, red: nothing pushed" "$(origin_head)" ""
 # Beside a change `others` covers, `others` runs the scripts' tests: one suite, one status.
-scratch harness-link scripts/janitor.py Packages/TopoLink/Package.swift
+scratch harness-link scripts/janitor.py Apps/TopoHub/HubModel.swift
 validate
-is "harness beside TopoLink: others alone" "$(recorded suites)" others
-is "harness beside TopoLink: one status" "$(posted)" "local/others=success "
+is "harness beside the hub: others alone" "$(recorded suites)" others
+is "harness beside the hub: one status" "$(posted)" "local/others=success "
 validate --suites all
 is "--suites all: the three that cover the product" "$(recorded suites)" "topo_unit topo_ui others"
 validate --suites scripts
 is "--suites scripts: the scripts' tests alone" "$(recorded suites)" scripts
 # --suites and --lane override the choice.
-scratch override Packages/TopoLink/Sources/TopoLink/Probe.swift
+scratch override Apps/TopoHub/HubApp.swift
 validate --suites "topo_ui others" --lane full
 is "override: the suites asked for" "$(recorded suites)" "topo_ui others"
 is "override: the lane asked for" "$(recorded lane)" full
@@ -630,7 +651,7 @@ is "refused push: nothing posted" "$(grep -c 'statuses/' "$GH_CALLS")" 0
 grep -q 'does not carry' <<<"$out" && ! grep -q 'try 1 of 3' <<<"$out" && ok "refused push: not tried again, saying why" || fail "refused push: $out"
 
 # A push GitHub fails and then takes (a 500): tried again, pushed and posted.
-scratch flaky Packages/TopoLink/Package.swift
+scratch flaky Apps/TopoHub/HubModel.swift
 mkdir -p "$work/flaky/origin.git/hooks"
 printf '#!/bin/sh\nn=$(cat "$0.count" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.count"\n[ "$n" -ge 1 ] || { echo "HTTP 500" >&2; exit 1; }\n' > "$work/flaky/origin.git/hooks/pre-receive"
 chmod +x "$work/flaky/origin.git/hooks/pre-receive"
@@ -642,7 +663,7 @@ is "a push that fails once: tried twice" "$(cat "$work/flaky/origin.git/hooks/pr
 is "a push that fails once: posted" "$(posted)" "local/others=success "
 
 # A push that never lands: three tries, nothing posted, and it says the suites passed.
-scratch downpush Packages/TopoLink/Package.swift
+scratch downpush Apps/TopoHub/HubModel.swift
 mkdir -p "$work/downpush/origin.git/hooks"
 printf '#!/bin/sh\nn=$(cat "$0.count" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.count"; exit 1\n' > "$work/downpush/origin.git/hooks/pre-receive"
 chmod +x "$work/downpush/origin.git/hooks/pre-receive"
@@ -655,7 +676,7 @@ grep -q 'The suites passed' <<<"$out" && ok "a push that never lands: says the s
 
 # A push that lands and still answers with a failure (a connection dropped after the ref
 # moved): origin is at the commit, so it counts as pushed, is not tried again, and is posted.
-scratch landed Packages/TopoLink/Package.swift
+scratch landed Apps/TopoHub/HubModel.swift
 mkdir -p "$work/landed/bin"
 real_git="$(command -v git)"
 printf '#!/bin/sh\n"%s" "$@"; rc=$?\ncase "$1" in push) echo push >> "%s"; exit 1 ;; esac\nexit $rc\n' "$real_git" "$work/landed/pushes" > "$work/landed/bin/git"
@@ -671,7 +692,7 @@ grep -q "answered with a failure, and origin's topic is at it" <<<"$out" && ok "
 # the one that waits.
 mkdir -p "$work/sleeps"
 printf '#!/bin/sh\necho "$*" >> "$SLEEPS"\n' > "$work/sleeps/sleep"; chmod +x "$work/sleeps/sleep"
-scratch backoff-push Packages/TopoLink/Package.swift
+scratch backoff-push Apps/TopoHub/HubModel.swift
 mkdir -p "$work/backoff-push/origin.git/hooks"
 printf '#!/bin/sh\nexit 1\n' > "$work/backoff-push/origin.git/hooks/pre-receive"
 chmod +x "$work/backoff-push/origin.git/hooks/pre-receive"
@@ -680,7 +701,7 @@ SLEEPS="$work/backoff-push/sleeps" PATH="$work/sleeps:$PATH" POST_RETRY=5 valida
 is "a push that never lands, backing off: exits 2" "$status" 2
 is "a push that never lands, backing off: 5 s, then 10, and none after the third" "$(tr '\n' ' ' < "$work/backoff-push/sleeps" 2>/dev/null)" "5 10 "
 grep -q 'trying again in 5 s' <<<"$out" && grep -q 'trying again in 10 s' <<<"$out" && ok "a push that never lands, backing off: each wait is said" || fail "a push backing off: $out"
-scratch backoff-post Packages/TopoLink/Package.swift
+scratch backoff-post Apps/TopoHub/HubModel.swift
 SLEEPS="$work/backoff-post/sleeps" PATH="$work/sleeps:$PATH" FAKE_POST=fail POST_RETRY=5 validate
 is "a status never posted, backing off: exits 2" "$status" 2
 is "a status never posted, backing off: 5 s, 10, then 15" "$(tr '\n' ' ' < "$work/backoff-post/sleeps" 2>/dev/null)" "5 10 15 "
@@ -692,7 +713,7 @@ comments() { local out="[]"; while [ $# -gt 1 ]; do out="$(jq -c --arg l "$1" --
 bot="github-actions[bot]"
 verdict() { printf '<!-- agent-review: codex -->\n<!-- agent-review-sha: %s -->\n%s' "$1" "${2:-### Codex review}"; }
 ready_pr='[{"number": 7, "isDraft": false}]'
-scratch ready Packages/TopoLink/Package.swift
+scratch ready Apps/TopoHub/HubModel.swift
 FAKE_PRS="$ready_pr" FAKE_COMMENTS="$(comments "$bot" "$(verdict 1111111aaaa old)" "$bot" "$(verdict 2222222bbbb)" samdu "$(verdict 3333333cccc 'a person quoting a header, newest')")" validate
 is "ready, a verdict stands: exits 2" "$status" 2
 is "ready, a verdict stands: no suite ran" "$(recorded suites)" ""
@@ -707,41 +728,41 @@ is "ready, a verdict stands, --after-verdict: pushed" "$(origin_head)" "$sha"
 # Pushed already: origin's branch is at this commit, so the run posts and starts no round.
 FAKE_PRS="$ready_pr" FAKE_COMMENTS="$(comments "$bot" "$(verdict 2222222bbbb)")" validate
 is "already pushed, an older verdict: exits 0" "$status" 0
-scratch ready-draft Packages/TopoLink/Package.swift
+scratch ready-draft Apps/TopoHub/HubModel.swift
 FAKE_PRS='[{"number": 7, "isDraft": true}]' FAKE_COMMENTS="$(comments "$bot" "$(verdict 2222222bbbb)")" validate
 is "a draft with a verdict: pushed" "$(origin_head)" "$sha"
-scratch ready-unread Packages/TopoLink/Package.swift
+scratch ready-unread Apps/TopoHub/HubModel.swift
 FAKE_PRS="$ready_pr" validate
 is "ready with no verdict yet: pushed" "$(origin_head)" "$sha"
-scratch ready-noread Packages/TopoLink/Package.swift
+scratch ready-noread Apps/TopoHub/HubModel.swift
 FAKE_PRS="$ready_pr" FAKE_COMMENTS_READ=fail validate
 is "a comments read that fails: pushed" "$(origin_head)" "$sha"
 grep -q "could not read #7's comments" <<<"$out" && ok "a comments read that fails: says so" || fail "a comments read that fails: $out"
-scratch ready-unknown Packages/TopoLink/Package.swift
+scratch ready-unknown Apps/TopoHub/HubModel.swift
 FAKE_PR_LIST=fail validate
 is "a PR list that fails: pushed" "$(origin_head)" "$sha"
 grep -q "could not ask GitHub for topic's open PR" <<<"$out" && ok "a PR list that fails: says so" || fail "a PR list that fails: $out"
 
 # A status GitHub does not take: exit 2, and it says how to post again.
-scratch nopost Packages/TopoLink/Package.swift
+scratch nopost Apps/TopoHub/HubModel.swift
 FAKE_POST=fail POST_RETRY=0 validate
 is "refused status: exits 2" "$status" 2
 grep -q 'run again with --no-push' <<<"$out" && ok "refused status: says how to post again" || fail "refused status: $out"
 
 # The test job is re-run by job, and only when the newest run has concluded with it red.
-scratch rerun Packages/TopoLink/Package.swift
+scratch rerun Apps/TopoHub/HubModel.swift
 FAKE_RUN="99 completed" FAKE_TEST_JOB=4242 validate
 is "rerun: exits 0" "$status" 0
 is "rerun: the test job, by job" "$(grep -c '^run rerun --repo samdu/topo --job 4242$' "$GH_CALLS")" 1
 is "rerun: nothing else is re-run" "$(grep -c '^run rerun' "$GH_CALLS")" 1
 for case in "99 in_progress|4242" "99 completed|" "|"; do
-  scratch norerun Packages/TopoLink/Package.swift
+  scratch norerun Apps/TopoHub/HubModel.swift
   FAKE_RUN="${case%%|*}" FAKE_TEST_JOB="${case#*|}" validate
   is "no rerun for run '${case%%|*}', red test job '${case#*|}'" "$(grep -c '^run rerun' "$GH_CALLS")" 0
   rm -rf "$work/norerun"
 done
 # A red suite re-runs nothing: the test job would only go red again.
-scratch redrerun Packages/TopoLink/Package.swift
+scratch redrerun Apps/TopoHub/HubModel.swift
 git -C "$repo" push -q origin topic
 FAKE_SUITES="others=failure" FAKE_RUN="99 completed" FAKE_TEST_JOB=4242 validate
 is "red suite: no rerun" "$(grep -c '^run rerun' "$GH_CALLS")" 0
@@ -769,7 +790,7 @@ is "a sixth run: five kept" "$(runs)" 5
 is "a sixth run: a file that is not a run is left" "$(cat "$TOPO_VALIDATE_LOGS/$sha/notes.txt" 2>/dev/null)" kept
 
 # Runs a signal ended are counted like any other: seven of them leave five.
-scratch signalled Packages/TopoLink/Package.swift
+scratch signalled Apps/TopoHub/HubModel.swift
 git -C "$repo" push -q origin topic
 export FAKE_HOLD="$work/signalled/hold" LOCK_POLL=1
 for _ in 1 2 3 4 5 6 7; do
@@ -809,7 +830,7 @@ case "$out" in *EDITED-MID-RUN*) fail "an edit mid-run: the run read the edit: $
 # One checkout unless more are asked for: a second run waits for the first whatever its
 # suites are, so one suite's simulators are booted on this Mac at a time.
 scratch single Apps/Client/SettingsView.swift
-sibling single theirs Packages/TopoLink/Package.swift
+sibling single theirs Apps/TopoHub/HubModel.swift
 begin "$repo" "$work/single/first" "$work/single/first.hold" FAKE_HOLD_SUITE=topo_unit
 first=$run
 out="$(cd "$other" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/single/second" LOCK_WAIT=2 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
@@ -828,7 +849,7 @@ export TOPO_VALIDATE_SLOTS=2
 # branch's whose paths need `others` alone, runs it in a checkout of its own and is pushed and
 # posted while the first is still in its suite.
 scratch overlap Apps/Client/SettingsView.swift
-sibling overlap theirs Packages/TopoLink/Package.swift
+sibling overlap theirs Apps/TopoHub/HubModel.swift
 begin "$repo" "$work/overlap/first" "$work/overlap/first.hold" FAKE_HOLD_SUITE=topo_unit
 first=$run
 out="$(cd "$other" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/overlap/second" LOCK_WAIT=5 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
@@ -842,7 +863,7 @@ is "overlap: the second is posted" "$(grep -c "statuses/$(git -C "$other" rev-pa
 # A second run of `others` while one is going waits for it, and a third run for a checkout.
 begin "$other" "$work/overlap/second" "$work/overlap/second.hold" FAKE_HOLD_SUITE=others
 second=$run
-sibling overlap third Packages/TopoLink/Package.swift
+sibling overlap third Apps/TopoHub/HubModel.swift
 out="$(cd "$other" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/overlap/third.record" LOCK_WAIT=2 scripts/validate-and-push.sh --suites scripts 2>&1)" && status=0 || status=$?
 is "two checkouts held: a third run exits 2" "$status" 2
 case "$out" in *"Waiting for a checkout (slot 1: topic "*"; slot 2: theirs "*) ok "two checkouts held: it says who holds them" ;; *) fail "two checkouts held: $out" ;; esac
@@ -878,7 +899,7 @@ is "the first run: its logs name every suite" "$(cat "$TOPO_VALIDATE_LOGS/$sha"/
 
 # A process a suite leaves running holds no lock: the next run takes the same checkout and
 # the same suite at once.
-scratch left Packages/TopoLink/Package.swift
+scratch left Apps/TopoHub/HubModel.swift
 FAKE_LEAVE="$work/left/pid" validate
 is "a process left behind: its run exits 0" "$status" 0
 left="$(cat "$work/left/pid" 2>/dev/null)"
@@ -975,7 +996,7 @@ out="$(cd "$repo" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/sameprune/fifth" 
 [ ! -d "$TOPO_VALIDATE_LOGS/$sha/20000101T000000Z-1" ] && ok "a mark whose pid is another process's by now keeps no logs" || fail "a stale mark under a live pid kept its logs"
 release "$work/sameprune/first.hold"; wait "$first" 2>/dev/null
 # One allowance for every wait: what a suite took of it is not there for a checkout.
-scratch budget Packages/TopoLink/Package.swift
+scratch budget Apps/TopoHub/HubModel.swift
 mkdir -p "$TOPO_VALIDATE_CACHE/slots/1"
 lockf -k "$TOPO_VALIDATE_CACHE/suite-others.lock" sh -c "echo \$\$ > '$work/budget/suite-held'; exec sleep 600" &
 slot_holder=$!
@@ -1033,7 +1054,7 @@ is "the run after it: pushed" "$(origin_head)" "$sha"
 is "a finished run leaves no suite on record" "$(ls "$TOPO_VALIDATE_CACHE"/slots/*/suite 2>/dev/null)" ""
 
 # Two words for one suite, a failure and then a success: red, and posted as red.
-scratch twice Packages/TopoLink/Package.swift
+scratch twice Apps/TopoHub/HubModel.swift
 git -C "$repo" push -q origin topic
 FAKE_SUITES="twice" validate
 is "two results for a suite: exits 1" "$status" 1
@@ -1135,7 +1156,7 @@ scratch host-none Apps/Client/SettingsView.swift
 validate --suites topo_ui
 is "no host named: topo_ui whole" "$status:$(recorded suites)" "0:topo_ui"
 # A suite that needs nothing here takes no checkout here.
-scratch host-alone Packages/TopoLink/Package.swift
+scratch host-alone Apps/TopoHub/HubModel.swift
 TOPO_VALIDATE_HOSTS=laptop validate
 is "others alone on a host: exits 0" "$status" 0
 is "others alone on a host: ran there" "$(recorded checkout)" "$(there laptop)"
@@ -1149,11 +1170,11 @@ is "scripts alone on a host: ran there" "$(recorded checkout)" "$(there laptop)"
 is "scripts alone on a host: its status" "$(posted)" "local/scripts=success "
 # Named in the file, and not when the variable is set, to nothing included.
 mkdir -p "$TOPO_VALIDATE_CACHE"; printf '# an afternoon\nlaptop\n' > "$TOPO_VALIDATE_CACHE/hosts"
-echo y > "$repo/Packages/TopoLink/y"; g -C "$repo" add -A; g -C "$repo" commit -qm y; sha="$(git -C "$repo" rev-parse HEAD)"
+echo y > "$repo/Apps/TopoHub/y"; g -C "$repo" add -A; g -C "$repo" commit -qm y; sha="$(git -C "$repo" rev-parse HEAD)"
 validate
 is "a host in the file: ran there" "$(recorded checkout)" "$(there laptop)"
 is "a host in the file: its checkout moved to this commit" "$(recorded head)" "$sha"
-echo z > "$repo/Packages/TopoLink/z"; g -C "$repo" add -A; g -C "$repo" commit -qm z; sha="$(git -C "$repo" rev-parse HEAD)"
+echo z > "$repo/Apps/TopoHub/z"; g -C "$repo" add -A; g -C "$repo" commit -qm z; sha="$(git -C "$repo" rev-parse HEAD)"
 TOPO_VALIDATE_HOSTS= validate
 is "the variable set to nothing: ran here" "$(recorded checkout)" "$(cd "$TOPO_VALIDATE_CACHE/slots/1/checkout" && pwd -P)"
 TOPO_VALIDATE_HOSTS="lap;top" validate
@@ -1162,13 +1183,13 @@ TOPO_VALIDATE_HOSTS="*" validate
 is "a pattern is not a host: exits 2" "$status" 2
 is "a pattern is not a host: nothing here is asked as one" "$(grep -vc '^laptop ' "$SSH_CALLS")" 0
 # A red suite there is red: nothing pushed.
-scratch host-red Packages/TopoLink/Package.swift
+scratch host-red Apps/TopoHub/HubModel.swift
 FAKE_SUITES="others=failure" TOPO_VALIDATE_HOSTS=laptop validate
 is "red on a host: exits 1" "$status" 1
 is "red on a host: nothing pushed" "$(origin_head)" ""
 # A Mac that cannot be used runs nothing, is asked once, and the suite runs here.
 for case in "not reached|FAKE_UNREACHABLE=laptop" "cannot run it|FAKE_CHECK=no iPhone simulator" "no result|FAKE_LOST_IN=/hosts/laptop/"; do
-  scratch host-unusable Packages/TopoLink/Package.swift Womble/x
+  scratch host-unusable Apps/TopoHub/HubModel.swift Womble/x
   mkdir -p "$work/host-unusable/home"
   TOPO_VALIDATE_LOGS="$work/host-unusable/home/Library/Logs/topo-validate"
   out="$(cd "$repo" && env PATH="$work/bin:$PATH" HOME="$work/host-unusable/home" "${case#*|}" TOPO_VALIDATE_HOSTS=laptop scripts/validate-and-push.sh --suites "topo_unit others" 2>&1)" && status=0 || status=$?
@@ -1182,7 +1203,7 @@ for case in "not reached|FAKE_UNREACHABLE=laptop" "cannot run it|FAKE_CHECK=no i
 done
 # The check runs in a login shell, as the suite does: a python3 only the host's profile puts first
 # is the one judged, though the caller's PATH finds a good one.
-scratch host-profile Packages/TopoLink/Package.swift
+scratch host-profile Apps/TopoHub/HubModel.swift
 mkdir -p "$FAKE_HOSTS/laptop/badbin"
 printf '#!/bin/sh\nexec %s "$@"\n' "$(command -v python3)" > "$FAKE_HOSTS/laptop/badbin/python3"; chmod +x "$FAKE_HOSTS/laptop/badbin/python3"
 echo 'PATH="$HOME/badbin:$PATH"' > "$FAKE_HOSTS/laptop/.bash_profile"
@@ -1193,7 +1214,7 @@ case "$out" in *"laptop"*"cannot run it"*"badbin/python3"*) ok "a host whose pro
 rm -rf "$FAKE_HOSTS/laptop/badbin" "$FAKE_HOSTS/laptop/.bash_profile"
 # Through a way into the login session, the check is the session's user's: here the wrapper
 # runs it in another home, whose profile finds a python3 that does not run, and the ssh user's finds none.
-scratch host-session Packages/TopoLink/Package.swift
+scratch host-session Apps/TopoHub/HubModel.swift
 mkdir -p "$work/host-session/bin" "$work/host-session/gui/badbin"
 printf '#!/bin/sh\n[ "$1" != -n ] || shift\nexec "$@"\n' > "$work/host-session/bin/sudo"
 printf '#!/bin/sh\necho "session $*" >> "%s"\nHOME="%s" exec "$@"\n' "$work/host-session/calls" "$work/host-session/gui" > "$work/host-session/session-run"
@@ -1208,7 +1229,7 @@ case "$out" in *"laptop"*"cannot run it"*"gui/badbin/python3"*) ok "a host whose
 is "a host whose session's user finds a python3 that does not run: the suite ran here" "$(recorded checkout)" "$(cd "$TOPO_VALIDATE_CACHE/slots/1/checkout" && pwd -P)"
 # A Mac whose --check refuses once and then passes: asked again after HOST_RETRY, and the suite
 # it then takes runs there; the one asked of it the first time ran here.
-scratch host-once Packages/TopoLink/Package.swift Womble/x
+scratch host-once Apps/TopoHub/HubModel.swift Womble/x
 mkdir -p "$work/host-once/home"
 TOPO_VALIDATE_LOGS="$work/host-once/home/Library/Logs/topo-validate"
 HOME="$work/host-once/home" HOST_RETRY=0 FAKE_CHECK_ONCE="$work/host-once/refused" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others"
@@ -1220,7 +1241,7 @@ case "$out" in *"laptop cannot run it now, and is asked once more"*"lid is close
 # The same with a cooldown of 5 s and suites of 3 s: no second ask before it ends, and the
 # suites go on here meanwhile; the first one asked for after it goes there. SECONDS counts whole
 # seconds, so a cooldown of N can end anywhere past N-1: the gap asserted is 4.
-scratch host-cooldown Packages/TopoLink/Package.swift Womble/x
+scratch host-cooldown Apps/TopoHub/HubModel.swift Womble/x
 mkdir -p "$work/host-cooldown/home"
 TOPO_VALIDATE_LOGS="$work/host-cooldown/home/Library/Logs/topo-validate"
 : > "$work/host-cooldown/times"
@@ -1233,7 +1254,7 @@ is "a host in its cooldown: asked again only once the cooldown was up" "$gap" af
 is "a host in its cooldown: the suites went on here meanwhile" "$(said_on topo_unit) $(said_on others)" "$(hostname -s) $(hostname -s)"
 is "a host in its cooldown: the next went there" "$(said_on scripts)" laptop
 # Refused at both asks: not asked again until HOST_REFUSED_RETRY is up, and every suite runs here.
-scratch host-twice Packages/TopoLink/Package.swift Womble/x
+scratch host-twice Apps/TopoHub/HubModel.swift Womble/x
 mkdir -p "$work/host-twice/home"
 TOPO_VALIDATE_LOGS="$work/host-twice/home/Library/Logs/topo-validate"
 HOME="$work/host-twice/home" HOST_RETRY=0 FAKE_CHECK="the lid is closed" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
@@ -1245,7 +1266,7 @@ is "a host refused twice for the same reasons: the reasons said once" "$(grep -c
 is "a host refused twice: the reasons kept for the next ask" "$(cat "$TOPO_VALIDATE_LOGS/$sha"/*/refusal-laptop 2>/dev/null | tail -n 1)" "error: the lid is closed"
 # Refused at every ask with no wait between: still asked for each suite, never dropped, and the
 # same reasons said once more after the first, not at every ask.
-scratch host-again Packages/TopoLink/Package.swift Womble/x
+scratch host-again Apps/TopoHub/HubModel.swift Womble/x
 mkdir -p "$work/host-again/home"
 TOPO_VALIDATE_LOGS="$work/host-again/home/Library/Logs/topo-validate"
 HOME="$work/host-again/home" HOST_RETRY=0 HOST_REFUSED_RETRY=0 FAKE_CHECK="the lid is closed" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
@@ -1254,7 +1275,7 @@ is "a host refused at every ask: asked for each suite" "$(grep -c '^laptop bash 
 is "a host refused at every ask: every suite ran here" "$(said_on topo_unit) $(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s) $(hostname -s)"
 is "a host refused at every ask: the same reasons said again once" "$(grep -c 'cannot run it again' <<<"$out")" 1
 # Reasons that change between the refusals are said with the new reasons, and kept.
-scratch host-changed Packages/TopoLink/Package.swift Womble/x
+scratch host-changed Apps/TopoHub/HubModel.swift Womble/x
 mkdir -p "$work/host-changed/home"
 TOPO_VALIDATE_LOGS="$work/host-changed/home/Library/Logs/topo-validate"
 printf '%s\n' "the lid is closed" "the lid is closed" "6 GB available, and a suite wants 10" > "$work/host-changed/seq"
@@ -1265,7 +1286,7 @@ is "a host refused for new reasons: the same reasons said once, then the new" "$
 is "a host refused for new reasons: the new reasons kept" "$(cat "$TOPO_VALIDATE_LOGS/$sha"/*/refusal-laptop | tail -n 1)" "error: 6 GB available, and a suite wants 10"
 # A Mac refused twice and mended is asked again once HOST_REFUSED_RETRY is up, and takes the
 # next suite: suites of 3 s against a wait of 1 s, so the third suite finds it asked again.
-scratch host-mended Packages/TopoLink/Package.swift Womble/x
+scratch host-mended Apps/TopoHub/HubModel.swift Womble/x
 mkdir -p "$work/host-mended/home"
 TOPO_VALIDATE_LOGS="$work/host-mended/home/Library/Logs/topo-validate"
 printf '%s\n' "the lid is closed" "the lid is closed" ok > "$work/host-mended/seq"
@@ -1275,14 +1296,14 @@ is "a host mended after two refusals: exits 0" "$status" 0
 is "a host mended after two refusals: asked three times" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 3
 is "a host mended after two refusals: the first two ran here, the third there" "$(said_on topo_unit) $(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s) laptop"
 # A pass the connection did not outlive is no result: the suite runs here, and is not red.
-scratch host-drop Packages/TopoLink/Package.swift
+scratch host-drop Apps/TopoHub/HubModel.swift
 FAKE_DROP=1 TOPO_VALIDATE_HOSTS=laptop validate
 is "a host that passed as the connection dropped: exits 0" "$status" 0
 is "a host that passed as the connection dropped: the suite ran here" "$(recorded checkout)" "$(cd "$TOPO_VALIDATE_CACHE/slots/1/checkout" && pwd -P)"
 is "a host that passed as the connection dropped: one success" "$(posted)" "local/others=success "
 case "$out" in *"laptop ended it with no result"*) ok "a host that passed as the connection dropped: it is said" ;; *) fail "a dropped connection: $out" ;; esac
 # A Mac busy with another validation: the suite runs here and not beside it.
-scratch host-busy Packages/TopoLink/Package.swift
+scratch host-busy Apps/TopoHub/HubModel.swift
 mkdir -p "$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
 mkdir -p "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/slots/1"
 lockf -k "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/slots/1/lock" sh -c "echo \$\$ > '$work/host-busy/held'; exec sleep 60" &
@@ -1302,7 +1323,7 @@ is "a host busy: the suite ran here" "$(recorded checkout)" "$(cd "$TOPO_VALIDAT
 [ ! -e "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/checkout" ] && ok "a host busy: its checkout was not touched" || fail "a host busy: its checkout was made under the other run"
 kill "$(cat "$work/host-busy/held")" "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 # A signal ends the suite there.
-scratch host-signal Packages/TopoLink/Package.swift
+scratch host-signal Apps/TopoHub/HubModel.swift
 begin "$repo" "$work/host-signal/record" "$work/host-signal/hold" TOPO_VALIDATE_HOSTS=laptop
 held="$(cat "$work/host-signal/hold")"
 kill -TERM "$run"; wait "$run"
@@ -1313,7 +1334,7 @@ is "a signal with a suite on a host: nothing pushed" "$(origin_head)" ""
 release "$work/host-signal/hold"
 is "a signal with a suite on a host: its lock is free" "$(lockf -s -t 0 "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/slots/1/lock" echo free 2>&1)" free
 # And one that comes before the suite there has begun starts none.
-scratch host-early Packages/TopoLink/Package.swift
+scratch host-early Apps/TopoHub/HubModel.swift
 (cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_CHECK_SLOW=1 FAKE_SUITES=held FAKE_HOLD="$work/host-early/hold" TOPO_VALIDATE_HOSTS=laptop scripts/validate-and-push.sh > "$work/host-early/out" 2>&1) &
 run=$!
 for _ in $(seq 100); do [ -s "$FAKE_RECORD.checks" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
@@ -1328,9 +1349,9 @@ is "a signal before the suite on a host: its lock is free" "$(lockf -s -t 0 "$FA
 # there together, each in a checkout of its own, the first in $cache/checkout; a second suite
 # of a name going there is not started beside it and runs here; a run's logs there
 # are not pruned under it; and lent for one, a second run runs here.
-scratch host-two Packages/TopoLink/Package.swift
+scratch host-two Apps/TopoHub/HubModel.swift
 sibling host-two theirs scripts/janitor.py; theirs="$other"
-sibling host-two same Packages/TopoLink/x; same="$other"
+sibling host-two same Apps/TopoHub/x; same="$other"
 there="$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
 mkdir -p "$there"; echo 2 > "$there/slots.count"
 ran_in() { sed -n 's/^checkout=//p' "$1" 2>/dev/null; }
@@ -1422,8 +1443,8 @@ release "$work/host-two/first.hold"; wait "$first" 2>/dev/null
 # gone, by its end, a signal or its limit, and the suite runs there again. Lent for two
 # (slots.count there, TOPO_VALIDATE_SLOTS not set), the hold has a slot of the two.
 unset TOPO_VALIDATE_SLOTS
-scratch host-hold Packages/TopoLink/Package.swift
-sibling host-hold theirs Packages/TopoLink/x; theirs="$other"
+scratch host-hold Apps/TopoHub/HubModel.swift
+sibling host-hold theirs Apps/TopoHub/x; theirs="$other"
 there="$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
 mkdir -p "$there"
 here_slot() { (cd "$TOPO_VALIDATE_CACHE/slots/1/checkout" 2>/dev/null && pwd -P); }
@@ -1624,8 +1645,8 @@ rm -f "$work/blindps/args"; rm -rf "$there/logs"/old-*
 
 # A Mac lent while a run waits here: its next look reads the hosts file again, and the suite
 # it waited for runs there, with the run here ahead of it still in its suite.
-scratch host-lent-mid Packages/TopoLink/Package.swift
-sibling host-lent-mid theirs Packages/TopoLink/x; theirs="$other"
+scratch host-lent-mid Apps/TopoHub/HubModel.swift
+sibling host-lent-mid theirs Apps/TopoHub/x; theirs="$other"
 there="$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
 begin "$repo" "$work/host-lent-mid/first" "$work/host-lent-mid/first.hold"; first=$run
 (cd "$theirs" && exec env PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-lent-mid/second" scripts/validate-and-push.sh > "$work/host-lent-mid/second.out" 2>&1) &
@@ -1658,13 +1679,13 @@ theirs_sha="$(git -C "$theirs" rev-parse HEAD)"
 is "topo_ui waiting, a Mac lent: one status, a success" "$(grep -c "^api --silent -X POST repos/samdu/topo/statuses/$theirs_sha -f context=local/topo_ui " "$GH_CALLS"):$(sed -n "s|^api --silent -X POST repos/samdu/topo/statuses/$theirs_sha -f context=local/topo_ui -f state=\([a-z]*\) .*|\1|p" "$GH_CALLS")" "1:success"
 rm -f "$TOPO_VALIDATE_CACHE/hosts"
 # A Mac taken back between looks: asked nothing more, and the suite runs here.
-scratch host-taken-back Packages/TopoLink/Package.swift
+scratch host-taken-back Apps/TopoHub/HubModel.swift
 there="$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
 mkdir -p "$there/slots/1"
 lockf -k "$there/slots/1/lock" sh -c "echo \$\$ > '$work/host-taken-back/held'; exec sleep 120" & mac_holder=$!
 begin "$repo" "$work/host-taken-back/first" "$work/host-taken-back/first.hold" TOPO_VALIDATE_HOSTS=; first=$run
 printf 'laptop\n' > "$TOPO_VALIDATE_CACHE/hosts"
-sibling host-taken-back theirs Packages/TopoLink/x; theirs="$other"
+sibling host-taken-back theirs Apps/TopoHub/x; theirs="$other"
 (cd "$theirs" && exec env PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-taken-back/second" HOST_RETRY=1 scripts/validate-and-push.sh > "$work/host-taken-back/second.out" 2>&1) &
 second=$!
 until_true grep -q 'laptop is busy' "$work/host-taken-back/second.out" || fail "a Mac taken back: it was never asked: $(cat "$work/host-taken-back/second.out")"
@@ -1710,7 +1731,7 @@ waiter() {
   run=$!
 }
 scratch line Apps/Client/SettingsView.swift
-sibling line theirs Packages/TopoLink/Package.swift
+sibling line theirs Apps/TopoHub/HubModel.swift
 theirs="$other"
 sibling line later scripts/janitor.py
 later="$other"
@@ -2001,9 +2022,9 @@ rm -f "$q/0000000000000014-0000014"
 # not pass it. Once the Mac takes its suite it is out of the line for as long as that runs,
 # and the run behind has the checkout.
 scratch away Apps/Client/SettingsView.swift
-sibling away theirs Packages/TopoLink/Package.swift
+sibling away theirs Apps/TopoHub/HubModel.swift
 theirs="$other"
-sibling away later Packages/TopoLink/Package.swift
+sibling away later Apps/TopoHub/HubModel.swift
 later="$other"
 mkdir -p "$work/line" "$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
 mkdir -p "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/slots/1"
@@ -2061,8 +2082,8 @@ release "$work/line/slow-b.hold"; wait "$b" 2>/dev/null
 # while that suite is there, and a run here meanwhile takes it at once. With the Mac lent for
 # two and a second run's suite there too, the one slot still runs a third run's suite.
 scratch slot-suite Apps/Client/SettingsView.swift
-sibling slot-suite theirs Packages/TopoLink/Package.swift; theirs="$other"
-sibling slot-suite later Packages/TopoLink/x; later="$other"
+sibling slot-suite theirs Apps/TopoHub/HubModel.swift; theirs="$other"
+sibling slot-suite later Apps/TopoHub/x; later="$other"
 there_cache="$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
 mkdir -p "$there_cache"; echo 2 > "$there_cache/slots.count"
 mkdir -p "$there_cache/slots/1" "$there_cache/slots/2"
@@ -2096,9 +2117,9 @@ rm -f "$there_cache/slots.count"
 # that need it, the one that began first has it when it is free, though the later one looks
 # five times as often. And a run waiting for a name that is not free holds nobody up: a later
 # run whose suite is free runs at once.
-scratch name-line Packages/TopoLink/Package.swift
-sibling name-line theirs Packages/TopoLink/x; theirs="$other"
-sibling name-line later Packages/TopoLink/y; later="$other"
+scratch name-line Apps/TopoHub/HubModel.swift
+sibling name-line theirs Apps/TopoHub/x; theirs="$other"
+sibling name-line later Apps/TopoHub/y; later="$other"
 sibling name-line free scripts/janitor.py; free_run="$other"
 begin "$repo" "$work/name-line/holder" "$work/name-line/holder.hold" TOPO_VALIDATE_SLOTS=2; holder=$run
 waiter "$theirs" name-a LOCK_POLL=5 TOPO_VALIDATE_SLOTS=2; a=$run
@@ -2120,7 +2141,7 @@ is "the line: empty when all are done" "$(tickets)" ""
 
 # A ticket that names suites counts while one of them is free, and not while each is held
 # by a run or on record as left going without its script, which no wait ends.
-scratch named Packages/TopoLink/Package.swift
+scratch named Apps/TopoHub/HubModel.swift
 sibling named free scripts/janitor.py; free_run="$other"
 q="$TOPO_VALIDATE_CACHE/queue"; mkdir -p "$q" "$TOPO_VALIDATE_CACHE/slots/1"
 sleep 600 & waits=$!
@@ -2148,7 +2169,7 @@ rm -f "$TOPO_VALIDATE_CACHE/slots/1/suite"
 # nothing; a signal ends the command; the slot's holder goes as the hold ends; and a command
 # a SIGKILL of the script left running is found by the next run, which starts nothing beside
 # it.
-scratch hold Packages/TopoLink/Package.swift
+scratch hold Apps/TopoHub/HubModel.swift
 held_out="$(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo said; exit 7' 2>/dev/null)" && status=0 || status=$?
 is "a hold, from no worktree at all: the command's exit" "$status" 7
 is "a hold: the command's output" "$held_out" "said"

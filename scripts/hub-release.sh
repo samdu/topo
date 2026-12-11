@@ -87,6 +87,14 @@ if [ "${NOTARISE:-1}" != 0 ]; then
     || { echo "the tree has uncommitted changes or untracked files; a release cut from it has no commit that is its source" >&2; exit 1; }
   [ -n "$(git -C "$root" branch -r --contains "$(git -C "$root" rev-parse HEAD)")" ] \
     || { echo "$(git -C "$root" rev-parse --short HEAD) is on no remote branch; push it first" >&2; exit 1; }
+  # The committed project is what this builds, and the suites build one generated from project.yml:
+  # a tree whose generation changes the committed one is refused, since what was validated is not
+  # what would ship (scripts/mac-suite.sh holds the two the same before every suite).
+  xcodegen generate --spec project.yml >/dev/null \
+    || { echo "xcodegen could not generate the project, so whether the committed one is current is unknown" >&2; exit 1; }
+  drift="$(git -C "$root" status --porcelain -- Topo.xcodeproj/project.pbxproj Topo.xcodeproj/xcshareddata/xcschemes)" \
+    || { echo "git could not say whether generation changed the committed Topo.xcodeproj" >&2; exit 1; }
+  [ -z "$drift" ] || { echo "generating from project.yml changes the committed Topo.xcodeproj; commit what \`xcodegen generate\` writes:" >&2; echo "$drift" >&2; exit 1; }
 fi
 [[ "$build" =~ ^[1-9][0-9]*$ ]] || { echo "BUILD is not a number: $build" >&2; exit 2; }
 url="${URL:-https://topo.hexagon.zone/hub/}"
