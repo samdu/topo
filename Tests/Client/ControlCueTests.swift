@@ -88,7 +88,8 @@ final class ControlCueTests: XCTestCase {
         let lockedRun = await runTaps.controlTapped(slot: "button-2", revision: run, turningOn: nil, inFront: false)
         XCTAssertEqual(lockedRun, .again)
         XCTAssertEqual(notify.calls, [], "a locked press ran its call")
-        XCTAssertEqual(store.taps(), [])
+        // button-1's press in front above recorded its own tap; button-2's locked press records none.
+        XCTAssertEqual(store.taps().filter { $0.slot == "button-2" }, [])
         XCTAssertEqual(store.cues(), [])
     }
 
