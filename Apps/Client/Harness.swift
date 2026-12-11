@@ -293,6 +293,9 @@ final class Harness {
     /// The person's choice of model being said for the turn in flight, begun with it when this
     /// device last found another answering (`sayChoice`).
     private var choiceSaid: Task<Void, Never>?
+    /// The file a limb's turn names being sent for it (`sendAttachment`), which a sign-out or a
+    /// demotion cancels with the turn.
+    private var carrying: Task<Void, Never>?
     /// The answering passes running now, which a sign-out cancels as it cancels the turn in flight.
     private var passes: Set<Task<Void, Never>> = []
     /// Tells the hub that holds the lease that the log moved, and answers true once the hub's pass
@@ -311,6 +314,11 @@ final class Harness {
     /// epoch and no record read. It carries the lease and the turn's mark, never a word. Nil: no
     /// heads-up, and the nudge after the save is the hub's first word of the turn.
     var headsUp: (@MainActor (_ lease: Lease, _ mark: String) -> (any HubHeadsUp)?)?
+    /// The bytes of the file a turn's words name (`AttachmentLine`), read from where this device
+    /// keeps it (the guest's home, `ShareInbox.fileData`); the app sets it on the phone the guest
+    /// lives on. A limb's turn that names one carries it to the device that answers
+    /// (`sendAttachment`). Called off the main actor. Nil: no file is carried.
+    var attachmentData: (@Sendable (AttachmentLine) -> Data?)?
     /// The heads-up sent for words on the line, by their nonce, until the turn's save says what
     /// becomes of it (`nudgeHub`): its connection carries the nudge, or it is closed.
     private var comings: [String: any HubHeadsUp] = [:]
@@ -644,6 +652,8 @@ final class Harness {
         reads += 1
         inFlight?.cancel()
         inFlight = nil
+        carrying?.cancel()
+        carrying = nil
         attempting = nil
         passes.forEach { $0.cancel() }
         passes = []
@@ -1360,12 +1370,21 @@ final class Harness {
                 // patience; a choice that ran out is a choice unsaid.
                 let saying = choiceSaid ?? sayChoice()
                 choiceSaid = nil
+                // The file the words name goes before them, so the device that answers finds it
+                // when it reads the turn (`sendAttachment`); the turn goes either way.
+                let sending = sendAttachment(of: text)
+                carrying = sending
                 // The read the runner made beside the lease, moments ago, is the one the turn
                 // continues; with none kept, the log is read now.
                 let kept = await self.runner?.takeRead()
                 let transcript: Transcript
                 if let kept { transcript = kept } else { transcript = try await log.read() }
                 await saying.value
+                if let sending {
+                    status = "Sending what you attached…"
+                    await sending.value
+                    if carrying == sending { carrying = nil }
+                }
                 // A sign-out during the read: the outbox went with it, and so do these words.
                 guard inFlight == generation, !Task.isCancelled, let writer else { return false }
                 // Read for this append, so the writer does not ask the log again for its next
@@ -1407,6 +1426,29 @@ final class Harness {
             do { try await ModelChoice.say(model, by: device, to: database) } catch { Perf.mark("turn.model.unsaid") }
         }
     }
+
+    /// The file `text` names (`AttachmentLine`) saved in the zone for the device that answers the
+    /// turn (`TurnAttachment`, `attachment/<nonce>`, create-only), or nil when the words name none
+    /// or nothing here can read it. Bounded by `attachmentPatience`, since a file is up to 20 MB;
+    /// a file that cannot be read or sent is marked and left out, and the answering device says
+    /// it never arrived. The file's name is in no mark.
+    private func sendAttachment(of text: String) -> Task<Void, Never>? {
+        guard let read = attachmentData, let line = AttachmentLine.find(in: text) else { return nil }
+        let database = self.database.answering(within: Self.attachmentPatience), device = self.device
+        return Task.detached(priority: .userInitiated) {
+            guard let data = read(line) else { Perf.mark("turn.attachment.unread"); return }
+            do {
+                try await TurnAttachment.save(line, data: data, by: device, to: database)
+                Perf.mark("turn.attachment.sent")
+            } catch {
+                Perf.mark("turn.attachment.unsent")
+            }
+        }
+    }
+
+    /// How long a limb's turn waits for its file to reach iCloud: 20 MB at a slow
+    /// connection's 2 Mbit/s, with time over.
+    static let attachmentPatience: TimeInterval = 120
 
     /// One tool call in full, by its id, of the reply a hub streamed for this phone's turn under
     /// `nonce`, asked of the hub that holds the lease as this phone last found it (`hubLease`):

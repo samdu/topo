@@ -88,6 +88,10 @@ public protocol Brain: Sendable {
     func owed() async -> OwedReply?
     /// The model setting changed; a brain that holds a process may restart it once idle.
     func use(model: ClaudeModel) async
+    /// The turns about to be asked about, told before the lease is judged for the ask, so a brain
+    /// that brings something of theirs from the store (a file a turn names) does it before the
+    /// lease's last word rather than between that word and the ask.
+    func prepare(_ answering: [Turn]) async
     /// The compaction setting changed; a brain that holds a process may restart it once idle.
     func use(compaction: Compaction.Setting) async
     /// The message threads setting changed; a brain that holds a process may restart it once idle.
@@ -110,6 +114,7 @@ extension Brain {
     public func unresolved() async -> Set<TurnRef> { [] }
     public func owed() async -> OwedReply? { nil }
     public func use(model: ClaudeModel) async {}
+    public func prepare(_ answering: [Turn]) async {}
     public func use(compaction: Compaction.Setting) async {}
     public func use(threads: MessageThreads.Setting) async {}
     public func forget() async {}

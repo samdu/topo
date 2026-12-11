@@ -532,10 +532,18 @@ final class HubModel {
         return "not saved" + (nudgeKeyFailure.map { " (\($0))" } ?? "")
     }
 
+    /// How long one fetch of a turn's file is given (`TurnAttachment`).
+    static let attachmentPatience: TimeInterval = 120
+
     /// The mind, made once the probe listener's endpoint is known; it claims nothing until it is
     /// turned on.
     private func makeMind(endpoint: String?) {
-        let configuration = mindConfiguration
+        var made = mindConfiguration
+        // A file a turn names comes from the record the phone saved beside it, a request given
+        // as long as a 20 MB file takes on a slow link.
+        let files = database.answering(within: Self.attachmentPatience)
+        made.attachments = { try await TurnAttachment.fetch($0, from: files) }
+        let configuration = made
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory
         let mind = HubMind(

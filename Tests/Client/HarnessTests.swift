@@ -1350,6 +1350,13 @@ final class HarnessIntegrationTests: XCTestCase {
     }
 
     /// What the app's nudge was asked, and when it is answered.
+    private final class OrderedCalls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls: [String] = []
+        var calls: [String] { lock.withLock { _calls } }
+        func record(_ call: String) { lock.withLock { _calls.append(call) } }
+    }
+
     private final class Nudges: @unchecked Sendable {
         private let lock = NSLock()
         private var asked: [(Lease, String)] = []
@@ -1413,6 +1420,43 @@ final class HarnessIntegrationTests: XCTestCase {
         await phone.send("and?")
         let second = try await ModelChoice.read(from: db)
         XCTAssertEqual(second, .fable)
+    }
+
+    /// A limb's turn that names a file kept here carries it for the device that answers: saved in
+    /// the zone under the turn's nonce before the turn, so the hub finds it as it reads the turn
+    /// (#859). One that names none, or one this phone cannot read, saves nothing and the turn goes.
+    func testALimbsTurnCarriesTheFileItNamesBeforeItIsSaved() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
+        let words = "what is this\n\n[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(nonce)/IMG.jpeg (5 bytes)]"
+        let order = OrderedCalls()
+        phone.attachmentData = { line in
+            order.record("read \(line.nonce)/\(line.name)")
+            return Data("jpeg!".utf8)
+        }
+        XCTAssertTrue(phone.willSend(words, nonce: nonce, whole: true))
+        await phone.retry()
+        let logged = try await log(db).map(\.text)
+        XCTAssertEqual(logged, [words])
+        XCTAssertEqual(order.calls, ["read \(nonce)/IMG.jpeg"])
+        let line = try XCTUnwrap(AttachmentLine.find(in: words))
+        let fetched = try await TurnAttachment.fetch(line, from: db)
+        XCTAssertEqual(fetched, .file(Data("jpeg!".utf8)))
+
+        // Words that name no file read nothing and save nothing beside the turn.
+        await phone.send("and?")
+        XCTAssertEqual(order.calls.count, 1)
+        // A file this phone cannot read leaves the turn to go without it.
+        phone.attachmentData = { _ in nil }
+        let other = "[Attached in Topo from this phone: a file, kept at /home/topo/shared/ffff/a.pdf (1 bytes)]"
+        XCTAssertTrue(phone.willSend(other, nonce: "ffff", whole: true))
+        await phone.retry()
+        let all = try await log(db).map(\.text)
+        XCTAssertEqual(all, [words, "and?", other])
+        let none = try await db.fetch(TurnAttachment.recordID(nonce: "ffff"))
+        XCTAssertNil(none)
     }
 
     /// A hub's lease that names no endpoint has nowhere to be told: no nudge, and the turn is the

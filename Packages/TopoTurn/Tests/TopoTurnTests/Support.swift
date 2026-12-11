@@ -30,6 +30,16 @@ final class ScriptedBrain: Brain, @unchecked Sendable {
 
     func owed() async -> OwedReply? { owes }
 
+    /// Runs while the brain prepares for the turns it is about to be asked (`prepare`), which it records.
+    var duringPrepare: (@Sendable () async -> Void)?
+    private var _prepared: [[TurnRef]] = []
+    var prepared: [[TurnRef]] { lock.withLock { _prepared } }
+
+    func prepare(_ answering: [Turn]) async {
+        lock.withLock { _prepared.append(answering.map(\.ref)) }
+        await duringPrepare?()
+    }
+
     /// Whether this brain takes words ahead of their turn. Off, it is a brain that only answers.
     var hears = false
     private var _heard: [(words: String, nonce: String, context: [Turn]?)] = []

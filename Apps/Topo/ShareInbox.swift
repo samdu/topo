@@ -139,17 +139,22 @@ final class ShareInbox {
         return queued
     }
 
-    /// The bytes of an image a turn names, from the guest's home on this phone: `shared/<nonce>/<name>`
+    /// The bytes of an image a turn names, from the guest's home on this phone (`fileData`).
+    nonisolated static func imageData(_ image: TurnImage, under home: URL = GuestResident.homeDirectory) -> Data? {
+        fileData(nonce: image.nonce, name: image.name, under: home)
+    }
+
+    /// The bytes of a file a turn names, from the guest's home on this phone: `shared/<nonce>/<name>`
     /// opened through a descriptor beneath the home with no link followed anywhere along it, a
     /// regular file of at most `Share.fileLimit`; nil otherwise. What a turn names is read from
     /// the log, and the guest can make links in its home, so the path's words are not the judge.
-    nonisolated static func imageData(_ image: TurnImage, under home: URL = GuestResident.homeDirectory) -> Data? {
+    nonisolated static func fileData(nonce: String, name: String, under home: URL = GuestResident.homeDirectory) -> Data? {
         let base = open(home.resolvingSymlinksInPath().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard base >= 0 else { return nil }
         defer { close(base) }
         // Non-blocking, so a pipe the guest made at the name answers at once rather than holding
         // the open until something writes it; the type is judged before anything is read.
-        let file = openat(base, [folder, image.nonce, image.name].joined(separator: "/"), O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        let file = openat(base, [folder, nonce, name].joined(separator: "/"), O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
         var status = stat()

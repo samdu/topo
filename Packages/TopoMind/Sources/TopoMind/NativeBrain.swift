@@ -88,6 +88,10 @@ public actor NativeBrain: Brain {
         /// More arguments for Claude Code, asked for as a turn is about to be handed over
         /// (`MindLaunch`): a process started with others is replaced then.
         public var extraArguments: @Sendable () -> [String] = { [] }
+        /// Fetches the file a turn names from the record the phone saved beside it
+        /// (`TurnAttachment.fetch`), bounded; the hub sets it over its database. Nil: a file a turn
+        /// names is left where the turn says it is.
+        public var attachments: (@Sendable (AttachmentLine) async throws -> TurnAttachment.Fetched)?
 
         public static let defaultClaude = URL(fileURLWithPath: NSHomeDirectory()).appending(path: ".local/bin/claude")
 
@@ -154,6 +158,9 @@ public actor NativeBrain: Brain {
     /// Moves at every `forget`: an answer begun before it records nothing and returns nothing.
     private var epoch = 0
     private var wanted = ClaudeModel.default
+    /// What became of the file each turn being answered names, by the turn's ref (`prepare`):
+    /// what the words handed to the mind say of it. Only the turns of the last `prepare` are kept.
+    private var brought: [TurnRef: (line: AttachmentLine, outcome: MindAttachments.Outcome)] = [:]
     /// Told each piece of a turn's reply as Claude Code writes it, once the turn is its own: a
     /// message begun, its words, a tool call begun, that it is thinking, a tool call's name, the
     /// file it writes, its id and one-line summary, and each result's outcome and size
@@ -246,7 +253,7 @@ public actor NativeBrain: Brain {
         let fresh = ledger.session == nil
         let unseen = request.context.filter { !ledger.seen.contains($0.ref) }
         let told = fresh ? Array(unseen.suffix(Self.contextLimit)) : unseen
-        let input = Self.render(unseen: told, answering: request.answering, fresh: fresh)
+        let input = Self.render(unseen: told, answering: request.answering.map(given), fresh: fresh)
         var covers = MindCoverage(told.map(\.ref) + request.answering.map(\.ref))
         if fresh { covers.insert(request.context.map(\.ref)) }
         let id = UUID().uuidString.lowercased()
@@ -311,8 +318,44 @@ public actor NativeBrain: Brain {
         wanted = model
     }
 
+    /// Brings the file each answering turn names into the mind's home (`MindAttachments`), before
+    /// the runner judges the lease for the ask. A file already placed for a turn is not fetched
+    /// again; one that did not come is asked for again at the next pass.
+    public func prepare(_ answering: [Turn]) async {
+        guard let fetch = configuration.attachments else { return }
+        let epoch = self.epoch
+        var next: [TurnRef: (line: AttachmentLine, outcome: MindAttachments.Outcome)] = [:]
+        for turn in answering where turn.role == .person {
+            guard let line = AttachmentLine.find(in: turn.text) else { continue }
+            if let kept = brought[turn.ref], case .placed = kept.outcome {
+                next[turn.ref] = kept
+                continue
+            }
+            let outcome = await MindAttachments.bring(line, under: configuration.workingDirectory, fetch: fetch)
+            // A forget while the file came: what it brought is not this conversation's.
+            guard self.epoch == epoch else { return }
+            switch outcome {
+            case .placed: Perf.mark("hub.attachment.placed")
+            case .notSent: Perf.mark("hub.attachment.notSent")
+            case .unreachable: Perf.mark("hub.attachment.unreachable")
+            case .unwritable: Perf.mark("hub.attachment.unwritable")
+            }
+            next[turn.ref] = (line, outcome)
+        }
+        brought = next
+    }
+
+    /// `turn` as the mind is given it: the words of a turn whose file `prepare` brought made to say
+    /// what became of it here.
+    private func given(_ turn: Turn) -> Turn {
+        guard let kept = brought[turn.ref], AttachmentLine.find(in: turn.text) == kept.line else { return turn }
+        return Turn(ref: turn.ref, parents: turn.parents, role: turn.role,
+                    text: MindAttachments.words(turn.text, line: kept.line, outcome: kept.outcome), at: turn.at, nonce: turn.nonce)
+    }
+
     public func forget() async {
         epoch += 1
+        brought = [:]
         let gone = resident
         resident = nil
         ledger = MindLedger()

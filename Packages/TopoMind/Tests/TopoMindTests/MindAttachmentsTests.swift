@@ -1,0 +1,106 @@
+import Darwin
+import Foundation
+import Testing
+import TopoCore
+import TopoCoreTesting
+import TopoTurn
+@testable import TopoMind
+
+/// A file attached on the phone reaches the mind on the Mac: the phone's record (`TurnAttachment`)
+/// is fetched, placed in the mind's home, and the words the mind is given name that path (#859).
+@Suite(.serialized) struct MindAttachmentsTests {
+    static let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
+    static let said = "what is this\n\n[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(nonce)/IMG_0022.jpeg (5 bytes)]"
+    static let bytes = Data("jpeg!".utf8)
+
+    func scratch() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appending(path: "topo-attach-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    @Test func theMindIsGivenAPathOnThisMacThatHoldsTheFile() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
+                                                      claude: rig.claude, environment: rig.environment)
+        configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
+        let brain = NativeBrain(configuration)
+        let person = turn("phone", 1, .person, Self.said)
+        await brain.prepare([person])
+        _ = try await brain.answer(request(person))
+        let placed = rig.work.appending(path: "shared/\(Self.nonce)/IMG_0022.jpeg")
+        #expect(try Data(contentsOf: placed) == Self.bytes)
+        let input = try #require(rig.inputs.first)
+        #expect(input.contains("kept at \(placed.path) (5 bytes)]"))
+        #expect(!input.contains("/home/topo/"))
+        #expect(input.hasPrefix("what is this\n\n[Attached in Topo from this phone: an image, kept at "))
+        await brain.shutdown()
+    }
+
+    @Test func aFileThatNeverCameIsSaidSoToTheMind() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
+                                                      claude: rig.claude, environment: rig.environment)
+        configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
+        let brain = NativeBrain(configuration)
+        let person = turn("phone", 1, .person, Self.said)
+        await brain.prepare([person])
+        _ = try await brain.answer(request(person))
+        let input = try #require(rig.inputs.first)
+        // The phone's line stands as written, and the line under it says why the file is not here.
+        #expect(input.contains("/home/topo/shared/\(Self.nonce)/IMG_0022.jpeg (5 bytes)]\n[It is not on this Mac: no copy of it came with the turn."))
+        await brain.shutdown()
+    }
+
+    @Test func aStoreThatDoesNotAnswerIsToldApartFromAFileNeverSent() async throws {
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        let work = try scratch()
+        struct Down: Error {}
+        let outcome = await MindAttachments.bring(line, under: work) { _ in throw Down() }
+        #expect(outcome == .unreachable)
+        #expect(MindAttachments.words(Self.said, line: line, outcome: outcome).hasSuffix("[It is not on this Mac: iCloud did not answer when this Mac asked for it.]"))
+    }
+
+    @Test func aBrainWithNoFetchGivesTheWordsAsWritten() async throws {
+        let rig = try Rig()
+        let brain = rig.brain()
+        let person = turn("phone", 1, .person, Self.said)
+        await brain.prepare([person])
+        _ = try await brain.answer(request(person))
+        #expect(rig.inputs == [Self.said])
+        await brain.shutdown()
+    }
+
+    @Test func placingFollowsNoLinkTheMindMade() throws {
+        let work = try scratch()
+        let elsewhere = try scratch()
+        try FileManager.default.createSymbolicLink(at: work.appending(path: "shared"), withDestinationURL: elsewhere)
+        #expect(MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "a.jpeg", under: work) == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
+    }
+
+    @Test func placingWritesNothingOverAFileOfTheMinds() throws {
+        let work = try scratch()
+        let folder = work.appending(path: "shared/\(Self.nonce)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: folder.appending(path: "a.jpeg"))
+        #expect(MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "a.jpeg", under: work) == nil)
+        #expect(try Data(contentsOf: folder.appending(path: "a.jpeg")) == Data("mine".utf8))
+        // The same bytes already there are an earlier pass's: the answer, and written again by nobody.
+        let again = MindAttachments.place(Data("mine".utf8), nonce: Self.nonce, name: "a.jpeg", under: work)
+        #expect(again == folder.appending(path: "a.jpeg").path)
+        // Nothing half-written is left beside it.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["a.jpeg"])
+    }
+
+    @Test func placingRefusesANameOrNonceThatIsAPath() throws {
+        let work = try scratch()
+        #expect(MindAttachments.place(Self.bytes, nonce: "..", name: "a", under: work) == nil)
+        #expect(MindAttachments.place(Self.bytes, nonce: Self.nonce, name: "../a", under: work) == nil)
+        #expect(MindAttachments.place(Self.bytes, nonce: Self.nonce, name: ".hidden", under: work) == nil)
+    }
+}

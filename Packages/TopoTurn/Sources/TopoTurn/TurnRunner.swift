@@ -718,9 +718,11 @@ public actor TurnRunner {
         let said = asked.contains(ModelChoice.recordID)
             ? ModelChoice.said(by: fetched[ModelChoice.recordID])
             : ModelChoice.said(by: try await log.records([ModelChoice.recordID])[ModelChoice.recordID])
-        // The choice is waited for before the lease is judged: nothing is awaited between the
-        // lease's last word and the ask but the lease itself.
+        // The choice, and whatever the brain brings for the turns (`Brain.prepare`), are waited
+        // for before the lease is judged: nothing is awaited between the lease's last word and the
+        // ask but the lease itself.
         let model = await choosing(said)
+        await brain.prepare(answering)
         // The brain is asked only once this pass has heard the lease answer that it is this
         // device's, within `askWithin` of the ask, with nothing since having found it lost (a
         // heartbeat that met another device's claim: `isPrimary`, which asks nothing). A word

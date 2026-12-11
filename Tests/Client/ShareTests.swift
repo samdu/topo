@@ -82,6 +82,23 @@ final class ShareTests: XCTestCase {
 
     // MARK: The store
 
+    /// A file the store keeps is one the hub's mind may be sent (`TurnAttachment`): the two limits are one.
+    func testTheShareLimitIsTheAttachmentLimit() {
+        XCTAssertEqual(Share.fileLimit, TurnAttachment.limit)
+    }
+
+    /// What the drain reads back of a shared file is the file under its nonce, and nothing through
+    /// a link the guest made there.
+    func testAFileIsReadBackFromTheHomeWithNoLinkFollowed() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "share-read-\(UUID().uuidString)")
+        let folder = home.appending(path: "shared/n")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("pdf".utf8).write(to: folder.appending(path: "a.pdf"))
+        XCTAssertEqual(ShareInbox.fileData(nonce: "n", name: "a.pdf", under: home), Data("pdf".utf8))
+        try FileManager.default.createSymbolicLink(at: folder.appending(path: "b.pdf"), withDestinationURL: folder.appending(path: "a.pdf"))
+        XCTAssertNil(ShareInbox.fileData(nonce: "n", name: "b.pdf", under: home))
+    }
+
     func testNothingIsKeptWhileSignedOutAndASignOutTakesWhatWasKept() throws {
         XCTAssertEqual(refusal { try store.keep(share(.text, text: "words")) }, .signedOut)
         XCTAssertEqual(store.shares(), [])
