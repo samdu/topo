@@ -50,6 +50,7 @@ VERDICT_LIMIT="${REVIEW_VERDICT_LIMIT:-32768}"
 DIFF_LIMIT="${REVIEW_DIFF_LIMIT:-204800}"
 MARKER='<!-- agent-review: codex -->'
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$here/review-lib.sh"
 
 log() { echo "review-prompt: $*" >&2; }
 
@@ -121,7 +122,7 @@ first_only() {
 previous=""
 bodies="$("$here/review-verdicts.sh" "$MARKER")" || exit 1
 if [ -n "$bodies" ]; then
-  previous="$(tail -n 1 <<<"$bodies" | jq -r .)"
+  previous="$(newest_verdict "$bodies")"
   round=$(( $(grep -c . <<<"$bodies") + 1 ))
   log "review round $round"
 fi
@@ -130,9 +131,8 @@ if [ -z "$previous" ]; then
   first_only
 fi
 
-# Line two and no other: the contract is the line post_feedback writes under the codex marker, and
-# the same text anywhere else in a verdict is words, not a record of what was reviewed.
-prev_sha="$(sed -n '2s/^<!-- agent-review-sha: \([0-9a-f]\{40\}\) -->$/\1/p' <<<"$previous")"
+# Line two and no other (scripts/review-lib.sh's `verdict_sha`).
+prev_sha="$(verdict_sha "$previous")"
 if [ -z "$prev_sha" ]; then
   log "first review: the previous Codex review names no commit (no agent-review-sha marker)"
   first_only

@@ -251,16 +251,27 @@ public final class SurfaceWrites {
 
     private func pass() async {
         if unkept { store() }
-        guard !owed.isEmpty, let records = records() else { return }
+        guard !owed.isEmpty else { return }
+        guard let records = records() else {
+            say("surfaces: no records to reach just now; still owed: \(owed.keys.sorted().joined(separator: ", "))")
+            return
+        }
         let login = logins
         do {
             try await ensureZone()
         } catch {
+            guard logins == login else { return }
+            say("surfaces: the zone could not be made sure of (\(CloudLog.describe(error))); still owed: \(owed.keys.sorted().joined(separator: ", "))")
             return
         }
         for slot in owed.keys.sorted() {
             guard logins == login else { return }
-            try? await write(slot, records, login: login)
+            do {
+                try await write(slot, records, login: login)
+            } catch {
+                guard logins == login else { return }
+                say("surfaces: \(slot) not written (\(CloudLog.describe(error))); still owed")
+            }
         }
     }
 
@@ -273,7 +284,11 @@ public final class SurfaceWrites {
             let read = try await records.read(slot: slot)
             // Asked after the read: a takeover that wrote the slot before it was read had already
             // said so here.
-            guard try await mayWrite() else { return }
+            guard try await mayWrite() else {
+                guard logins == login else { return }
+                say("surfaces: \(slot) not written: this device may not write the slots now (its role says viewer); still owed")
+                return
+            }
             // Made from the read and sent with nothing awaited between: the login is checked, and
             // the device's copy read, as the last steps before the write leaves.
             guard logins == login, let what = owed[slot], expected[slot] == nil else { return }
@@ -282,21 +297,36 @@ public final class SurfaceWrites {
             do {
                 switch compose(slot, what, read) {
                 case .later:
+                    if case .unreadable = read, what != .whole {
+                        say("surfaces: \(slot) not written: its record cannot be read just now; still owed")
+                    } else {
+                        say("surfaces: \(slot) not written: this device's copy cannot be read just now; still owed")
+                    }
                     return
                 case .settled:
-                    break
+                    if case .live = read {
+                        say("surfaces: \(slot) settled: the record at revision \(read.revision) already has what was owed, or nothing owed can be laid on it")
+                    } else {
+                        say("surfaces: \(slot) settled: no live record to lay what was owed on")
+                    }
                 case .clear:
-                    try await records.clear(slot: slot, runner: runner, at: now(), over: read)
+                    if try await records.clear(slot: slot, runner: runner, at: now(), over: read) == nil {
+                        say("surfaces: \(slot) had no record to clear")
+                    } else {
+                        say("surfaces: \(slot) cleared at revision \(read.revision + 1)")
+                    }
                 case .save(let document, let images, let own):
                     let revision = max(read.revision + 1, own)
                     try await records.save(SurfaceRecord(slot: slot, document: document, revision: revision, updated: now(),
                                                          runner: runner, images: images), over: read)
+                    say("surfaces: \(slot) saved at revision \(revision)")
                     guard logins == login else { return }
                     saved(slot, revision)
                 }
             } catch RecordDatabaseError.serverRecordChanged {
                 // Another device wrote the slot since the read: read again, and made again over
                 // what it wrote, with everything owed meanwhile.
+                say("surfaces: \(slot) moved since its read at revision \(read.revision)")
                 continue
             }
             // Landed, or nothing to send: what was owed since is all that is still owed.
@@ -313,6 +343,20 @@ public final class SurfaceWrites {
             store()
             return
         }
+        guard logins == login else { return }
+        say("surfaces: \(slot) moved under three reads in a row; still owed")
+    }
+
+    /// The `cloud` category, where a slot's write says what became of it: the slot's name and
+    /// revisions alone, never what the slot holds.
+    static let log = TopoLog(.cloud)
+
+    /// What the writes said in the `cloud` log, the latest last: the last 20 lines.
+    public private(set) var said: [String] = []
+
+    private func say(_ line: String) {
+        said = Array((said + [line]).suffix(20))
+        Self.log.notice(line)
     }
 
     // MARK: Keeping what is owed

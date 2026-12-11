@@ -75,7 +75,8 @@ extension SurfaceStore {
     // MARK: Following a record
 
     enum Kept {
-        case changed, unchanged, failed
+        /// `refused`: a document this device's reader cannot take at all, the copy left as it is.
+        case changed, unchanged, refused, failed
     }
 
     /// Keeps `surface` as this copy of its slot, judged by this device's reader: the writer's
@@ -95,7 +96,7 @@ extension SurfaceStore {
     func keep(record surface: SurfaceRecord, me: String? = nil, counting: Bool = false) -> Kept {
         guard WidgetDocument.isSlot(surface.slot) else { return .unchanged }
         let reading = WidgetDocument.read(surface.document, from: .store)
-        guard reading.readable else { return .unchanged }
+        guard reading.readable else { return .refused }
         var document = reading.document
         let cached = read(slot: surface.slot)?.document
         let images = surface.images.filter { WidgetDocument.isName($0.key) }
