@@ -55,6 +55,10 @@ struct MindLedger: Codable, Equatable, Sendable {
         var copy: MindAttachments.Copy
         /// Its record is removed: the copy in the home is the only one.
         var released = false
+        /// An input that named the copy's path has been counted to the conversation: taken up,
+        /// and answered in the log or moved past by it. Only then is its record let go. Nil is
+        /// not yet.
+        var told: Bool?
     }
 
     struct Pending: Codable, Equatable, Sendable {
@@ -79,6 +83,20 @@ struct MindLedger: Codable, Equatable, Sendable {
         var sentAt: Date
         var state: State
         var text: String?
+        /// The nonces of the files whose paths in the mind's home the input named.
+        var files: [String]?
+    }
+
+    /// `pending` counted to the conversation: what it covers is seen (a session it began replacing
+    /// the one before, and what that saw), and the files whose paths it named are told.
+    mutating func count(_ pending: Pending) {
+        if let session = pending.session, session != self.session {
+            self.session = session
+            seen = pending.covers
+        } else {
+            seen.formUnion(pending.covers)
+        }
+        for nonce in pending.files ?? [] { files?[nonce]?.told = true }
     }
 
     /// No file is an empty ledger. A file that cannot be read or decoded throws and is never taken

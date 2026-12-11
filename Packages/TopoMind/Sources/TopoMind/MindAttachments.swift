@@ -39,6 +39,9 @@ public enum MindAttachments {
     /// pool, and a pass stopped while the write waited or ran places nothing (`place`).
     private static let writing = Confined((), label: "zone.hexagon.topo.mind-attachments")
 
+    /// The points of `place` a suite acts at.
+    public enum PlaceStep: Sendable { case written, renamed }
+
     /// The home's folder shared files are kept under, as the phone's guest keeps them.
     public static let folder = "shared"
 
@@ -92,9 +95,12 @@ public enum MindAttachments {
     /// half a file and nothing of its own is written over. A file already there with the same bytes
     /// is an earlier pass's, and is the answer; one with other bytes is not. `cancellation` is
     /// judged right before the rename, so a call cancelled while it waited (`Confined.run`) or
-    /// wrote leaves no file under the name. The path and the copy, or nil.
+    /// wrote leaves no file under the name. `step` is told each point a suite acts at: the
+    /// file written, and renamed into place. The copy is the one written, and a file at the name after the rename that is not it is
+    /// refused. The path and the copy, or nil.
     public static func place(_ data: Data, nonce: String, name: String, under work: URL,
-                             cancellation: Cancellation = Cancellation()) throws -> (String, Copy)? {
+                             cancellation: Cancellation = Cancellation(),
+                             step: (PlaceStep) -> Void = { _ in }) throws -> (String, Copy)? {
         guard AttachmentLine.isNonce(Substring(nonce)), AttachmentLine.isPlain(Substring(name)) else { return nil }
         try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         var directory = open(work.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
@@ -113,14 +119,20 @@ public enum MindAttachments {
         let file = openat(directory, partial, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard file >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        // The copy is the file this call wrote, as its own descriptor knows it: what stands at the
+        // name after the rename is taken only if it is still that file.
+        var status = stat()
         do {
             try handle.write(contentsOf: data)
             try handle.synchronize()
+            guard fstat(file, &status) == 0 else { throw CocoaError(.fileWriteUnknown) }
             try handle.close()
         } catch {
             unlinkat(directory, partial, 0)
             return nil
         }
+        let copy = Copy(status)
+        step(.written)
         do {
             try cancellation.check()
         } catch {
@@ -133,9 +145,11 @@ public enum MindAttachments {
             guard let there = read(name, in: directory), there.data == data else { return nil }
             return (path, there.copy)
         }
-        var status = stat()
-        guard fstatat(directory, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
-        return (path, Copy(status))
+        step(.renamed)
+        var standing = stat()
+        guard fstatat(directory, name, &standing, AT_SYMLINK_NOFOLLOW) == 0, standing.st_mode & S_IFMT == S_IFREG,
+              Copy(standing) == copy else { return nil }
+        return (path, copy)
     }
 
     /// The path of `line`'s file in the mind's home while the file standing there, reached with no

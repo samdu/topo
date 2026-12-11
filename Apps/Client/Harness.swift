@@ -1393,12 +1393,8 @@ final class Harness {
                 if let sending {
                     guard inFlight == generation else { return false }
                     status = "Sending what you attached…"
-                    // Bounded as a whole, the read included: at the bound the turn goes without it.
-                    if await Bounded.within(.seconds(attachmentBound), { await sending.value; return true }) == nil {
-                        // Too late to go before the turn: not sent after it either.
-                        sending.cancel()
-                        Perf.mark("turn.attachment.late")
-                    }
+                    // Bounded from the send's own start, the read included (`sendAttachment`).
+                    await sending.value
                 }
                 // A sign-out during the read: the outbox went with it, and so do these words.
                 guard inFlight == generation, !Task.isCancelled, let writer else { return false }
@@ -1444,23 +1440,37 @@ final class Harness {
 
     /// The file `text` names (`AttachmentLine`) saved in the zone for the device that answers the
     /// turn (`TurnAttachment`, `attachment/<nonce>`, create-only), or nil when the words name none
-    /// or nothing here can read it. The turn waits for it no longer than `attachmentPatience`,
-    /// read and save together, since a file is up to 20 MB; a file that cannot be read or sent in
+    /// or nothing here can read it. Read and save together end at `attachmentPatience` from
+    /// the send's start, and the turn waits no longer, since a file is up to 20 MB; the save is
+    /// asked within what is left of it, and one already sent to iCloud at the bound may still land; a file that cannot be read or sent in
     /// that time is marked and left out, and the answering device says it never arrived. The
     /// file's name is in no mark.
     private func sendAttachment(of text: String) -> Task<Void, Never>? {
         guard let read = attachmentData, let line = AttachmentLine.find(in: text) else { return nil }
-        let database = self.database.answering(within: attachmentBound), device = self.device
+        let database = self.database, device = self.device
+        let bound = attachmentBound
+        let deadline = ContinuousClock.now + .seconds(bound)
         return Task.detached(priority: .userInitiated) {
-            guard let data = await read(line) else { Perf.mark("turn.attachment.unread"); return }
-            // A sign-out or a demotion while the file was read sends nothing.
-            guard !Task.isCancelled else { return }
-            do {
-                try await TurnAttachment.save(line, data: data, by: device, to: database)
-                Perf.mark("turn.attachment.sent")
-            } catch {
-                Perf.mark("turn.attachment.unsent")
+            // Read and save together end at the bound, counted from here: past it the turn goes
+            // without the file, and the file is not sent after the turn.
+            let ended = await Bounded.within(.seconds(bound)) { () -> Bool? in
+                guard let data = await read(line) else { Perf.mark("turn.attachment.unread"); return true }
+                // A sign-out, a demotion, the attempt's end or the bound while the file was read
+                // sends nothing.
+                guard !Task.isCancelled else { return true }
+                do {
+                    // The save is given what is left of the bound, not a bound of its own.
+                    let left = deadline - ContinuousClock.now
+                    let seconds = Double(left.components.seconds) + Double(left.components.attoseconds) / 1e18
+                    guard seconds > 0 else { return true }
+                    try await TurnAttachment.save(line, data: data, by: device, to: database.answering(within: seconds))
+                    Perf.mark("turn.attachment.sent")
+                } catch {
+                    Perf.mark("turn.attachment.unsent")
+                }
+                return true
             }
+            if ended == nil, !Task.isCancelled { Perf.mark("turn.attachment.late") }
         }
     }
 

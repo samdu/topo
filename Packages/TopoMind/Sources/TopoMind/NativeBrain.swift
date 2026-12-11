@@ -263,13 +263,19 @@ public actor NativeBrain: Brain {
         let fresh = ledger.session == nil
         let told = Self.told(request.context, seen: ledger.seen, fresh: fresh)
         let input = Self.render(unseen: told.map(given), answering: request.answering.map(given), fresh: fresh)
+        let named = (told + request.answering).compactMap { turn -> String? in
+            guard let kept = brought[turn.ref], case .placed = kept.outcome,
+                  AttachmentLine.find(in: turn.text) == kept.line else { return nil }
+            return kept.line.nonce
+        }
         var covers = MindCoverage(told.map(\.ref) + request.answering.map(\.ref))
         if fresh { covers.insert(request.context.map(\.ref)) }
         let id = UUID().uuidString.lowercased()
         // Recorded before it is written: after a crash this is what says the input may have gone.
         ledger.pending = .init(input: id, nonce: request.nonce, parents: request.parents,
                                answering: request.answering.map(\.ref), covers: covers,
-                               session: ledger.session, sentAt: Date(), state: .sent)
+                               session: ledger.session, sentAt: Date(), state: .sent,
+                               files: named.isEmpty ? nil : named)
         try save()
         do {
             try await process.write(MindStream.userTurn(input, id: id))
@@ -345,8 +351,16 @@ public actor NativeBrain: Brain {
     public func prepare(_ answering: [Turn], context: [Turn]) async {
         guard let fetch = configuration.attachments, readLedger() else { return }
         let epoch = self.epoch
+        // `answer` first counts an input the conversation took up and never answered, which can
+        // move the session and what is seen: what it tells is judged on the ledger as it will
+        // be then, as well as now.
+        var counted = ledger
+        if let pending = counted.pending, pending.state == .received || pending.state == .unresolved {
+            counted.count(pending)
+        }
         var seenRefs = Set<TurnRef>()
         let candidates = (Self.told(context, seen: ledger.seen, fresh: ledger.session == nil)
+                          + Self.told(context, seen: counted.seen, fresh: counted.session == nil)
                           + Self.told(context, seen: MindCoverage(), fresh: true) + answering)
             .filter { $0.role == .person && seenRefs.insert($0.ref).inserted }
         for turn in candidates {
@@ -357,6 +371,7 @@ public actor NativeBrain: Brain {
                     continue
                 }
                 if file.released {
+                    if brought[turn.ref]?.outcome != .gone { Perf.mark("hub.attachment.gone") }
                     brought[turn.ref] = (line, .gone)
                     continue
                 }
@@ -370,7 +385,10 @@ public actor NativeBrain: Brain {
             switch outcome {
             case .placed(_, let copy):
                 Perf.mark("hub.attachment.placed")
-                ledger.files = (ledger.files ?? [:]).merging([line.nonce: .init(ref: turn.ref, name: line.name, copy: copy)]) { $1 }
+                // Placed again (the mind moved its copy away): told stays as it was, so a delete
+                // owed for it is still owed.
+                let told = ledger.files?[line.nonce]?.told
+                ledger.files = (ledger.files ?? [:]).merging([line.nonce: .init(ref: turn.ref, name: line.name, copy: copy, told: told)]) { $1 }
                 try? save()
             case .notSent: Perf.mark("hub.attachment.notSent")
             case .unreachable: Perf.mark("hub.attachment.unreachable")
@@ -381,21 +399,25 @@ public actor NativeBrain: Brain {
         }
     }
 
-    /// The records of the files placed in the mind's home for turns its conversation has now
-    /// seen, removed: a reply over each is in the log, and a turn told again finds its copy in the
-    /// home (`prepare`). What is owed is the ledger's, so a removal that failed, or that a
+    /// The records of the files placed in the mind's home whose paths an input the conversation
+    /// took up named (`MindLedger.File.told`), removed: a reply over each is in the log, and a
+    /// turn told again finds its copy in the home (`prepare`). A turn only counted seen, as a
+    /// fresh conversation counts the history it was not told, keeps its record. What is owed is the ledger's, so a removal that failed, or that a
     /// relaunch cut short, is asked again at the next reply. Each is asked in a task of its own:
     /// nothing of the pass waits on the delete.
     private func letAttachmentsGo() {
         guard let done = configuration.attachmentsDone, let files = ledger.files else { return }
-        let nonces = files.filter { !$0.value.released && ledger.seen.contains($0.value.ref) && !letGo.contains($0.key) }
+        let nonces = files.filter { !$0.value.released && $0.value.told == true && !letGo.contains($0.key) }
             .map(\.key).sorted()
         guard !nonces.isEmpty else { return }
         letGo.formUnion(nonces)
         let epoch = self.epoch
         Task {
-            let gone = await done(nonces)
-            await self.settle(nonces, gone: gone, epoch: epoch)
+            // One delete a record, so a record the store will not let go holds no other back.
+            for nonce in nonces {
+                let gone = await done([nonce])
+                await self.settle([nonce], gone: gone, epoch: epoch)
+            }
         }
     }
 
@@ -552,12 +574,7 @@ public actor NativeBrain: Brain {
     /// What an input the conversation took up told it, counted seen. A conversation other than the
     /// ledger's has seen only that.
     private func count(_ pending: MindLedger.Pending) {
-        if let session = pending.session, session != ledger.session {
-            ledger.session = session
-            ledger.seen = pending.covers
-        } else {
-            ledger.seen.formUnion(pending.covers)
-        }
+        ledger.count(pending)
     }
 
     /// The resident process asking `model`, started (resuming the ledger's session) when there is

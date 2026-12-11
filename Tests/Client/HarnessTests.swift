@@ -1500,7 +1500,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         _ = try await hubClaim(db, endpoint: nil)
         let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
-        phone.attachmentBound = 0.3
+        phone.attachmentBound = 1
         let (held, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
         phone.attachmentData = { _ in
@@ -1508,7 +1508,10 @@ final class HarnessIntegrationTests: XCTestCase {
             return Data("jpeg!".utf8)
         }
         XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
+        let began = ContinuousClock.now
         await phone.retry()
+        // Mutant: the bound multiplied, or not counted at all.
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(3))
         let logged = try await log(db).map(\.text)
         XCTAssertEqual(logged, [Self.attached])
         release.finish()
@@ -1516,6 +1519,64 @@ final class HarnessIntegrationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         let record = try await db.fetch(TurnAttachment.recordID(nonce: Self.attachedNonce))
         XCTAssertNil(record)
+    }
+
+    /// The bound is counted from the send's own start, not from when the turn comes to wait: a
+    /// file read past the bound while the model's choice is still being said is not sent.
+    func testTheFilesBoundCountsFromItsSendNotTheTurnsWait() async throws {
+        let inner = InMemoryRecordDatabase()
+        let db = AttachmentSaves(inner, choiceDelay: .seconds(4))
+        _ = try await hubClaim(inner, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        phone.attachmentBound = 0.5
+        phone.model = .opus
+        phone.attachmentData = { _ in
+            try? await Task.sleep(for: .seconds(2))
+            return Data("jpeg!".utf8)
+        }
+        XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
+        await phone.retry()
+        let logged = try await log(inner).map(\.text)
+        XCTAssertEqual(logged, [Self.attached])
+        try await Task.sleep(for: .seconds(1))
+        let arrived = await db.arrived
+        XCTAssertEqual(arrived, 0, "a file read past its bound was sent")
+        let record = try await inner.fetch(TurnAttachment.recordID(nonce: Self.attachedNonce))
+        XCTAssertNil(record)
+    }
+
+    /// An attempt that fails after its file's read has begun — the log unreadable for the turn's
+    /// save — leaves the file unsent: the read let go after the attempt has ended saves nothing.
+    func testAnAttemptThatFailsAfterItsFileBeganLeavesItUnsent() async throws {
+        let inner = InMemoryRecordDatabase()
+        let db = AttachmentSaves(inner)
+        _ = try await hubClaim(inner, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        // A turn first, so the log has been read; then every read of it fails, the runner's
+        // beside the lease included, and the turn's own read is the one that throws.
+        await phone.send("first")
+        let first = try await log(inner).map(\.text)
+        XCTAssertEqual(first, ["first"])
+        await db.failReads()
+        let reads = LockedBox(0)
+        let (held, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        phone.attachmentData = { _ in
+            reads.with { $0 += 1 }
+            for await _ in held {}
+            return Data("jpeg!".utf8)
+        }
+        XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
+        await phone.retry()
+        try await eventually("the attempt reached the file before it failed") { reads.with { $0 } == 1 }
+        let after = try await log(inner).map(\.text)
+        XCTAssertEqual(after, ["first"])
+        release.finish()
+        for _ in 0..<200 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(200))
+        // Mutant: the attempt's send not cancelled as the attempt ends.
+        let arrived = await db.arrived
+        XCTAssertEqual(arrived, 0)
     }
 
     /// While the file is read the turn is not in the log. A sign-out meanwhile sends neither, and
@@ -4164,21 +4225,38 @@ private struct TakesTheRowOnWithdrawal: Brain, @unchecked Sendable {
     func describe() async -> String { "takes the row on withdrawal" }
 }
 
-/// Holds or refuses the saves of `Attachment` records (`TurnAttachment`); every other call passes.
+/// Holds or refuses the saves of `Attachment` records (`TurnAttachment`), slows the saves of the
+/// model's choice, and fails the log's reads once asked; every other call passes.
 private actor AttachmentSaves: ForwardingDatabase {
     private struct Refused: Error {}
     private let inner: InMemoryRecordDatabase
     nonisolated var base: any RecordDatabase { inner }
     private var holding: Bool
     private let refusing: Bool
+    private let choiceDelay: Duration?
+    private var failing = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     /// The saves of `Attachment` records that have arrived.
     private(set) var arrived = 0
 
-    init(_ inner: InMemoryRecordDatabase, holding: Bool = false, refusing: Bool = false) {
+    init(_ inner: InMemoryRecordDatabase, holding: Bool = false, refusing: Bool = false, choiceDelay: Duration? = nil) {
         self.inner = inner
         self.holding = holding
         self.refusing = refusing
+        self.choiceDelay = choiceDelay
+    }
+
+    /// Every read of the log from now on fails as an unreachable store's does.
+    func failReads() { failing = true }
+
+    func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] {
+        if failing { throw RecordDatabaseError.unavailable(underlying: Refused()) }
+        return try await base.query(query)
+    }
+
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+        if failing { throw RecordDatabaseError.unavailable(underlying: Refused()) }
+        return try await base.records(ofType: type)
     }
 
     func release() {
@@ -4188,6 +4266,9 @@ private actor AttachmentSaves: ForwardingDatabase {
     }
 
     func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        if let choiceDelay, records.contains(where: { $0.id == ModelChoice.recordID }) {
+            try? await Task.sleep(for: choiceDelay)
+        }
         if records.contains(where: { $0.type == TurnAttachment.recordType }) {
             arrived += 1
             if holding { await withCheckedContinuation { parked.append($0) } }
