@@ -412,11 +412,13 @@ public actor NativeBrain: Brain {
         guard !nonces.isEmpty else { return }
         letGo.formUnion(nonces)
         let epoch = self.epoch
-        Task {
-            // One delete a record, so a record the store will not let go holds no other back.
-            for nonce in nonces {
+        // A delete of its own for each record, so one the store will not let go, or does not
+        // answer for, holds no other back.
+        for nonce in nonces {
+            Task {
+                guard self.epoch == epoch else { return }
                 let gone = await done([nonce])
-                await self.settle([nonce], gone: gone, epoch: epoch)
+                self.settle([nonce], gone: gone, epoch: epoch)
             }
         }
     }

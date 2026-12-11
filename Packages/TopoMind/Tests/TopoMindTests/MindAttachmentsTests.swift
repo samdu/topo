@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Testing
 import TopoCore
 import TopoCoreTesting
@@ -567,6 +568,39 @@ import TopoTurn
         let input = try #require(rig.inputs.last)
         #expect(input.contains("kept at \(placed.path) (5 bytes)]"))
         #expect(!input.contains("/home/topo/"))
+        await brain.shutdown()
+    }
+
+    @Test func aRecordTheStoreWillNotLetGoHoldsNoOtherBack() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let other = "0a1b2c3d-0000-4000-8000-00000000beef"
+        let otherSaid = "and this\n\n[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(other)/IMG_0023.jpeg (5 bytes)]"
+        for said in [Self.said, otherSaid] {
+            let line = try #require(AttachmentLine.find(in: said))
+            try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        }
+        let refusals = OSAllocatedUnfairLock(initialState: 1)
+        let brain = NativeBrain(configured(rig, database, done: { nonces in
+            if nonces.contains(Self.nonce), refusals.withLock({ n in defer { n -= 1 }; return n > 0 }) { return false }
+            return (try? await database.delete(nonces.map(TurnAttachment.recordID(nonce:)))) != nil
+        }))
+        // One input tells both: the first turn as context, the second as the one answered.
+        let p1 = turn("phone", 1, .person, Self.said)
+        let p2 = turn("phone", 2, .person, otherSaid, parents: [p1.ref])
+        await brain.prepare([p2], context: [p1])
+        let asked = request(p2, context: [p1])
+        let reply = try await brain.answer(asked)
+        let a2 = turn("mac-hub", 2, .assistant, reply.text, parents: [p2.ref])
+        await brain.landed(a2, nonce: asked.nonce)
+        #expect(try await eventually { try await database.fetch(TurnAttachment.recordID(nonce: other)) == nil })
+        #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) != nil)
+        let p3 = turn("phone", 3, .person, "more", parents: [a2.ref])
+        await brain.prepare([p3], context: [p1, p2, a2])
+        let ask = request(p3, context: [p1, p2, a2])
+        let r = try await brain.answer(ask)
+        await brain.landed(turn("mac-hub", 3, .assistant, r.text, parents: [p3.ref]), nonce: ask.nonce)
+        #expect(try await eventually { try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) == nil })
         await brain.shutdown()
     }
 }
