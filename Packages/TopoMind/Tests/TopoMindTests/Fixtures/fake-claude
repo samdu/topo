@@ -10,9 +10,9 @@
 # FAKE_IGNORE_TERM=1 ignores SIGTERM, and stays after its stdin closes
 # FAKE_DIE=1         exits at launch, saying FAKE_DIE_SAYS (or "it died") on stderr
 # FAKE_DEAF=1        answers `initialize`, then reads nothing more from its stdin, ever
-# FAKE_HELD_START=1  answers `initialize` once a file named `release-start` is under FAKE_LOG (10 s at most)
+# FAKE_HELD_START=1  answers `initialize` once a file named `release-start` is under FAKE_LOG, and not before
 # An input containing FAIL ends with an error result; one containing SLOW waits 1.5 s to answer;
-# one containing HELD answers once a file named `release` is under FAKE_LOG (10 s at most);
+# one containing HELD answers once a file named `release` is under FAKE_LOG, and not before;
 # one containing HANG writes nothing more after its echo, ever; one containing CHATTY writes a
 # tool_progress heartbeat (2.1.325's line, every 30 s while a tool runs) every 0.25 s for 3 s and
 # then answers; one containing BUSY writes that heartbeat every 0.25 s and never answers. One
@@ -79,9 +79,8 @@ if os.environ.get("FAKE_CHILD") == "1":
     record("children.jsonl", {"pids": [near.pid, far.pid]})
 
 def held(path):
-    for _ in range(200):
-        if os.path.exists(path):
-            return
+    # Closed until the file is there: only the release, or the process's end, lets it go.
+    while not os.path.exists(path):
         time.sleep(0.05)
 
 def turn(line):

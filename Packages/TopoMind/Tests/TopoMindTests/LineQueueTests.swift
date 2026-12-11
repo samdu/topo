@@ -27,8 +27,10 @@ import Testing
         let behind = Behind(10)
         let queue = LineQueue(backlog: behind.backlog)
         let next = Task { await queue.next(within: .milliseconds(50)) }
-        // Past the bound many times over, with the bytes still behind.
-        try await Task.sleep(for: .milliseconds(400))
+        // The bound has run out and found the bytes behind (and is looking again) before the line
+        // is pushed: a bound on the timer alone has answered by then.
+        #expect(await eventually(10) { behind.asked >= 1 })
+        try await Task.sleep(for: .milliseconds(100))
         queue.push("written within the bound")
         behind.push(to: 10)
         #expect(await next.value == .line("written within the bound"))
@@ -60,6 +62,27 @@ import Testing
         #expect(await process.stdout.next(within: .milliseconds(200)) == .timedOut)
         #expect(ContinuousClock.now - began < .seconds(30))
         _ = await process.terminate(grace: .seconds(1))
+    }
+
+    /// Bytes the reading thread has read and not yet pushed as lines are behind, though the pipe
+    /// holds none of them: mutant, a read not counted, which is the silence race again.
+    @Test func bytesReadAndNotPushedAreBehindUntilCaughtUp() throws {
+        var fds: [Int32] = [-1, -1]
+        try #require(pipe(&fds) == 0)
+        defer { close(fds[1]) }
+        let end = PipeEnd(fds[0])
+        defer { end.close() }
+        let bytes = Array("a line\n".utf8)
+        try #require(write(fds[1], bytes, bytes.count) == bytes.count)
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let (count, _) = buffer.withUnsafeMutableBytes { end.read(into: $0) }
+        #expect(count == bytes.count)
+        let mark = try #require(end.behind())
+        #expect(mark == UInt64(bytes.count))
+        #expect(!end.reached(mark))
+        end.caughtUp()
+        #expect(end.reached(mark))
+        #expect(end.behind() == nil)
     }
 
     /// What `PipeEnd` asks the pipe (`FIONREAD`, by its number): bytes written and not read are
