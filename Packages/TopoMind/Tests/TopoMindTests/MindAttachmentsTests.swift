@@ -8,6 +8,13 @@ import TopoTurn
 
 /// A file attached on the phone reaches the mind on the Mac: the phone's record (`TurnAttachment`)
 /// is fetched, placed in the mind's home, and the words the mind is given name that path (#859).
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func add() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
 @Suite(.serialized) struct MindAttachmentsTests {
     static let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
     static let said = "what is this\n\n[Attached in Topo from this phone: an image, kept at /home/topo/shared/\(nonce)/IMG_0022.jpeg (5 bytes)]"
@@ -110,7 +117,7 @@ import TopoTurn
         var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
                                                       claude: rig.claude, environment: rig.environment)
         configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
-        configuration.attachmentsDone = { try? await database.delete($0.map(TurnAttachment.recordID(nonce:))) }
+        configuration.attachmentsDone = { (try? await database.delete($0.map(TurnAttachment.recordID(nonce:)))) != nil }
         let brain = NativeBrain(configuration)
         let person = turn("phone", 1, .person, Self.said)
         await brain.prepare([person], context: [])
@@ -119,6 +126,9 @@ import TopoTurn
         // Nothing goes before the reply is in the log.
         #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) != nil)
         await brain.landed(turn("mac-hub", 1, .assistant, reply.text, parents: [person.ref]), nonce: asked.nonce)
+        for _ in 0..<200 where try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(try await database.fetch(TurnAttachment.recordID(nonce: Self.nonce)) == nil)
         // A fresh brain, as after a relaunch, asked of the same turn: the home's copy, not "no copy came".
         let again = NativeBrain(configuration)
@@ -128,6 +138,36 @@ import TopoTurn
         #expect(rig.inputs.last?.contains("kept at \(placed.path) (5 bytes)]") == true)
         await brain.shutdown()
         await again.shutdown()
+    }
+
+    /// The delete is asked for once per record, and a reply landing never waits on it: a delete
+    /// that does not return still leaves the ledger's input settled.
+    @Test func aDeleteThatNeverReturnsHoldsNothingAndIsAskedOnce() async throws {
+        let rig = try Rig()
+        let database = InMemoryRecordDatabase()
+        let line = try #require(AttachmentLine.find(in: Self.said))
+        try await TurnAttachment.save(line, data: Self.bytes, by: DeviceID("phone"), to: database)
+        let asks = Counter()
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
+                                                      claude: rig.claude, environment: rig.environment)
+        configuration.attachments = { try await TurnAttachment.fetch($0, from: database) }
+        configuration.attachmentsDone = { _ in
+            asks.add()
+            try? await Task.sleep(for: .seconds(3600))
+            return true
+        }
+        let brain = NativeBrain(configuration)
+        let person = turn("phone", 1, .person, Self.said)
+        await brain.prepare([person], context: [])
+        let asked = request(person)
+        let reply = try await brain.answer(asked)
+        let landed = turn("mac-hub", 1, .assistant, reply.text, parents: [person.ref])
+        await brain.landed(landed, nonce: asked.nonce)
+        await brain.landed(landed, nonce: asked.nonce)
+        for _ in 0..<200 where asks.value == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(asks.value == 1)
+        #expect(await brain.owed() == nil)
+        await brain.shutdown()
     }
 
     @Test func aStoreThatDoesNotAnswerIsToldApartFromAFileNeverSent() async throws {

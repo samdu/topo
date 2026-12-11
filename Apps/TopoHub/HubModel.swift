@@ -546,7 +546,13 @@ final class HubModel {
         if let zone = database as? any ZoneDatabase {
             // A record that will not go stays for the next reply to take away; nothing waits on it.
             made.attachmentsDone = { nonces in
-                do { try await zone.delete(nonces.map(TurnAttachment.recordID(nonce:))) } catch { Perf.mark("hub.attachment.kept") }
+                do {
+                    try await zone.delete(nonces.map(TurnAttachment.recordID(nonce:)))
+                    return true
+                } catch {
+                    Perf.mark("hub.attachment.kept")
+                    return false
+                }
             }
         }
         let configuration = made

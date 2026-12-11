@@ -1459,22 +1459,6 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertNil(none)
     }
 
-    /// A demotion writes what was waiting as a limb's turns, and a waiting turn's file goes with it.
-    func testADemotionCarriesTheFileOfAWaitingTurn() async throws {
-        let db = InMemoryRecordDatabase()
-        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
-        let nonce = "0a1b2c3d-0000-4000-8000-00000000abcd"
-        let words = "[Attached in Topo from this phone: a file, kept at /home/topo/shared/\(nonce)/a.pdf (3 bytes)]"
-        phone.attachmentData = { _ in Data("pdf".utf8) }
-        XCTAssertTrue(phone.willSend(words, nonce: nonce, whole: true))
-        await phone.demote()
-        let logged = try await log(db).map(\.text)
-        XCTAssertEqual(logged, [words])
-        let line = try XCTUnwrap(AttachmentLine.find(in: words))
-        let fetched = try await TurnAttachment.fetch(line, from: db)
-        XCTAssertEqual(fetched, .file(Data("pdf".utf8)))
-    }
-
     /// The file goes before the turn: while it is being read and sent the turn is not in the log.
     /// A sign-out meanwhile sends neither.
     func testALimbsTurnWaitsForItsFileAndASignOutSendsNeither() async throws {

@@ -686,8 +686,6 @@ final class Harness {
             let writer: TurnWriter
             if let existing = self.writer { writer = existing } else { writer = try await log.writer(for: device) }
             while let next = pending.first {
-                // A file the words name goes before them, as on any limb's turn (`sendAttachment`).
-                if let sending = sendAttachment(of: next.text) { await sending.value }
                 let transcript = try await log.read()
                 let person = try await writer.append(.person, next.text, continuing: transcript, nonce: next.nonce)
                 show(person)

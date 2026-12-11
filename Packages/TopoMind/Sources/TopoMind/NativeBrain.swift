@@ -96,7 +96,8 @@ public actor NativeBrain: Brain {
         /// nonces), once a reply over them is in the log; the hub sets it over its database. Each
         /// device's feed downloads a record's file while it stands, so it stands no longer than
         /// the turn needs it.
-        public var attachmentsDone: (@Sendable ([String]) async -> Void)?
+        /// Answers whether they went; one that did not is asked again at the next reply.
+        public var attachmentsDone: (@Sendable ([String]) async -> Bool)?
 
         public static let defaultClaude = URL(fileURLWithPath: NSHomeDirectory()).appending(path: ".local/bin/claude")
 
@@ -166,6 +167,8 @@ public actor NativeBrain: Brain {
     /// What became of the file each turn being answered names, by the turn's ref (`prepare`):
     /// what the words handed to the mind say of it. Only the turns of the last `prepare` are kept.
     private var brought: [TurnRef: (line: AttachmentLine, outcome: MindAttachments.Outcome)] = [:]
+    /// The nonces whose records this brain has asked to remove (`letAttachmentsGo`).
+    private var letGo: Set<String> = []
     /// Told each piece of a turn's reply as Claude Code writes it, once the turn is its own: a
     /// message begun, its words, a tool call begun, that it is thinking, a tool call's name, the
     /// file it writes, its id and one-line summary, and each result's outcome and size
@@ -285,7 +288,7 @@ public actor NativeBrain: Brain {
     }
 
     public func landed(_ reply: Turn, nonce: String) async {
-        await letAttachmentsGo()
+        defer { letAttachmentsGo() }
         guard readLedger(), let pending = ledger.pending, pending.nonce == nonce else { return }
         // Another device's reply under the nonce, for an input never known taken up, counts nothing.
         if pending.state != .sent { count(pending) }
@@ -358,13 +361,25 @@ public actor NativeBrain: Brain {
 
     /// The records of the files `prepare` placed in the mind's home, removed: a reply over them is
     /// in the log, and a turn asked again finds its file in the home (`MindAttachments.bring`).
-    private func letAttachmentsGo() async {
+    /// Each is asked for once, in a task of its own: nothing of the pass waits on the delete.
+    private func letAttachmentsGo() {
         guard let done = configuration.attachmentsDone else { return }
         let nonces = brought.values.compactMap { kept -> String? in
-            if case .placed = kept.outcome { return kept.line.nonce } else { return nil }
+            if case .placed = kept.outcome, !letGo.contains(kept.line.nonce) { return kept.line.nonce } else { return nil }
         }
         guard !nonces.isEmpty else { return }
-        await done(nonces)
+        letGo.formUnion(nonces)
+        let epoch = self.epoch
+        Task {
+            guard !(await done(nonces)) else { return }
+            await self.keep(nonces, epoch: epoch)
+        }
+    }
+
+    /// Records that did not go: asked again at the next reply, under the same conversation.
+    private func keep(_ nonces: [String], epoch: Int) {
+        guard self.epoch == epoch else { return }
+        letGo.subtract(nonces)
     }
 
     /// `turn` as the mind is given it: the words of a turn whose file `prepare` brought made to say
@@ -381,6 +396,7 @@ public actor NativeBrain: Brain {
     public func forget() async {
         epoch += 1
         brought = [:]
+        letGo = []
         let gone = resident
         resident = nil
         ledger = MindLedger()
