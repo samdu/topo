@@ -4,7 +4,8 @@
 # step name rather than copied, so a break in the workflow's snippets turns this red — against
 # fake verdicts carrying a fake secret's value. It holds that no secret value survives into the
 # file that is uploaded, that sanitising changes nothing the gate decides, and that every way the
-# file can be absent or unusable fails closed, and that the review cap holds the merge with the cap
+# file can be absent or unusable fails closed, that the review's transcript (`Seal the review's
+# transcript`) is uploaded encrypted and holds no secret value either, and that the review cap holds the merge with the cap
 # as its reason. No network, no runner, no real secret: every value
 # here is invented.
 #
@@ -64,6 +65,7 @@ PY
 }
 
 extract "Sanitise the verdict" > "$work/sanitise.sh" || exit 2
+extract "Seal the review's transcript" > "$work/seal.sh" || exit 2
 extract "Enforce the review verdict" > "$work/gate.sh" || exit 2
 extract "Assert a verdict was produced and delivered" > "$work/reviewer-ran.sh" || exit 2
 [ -s "$work/sanitise.sh" ] && [ -s "$work/gate.sh" ] && [ -s "$work/reviewer-ran.sh" ] || { echo "extracted an empty snippet" >&2; exit 2; }
@@ -241,6 +243,65 @@ if sanitise prose "$work/prose-scoped.json"; then
     echo "ok   prose-sanitised: no secret value, has_verdict false"
   fi
 fi
+
+# The transcript, sealed to a certificate made here and opened with its key: the review's own
+# rollout, the first of two, without the login as it was given, as the CLI rotated it, or any other
+# secret's value. Each value holds characters JSON escapes, and is in the rollout as a string and in
+# a string that is itself JSON, twice over. The step fails with no rollout, so nothing is uploaded.
+seal() {
+  (cd "$work/seal" && RUNNER_TEMP="$work/seal" CODEX_HOME="$work/seal/codex-home" \
+    CODEX_AUTH_JSON="$(cat "$work/seal/given.json")" TS_OAUTH_CLIENT_ID=$'fake-client"id\n' \
+    TS_OAUTH_SECRET=$'fake-tailscale\nsecret\n' GITHUB_TOKEN='fake-github\token' bash "$work/seal.sh") > "$work/seal.log" 2>&1
+}
+day="$work/seal/codex-home/sessions/2026/12/12"
+mkdir -p "$day" "$work/seal/.github"
+openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=test -days 2 -keyout "$work/seal/key.pem" \
+  -out "$work/seal/.github/codex-rollout.pem" 2>/dev/null
+python3 - "$work/seal" "$day" <<'PY'
+import json, sys
+
+root, day = sys.argv[1:3]
+given, rotated = 'fake-given-login"7f3a9c11', "fake-rotated-login\n91c0aa5e"
+json.dump({"tokens": {"refresh_token": given}}, open(root + "/given.json", "w"))
+json.dump({"tokens": {"access_token": rotated}}, open(root + "/codex-home/auth.json", "w"))
+values = [given, rotated, 'fake-client"id', "fake-tailscale\nsecret", "fake-github\\token"]
+with open(day + "/rollout-1.jsonl", "w") as f:
+    for record in ({"type": "session_meta"}, {"plain": values}, {"nested": json.dumps(values)},
+                   {"twice": json.dumps({"output": json.dumps(values)})}):
+        f.write(json.dumps(record) + "\n")
+    f.write('{"torn": "')
+open(day + "/rollout-2.jsonl", "w").write('{"type": "another"}\n')
+PY
+if ! seal; then
+  fail "seal: the step failed: $(cat "$work/seal.log")"
+else
+  stars='"***", "***", "***", "***", "***"'
+  is "seal: the first rollout, with no secret's value, opened with the key" \
+    "$(openssl cms -decrypt -binary -inform DER -in "$work/seal/rollout.cms" -inkey "$work/seal/key.pem" | jq -c \
+      'if .plain then .plain elif .nested then (.nested | fromjson) elif .twice then (.twice | fromjson | .output | fromjson) else . end')" \
+    "{\"type\":\"session_meta\"}"$'\n'"$(for _ in 1 2 3; do echo "[${stars//, /,}]"; done)"
+  if grep -qa session_meta "$work/seal/rollout.cms"; then fail "seal: the artifact is readable without the key"; else ok "seal: the artifact is not readable"; fi
+fi
+rm "$day/rollout-1.jsonl" "$day/rollout-2.jsonl"
+if seal; then fail "seal: no rollout, and the step passed"; else ok "seal: no rollout fails the step"; fi
+
+# What the workflow does with the sealed file: uploaded under the name buddybox asks for, only when
+# the sealing step succeeded, and neither step able to fail the job.
+step() {  # step <name> — the step's own lines
+  awk -v name="- name: $1" '{ t = $0; sub(/^ +/, "", t) } t == name { on = 1; print; next } on && t ~ /^- / { exit } on' "$workflow"
+}
+has() {  # has <step> <line>
+  if step "$1" | grep -qF -- "$2"; then ok "$1: $2"; else fail "$1: no '$2'"; fi
+}
+for s in "Seal the review's transcript" "Leave the transcript for buddybox"; do
+  has "$s" "continue-on-error: true"
+  has "$s" "timeout-minutes: 2"
+done
+has "Leave the transcript for buddybox" "steps.seal.outcome == 'success'"
+has "Leave the transcript for buddybox" "uses: actions/upload-artifact@"
+has "Leave the transcript for buddybox" "name: codex-rollout"
+has "Leave the transcript for buddybox" 'path: ${{ runner.temp }}/rollout.cms'
+has "Leave the transcript for buddybox" "retention-days: 14"
 
 # A re-review's summary is several lines (its list of earlier findings), and one of them is the
 # very line a fixed block delimiter would be, so the recorded summary has to survive both intact.
