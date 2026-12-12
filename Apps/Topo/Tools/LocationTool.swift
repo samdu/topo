@@ -10,6 +10,15 @@ struct LocationFix: Sendable, Equatable {
     var at: Date
     var precise: Bool
     var place: String?
+    /// Metres above sea level, and how far out that may be; nil where Core Location has none.
+    var altitude: Double?
+    var altitudeAccuracy: Double?
+    /// Metres a second over the ground; nil where Core Location could not tell.
+    var speed: Double?
+    /// Degrees from true north the phone is moving towards; nil at rest or untold.
+    var course: Double?
+    /// The storey of a building Core Location places the phone on, where it knows the building.
+    var floor: Int?
 }
 
 /// Where the phone is: Core Location on the phone, a fake in the suites.
@@ -30,7 +39,9 @@ struct LocationTool: Tool {
     let name = "location"
     let summary = "where the phone is now, and the place's name"
     let usage = """
-    topo location                       latitude, longitude, accuracy, the fix's age, and the place
+    topo location                       latitude, longitude, accuracy, the fix's age, and the place;
+                                        altitude, speed, course and floor too, each only when Core
+                                        Location measured it
 
     The place line is `place NAME (ADDRESS) — nearest address …` when the phone is inside a place the
     vault's places.json names, and `place (nearest address) …` otherwise: the geocoder's house number
@@ -64,6 +75,22 @@ struct LocationTool: Tool {
         return place + (nearest.map { " — nearest address " + $0 } ?? "")
     }
 
+    /// The altitude, speed, course and floor lines, each only for a value that is one: Core
+    /// Location says a negative accuracy, speed or course for a value it did not measure, and the
+    /// locator leaves those nil, so a number that is not finite is all that is left to refuse.
+    static func motion(_ fix: LocationFix) -> [String] {
+        var lines: [String] = []
+        if let altitude = fix.altitude, altitude.isFinite {
+            var line = String(format: "altitude %.0f m", altitude)
+            if let within = fix.altitudeAccuracy, within.isFinite, within > 0 { line += String(format: " (within %.0f m)", within) }
+            lines.append(line)
+        }
+        if let speed = fix.speed, speed.isFinite, speed >= 0 { lines.append(String(format: "speed %.1f m/s", speed)) }
+        if let course = fix.course, course.isFinite, course >= 0 { lines.append(String(format: "course %.0f degrees from north", course)) }
+        if let floor = fix.floor { lines.append("floor \(floor)") }
+        return lines
+    }
+
     func run(_ arguments: [String]) async -> ToolReply {
         await PhoneTool.run(authorizer, broker: broker, usage: usage, parse: {
             guard arguments.isEmpty else { throw Misuse("location takes no arguments") }
@@ -75,6 +102,7 @@ struct LocationTool: Tool {
                 String(format: "accuracy %.0f m", fix.accuracy) + (fix.precise ? "" : " (approximate: the person allows only an approximate location)"),
                 "at \(ToolDates.write(fix.at)) (\(max(0, Int(now().timeIntervalSince(fix.at)))) s ago)",
             ]
+            lines += Self.motion(fix)
             let reading = await places()
             if let line = Self.placeLine(Self.named(fix, among: reading.places), nearest: fix.place) { lines.append(line) }
             var notes = reading.notes
@@ -157,7 +185,12 @@ struct CoreLocationLocator: Locator {
         let place = named ? await Self.place(of: location) : nil
         return LocationFix(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
                            accuracy: location.horizontalAccuracy, at: location.timestamp,
-                           precise: await permission.precise, place: place)
+                           precise: await permission.precise, place: place,
+                           altitude: location.verticalAccuracy > 0 ? location.altitude : nil,
+                           altitudeAccuracy: location.verticalAccuracy > 0 ? location.verticalAccuracy : nil,
+                           speed: location.speed >= 0 ? location.speed : nil,
+                           course: location.course >= 0 ? location.course : nil,
+                           floor: location.floor?.level)
     }
 
     private static func place(of location: CLLocation) async -> String? {
