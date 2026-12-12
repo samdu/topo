@@ -51,6 +51,8 @@ An engineer has the `buildbot` agent (`.claude/agents/buildbot.md`) start the ru
 
 The reviewer runs only on a PR that is ready and whose `test` is green, so a suite that did not pass spends no round. A run learns whether the PR is ready from the API as it starts (`review_cap`), never from the event that started it: marking a PR ready and pushing to it a second apart start two runs on one head, the later one cancels the other (one run per PR, `cancel-in-progress`), and whichever survives reads the PR as ready.
 
+The review's transcript is kept: the `codex` job leaves it as the artifact `codex-rollout`, and buddybox archives it in session-store as `codex:topo-ci` (dotfiles `tools/codex-upload`). The repository is public, so the artifact is encrypted to `.github/codex-rollout.pem`, whose key is on buddybox alone. If that key is lost, `codex-upload --cert` there makes another and prints the certificate to commit.
+
 A PR opened from a host with no Mac passes `test` only when its paths need no suite; anything else is validated from a worktree on buddybox. Nothing runs the suites on main on a schedule: a regression in recognition from a change off the voice path shows at the next commit whose paths take the full lane, or when a branch's pushed head is run through it by hand (`scripts/validate-and-push.sh --no-push --suites topo_ui --lane full`, from that branch's worktree; the script refuses main and a detached HEAD).
 
 ## What the UI tests can and cannot see
