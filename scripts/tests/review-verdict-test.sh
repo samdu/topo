@@ -4,7 +4,8 @@
 # step name rather than copied, so a break in the workflow's snippets turns this red — against
 # fake verdicts carrying a fake secret's value. It holds that no secret value survives into the
 # file that is uploaded, that sanitising changes nothing the gate decides, and that every way the
-# file can be absent or unusable fails closed, and that the review cap holds the merge with the cap
+# file can be absent or unusable fails closed, that the review's transcript (`Seal the review's
+# transcript`) is uploaded encrypted and holds no secret value either, and that the review cap holds the merge with the cap
 # as its reason. No network, no runner, no real secret: every value
 # here is invented.
 #
@@ -64,6 +65,7 @@ PY
 }
 
 extract "Sanitise the verdict" > "$work/sanitise.sh" || exit 2
+extract "Seal the review's transcript" > "$work/seal.sh" || exit 2
 extract "Enforce the review verdict" > "$work/gate.sh" || exit 2
 extract "Assert a verdict was produced and delivered" > "$work/reviewer-ran.sh" || exit 2
 [ -s "$work/sanitise.sh" ] && [ -s "$work/gate.sh" ] && [ -s "$work/reviewer-ran.sh" ] || { echo "extracted an empty snippet" >&2; exit 2; }
@@ -241,6 +243,34 @@ if sanitise prose "$work/prose-scoped.json"; then
     echo "ok   prose-sanitised: no secret value, has_verdict false"
   fi
 fi
+
+# The transcript, sealed to a certificate made here and opened with its key: the review's own
+# rollout, the first of two, without the login as it was given, as the CLI rotated it, or any other
+# secret's value. The step fails with no rollout, so nothing is uploaded.
+seal() {
+  (cd "$work/seal" && RUNNER_TEMP="$work/seal" CODEX_HOME="$work/seal/codex-home" \
+    CODEX_AUTH_JSON="{\"tokens\": {\"refresh_token\": \"$FAKE_AUTH\"}}" TS_OAUTH_CLIENT_ID='' TS_OAUTH_SECRET="$FAKE_TS_SECRET" \
+    GITHUB_TOKEN='' bash "$work/seal.sh") > "$work/seal.log" 2>&1
+}
+day="$work/seal/codex-home/sessions/2026/12/12"
+rotated='fake-rotated-login-91c0aa5e7d'
+mkdir -p "$day" "$work/seal/.github"
+openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=test -days 2 -keyout "$work/seal/key.pem" \
+  -out "$work/seal/.github/codex-rollout.pem" 2>/dev/null
+printf '{"tokens": {"access_token": "%s"}}' "$rotated" > "$work/seal/codex-home/auth.json"
+printf '{"type": "session_meta"}\n{"said": "%s %s %s"}\n' "$FAKE_AUTH" "$rotated" "$FAKE_TS_SECRET" > "$day/rollout-1.jsonl"
+echo '{"type": "another"}' > "$day/rollout-2.jsonl"
+if ! seal; then
+  fail "seal: the step failed: $(cat "$work/seal.log")"
+else
+  is "seal: the first rollout, with no secret's value, opened with the key" \
+    "$(openssl cms -decrypt -binary -inform DER -in "$work/seal/rollout.cms" -inkey "$work/seal/key.pem")" \
+    '{"type": "session_meta"}
+{"said": "*** *** ***"}'
+  if grep -qa session_meta "$work/seal/rollout.cms"; then fail "seal: the artifact is readable without the key"; else ok "seal: the artifact is not readable"; fi
+fi
+rm "$day/rollout-1.jsonl" "$day/rollout-2.jsonl"
+if seal; then fail "seal: no rollout, and the step passed"; else ok "seal: no rollout fails the step"; fi
 
 # A re-review's summary is several lines (its list of earlier findings), and one of them is the
 # very line a fixed block delimiter would be, so the recorded summary has to survive both intact.

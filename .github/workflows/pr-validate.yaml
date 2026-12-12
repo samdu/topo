@@ -871,6 +871,66 @@ jobs:
             --output-last-message "$RUNNER_TEMP/verdict.json" \
             -
 
+      # The review's whole transcript, with what it cost in tokens, goes to
+      # session-store in the house. This VM reaches nothing there and is
+      # deleted with the job, so the transcript leaves as an artifact that
+      # buddybox collects (dotfiles `tools/codex-upload`). Anyone can download
+      # an artifact of this repository, so it is encrypted to
+      # `.github/codex-rollout.pem`, whose key is on buddybox alone, and every
+      # registered secret's value is taken out of it first. The first rollout by name is
+      # the review's own. Nothing here decides a merge, so a failure is a
+      # warning.
+      - name: Seal the review's transcript
+        id: seal
+        if: ${{ always() && steps.run_codex.outcome != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CODEX_HOME: ${{ runner.temp }}/codex-home
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' \
+            | openssl cms -encrypt -aes256 -binary -outform DER -out "$RUNNER_TEMP/rollout.cms" .github/codex-rollout.pem
+          import json, os, pathlib, sys
+
+          home = pathlib.Path(os.environ["CODEX_HOME"])
+          rollouts = sorted(home.glob("sessions/*/*/*/rollout-*.jsonl"), key=lambda p: p.name)
+          if not rollouts:
+              sys.exit("Codex left no rollout")
+
+          # The login as it was given and as the CLI rotated it.
+          def strings(v):
+              if isinstance(v, dict):
+                  v = list(v.values())
+              if isinstance(v, list):
+                  return [s for item in v for s in strings(item)]
+              return [v] if isinstance(v, str) and len(v) >= 20 else []
+
+          values = [os.environ.get(n, "") for n in ("TS_OAUTH_CLIENT_ID", "TS_OAUTH_SECRET", "GITHUB_TOKEN")]
+          for login in (os.environ["CODEX_AUTH_JSON"], (home / "auth.json").read_text()):
+              values += strings(json.loads(login))
+          text = rollouts[0].read_text()
+          for value in filter(None, values):
+              text = text.replace(value, "***")
+          sys.stdout.write(text)
+          PY
+
+      - name: Leave the transcript for buddybox
+        if: ${{ always() && steps.seal.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7
+        with:
+          name: codex-rollout
+          path: ${{ runner.temp }}/rollout.cms
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
       # The diff-scope rule from the header. Writes `scoped.json`, which the
       # sanitise step below is the only reader of: a valid verdict leaves here
       # with its findings split into `findings` (kept) and `demoted` (cite only
