@@ -464,6 +464,16 @@ final class HubModel {
                 DevicesTool(devices: everyDevice),
                 InboxTool(hear: { [weak self] text in await self?.hubMind?.hear(text) ?? false }),
                 widgets,
+                // The person's notes, read by a script the Notes app answers. Making the tool asks
+                // for nothing: the first call's Apple event raises macOS's Automation prompt, and
+                // the script is ended at its bound whether or not the person has answered.
+                NotesTool(store: ScriptedNotes(run: { environment in
+                    let ran = await InboxService.shell(
+                        ScriptedNotes.command, in: FileManager.default.temporaryDirectory,
+                        environment: environment.merging(["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]) { given, _ in given },
+                        bound: ScriptedNotes.bound)
+                    return (ran.status, ran.output)
+                })),
                 // `op` on this Mac, with the token read from the keychain at each call; the hub has
                 // no sign-out whose refused clear would stand (`refusal`).
                 SecretTool(store: connections.store, onePassword: MacOnePassword(), refusal: { nil },
