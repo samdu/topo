@@ -876,8 +876,9 @@ jobs:
       # deleted with the job, so the transcript leaves as an artifact that
       # buddybox collects (dotfiles `tools/codex-upload`). Anyone can download
       # an artifact of this repository, so it is encrypted to
-      # `.github/codex-rollout.pem`, whose key is on buddybox alone, and every
-      # registered secret's value is taken out of it first. The first rollout by name is
+      # `.github/codex-rollout.pem`, whose key is on buddybox alone, and the
+      # values of the login and of the three other credentials named below are
+      # taken out of it first. The first rollout by name is
       # the review's own. Nothing here decides a merge, so a failure is a
       # warning.
       - name: Seal the review's transcript
@@ -901,6 +902,8 @@ jobs:
           rollouts = sorted(home.glob("sessions/*/*/*/rollout-*.jsonl"), key=lambda p: p.name)
           if not rollouts:
               sys.exit("Codex left no rollout")
+          if len(rollouts) > 1:
+              print(f"{len(rollouts) - 1} more, of agents the review started, left out", file=sys.stderr)
 
           # The login as it was given and as the CLI rotated it.
           def strings(v):
