@@ -246,31 +246,62 @@ fi
 
 # The transcript, sealed to a certificate made here and opened with its key: the review's own
 # rollout, the first of two, without the login as it was given, as the CLI rotated it, or any other
-# secret's value. The step fails with no rollout, so nothing is uploaded.
+# secret's value. Each value holds characters JSON escapes, and is in the rollout as a string and in
+# a string that is itself JSON, twice over. The step fails with no rollout, so nothing is uploaded.
 seal() {
   (cd "$work/seal" && RUNNER_TEMP="$work/seal" CODEX_HOME="$work/seal/codex-home" \
-    CODEX_AUTH_JSON="{\"tokens\": {\"refresh_token\": \"$FAKE_AUTH\"}}" TS_OAUTH_CLIENT_ID='' TS_OAUTH_SECRET="$FAKE_TS_SECRET" \
-    GITHUB_TOKEN='' bash "$work/seal.sh") > "$work/seal.log" 2>&1
+    CODEX_AUTH_JSON="$(cat "$work/seal/given.json")" TS_OAUTH_CLIENT_ID=$'fake-client"id\n' \
+    TS_OAUTH_SECRET=$'fake-tailscale\nsecret\n' GITHUB_TOKEN='fake-github\token' bash "$work/seal.sh") > "$work/seal.log" 2>&1
 }
 day="$work/seal/codex-home/sessions/2026/12/12"
-rotated='fake-rotated-login-91c0aa5e7d'
 mkdir -p "$day" "$work/seal/.github"
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=test -days 2 -keyout "$work/seal/key.pem" \
   -out "$work/seal/.github/codex-rollout.pem" 2>/dev/null
-printf '{"tokens": {"access_token": "%s"}}' "$rotated" > "$work/seal/codex-home/auth.json"
-printf '{"type": "session_meta"}\n{"said": "%s %s %s"}\n' "$FAKE_AUTH" "$rotated" "$FAKE_TS_SECRET" > "$day/rollout-1.jsonl"
-echo '{"type": "another"}' > "$day/rollout-2.jsonl"
+python3 - "$work/seal" "$day" <<'PY'
+import json, sys
+
+root, day = sys.argv[1:3]
+given, rotated = 'fake-given-login"7f3a9c11', "fake-rotated-login\n91c0aa5e"
+json.dump({"tokens": {"refresh_token": given}}, open(root + "/given.json", "w"))
+json.dump({"tokens": {"access_token": rotated}}, open(root + "/codex-home/auth.json", "w"))
+values = [given, rotated, 'fake-client"id', "fake-tailscale\nsecret", "fake-github\\token"]
+with open(day + "/rollout-1.jsonl", "w") as f:
+    for record in ({"type": "session_meta"}, {"plain": values}, {"nested": json.dumps(values)},
+                   {"twice": json.dumps({"output": json.dumps(values)})}):
+        f.write(json.dumps(record) + "\n")
+    f.write('{"torn": "')
+open(day + "/rollout-2.jsonl", "w").write('{"type": "another"}\n')
+PY
 if ! seal; then
   fail "seal: the step failed: $(cat "$work/seal.log")"
 else
+  stars='"***", "***", "***", "***", "***"'
   is "seal: the first rollout, with no secret's value, opened with the key" \
-    "$(openssl cms -decrypt -binary -inform DER -in "$work/seal/rollout.cms" -inkey "$work/seal/key.pem")" \
-    '{"type": "session_meta"}
-{"said": "*** *** ***"}'
+    "$(openssl cms -decrypt -binary -inform DER -in "$work/seal/rollout.cms" -inkey "$work/seal/key.pem" | jq -c \
+      'if .plain then .plain elif .nested then (.nested | fromjson) elif .twice then (.twice | fromjson | .output | fromjson) else . end')" \
+    "{\"type\":\"session_meta\"}"$'\n'"$(for _ in 1 2 3; do echo "[${stars//, /,}]"; done)"
   if grep -qa session_meta "$work/seal/rollout.cms"; then fail "seal: the artifact is readable without the key"; else ok "seal: the artifact is not readable"; fi
 fi
 rm "$day/rollout-1.jsonl" "$day/rollout-2.jsonl"
 if seal; then fail "seal: no rollout, and the step passed"; else ok "seal: no rollout fails the step"; fi
+
+# What the workflow does with the sealed file: uploaded under the name buddybox asks for, only when
+# the sealing step succeeded, and neither step able to fail the job.
+step() {  # step <name> — the step's own lines
+  awk -v name="- name: $1" '{ t = $0; sub(/^ +/, "", t) } t == name { on = 1; print; next } on && t ~ /^- / { exit } on' "$workflow"
+}
+has() {  # has <step> <line>
+  if step "$1" | grep -qF -- "$2"; then ok "$1: $2"; else fail "$1: no '$2'"; fi
+}
+for s in "Seal the review's transcript" "Leave the transcript for buddybox"; do
+  has "$s" "continue-on-error: true"
+  has "$s" "timeout-minutes: 2"
+done
+has "Leave the transcript for buddybox" "steps.seal.outcome == 'success'"
+has "Leave the transcript for buddybox" "uses: actions/upload-artifact@"
+has "Leave the transcript for buddybox" "name: codex-rollout"
+has "Leave the transcript for buddybox" 'path: ${{ runner.temp }}/rollout.cms'
+has "Leave the transcript for buddybox" "retention-days: 14"
 
 # A re-review's summary is several lines (its list of earlier findings), and one of them is the
 # very line a fixed block delimiter would be, so the recorded summary has to survive both intact.

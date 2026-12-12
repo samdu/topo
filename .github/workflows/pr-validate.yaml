@@ -913,10 +913,35 @@ jobs:
           values = [os.environ.get(n, "") for n in ("TS_OAUTH_CLIENT_ID", "TS_OAUTH_SECRET", "GITHUB_TOKEN")]
           for login in (os.environ["CODEX_AUTH_JSON"], (home / "auth.json").read_text()):
               values += strings(json.loads(login))
-          text = rollouts[0].read_text()
-          for value in filter(None, values):
-              text = text.replace(value, "***")
-          sys.stdout.write(text)
+
+          # A value is looked for in each record's decoded strings, as it is and as
+          # JSON writes it, since a tool's output is often JSON itself, or JSON in
+          # JSON. Surrounding whitespace is not part of what is looked for. The
+          # longest goes first, so one that contains another is replaced whole.
+          forms = set()
+          for value in filter(None, (v.strip() for v in values)):
+              for _ in range(3):
+                  forms.add(value)
+                  value = json.dumps(value)[1:-1]
+          forms = sorted(forms, key=len, reverse=True)
+
+          def clean(v):
+              if isinstance(v, dict):
+                  return {clean(k): clean(x) for k, x in v.items()}
+              if isinstance(v, list):
+                  return [clean(x) for x in v]
+              if isinstance(v, str):
+                  for form in forms:
+                      v = v.replace(form, "***")
+              return v
+
+          # A line that is not JSON, one a killed CLI left half written, is dropped.
+          for line in rollouts[0].read_text(errors="replace").split("\n"):
+              try:
+                  record = json.loads(line)
+              except ValueError:
+                  continue
+              print(json.dumps(clean(record)))
           PY
 
       - name: Leave the transcript for buddybox
