@@ -2,8 +2,8 @@
 # scripts/check-identity.py against hand-made products, with a codesign that answers each bundle's
 # entitlements from a file in it: a whole Topo and a whole Topo Test pass, each as itself alone;
 # and a Topo Test with one name of the released app's left in any one place, a plist's or a
-# signature's, or signed for CloudKit's Production or for no environment named, is refused naming
-# the bundle and the key. Unsigned, it passes unless `--signed`.
+# signature's, or signed for CloudKit's Production, by name or by naming none on a build that may not
+# be debugged, is refused naming the bundle and the key. Unsigned, it passes unless `--signed`.
 set -uo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
@@ -33,7 +33,7 @@ CONTAINERS, ENVIRONMENT = "com.apple.developer.icloud-container-identifiers", "c
 failures = []
 
 
-def product(identity, signed=True, environment="Development"):
+def product(identity, signed=True, environment="Development", debuggable=True):
     topo, name, scheme, icon = identity
     app = work / "Topo.app"
     shutil.rmtree(app, ignore_errors=True)
@@ -47,13 +47,14 @@ def product(identity, signed=True, environment="Development"):
             info["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconName": icon}}
         (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
         if signed:
-            said = {"application-identifier": f"{TEAM}.{topo}{suffix}",
+            said = {"application-identifier": f"{TEAM}.{topo}{suffix}", "get-task-allow": debuggable,
                     GROUPS: [f"group.{topo}.watch" if suffix.startswith(".watch") else f"group.{topo}"]}
             if suffix == "":
                 said[KEYCHAIN] = [f"{TEAM}.{topo}", f"{TEAM}.{topo}.connections"]
             if suffix in ("", ".watch"):
                 said[CONTAINERS] = ["iCloud.zone.hexagon.topo", "iCloud.zone.hexagon.topo.board"]
-                said[ENVIRONMENT] = environment
+                if environment:
+                    said[ENVIRONMENT] = environment
             (bundle / "entitlements.plist").write_bytes(plistlib.dumps(said))
     return app
 
@@ -85,6 +86,9 @@ as_test = ("--identity", str(settings), "--signed")
 expect("a whole Topo", product(TOPO), True, "--signed")
 expect("a Topo signed for Production", product(TOPO, environment="Production"), True, "--signed")
 expect("a whole Topo Test", product(TEST), True, *as_test)
+expect("a Topo Test xcodebuild signed and nothing exported", product(TEST, environment=None), True, *as_test)
+expect("a Topo Test signed for distribution, naming none", product(TEST, environment=None, debuggable=False), False, *as_test,
+       names=["Topo.app is signed for CloudKit's Production", "TopoWatch.app is signed for CloudKit's Production"])
 expect("its watch app alone", product(TEST) / "Watch/TopoWatch.app", True, *as_test, "--watch")
 expect("a Topo as Topo Test", product(TOPO), False, *as_test)
 expect("a Topo Test as Topo", product(TEST), False, "--signed")
@@ -113,7 +117,7 @@ for suffix, path in BUNDLES.items():
                              [f"{own}.connections", own], [own], None]
     if suffix in ("", ".watch"):
         signed[CONTAINERS] = [["iCloud.zone.hexagon.topo"], ["iCloud.zone.hexagon.topo.test"], None]
-        signed[ENVIRONMENT] = ["Production", None]
+        signed[ENVIRONMENT] = ["Production", ["Production", "Development"]]
     for key, values in signed.items():
         for value in values:
             app = product(TEST)

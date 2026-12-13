@@ -105,11 +105,13 @@ def check(bundle, suffix, want, must_sign, wrong):
     if suffix in ("", ".watch"):
         exactly("com.apple.developer.icloud-container-identifiers", CONTAINERS)
         if topo != RELEASED["TOPO_ID"]:
-            # A development signature says so by name; one that says Production, or says nothing, is
-            # not taken for it.
+            # As `CloudEnvironment` reads it. An export names the environment; a product xcodebuild
+            # signed and nothing exported names none, and is in Development when it may be debugged.
             environment = signed.get("com.apple.developer.icloud-container-environment")
+            if environment is None and signed.get("get-task-allow") is True:
+                environment = "Development"
             if environment != "Development":
-                wrong(f"{name} is signed for CloudKit's {environment or 'unnamed'} environment, not Development: "
+                wrong(f"{name} is signed for CloudKit's {environment or 'Production'} environment, not Development: "
                       "it would keep its records with the released app's")
 
 
