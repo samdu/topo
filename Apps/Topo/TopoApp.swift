@@ -110,8 +110,8 @@ struct TopoApp: App {
             PhotosTool(library: PhotoKitLibrary(), authorizer: PhotosAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
             ScreenTool(),
-            WidgetTool(judge: WidgetRunJudge(home: homeTool, notify: notify, reminders: reminders)),
-            ControlTool(judge: WidgetRunJudge(home: homeTool, notify: notify, reminders: reminders),
+            WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable })),
+            ControlTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
                         leftBehind: connections.leftBehind),
             ActivityTool(host: { ActivityKeeper.shared.host }, keeper: { ActivityKeeper.shared }),
             TimerTool(scheduler: TimerRecords.scheduler, records: .shared, broker: broker),
@@ -187,8 +187,10 @@ struct TopoApp: App {
             return HubNudge.Coming.begin(for: lease, mark: mark, keys: .shared)
         }
         // A widget's run control reaches the same tools, with `home` refusing a lock's and a
-        // door's target; a turn control's cue goes on this harness's line.
+        // door's target unless the tap came through the system's unlock; a turn control's cue
+        // goes on this harness's line.
         let widgetTable = WidgetActions.table(GuestResident.shared.toolTable)
+        let unlockedTable = ToolTable(GuestResident.shared.toolTable)
         // The app's own widget follows the newest reply the log brings.
         let defaultSurface = DefaultSurface()
         _defaultSurface = State(initialValue: defaultSurface)
@@ -203,7 +205,7 @@ struct TopoApp: App {
         TurnImages.endWith(.shared)
         ShortcutIntents.drain = { await shares.drain() }
         ShortcutIntents.landed = { [weak harness] in harness?.said($0) ?? false }
-        WidgetIntents.handler = WidgetTaps(cues: widgetCues, actions: WidgetActions(table: widgetTable))
+        WidgetIntents.handler = WidgetTaps(cues: widgetCues, actions: WidgetActions(table: widgetTable, unlocked: unlockedTable))
         TimerIntents.control = { await TimerControls.act($0, $1) }
         // Made now, so a sign-out before any slot is written still drops what the login owed.
         _ = SurfaceSync.shared
