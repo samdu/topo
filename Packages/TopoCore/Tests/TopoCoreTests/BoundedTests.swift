@@ -55,30 +55,26 @@ import Testing
         #expect(answer == nil)
     }
 
-    /// A cancel sent from a thread that may be preempted between setting the task's flag and
-    /// running its handler: still nil, never the work's answer to its own cancel.
-    @Test(.timeLimit(.minutes(1))) func aCancelFromAPreemptedThreadIsStillNil() async {
-        let stop = OSAllocatedUnfairLock(initialState: false)
-        let burners = (0..<ProcessInfo.processInfo.activeProcessorCount).map { _ in
-            Thread { while !stop.withLock({ $0 }) { _ = (0..<200).reduce(0, &+) } }
+    /// A cancel whose thread has set the task's flag and not yet run its handler, landing while the
+    /// tasks are made: nil at once, never the work's answer to its own cancel. The flag is answered
+    /// for (unset at the first read, set at the second) and no cancel is sent, so the handler never
+    /// runs and the second read alone can answer.
+    @Test func aCancelWhoseHandlerHasNotRunIsStillNil() async {
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let began = ContinuousClock.now
+        var reads = 0
+        let answer: Int? = await Bounded.within(.seconds(30), isCancelled: {
+            reads += 1
+            return reads > 1
+        }) {
+            try? await Task.sleep(for: .seconds(30))
+            cancelled.withLock { $0 = Task.isCancelled }
+            return 1
         }
-        burners.forEach { $0.qualityOfService = .userInitiated; $0.start() }
-        defer { stop.withLock { $0 = true } }
-        var values = 0
-        for i in 0..<5000 {
-            let call = Task.detached(priority: .high) { () -> Int? in
-                await Bounded.within(.seconds(60)) {
-                    try? await Task.sleep(for: .seconds(60))
-                    return 1
-                }
-            }
-            for _ in 0..<(i % 4) { await Task.yield() }
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                DispatchQueue.global(qos: .background).async { call.cancel(); done.resume() }
-            }
-            if await call.value != nil { values += 1 }
-        }
-        #expect(values == 0)
+        #expect(answer == nil)
+        #expect(reads == 2)
+        #expect(ContinuousClock.now - began < .seconds(10))
+        #expect(await eventually { cancelled.withLock { $0 } })
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {

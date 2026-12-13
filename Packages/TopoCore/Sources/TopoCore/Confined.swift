@@ -60,6 +60,13 @@ public enum Bounded {
     /// running at the bound or the cancel is told it is no longer wanted, and one that does not
     /// stop then is not waited for, its answer going nowhere.
     public static func within<T: Sendable>(_ bound: Duration, _ work: @escaping @Sendable () async -> T?) async -> T? {
+        await within(bound, isCancelled: { Task.isCancelled }, work)
+    }
+
+    /// `within`, with the read of the caller's cancelled flag named: a cancel sets the flag and
+    /// only then runs the handler, and a test stands between the two by answering for the flag.
+    static func within<T: Sendable>(_ bound: Duration, isCancelled: () -> Bool,
+                                    _ work: @escaping @Sendable () async -> T?) async -> T? {
         let answered = OSAllocatedUnfairLock(initialState: false)
         let tasks = OSAllocatedUnfairLock<[Task<Void, Never>]>(initialState: [])
         // Set once the continuation is there; the caller's cancel answers nil through it.
@@ -76,7 +83,7 @@ public enum Bounded {
                 }
                 resolve.withLock { $0 = answer }
                 // A cancel that landed before the answer was there to be given.
-                if Task.isCancelled {
+                if isCancelled() {
                     answer(nil)
                     return
                 }
@@ -87,7 +94,7 @@ public enum Bounded {
                                }]
                 tasks.withLock { $0 = started }
                 // A cancel that landed while the tasks were made, whose handler may not have run yet.
-                if Task.isCancelled {
+                if isCancelled() {
                     answer(nil)
                     started.forEach { $0.cancel() }
                 }

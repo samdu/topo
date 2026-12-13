@@ -46,6 +46,8 @@ A red suite is read one of two ways:
 - **The PR broke it.** The engineer fixes it. Nothing reaches the PM.
 - **The engineer believes it is flaky or environmental.** It says so to the PM, which is the arbiter and does not take its word: the evidence is the same test passing on a rerun of the same commit, or failing on main. The PM investigates, or has an investigator do it, and rules. Flaky: a fixer is dispatched at once, outside the cap of three sprint engineers, and the PR reruns once the fix lands. Not flaky: it goes back to the engineer as a real failure.
 
+A failure that recurs on one Mac gets a diagnosis assigned at its first or second occurrence. Pausing that Mac is a stopgap, reported alongside the fix being worked and never the response by itself (`docs/testing.md`, *Another Mac, by hand*).
+
 ## Device checks
 
 A `- [ ] device: …` box is a claim only a physical device can show. It is worded for a person holding the device: what to do there, and what they should then see. A box that wants more than one verification says how many, `- [ ] device(2): …`: the count sits in the box it governs, a box without one wants one, and both forms are unchecked boxes to the merge, so nothing about the merge gate reads the number.
