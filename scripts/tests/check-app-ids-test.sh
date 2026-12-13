@@ -72,7 +72,10 @@ for suffix in "" .widgets .share .broadcast .assets .watch .watch.widgets; do
   answer bare "ids['$suffix'].remove(G)"
   refused "$suffix with no app groups" bare "zone.hexagon.topo.test$suffix is without APP_GROUPS"
 done
-answer cloud "ids['.watch'].remove(C)"; refused "a watch with no iCloud" cloud "topo.test.watch is without ICLOUD"
+for suffix in "" .watch; do
+  answer cloud "ids['$suffix'].remove(C)"; refused "${suffix:-the phone} with no iCloud" cloud "topo.test$suffix is without ICLOUD"
+  answer push "ids['$suffix'].remove(P)"; refused "${suffix:-the phone} with no push" push "topo.test$suffix is without PUSH_NOTIFICATIONS"
+done
 answer home "ids[''].remove(H)"; refused "a phone with no HomeKit" home "is without HOMEKIT"
 answer paged "said['links']['next'] = 'more'"; refused "an answer in pages" paged "does not read"
 echo '{"data":[{}]}' > "$work/shapeless"; refused "an answer of another shape" shapeless "does not read"

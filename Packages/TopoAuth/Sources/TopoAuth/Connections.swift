@@ -72,8 +72,9 @@ extension ConnectionStore {
 }
 
 /// The keychain, service `zone.hexagon.topo.connections` (the identity's: `TopoIdentity`), one
-/// account a service, synced in the access group `syncGroup`, which the phone's app and the hub are both entitled to, so a token
-/// connected on either is the other's too (`KeychainItem.syncGroup`). A token an earlier build kept
+/// account a service, synced in the access group `syncGroup`, which Topo on the phone and the hub
+/// are both entitled to, so a token connected on either is the other's too
+/// (`KeychainItem.syncGroup`); Topo Test's is its own, and no hub's. A token an earlier build kept
 /// on this device alone is moved into the group as it is read (`KeychainItem.promote`).
 public struct KeychainConnectionStore: ConnectionStore {
     public static let service = TopoIdentity.current.connections

@@ -45,6 +45,11 @@ def product(identity, signed=True, environment="Development", debuggable=True):
             info.update(TopoID=topo, TopoName=name, TopoScheme=scheme)
         if suffix in ("", ".watch"):
             info["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconName": icon}}
+            info["CFBundleURLTypes"] = [{"CFBundleURLName": topo + suffix, "CFBundleURLSchemes": [scheme]}]
+        if suffix == "":
+            info["BGTaskSchedulerPermittedIdentifiers"] = [f"{topo}.turn.*", f"{topo}.surfaces"]
+        if suffix == ".watch":
+            info["WKCompanionAppBundleIdentifier"] = topo
         (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
         if signed:
             said = {"application-identifier": f"{TEAM}.{topo}{suffix}", "get-task-allow": debuggable,
@@ -124,6 +129,33 @@ for suffix, path in BUNDLES.items():
             change(app / path, "entitlements.plist", key, value)
             expect(f"{name} signed with {key} {value}", app, False, *as_test,
                    names=[name, "environment" if key == ENVIRONMENT else key])
+
+    own = {"CFBundleURLName": TEST[0] + suffix, "CFBundleURLSchemes": [TEST[2]]}
+    others = {"CFBundleURLName": TOPO[0] + suffix, "CFBundleURLSchemes": [TOPO[2]]}
+    tasks = [f"{TEST[0]}.turn.*", f"{TEST[0]}.surfaces"]
+    more = {"CFBundleURLTypes": [[others]], "BGTaskSchedulerPermittedIdentifiers": [[f"{TOPO[0]}.turn.*"]],
+            "WKCompanionAppBundleIdentifier": [TOPO[0]]}
+    if suffix in ("", ".watch"):
+        more["CFBundleURLTypes"] += [[own, others], [{**own, "CFBundleURLSchemes": [TEST[2], TOPO[2]]}],
+                                     [{**own, "CFBundleURLName": others["CFBundleURLName"]}], None]
+    if suffix == "":
+        more["BGTaskSchedulerPermittedIdentifiers"] += [tasks + [f"{TOPO[0]}.turn.*"], tasks[:1], None]
+    if suffix == ".watch":
+        more["WKCompanionAppBundleIdentifier"] += [None]
+    for key, values in more.items():
+        for value in values:
+            app = product(TEST)
+            change(app / path, "Info.plist", key, value)
+            expect(f"{name} with {key} {value}", app, False, *as_test, names=[name, key])
+
+app = product(TEST)
+change(app / "Watch/TopoWatch.app", "Info.plist", "WKCompanionAppBundleIdentifier", TOPO[0])
+expect("a watch app alone that belongs to the released app", app / "Watch/TopoWatch.app", False, *as_test, "--watch",
+       names=["WKCompanionAppBundleIdentifier"])
+for extra in ("PlugIns/Extra.appex", "Watch/TopoWatch.app/PlugIns/Extra.appex", "AppClips/Clip.app"):
+    app = product(TEST)
+    (app / extra).mkdir(parents=True)
+    expect(f"a Topo Test with {extra}", app, False, *as_test, names=[extra])
 
 for failure in failures:
     print("FAIL:", failure, file=sys.stderr)
