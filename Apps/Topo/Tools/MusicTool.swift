@@ -66,7 +66,7 @@ struct MusicTool: Tool {
     static let lately = 25
 
     let name = "music"
-    let summary = "find music in Apple Music and the person's library, see what is playing, play and pause it"
+    let summary = "search Apple Music, list the person's playlists, see what is playing, play and pause it"
     let usage = """
     topo music search TERM [--kind song|album|artist|playlist] [--limit N]
                                         Apple Music's catalogue; one a line: kind, id, title, artist, album, length
@@ -78,6 +78,9 @@ struct MusicTool: Tool {
     topo music play song|album|playlist ID
                                         play that now in the Music app, in place of what was queued there
     topo music pause | next | previous
+
+    Topo's own voice and microphone take the sound from the Music app: with Topo on the screen, a reply read
+    aloud stops what was just started, and it can carry on once Topo leaves the screen.
 
     The sound comes out wherever the Music app is playing to: an app cannot choose a speaker. Playing
     from the catalogue needs an Apple Music subscription; what is in the library plays without one.

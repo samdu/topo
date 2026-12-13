@@ -172,7 +172,8 @@ struct HealthTool: Tool {
                                                       the span's total, or its average with the low and the high
                                                       (today so far); with --by, one line for each hour, day, week or month
     topo health latest MEASURE                        the newest reading, when it was taken, and what took it
-    topo health sleep [--from DATE] [--to DATE]       each night by stage, one line for each source (last night)
+    topo health sleep [--from DATE] [--to DATE]       each night by stage, one line for each source (last night);
+                                                      a DATE that is a day is the night that ends on it
     topo health workouts [--from DATE] [--to DATE]    the workouts in the span (the last 7 days), newest first
 
     A DATE is 2026-09-27, 2026-09-27T14:30 or 2026-09-27T14:30:00-07:00; a --to that is a day runs to its end.
@@ -355,7 +356,7 @@ struct HealthTool: Tool {
             return try .latest(measure: known(words[1]))
         case ("sleep", 1):
             try parsed.only(["from", "to"], for: "sleep")
-            let (from, to) = try range(parsed, fallback: today.addingTimeInterval(-6 * 3600))
+            let (from, to) = try nightRange(parsed, today: today)
             guard to.timeIntervalSince(from) <= Double(Self.nightsMost) * 86400 else {
                 throw ToolFailure("that is more than \(Self.nightsMost) days of sleep; ask for a shorter span", status: ToolReply.usage)
             }
@@ -381,6 +382,30 @@ struct HealthTool: Tool {
             throw ToolFailure("that day has no day after it", status: ToolReply.usage)
         }
         return next
+    }
+
+    /// `--from` to `--to` for sleep, where a day names the night that ends on it: such a `--from`
+    /// begins at 18:00 the evening before and such a `--to` ends at 18:00, so no night is cut.
+    private func nightRange(_ parsed: Arguments, today: Date) throws -> (Date, Date) {
+        func evening(before day: Date) throws -> Date {
+            guard let eve = calendar.date(byAdding: .day, value: -1, to: day) else {
+                throw ToolFailure("that day has no day before it", status: ToolReply.usage)
+            }
+            return try evening(of: eve)
+        }
+        func evening(of day: Date) throws -> Date {
+            guard let six = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: day) else {
+                throw ToolFailure("that day has no evening", status: ToolReply.usage)
+            }
+            return six
+        }
+        func isDay(_ option: String) -> Bool {
+            parsed.options[option].flatMap { ToolDates.read($0, in: calendar.timeZone) }?.hasTime == false
+        }
+        var (from, to) = try range(parsed, fallback: today)
+        if parsed.options["from"] == nil || isDay("from") { from = try evening(before: from) }
+        if isDay("to") { to = try evening(of: calendar.startOfDay(for: to.addingTimeInterval(-1))) }
+        return (from, to)
     }
 
     /// `--from` to `--to`: from `fallback` where none is said (or from the start of the `--to`
@@ -414,8 +439,10 @@ struct HealthAuthorizer: Authorizer {
     func access() async -> Access {
         guard HKHealthStore.isHealthDataAvailable() else { return .granted }
         return await withCheckedContinuation { continuation in
-            HealthKitSource.store.getRequestStatusForAuthorization(toShare: [], read: HealthKitSource.reads) { status, _ in
-                continuation.resume(returning: status == .unnecessary ? .granted : .undetermined)
+            HealthKitSource.store.getRequestStatusForAuthorization(toShare: [], read: HealthKitSource.reads) { status, error in
+                // An error (a build with no HealthKit entitlement, a store that cannot be read) is
+                // not a sheet unasked: the read goes on and says what is wrong itself.
+                continuation.resume(returning: status == .unnecessary || error != nil ? .granted : .undetermined)
             }
         }
     }
@@ -443,6 +470,11 @@ final class HealthKitSource: HealthSource {
             self.identifier = identifier
             self.unit = unit
             self.scale = scale
+        }
+
+        /// The number the measure is said in, or nil for a quantity of another kind.
+        func value(_ held: HKQuantity) -> Double? {
+            held.is(compatibleWith: unit) ? held.doubleValue(for: unit) * scale : nil
         }
     }
 
@@ -492,11 +524,16 @@ final class HealthKitSource: HealthSource {
         return types
     }
 
+    /// What a type's aggregation takes: a total of what adds up, an average with its ends of the rest.
+    static func options(_ quantity: Quantity) -> HKStatisticsOptions {
+        HKQuantityType(quantity.identifier).aggregationStyle == .cumulative ? .cumulativeSum : [.discreteAverage, .discreteMin, .discreteMax]
+    }
+
     func readings(_ measure: String, from: Date, to: Date, by bucket: HealthBucket?, anchor: Date) async throws -> [HealthReading] {
         let quantity = try Self.known(measure)
         let type = HKQuantityType(quantity.identifier)
-        let summed = type.aggregationStyle == .cumulative
-        let options: HKStatisticsOptions = summed ? .cumulativeSum : [.discreteAverage, .discreteMin, .discreteMax]
+        let options = Self.options(quantity)
+        let summed = options == .cumulativeSum
         let predicate: HKSamplePredicate<HKQuantitySample> = .quantitySample(
             type: type, predicate: HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate))
         let statistics: [HKStatistics]
@@ -515,8 +552,7 @@ final class HealthKitSource: HealthSource {
             throw Self.said(error)
         }
         func value(_ given: HKQuantity?) -> Double? {
-            guard let given, given.is(compatibleWith: quantity.unit) else { return nil }
-            return given.doubleValue(for: quantity.unit) * quantity.scale
+            given.flatMap(quantity.value)
         }
         return statistics.sorted { $0.startDate < $1.startDate }.compactMap { one in
             let reading = HealthReading(start: one.startDate, end: one.endDate,
@@ -540,8 +576,8 @@ final class HealthKitSource: HealthSource {
         } catch {
             throw Self.said(error)
         }
-        guard let sample = samples.first, sample.quantity.is(compatibleWith: quantity.unit) else { return nil }
-        return HealthSample(value: sample.quantity.doubleValue(for: quantity.unit) * quantity.scale, start: sample.startDate,
+        guard let sample = samples.first, let value = quantity.value(sample.quantity) else { return nil }
+        return HealthSample(value: value, start: sample.startDate,
                             end: sample.endDate, source: sample.sourceRevision.source.name)
     }
 

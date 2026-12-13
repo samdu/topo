@@ -79,8 +79,9 @@ struct NotifyTool: Tool {
         await PhoneTool.run({ $0 == .settings ? nil : authorizer }, broker: broker, usage: usage, parse: { try parse(arguments) }) { call in
             switch call {
             case .delivered:
-                let lines = await scheduler.delivered().filter { $0.id.hasPrefix(Self.prefix) }
-                    .sorted { $0.at > $1.at }
+                // Every one: the system hands an app only its own, and those iCloud delivered carry
+                // ids Topo did not choose.
+                let lines = await scheduler.delivered().sorted { $0.at > $1.at }
                     .map { PhoneTool.line([$0.id, $0.title, "shown " + ToolDates.write($0.at)]) }
                 return .ok(PhoneTool.lines(lines, none: "nothing of Topo's is in Notification Center"))
             case .settings:

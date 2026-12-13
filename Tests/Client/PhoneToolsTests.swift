@@ -148,7 +148,7 @@ private final class Scheduler: NotificationScheduler, @unchecked Sendable {
     }
     var shown: [DeliveredNotification] = []
     func delivered() async -> [DeliveredNotification] {
-        lock.withLock { shown + [DeliveredNotification(id: "someone-else", title: "not ours", at: Date(timeIntervalSince1970: 0))] }
+        lock.withLock { shown }
     }
     func standing() async -> NotificationStanding {
         NotificationStanding(authorization: "allowed", alerts: "on (banners that leave by themselves)", sound: "off", lockScreen: "on",
@@ -685,17 +685,19 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(reply9.status, ToolReply.usage)
     }
 
-    /// What has been shown and is still in Notification Center is listed newest first, and only
-    /// Topo's own, as the pending ones are.
-    func testNotifyDeliveredListsOnlyItsOwnNewestFirst() async {
+    /// What has been shown and is still in Notification Center is listed newest first, the
+    /// ones iCloud delivered (a reply's, the hub's) among them, whose ids Topo did not choose.
+    func testNotifyDeliveredListsEveryOneNewestFirst() async {
         let scheduler = Scheduler()
         let now = noon
-        scheduler.shown = [DeliveredNotification(id: "topo-old", title: "Stretch", at: now.addingTimeInterval(-3600)),
+        scheduler.shown = [DeliveredNotification(id: "9F1C", title: "A reply", at: now.addingTimeInterval(-7200)),
+                           DeliveredNotification(id: "topo-old", title: "Stretch", at: now.addingTimeInterval(-3600)),
                            DeliveredNotification(id: "topo-new", title: "Two\nlines", at: now)]
         let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker())
         let reply = await tool.run(["delivered"])
         XCTAssertEqual(reply.text, "topo-new | Two lines | shown \(ToolDates.write(now))\n"
-            + "topo-old | Stretch | shown \(ToolDates.write(now.addingTimeInterval(-3600)))\n")
+            + "topo-old | Stretch | shown \(ToolDates.write(now.addingTimeInterval(-3600)))\n"
+            + "9F1C | A reply | shown \(ToolDates.write(now.addingTimeInterval(-7200)))\n")
         scheduler.shown = []
         let none = await tool.run(["delivered"])
         XCTAssertEqual(none.text, "nothing of Topo's is in Notification Center\n")
@@ -825,6 +827,19 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(EventKitStore.repeats(counted), "every 2 weeks on Monday, Thursday, 12 times")
         let until = EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, end: EKRecurrenceEnd(end: noon))
         XCTAssertEqual(EventKitStore.repeats(until), "every month until \(ToolDates.day(noon))")
+        func monthly(_ days: [EKRecurrenceDayOfWeek]? = nil, dates: [NSNumber]? = nil, positions: [NSNumber]? = nil) -> String {
+            EventKitStore.repeats(EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, daysOfTheWeek: days, daysOfTheMonth: dates,
+                                                   monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: positions, end: nil))
+        }
+        XCTAssertEqual(monthly([EKRecurrenceDayOfWeek(.tuesday, weekNumber: 2)]), "every month on the 2nd Tuesday")
+        XCTAssertEqual(monthly([EKRecurrenceDayOfWeek(.friday, weekNumber: -1)]), "every month on the last Friday")
+        XCTAssertEqual(monthly(dates: [1, 15, -1]), "every month on the 1st, 15th, last of the month")
+        XCTAssertEqual(monthly([EKRecurrenceDayOfWeek(.monday), EKRecurrenceDayOfWeek(.tuesday)], positions: [-1]),
+                       "every month on Monday, Tuesday (only the last of those days)")
+        let yearly = EKRecurrenceRule(recurrenceWith: .yearly, interval: 1, daysOfTheWeek: nil, daysOfTheMonth: nil, monthsOfTheYear: [3, 9],
+                                      weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil, end: nil)
+        XCTAssertEqual(EventKitStore.repeats(yearly), "every year in March, September")
+        XCTAssertEqual([11, 12, 13, 21, 22, 23, -2].map(EventKitStore.nth), ["11th", "12th", "13th", "21st", "22nd", "23rd", "2nd to last"])
 
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: -900)), "15m before")
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: 0)), "at the start")

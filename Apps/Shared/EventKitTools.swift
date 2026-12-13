@@ -688,9 +688,24 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
 
     private static let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
+    private static let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+                                 "November", "December"]
+
+    /// `2nd`, `last`, `2nd to last`: EventKit counts from the end in negatives.
+    static func nth(_ number: Int) -> String {
+        if number < 0 { return number == -1 ? "last" : nth(-number) + " to last" }
+        switch (number % 10, number % 100) {
+        case (_, 11...13): return "\(number)th"
+        case (1, _): return "\(number)st"
+        case (2, _): return "\(number)nd"
+        case (3, _): return "\(number)rd"
+        default: return "\(number)th"
+        }
+    }
+
     /// A rule in words: `every week`, `every 2 weeks on Monday, Thursday until 2027-01-01`,
-    /// `every month, 12 times`. The days of a month and the months of a year a rule can also name
-    /// are not said.
+    /// `every month on the 2nd Tuesday`, `every month on the 1st, 15th of the month, 12 times`. A rule
+    /// that also names weeks or days of the year says that it does, and not which.
     static func repeats(_ rule: EKRecurrenceRule) -> String {
         let unit: String
         switch rule.frequency {
@@ -702,9 +717,17 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         }
         var text = rule.interval <= 1 ? "every \(unit)" : "every \(rule.interval) \(unit)s"
         let days = (rule.daysOfTheWeek ?? []).compactMap { day in
-            weekdays.indices.contains(day.dayOfTheWeek.rawValue - 1) ? weekdays[day.dayOfTheWeek.rawValue - 1] : nil
+            weekdays.indices.contains(day.dayOfTheWeek.rawValue - 1)
+                ? (day.weekNumber == 0 ? "" : "the \(nth(day.weekNumber)) ") + weekdays[day.dayOfTheWeek.rawValue - 1] : nil
         }
         if !days.isEmpty { text += " on " + days.joined(separator: ", ") }
+        let dates = (rule.daysOfTheMonth ?? []).map { nth($0.intValue) }
+        if !dates.isEmpty { text += " on the " + dates.joined(separator: ", ") + " of the month" }
+        let months = (rule.monthsOfTheYear ?? []).compactMap { Self.months.indices.contains($0.intValue - 1) ? Self.months[$0.intValue - 1] : nil }
+        if !months.isEmpty { text += " in " + months.joined(separator: ", ") }
+        let picked = (rule.setPositions ?? []).map { nth($0.intValue) }
+        if !picked.isEmpty { text += " (only the " + picked.joined(separator: ", ") + " of those days)" }
+        if !(rule.weeksOfTheYear ?? []).isEmpty || !(rule.daysOfTheYear ?? []).isEmpty { text += " (on weeks or days of the year not said here)" }
         if let end = rule.recurrenceEnd {
             if let date = end.endDate {
                 text += " until " + ToolDates.day(date)

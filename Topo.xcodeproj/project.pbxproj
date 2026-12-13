@@ -3885,7 +3885,7 @@
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Topo reads your calendar and adds events when you ask it to.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Topo takes a photo with the camera when you choose Take a photo beside the microphone.";
 				INFOPLIST_KEY_NSContactsUsageDescription = "Topo looks people up in your contacts when you ask about them.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Topo reads your activity, heart, body, sleep and workout data when you ask about them. It writes nothing to Health.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Topo reads your activity, heart, body, sleep and workout data when you ask about them. What it reads is sent to Claude to answer you, and the answer is kept in your conversation in iCloud. It writes nothing to Health.";
 				INFOPLIST_KEY_NSHomeKitUsageDescription = "Topo reads and controls your home's accessories when you ask it to.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Topo talks to your Mac on your home network, so its replies reach you as they are written, and sends the requests your controls make to devices there.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Topo checks where you are when you ask something that depends on it.";
@@ -4231,7 +4231,7 @@
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Topo reads your calendar and adds events when you ask it to.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Topo takes a photo with the camera when you choose Take a photo beside the microphone.";
 				INFOPLIST_KEY_NSContactsUsageDescription = "Topo looks people up in your contacts when you ask about them.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Topo reads your activity, heart, body, sleep and workout data when you ask about them. It writes nothing to Health.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Topo reads your activity, heart, body, sleep and workout data when you ask about them. What it reads is sent to Claude to answer you, and the answer is kept in your conversation in iCloud. It writes nothing to Health.";
 				INFOPLIST_KEY_NSHomeKitUsageDescription = "Topo reads and controls your home's accessories when you ask it to.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Topo talks to your Mac on your home network, so its replies reach you as they are written, and sends the requests your controls make to devices there.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Topo checks where you are when you ask something that depends on it.";

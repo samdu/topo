@@ -68,10 +68,10 @@ private final class Health: HealthSource, @unchecked Sendable {
 
 /// Eight hours behind Greenwich with no summer time, so every expected line is the same wherever
 /// the suite runs.
-private let zone = TimeZone(secondsFromGMT: -8 * 3600)!
+private let pacific = TimeZone(secondsFromGMT: -8 * 3600)!
 
 private func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
-private func stamp(_ date: Date) -> String { ToolDates.write(date, in: zone) }
+private func stamp(_ date: Date) -> String { ToolDates.write(date, in: pacific) }
 
 final class HealthToolTests: XCTestCase {
     private let now = at("2026-12-12T15:30:00-08:00")
@@ -79,7 +79,7 @@ final class HealthToolTests: XCTestCase {
     private func tool(_ health: Health = Health(), _ permission: Permission = Permission(),
                       state: UIApplication.State = .active) -> HealthTool {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
+        calendar.timeZone = pacific
         let moment = now
         return HealthTool(source: health, authorizer: permission, broker: PermissionBroker(), state: { state }, now: { moment },
                           calendar: calendar)
@@ -97,6 +97,32 @@ final class HealthToolTests: XCTestCase {
             XCTAssertTrue(quantity.scale.isFinite && quantity.scale > 0, name)
         }
         XCTAssertEqual(HealthKitSource.reads.count, quantities.count + 2, "every measure, sleep and workouts, each once")
+    }
+
+    /// The number said is in the unit the measure names: HealthKit holds a fraction for a
+    /// percentage, and any length, time or speed in whatever unit it was saved in.
+    func testAQuantityIsSaidInItsMeasuresUnit() throws {
+        let perSecond = HKUnit.meter().unitDivided(by: .second())
+        for (name, held, said) in [
+            ("hrv", HKQuantity(unit: .second(), doubleValue: 0.062), 62.0), ("oxygen", HKQuantity(unit: .percent(), doubleValue: 0.97), 97),
+            ("body-fat", HKQuantity(unit: .percent(), doubleValue: 0.2), 20), ("distance", HKQuantity(unit: .meter(), doubleValue: 6214), 6.214),
+            ("height", HKQuantity(unit: .meter(), doubleValue: 1.8), 180), ("walking-speed", HKQuantity(unit: perSecond, doubleValue: 1), 3.6),
+            ("exercise", HKQuantity(unit: .hour(), doubleValue: 1), 60), ("weight", HKQuantity(unit: .gram(), doubleValue: 71400), 71.4),
+            ("water", HKQuantity(unit: .liter(), doubleValue: 1.5), 1500),
+        ] {
+            let quantity = try XCTUnwrap(HealthKitSource.quantities[name])
+            XCTAssertEqual(try XCTUnwrap(quantity.value(held)), said, accuracy: 0.0001, name)
+        }
+        XCTAssertNil(try XCTUnwrap(HealthKitSource.quantities["steps"]).value(HKQuantity(unit: .meter(), doubleValue: 1)))
+    }
+
+    /// A total asked of a type that does not add up, or an average of one that does, is an exception.
+    func testATotalIsAskedOnlyOfWhatAddsUp() {
+        for (name, quantity) in HealthKitSource.quantities {
+            let cumulative = HKQuantityType(quantity.identifier).aggregationStyle == .cumulative
+            XCTAssertEqual(HealthKitSource.options(quantity).contains(.cumulativeSum), cumulative, name)
+            XCTAssertEqual(HealthKitSource.options(quantity).contains(.discreteAverage), !cumulative, name)
+        }
     }
 
     func testTheGlanceNamesOnlyMeasures() {
@@ -126,6 +152,13 @@ final class HealthToolTests: XCTestCase {
 
     func testSleepIsLastNightAndWorkoutsTheLastWeek() throws {
         XCTAssertEqual(try tool().parse(["sleep"]), .sleep(from: at("2026-12-11T18:00:00-08:00"), to: now))
+        // A day names the night that ends on it, whole: from 18:00 the evening before to 18:00.
+        let night = HealthTool.Call.sleep(from: at("2026-12-10T18:00:00-08:00"), to: at("2026-12-11T18:00:00-08:00"))
+        XCTAssertEqual(try tool().parse(["sleep", "--from", "2026-12-11", "--to", "2026-12-11"]), night)
+        XCTAssertEqual(try tool().parse(["sleep", "--to", "2026-12-11"]), night)
+        XCTAssertEqual(try tool().parse(["sleep", "--from", "2026-12-11"]), .sleep(from: at("2026-12-10T18:00:00-08:00"), to: now))
+        XCTAssertEqual(try tool().parse(["sleep", "--from", "2026-12-11T02:00", "--to", "2026-12-11T05:00"]),
+                       .sleep(from: at("2026-12-11T02:00:00-08:00"), to: at("2026-12-11T05:00:00-08:00")))
         XCTAssertEqual(try tool().parse(["workouts"]), .workouts(from: at("2026-12-05T00:00:00-08:00"), to: now))
     }
 
@@ -276,7 +309,7 @@ final class HealthToolTests: XCTestCase {
 
     func testAnEveningStretchBelongsToTheNightItBegins() {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
+        calendar.timeZone = pacific
         let lines = HealthTool.nights([
             SleepInterval(source: "Watch", stage: .core, start: at("2026-12-11T17:30:00-08:00"), end: at("2026-12-11T17:50:00-08:00")),
             SleepInterval(source: "Watch", stage: .core, start: at("2026-12-11T18:30:00-08:00"), end: at("2026-12-11T19:00:00-08:00")),

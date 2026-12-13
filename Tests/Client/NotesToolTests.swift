@@ -132,7 +132,10 @@ final class NotesToolTests: XCTestCase {
         let found = await tool.run(["search", "train"])
         XCTAssertEqual(found.text, "x-coredata://A/ICNote/p2 | Trip plan | Work | 2026-12-10T08:00:00-08:00\n")
         let none = await tool.run(["search", "passport"])
-        XCTAssertEqual(none.text, "no note holds passport\n")
+        XCTAssertEqual(none.text, "no note Topo can read holds passport\n")
+        // A note it could not look into is said, so nothing found is not taken for nothing there.
+        let locked = await self.tool(Script(#"{"notes":[],"more":0,"shut":2}"#).store).run(["search", "passport"])
+        XCTAssertEqual(locked.text, "no note Topo can read holds passport\nlocked notes searched by title alone: 2\n")
     }
 
     func testANoteIsItsHeadThenItsText() async {
@@ -238,7 +241,8 @@ final class NotesToolTests: XCTestCase {
         ];
         function Application() {
           var folders = function () { return shelves; };
-          folders.name = function () { return shelves.map(function (s) { return s.name(); }); };
+          // A function's own name is read-only to assignment.
+          Object.defineProperty(folders, "name", {value: function () { return shelves.map(function (s) { return s.name(); }); }});
           return {folders: folders, accounts: function () { return [{name: function () { return "iCloud"; }, folders: folders}]; }};
         }
         """)
@@ -257,6 +261,7 @@ final class NotesToolTests: XCTestCase {
     func testALockedNoteDoesNotFailTheSearch() throws {
         let answer = try scripted("search", "milk", refusingWholeFolders: true)
         XCTAssertNil(answer.error)
+        XCTAssertEqual(answer.shut, 1)
         XCTAssertEqual(answer.notes?.map(\.id), ["new", "old"])
     }
 

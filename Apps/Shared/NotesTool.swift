@@ -22,6 +22,8 @@ struct NoteListing: Sendable, Equatable {
     var notes: [NoteEntry]
     /// How many more there were than were asked for.
     var more: Int = 0
+    /// How many locked notes a search could read only the title of.
+    var locked: Int = 0
 }
 
 /// One note with its text, as plain text.
@@ -85,7 +87,9 @@ struct NotesTool: Tool {
                 return .ok(PhoneTool.lines(lines(listing), none: folder.map { "no notes in a folder named \($0)" } ?? "there are no notes"))
             case let .search(text, limit):
                 let listing = try await store.search(text, limit: limit)
-                return .ok(PhoneTool.lines(lines(listing), none: "no note holds \(text)"))
+                var reply = PhoneTool.lines(lines(listing), none: "no note Topo can read holds \(text)")
+                if listing.locked > 0 { reply += "locked notes searched by title alone: \(listing.locked)\n" }
+                return .ok(reply)
             case let .show(id):
                 guard let note = try await store.note(id: id, characters: Self.characters) else {
                     throw ToolFailure("no note with the id \(id)")
@@ -174,14 +178,14 @@ struct ScriptedNotes: NoteStore {
       }
       // The text of each of a folder's notes. Where Notes refuses the folder's as one (a locked note
       // among them), each is asked for alone and a locked one has none.
-      function texts(notes) {
+      function texts(notes, locked) {
         try { return notes.plaintext(); } catch (e) { if (e.errorNumber === -1743) throw e; }
-        var locked = notes.passwordProtected(), out = [];
+        var out = [];
         for (var i = 0; i < locked.length; i++) out.push(locked[i] ? "" : notes[i].plaintext());
         return out;
       }
       // Notes' own folder of deleted notes, which its dictionary marks in no way but its name.
-      var deleted = "Recently Deleted";
+      var trash = "Recently Deleted";
       try {
         var app = Application("Notes");
         if (op === "folders") {
@@ -190,21 +194,23 @@ struct ScriptedNotes: NoteStore {
           for (var a = 0; a < accounts.length; a++) {
             var account = accounts[a].name();
             var names = accounts[a].folders.name();
-            for (var i = 0; i < names.length; i++) if (names[i] !== deleted) out.push({name: names[i], account: account});
+            for (var i = 0; i < names.length; i++) if (names[i] !== trash) out.push({name: names[i], account: account});
           }
           return JSON.stringify({folders: out});
         }
         if (op === "list" || op === "search") {
-          var found = [];
+          var found = [], shut = 0;
           var needle = arg.toLowerCase();
           var folders = app.folders();
           for (var f = 0; f < folders.length; f++) {
             var folder = folders[f].name();
-            if (folder === deleted) continue;
+            if (folder === trash) continue;
             if (op === "list" && arg !== "" && folder.toLowerCase() !== needle) continue;
             var notes = folders[f].notes;
             var ids = notes.id(), titles = notes.name(), dates = notes.modificationDate();
-            var bodies = op === "search" ? texts(notes) : null;
+            var locked = op === "search" ? notes.passwordProtected() : [];
+            for (var k = 0; k < locked.length; k++) if (locked[k]) shut++;
+            var bodies = op === "search" ? texts(notes, locked) : null;
             for (var n = 0; n < ids.length; n++) {
               if (op === "search" && String(titles[n] || "").toLowerCase().indexOf(needle) < 0
                   && String(bodies[n] || "").toLowerCase().indexOf(needle) < 0) continue;
@@ -212,7 +218,7 @@ struct ScriptedNotes: NoteStore {
             }
           }
           found.sort(function (x, y) { return (y.modified || "") < (x.modified || "") ? -1 : 1; });
-          return JSON.stringify({notes: found.slice(0, limit), more: Math.max(0, found.length - limit)});
+          return JSON.stringify({notes: found.slice(0, limit), more: Math.max(0, found.length - limit), shut: shut});
         }
         if (op === "show") {
           var note = app.notes.byId(arg);
@@ -252,6 +258,7 @@ struct ScriptedNotes: NoteStore {
         var folders: [Folder]?
         var notes: [Note]?
         var more: Int?
+        var shut: Int?
         var note: Note?
     }
 
@@ -267,7 +274,7 @@ struct ScriptedNotes: NoteStore {
 
     func search(_ text: String, limit: Int) async throws -> NoteListing {
         let answer = try await ask("search", text, limit: limit)
-        return NoteListing(notes: (answer.notes ?? []).map(Self.entry), more: answer.more ?? 0)
+        return NoteListing(notes: (answer.notes ?? []).map(Self.entry), more: answer.more ?? 0, locked: answer.shut ?? 0)
     }
 
     func note(id: String, characters: Int) async throws -> NoteText? {
