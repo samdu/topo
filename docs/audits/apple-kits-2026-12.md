@@ -47,7 +47,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### EventKit
 
-`topo calendar`, `topo reminders`, `Apps/Shared/EventKitTools.swift:338, :146`. On the phone and on the hub. Full access to events and to reminders, asked at a tool's own call. 12 of 24 rows mapped.
+`topo calendar`, `topo reminders`, `Apps/Shared/EventKitTools.swift:339, :147`. On the phone and on the hub. Full access to events and to reminders, asked at a tool's own call. 12 of 24 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
@@ -78,7 +78,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### Contacts
 
-`topo contacts`, `Apps/Topo/Tools/ContactsTool.swift:52`. Read only. 5 of 15 rows mapped.
+`topo contacts`, `Apps/Topo/Tools/ContactsTool.swift:53`. Read only. 5 of 15 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
@@ -154,7 +154,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### HomeKit
 
-`topo home`, `Apps/Topo/Tools/HomeTool.swift:327`. One characteristic of one accessory per write; locks and doors are refused to widgets. 5 of 12 rows mapped.
+`topo home`, `Apps/Topo/Tools/HomeTool.swift:329`. One characteristic of one accessory per write; locks and doors are refused to widgets. 5 of 12 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
@@ -173,7 +173,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### PhotoKit
 
-`topo photos`, `Apps/Topo/Tools/PhotosTool.swift:86`. Reads, and adds one new photo; changes none. 4 of 11 rows mapped.
+`topo photos`, `Apps/Topo/Tools/PhotosTool.swift:87`. Reads, and adds one new photo; changes none. 4 of 11 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
@@ -218,7 +218,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### WidgetKit and RelevanceKit
 
-`topo widget`, `topo control`, `Apps/Topo/Tools/WidgetTool.swift:30, ControlTool.swift:30`. The mind writes documents; the widget extension draws them. 4 of 5 rows mapped.
+`topo widget`, `topo control`, `Apps/Topo/Tools/WidgetTool.swift:32, ControlTool.swift:30`. The mind writes documents; the widget extension draws them. 4 of 5 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
@@ -573,7 +573,7 @@ Linked and used, and not something the mind calls for the person. No endpoint is
 | AVFAudio | the audio session, the ear and the voice; `topo voice` sets Topo's own settings over it |
 | Core ML | the end-of-turn model: `Apps/Client/SmartTurn.swift` |
 | App Intents | the Shortcuts actions, the widgets' and controls' intents, the alarm's buttons: the system calling Topo, not the mind calling the system |
-| CallKit | `CXCallObserver` alone, to know a call is on: `Apps/Topo/TopoApp.swift:268`. Topo places no call, by rule |
+| CallKit | `CXCallObserver` alone, to know a call is on: `Apps/Topo/TopoApp.swift:272`. Topo places no call, by rule |
 | os | the app's logging, which `topo log` reads back through OSLog |
 | AppKit | the hub's menu-bar app |
 | Service Management | the hub's launch agent: `Apps/TopoHub/HubKeeping.swift` |
