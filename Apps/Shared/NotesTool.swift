@@ -172,6 +172,16 @@ struct ScriptedNotes: NoteStore {
         var t = s.slice(0, n), last = t.charCodeAt(t.length - 1);
         return last >= 0xD800 && last <= 0xDBFF ? t.slice(0, -1) : t;
       }
+      // The text of each of a folder's notes. Where Notes refuses the folder's as one (a locked note
+      // among them), each is asked for alone and a locked one has none.
+      function texts(notes) {
+        try { return notes.plaintext(); } catch (e) { if (e.errorNumber === -1743) throw e; }
+        var locked = notes.passwordProtected(), out = [];
+        for (var i = 0; i < locked.length; i++) out.push(locked[i] ? "" : notes[i].plaintext());
+        return out;
+      }
+      // Notes' own folder of deleted notes, which its dictionary marks in no way but its name.
+      var deleted = "Recently Deleted";
       try {
         var app = Application("Notes");
         if (op === "folders") {
@@ -180,7 +190,7 @@ struct ScriptedNotes: NoteStore {
           for (var a = 0; a < accounts.length; a++) {
             var account = accounts[a].name();
             var names = accounts[a].folders.name();
-            for (var i = 0; i < names.length; i++) out.push({name: names[i], account: account});
+            for (var i = 0; i < names.length; i++) if (names[i] !== deleted) out.push({name: names[i], account: account});
           }
           return JSON.stringify({folders: out});
         }
@@ -190,10 +200,11 @@ struct ScriptedNotes: NoteStore {
           var folders = app.folders();
           for (var f = 0; f < folders.length; f++) {
             var folder = folders[f].name();
+            if (folder === deleted) continue;
             if (op === "list" && arg !== "" && folder.toLowerCase() !== needle) continue;
             var notes = folders[f].notes;
             var ids = notes.id(), titles = notes.name(), dates = notes.modificationDate();
-            var bodies = op === "search" ? notes.plaintext() : null;
+            var bodies = op === "search" ? texts(notes) : null;
             for (var n = 0; n < ids.length; n++) {
               if (op === "search" && String(titles[n] || "").toLowerCase().indexOf(needle) < 0
                   && String(bodies[n] || "").toLowerCase().indexOf(needle) < 0) continue;

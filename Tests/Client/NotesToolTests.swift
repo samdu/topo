@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 import TopoTools
 import XCTest
 
@@ -58,7 +59,7 @@ private final class Script: @unchecked Sendable {
     }
 }
 
-private let zone = TimeZone(secondsFromGMT: -8 * 3600)!
+private let pacific = TimeZone(secondsFromGMT: -8 * 3600)!
 private func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
 
 private let shopping = NoteText(
@@ -69,7 +70,7 @@ private let plan = NoteText(
     created: nil, text: "book the train")
 
 final class NotesToolTests: XCTestCase {
-    private func tool(_ store: any NoteStore) -> NotesTool { NotesTool(store: store, zone: zone) }
+    private func tool(_ store: any NoteStore) -> NotesTool { NotesTool(store: store, zone: pacific) }
 
     // MARK: Parsing
 
@@ -208,6 +209,55 @@ final class NotesToolTests: XCTestCase {
         for word in ["make(", "delete", "duplicate", "move(", ".body", "show(", "doShellScript", "includeStandardAdditions"] {
             XCTAssertFalse(ScriptedNotes.script.contains(word), word)
         }
+    }
+
+    /// The script itself, run by JavaScriptCore against a Notes made of plain objects.
+    private func scripted(_ operation: String, _ argument: String = "", refusingWholeFolders: Bool = false) throws -> ScriptedNotes.Answer {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        function list(rows) {
+          var each = rows.map(function (r) { return {plaintext: function () {
+            if (r.locked) throw new Error("locked");
+            return r.text;
+          }}; });
+          each.id = function () { return rows.map(function (r) { return r.id; }); };
+          each.name = function () { return rows.map(function (r) { return r.name; }); };
+          each.modificationDate = function () { return rows.map(function (r) { return new Date(r.at); }); };
+          each.passwordProtected = function () { return rows.map(function (r) { return !!r.locked; }); };
+          each.plaintext = function () {
+            if (\(refusingWholeFolders)) throw new Error("not all of them");
+            return rows.map(function (r) { return r.locked ? "" : r.text; });
+          };
+          return each;
+        }
+        function folder(name, rows) { return {name: function () { return name; }, notes: list(rows)}; }
+        var shelves = [
+          folder("Notes", [{id: "old", name: "Shopping", text: "milk", at: 1000}, {id: "shut", name: "Diary", text: "", at: 2000, locked: true}]),
+          folder("Work", [{id: "new", name: "Plan", text: "Milk train", at: 3000}]),
+          folder("Recently Deleted", [{id: "gone", name: "Old milk", text: "milk", at: 4000}])
+        ];
+        function Application() {
+          var folders = function () { return shelves; };
+          folders.name = function () { return shelves.map(function (s) { return s.name(); }); };
+          return {folders: folders, accounts: function () { return [{name: function () { return "iCloud"; }, folders: folders}]; }};
+        }
+        """)
+        context.evaluateScript(ScriptedNotes.script)
+        let printed = context.objectForKeyedSubscript("run").call(withArguments: [[operation, argument, "50"]])
+        XCTAssertNil(context.exception, "\(context.exception!)")
+        return try JSONDecoder().decode(ScriptedNotes.Answer.self, from: Data(XCTUnwrap(printed?.toString()).utf8))
+    }
+
+    func testTheScriptLeavesOutWhatWasDeleted() throws {
+        XCTAssertEqual(try scripted("list").notes?.map(\.id), ["new", "shut", "old"])
+        XCTAssertEqual(try scripted("search", "MILK").notes?.map(\.id), ["new", "old"])
+        XCTAssertEqual(try scripted("folders").folders?.map(\.name), ["Notes", "Work"])
+    }
+
+    func testALockedNoteDoesNotFailTheSearch() throws {
+        let answer = try scripted("search", "milk", refusingWholeFolders: true)
+        XCTAssertNil(answer.error)
+        XCTAssertEqual(answer.notes?.map(\.id), ["new", "old"])
     }
 
     func testANoteAndFoldersAreReadFromTheScript() async throws {
