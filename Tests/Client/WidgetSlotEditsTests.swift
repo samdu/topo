@@ -134,6 +134,55 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(kept.controls["b"]?.action, .run(["notify", "hi"]))
     }
 
+    /// A run the judge finds sensitive keeps its call and asks for unlock, said with status 0, as
+    /// does a request, which asks whatever the judge says; the kept document carries it.
+    func testAnUnlockIsSaidAndKept() async throws {
+        let told = Told()
+        let controls = #"""
+        {"version": 1, "families": {"systemSmall": {"kind": "hstack", "children": [
+          {"kind": "button", "id": "a", "label": [{"kind": "text", "text": "A"}], "action": {"kind": "run", "topo": ["home", "scene", "Leave"]}},
+          {"kind": "button", "id": "r", "label": [{"kind": "text", "text": "R"}], "action": {"kind": "request", "url": "https://a.example/x"}}
+        ]}}}
+        """#
+        let reply = await edits(told).set("demo", controls) { control in
+            control.id == "a" ? .unlock("runs a scene that sets a lock") : .ok
+        }
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertTrue(reply.text.contains("unlock: a: runs a scene that sets a lock"), reply.text)
+        XCTAssertTrue(reply.text.contains("unlock: r: makes a request"), reply.text)
+        let kept = try XCTUnwrap(store.read(slot: "demo")).document
+        XCTAssertEqual(kept.controls["a"]?.unlock, true)
+        XCTAssertEqual(kept.controls["a"]?.action, .run(["home", "scene", "Leave"]))
+        XCTAssertEqual(kept.controls["r"]?.unlock, true)
+    }
+
+    /// A call kept unread that asks for unlock is said as both, whether the judge says both (the
+    /// phone's, for a sensitive tool with no reader or a lock's target with no home loaded) or
+    /// only unchecked while the action asks for unlock itself (the hub's, which judges every run
+    /// unchecked): `unchecked:` and `unlock:` lines, the unchecked kept in the notes, and the
+    /// control's unlock kept.
+    func testAnUncheckedUnlockIsSaidAsBoth() async throws {
+        let told = Told()
+        let controls = #"""
+        {"version": 1, "families": {"systemSmall": {"kind": "hstack", "children": [
+          {"kind": "button", "id": "p", "label": [{"kind": "text", "text": "P"}], "action": {"kind": "run", "topo": ["home", "set", "Door", "lock", "1"]}},
+          {"kind": "button", "id": "h", "label": [{"kind": "text", "text": "H"}], "action": {"kind": "run", "topo": ["control", "secret", "set"]}}
+        ]}}}
+        """#
+        let reply = await edits(told).set("demo", controls) { control in
+            control.id == "p" ? .unchecked("no home is loaded", unlock: "sets a lock's target") : .unchecked("runs on the phone")
+        }
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        for line in ["unchecked: p: no home is loaded", "unlock: p: sets a lock's target",
+                     "unchecked: h: runs on the phone", "unlock: h: "] {
+            XCTAssertTrue(reply.text.contains(line), "\(line): \(reply.text)")
+        }
+        XCTAssertEqual(store.notes(slot: "demo").filter { $0.hasPrefix("unchecked: ") }.count, 2, "\(store.notes(slot: "demo"))")
+        let kept = try XCTUnwrap(store.read(slot: "demo")).document
+        XCTAssertEqual(kept.controls["p"]?.unlock, true)
+        XCTAssertEqual(kept.controls["h"]?.unlock, true)
+    }
+
     func testAnUnreadableDocumentOwesNothing() async {
         let told = Told()
         let reply = await edits(told).set("demo", "not json") { _ in .ok }

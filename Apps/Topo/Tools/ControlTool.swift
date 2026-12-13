@@ -51,8 +51,10 @@ struct ControlTool: Tool {
         hint (\(ControlDocument.hintLimit), what the Action button says); a button's subtitle (\(ControlDocument.subtitleLimit)); a toggle's
         on, onText and offText (\(ControlDocument.stateTextLimit)), onSymbol and offSymbol. \(ControlDocument.byteLimit / 1024) KB a document.
         Actions: {"kind": "turn", "say": "…"} sends you "control SLOT: …" and opens Topo; {"kind": "open"};
-        {"kind": "run", "topo": [...]} runs one topo call with no turn and nothing opened, one of:
-        \(WidgetAction.allowed.map { "topo " + $0.joined(separator: " ") }.joined(separator: ", ")); a toggle's gets on or off appended;
+        {"kind": "url", "url": "…"} (a button's) opens a URL with Topo in front: a page, an app, or a Shortcut,
+        shortcuts://run-shortcut?name=Play%20Podcasts;
+        {"kind": "run", "topo": [...]} runs any one topo call with no turn and nothing opened, judged at set by its
+        tool's own reader; a toggle's gets on or off appended; a call that needs a permission never asked opens Topo to ask;
         {"kind": "request", "method": "POST", "url": "…", "headers": {…}, "body": "…"} makes one HTTP request to
         any URL, with no turn and nothing opened: GET without a body, POST with one; a toggle's is
         {"kind": "request", "on": {…}, "off": {…}}. A request is answered within \(Int(ControlRequest.deadline.components.seconds)) s, follows no redirect and
@@ -63,7 +65,10 @@ struct ControlTool: Tool {
         header or the body may name one among other text. A URL carries no user or password.
         A request to the home network needs local network access, asked for when Topo is in front.
         Limits: a control shows what the system last read of it, and the system decides when it reads again.
-        A press on the lock screen or the Action button needs no Face ID.
+        "unlock": true asks for Face ID or the passcode before a press runs, by bringing Topo forward first; a run of
+        \(WidgetAction.unlockTools.sorted().joined(separator: ", ")),
+        or of a home set on a lock's or a door's target (or a scene that sets one) asks for it whatever the document
+        says. Anything else, a request included, runs as pressed on the lock screen or the Action button.
         """
     }
 
@@ -129,15 +134,19 @@ struct ControlTool: Tool {
         case .run(let argv): "run topo " + argv.joined(separator: " ") + (kind == .toggle ? " on|off" : "")
         case .request(.one(let form)): "request " + describe(form)
         case .request(.toggle(let on, let off)): "request on: " + describe(on) + "; off: " + describe(off)
+        case .url(let text): "url " + where_(text)
         }
     }
 
+    /// A URL's scheme, host, port and path: never its query, which may carry what the listing
+    /// should not.
+    static func where_(_ text: String) -> String {
+        guard let url = URL(string: text), let scheme = url.scheme, let host = url.host() else { return text }
+        return "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "") + url.path()
+    }
+
     static func describe(_ form: ControlRequest.Form) -> String {
-        var where_ = form.url
-        if let url = URL(string: form.url), let scheme = url.scheme, let host = url.host() {
-            where_ = "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "") + url.path()
-        }
-        var text = "\(form.method) \(where_)"
+        var text = "\(form.method) \(where_(form.url))"
         if !form.headers.isEmpty { text += " headers " + form.headers.map(\.name).joined(separator: ", ") }
         if form.body != nil { text += " with a body" }
         return text
@@ -165,21 +174,24 @@ struct ControlTool: Tool {
         var document = reading.document
         var notes = reading.notes
         var unchecked: [String] = []
+        var unlockWhy = document.action.unlockReason
         if case .run(let argv) = document.action {
             // A toggle's in both of the forms a tap can give it: a refusal of either refuses the run.
-            var verdict = WidgetRunJudge.Verdict.ok
-            for form in document.kind == .toggle ? [argv + ["on"], argv + ["off"]] : [argv] {
-                let next = await judge.judge(form)
-                if case .refused = next { verdict = next; break }
-                if verdict == .ok { verdict = next }
-            }
-            switch verdict {
-            case .ok: break
-            case .unchecked(let why): unchecked.append("unchecked: \(why)")
-            case .refused(let why):
+            let verdict = await judge.judge(forms: document.kind == .toggle ? [argv + ["on"], argv + ["off"]] : [argv])
+            if let why = verdict.refused {
                 notes.append("action.topo " + why + ControlReader.refused)
                 document.action = ControlDocument.standard(slot: slot).action
+            } else {
+                if let why = verdict.unchecked { unchecked.append("unchecked: \(why)") }
+                if let why = verdict.unlock {
+                    document.unlock = true
+                    unlockWhy = why
+                }
             }
+        }
+        if document.needsUnlock {
+            unchecked.append("unlock: " + (unlockWhy ?? "the document asks for it")
+                             + "; a press on a locked phone brings Topo forward, asking for Face ID or the passcode, before it runs")
         }
         let revision: Int
         do {
