@@ -2,6 +2,7 @@ import Contacts
 import EventKit
 import Foundation
 import os
+import TopoCore
 import TopoTools
 import UserNotifications
 import XCTest

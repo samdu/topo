@@ -97,6 +97,7 @@ expected=(
   'scripts/review-carry.sh scripts'
   'scripts/tests/review-carry-test.sh scripts'
   'scripts/review-prompt.sh scripts'
+  'scripts/review-redact.py scripts'
   'scripts/tests/review-prompt-test.sh scripts'
   'scripts/hub-dev-build.sh scripts'
   'scripts/tests/hub-dev-build-test.sh scripts'
@@ -213,7 +214,7 @@ selects false false false "the janitor and its test" $'scripts/janitor.py\nscrip
 selects false false false "the push script and its test" $'scripts/validate-and-push.sh\nscripts/tests/validate-and-push-test.sh\n' true
 selects false false false "the host switch and its test" $'scripts/validate-host.sh\nscripts/tests/validate-host-test.sh\n' true
 selects false false false "the selectors and their tests" $'scripts/ci-select-suites.sh\nscripts/ci-select-lane.sh\nscripts/tests/ci-select-suites-test.sh\nscripts/tests/ci-select-lane-test.sh\n' true
-selects false false false "the reviewer's scripts and their tests" $'scripts/review-cap.sh\nscripts/review-prompt.sh\nscripts/review-verdicts.sh\nscripts/tests/review-cap-test.sh\nscripts/tests/review-prompt-test.sh\nscripts/tests/review-verdict-test.sh\n' true
+selects false false false "the reviewer's scripts and their tests" $'scripts/review-cap.sh\nscripts/review-prompt.sh\nscripts/review-redact.py\nscripts/review-verdicts.sh\nscripts/tests/review-cap-test.sh\nscripts/tests/review-prompt-test.sh\nscripts/tests/review-verdict-test.sh\n' true
 # The simulator run's and the audio lane's tests fake their whole world, so a change to a test
 # alone is the harness's. The audio lane is what topo_ui runs on; the simulator run is run by
 # hand and by the talk lane, which no PR suite is, so its test is all that proves it.

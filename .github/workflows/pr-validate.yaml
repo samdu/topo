@@ -81,8 +81,9 @@
 # drops a job output wholesale when its text contains the value of any
 # registered secret, so a review that happened to quote one was discarded after
 # it had been paid for. The codex job sanitises the scoped verdict instead —
-# every registered secret's value replaced with `***` in `summary`, `findings`
-# and `demoted`, the structural fields untouched — uploads that one file as the
+# its credentials, each token of the login among them, replaced with `***`
+# wherever a string holds one (scripts/review-redact.py), booleans untouched —
+# and uploads that one file as the
 # `codex-verdict` artifact, and its only job output is the boolean
 # `has_verdict`, which no secret's value can match. Anyone who can read the
 # repository can download an artifact, so nothing unsanitised is uploaded.
@@ -323,6 +324,7 @@ jobs:
             scripts/review-carry.sh scripts
             scripts/tests/review-carry-test.sh scripts
             scripts/review-prompt.sh scripts
+            scripts/review-redact.py scripts
             scripts/tests/review-prompt-test.sh scripts
             scripts/hub-dev-build.sh scripts
             scripts/tests/hub-dev-build-test.sh scripts
@@ -842,6 +844,10 @@ jobs:
           jq -e '.auth_mode == "chatgpt" and (.tokens.access_token | type) == "string"' \
             "$RUNNER_TEMP/codex-home/auth.json" >/dev/null \
             || { echo "::error::CODEX_AUTH_JSON is not a chatgpt-mode codex auth.json."; exit 1; }
+          # The log is public and carries what the review's commands print, and
+          # GitHub masks the secret in it only whole, so each token is
+          # registered too.
+          scripts/review-redact.py --masks
 
       # The Codex CLI directly rather than openai/codex-action: the action
       # unconditionally waits on the Responses proxy its API-key path starts,
@@ -899,10 +905,9 @@ jobs:
       # buddybox collects (dotfiles `tools/codex-upload`). Anyone can download
       # an artifact of this repository, so it is encrypted to
       # `.github/codex-rollout.pem`, whose key is on buddybox alone, and the
-      # values of the login and of the three other credentials named below are
-      # taken out of it first. The first rollout by name is
-      # the review's own. Nothing here decides a merge, so a failure is a
-      # warning.
+      # job's credentials are taken out of it first (scripts/review-redact.py).
+      # The first rollout by name is the review's own. Nothing here decides a
+      # merge, so a failure is a warning.
       - name: Seal the review's transcript
         id: seal
         if: ${{ always() && steps.run_codex.outcome != 'skipped' }}
@@ -916,58 +921,11 @@ jobs:
           CODEX_HOME: ${{ runner.temp }}/codex-home
         run: |
           set -euo pipefail
-          python3 - <<'PY' \
+          rollouts="$(find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' | sort)"
+          [ -n "$rollouts" ] || { echo "Codex left no rollout" >&2; exit 1; }
+          echo "$(($(wc -l <<<"$rollouts") - 1)) rollouts of agents the review started left out"
+          scripts/review-redact.py --jsonl < "$(head -n 1 <<<"$rollouts")" \
             | openssl cms -encrypt -aes256 -binary -outform DER -out "$RUNNER_TEMP/rollout.cms" .github/codex-rollout.pem
-          import json, os, pathlib, sys
-
-          home = pathlib.Path(os.environ["CODEX_HOME"])
-          rollouts = sorted(home.glob("sessions/*/*/*/rollout-*.jsonl"), key=lambda p: p.name)
-          if not rollouts:
-              sys.exit("Codex left no rollout")
-          if len(rollouts) > 1:
-              print(f"{len(rollouts) - 1} more, of agents the review started, left out", file=sys.stderr)
-
-          # The login as it was given and as the CLI rotated it.
-          def strings(v):
-              if isinstance(v, dict):
-                  v = list(v.values())
-              if isinstance(v, list):
-                  return [s for item in v for s in strings(item)]
-              return [v] if isinstance(v, str) and len(v) >= 20 else []
-
-          values = [os.environ.get(n, "") for n in ("TS_OAUTH_CLIENT_ID", "TS_OAUTH_SECRET", "GITHUB_TOKEN")]
-          for login in (os.environ["CODEX_AUTH_JSON"], (home / "auth.json").read_text()):
-              values += strings(json.loads(login))
-
-          # A value is looked for in each record's decoded strings, as it is and as
-          # JSON writes it, since a tool's output is often JSON itself, or JSON in
-          # JSON. Surrounding whitespace is not part of what is looked for. The
-          # longest goes first, so one that contains another is replaced whole.
-          forms = set()
-          for value in filter(None, (v.strip() for v in values)):
-              for _ in range(3):
-                  forms.add(value)
-                  value = json.dumps(value)[1:-1]
-          forms = sorted(forms, key=len, reverse=True)
-
-          def clean(v):
-              if isinstance(v, dict):
-                  return {clean(k): clean(x) for k, x in v.items()}
-              if isinstance(v, list):
-                  return [clean(x) for x in v]
-              if isinstance(v, str):
-                  for form in forms:
-                      v = v.replace(form, "***")
-              return v
-
-          # A line that is not JSON, one a killed CLI left half written, is dropped.
-          for line in rollouts[0].read_text(errors="replace").split("\n"):
-              try:
-                  record = json.loads(line)
-              except ValueError:
-                  continue
-              print(json.dumps(clean(record)))
-          PY
 
       - name: Leave the transcript for buddybox
         if: ${{ always() && steps.seal.outcome == 'success' }}
@@ -1058,13 +1016,13 @@ jobs:
           json.dump(out, sys.stdout)
           PY
 
-      # Anyone who can read the repository can download an artifact, so every
-      # registered secret's value is replaced with `***` in the verdict's text
-      # fields before the file leaves this job. The structural fields are left
-      # alone — no secret's value is a boolean — so the gate decides the same on
-      # the sanitised file as on the one the scoping step wrote. A verdict that
-      # is not JSON is sanitised as text and leaves `has_verdict` false, which
-      # is the no-verdict path.
+      # Anyone can download an artifact and read the comment the verdict becomes,
+      # so the job's credentials, each token of the login among them, are
+      # replaced with `***` before the file leaves this job
+      # (scripts/review-redact.py). Only strings change, so the gate decides the
+      # same on the sanitised file as on the one the scoping step wrote. A
+      # verdict that is not JSON is sanitised as text and leaves `has_verdict`
+      # false, which is the no-verdict path.
       - name: Sanitise the verdict
         id: sanitise
         env:
@@ -1072,43 +1030,13 @@ jobs:
           TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
           GITHUB_TOKEN: ${{ github.token }}
+          CODEX_HOME: ${{ runner.temp }}/codex-home
           SCOPED_PATH: ${{ runner.temp }}/scoped.json
           VERDICT_OUT: ${{ runner.temp }}/codex-verdict/verdict.json
         run: |
           set -euo pipefail
           mkdir -p "$(dirname "$VERDICT_OUT")"
-          python3 - "$SCOPED_PATH" "$VERDICT_OUT" <<'PY'
-          import json, os, sys
-
-          # The secrets this workflow registers. A name with no value in the
-          # environment contributes nothing.
-          NAMES = ("CODEX_AUTH_JSON", "TS_OAUTH_CLIENT_ID", "TS_OAUTH_SECRET", "GITHUB_TOKEN")
-
-          src, dst = sys.argv[1:3]
-          raw = open(src).read()
-          values = [v for v in (os.environ.get(n, "") for n in NAMES) if v]
-
-          def clean(s):
-              for v in values:
-                  s = s.replace(v, "***")
-              return s
-
-          try:
-              v = json.loads(raw)
-          except ValueError:
-              v = None
-          if isinstance(v, dict):
-              if isinstance(v.get("summary"), str):
-                  v["summary"] = clean(v["summary"])
-              for key in ("findings", "demoted"):
-                  if isinstance(v.get(key), list):
-                      v[key] = [clean(f) if isinstance(f, str) else f for f in v[key]]
-              text = json.dumps(v)
-          else:
-              text = clean(raw)
-          with open(dst, "w") as out:
-              out.write(text)
-          PY
+          scripts/review-redact.py < "$SCOPED_PATH" > "$VERDICT_OUT"
           if [ -s "$VERDICT_OUT" ] && jq -e . "$VERDICT_OUT" >/dev/null 2>&1; then
             echo "has_verdict=true" >> "$GITHUB_OUTPUT"
           else
