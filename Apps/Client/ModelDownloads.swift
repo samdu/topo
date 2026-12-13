@@ -127,11 +127,11 @@ enum ModelStoreError: LocalizedError {
 /// anything less is a set to finish, file by file, not to start again.
 struct ModelStore: Sendable {
     let root: URL
-    /// The entries kept somewhere other than at `root/<id>`, by id, because the library that
-    /// reads them reads one path and no other. Two: the CTC spotter, whose tokenizer
-    /// `VocabularyBoostingSession` reads from `CtcModels.defaultCacheDirectory` whatever
-    /// directory the models were loaded from; and the voice activity detector, which
-    /// `VadManager` reads from `<base>/Models/silero-vad` (`Repo.vad.folderName`, with `-coreml`
+    /// The entries kept somewhere other than at `root/<id>`, by id. Two: the CTC spotter, kept at
+    /// `CtcModels.defaultCacheDirectory` (`VocabularyBoostingSession` reads its tokenizer from
+    /// the directory the models were loaded from, or from there when that is unknown, so the one
+    /// home agrees with both); and the voice activity detector, because the library that reads it
+    /// reads one path and no other: `VadManager` reads from `<base>/Models/silero-vad` (`Repo.vad.folderName`, with `-coreml`
     /// dropped), so under its id it is present and never found. One copy each, agreed on by both sides. The ledger and the resume data sit beside
     /// the files wherever the entry lives.
     let homes: [String: URL]

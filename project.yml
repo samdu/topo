@@ -60,7 +60,7 @@ packages:
     exactVersion: "2.10.1"
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
-    exactVersion: "0.18.2"
+    exactVersion: "0.18.5"
     # The traits, named, so the set the ear is built with is the project's and not the package's
     # default of the day. The default set at this pin less `TTS`: the voice is Phonon's
     # (PhononTTS below), so FluidAudio's speech synthesis is left out of the build. Read again at

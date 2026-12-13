@@ -87,6 +87,21 @@ if [ "${NOTARISE:-1}" != 0 ]; then
     || { echo "the tree has uncommitted changes or untracked files; a release cut from it has no commit that is its source" >&2; exit 1; }
   [ -n "$(git -C "$root" branch -r --contains "$(git -C "$root" rev-parse HEAD)")" ] \
     || { echo "$(git -C "$root" rev-parse --short HEAD) is on no remote branch; push it first" >&2; exit 1; }
+  # The committed project is what this builds, and the suites build one generated from project.yml:
+  # a tree whose generation changes the committed one is refused, since what was validated is not
+  # what would ship (scripts/mac-suite.sh holds the two the same before every suite).
+  # Another XcodeGen writes another project: generation is held to the suites' pin (scripts/mac-suite.sh).
+  xcodegen_pin="$(sed -n 's/^XCODEGEN_VERSION="\(.*\)"$/\1/p' scripts/mac-suite.sh)"
+  [ -n "$xcodegen_pin" ] && [ "$(xcodegen --version 2>/dev/null)" = "Version: $xcodegen_pin" ] \
+    || { echo "xcodegen is '$(xcodegen --version 2>&1 | head -n 1)', not Version: ${xcodegen_pin:-(no pin in scripts/mac-suite.sh)}, so its project cannot be compared with the committed one" >&2; exit 1; }
+  generates="$(xcodegen dump --spec project.yml --type json 2>/dev/null | jq -r '.name // empty' 2>/dev/null)" || generates=""
+  [ "$generates" = Topo ] \
+    || { echo "project.yml generates ${generates:-(a name xcodegen dump could not say)}.xcodeproj, not the Topo.xcodeproj this builds" >&2; exit 1; }
+  xcodegen generate --spec project.yml >/dev/null \
+    || { echo "xcodegen could not generate the project, so whether the committed one is current is unknown" >&2; exit 1; }
+  drift="$(git -C "$root" status --porcelain --untracked-files=all -- '*.xcodeproj/*' ':(exclude)Womble/*' ':(exclude)*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')" \
+    || { echo "git could not say whether generation changed the committed Topo.xcodeproj" >&2; exit 1; }
+  [ -z "$drift" ] || { echo "generating from project.yml changes the committed Topo.xcodeproj; commit what \`xcodegen generate\` writes:" >&2; echo "$drift" >&2; exit 1; }
 fi
 [[ "$build" =~ ^[1-9][0-9]*$ ]] || { echo "BUILD is not a number: $build" >&2; exit 2; }
 url="${URL:-https://topo.hexagon.zone/hub/}"
