@@ -108,8 +108,6 @@ struct TopoApp: App {
             MapsTool.standard(permission: location, broker: broker),
             homeTool,
             PhotosTool(library: PhotoKitLibrary(), authorizer: PhotosAuthorizer(), broker: broker),
-            HealthTool(source: HealthKitSource(), authorizer: HealthAuthorizer(), broker: broker),
-            MusicTool(service: AppleMusicService(), authorizer: MusicAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
             ScreenTool(),
             WidgetTool(judge: WidgetRunJudge(home: homeTool, notify: notify, reminders: reminders)),

@@ -23,23 +23,23 @@ Every technology in Apple's developer documentation index, sorted by what it is 
 
 | | Technologies |
 |---|---|
-| Reached by a `topo` tool | 17 |
-| A phone app can reach them, no `topo` form yet | 31 |
+| Reached by a `topo` tool | 15 |
+| A phone app can reach them, no `topo` form yet | 33 |
 | Used by Topo for its own running | 17 |
 | Not a `topo` endpoint | 334 |
 | **All** | **399** |
 
-| Endpoints | In the 17 reached kits | In the 31 candidate kits | All |
+| Endpoints | In the 15 reached kits | In the 33 candidate kits | All |
 |---|---|---|---|
 | mapped | 52 | 0 | 52 |
-| mapped here | 24 | 0 | 24 |
-| open | 58 | 41 | 99 |
-| ruling | 23 | 9 | 32 |
-| gated | 4 | 4 | 8 |
-| not for topo | 7 | 3 | 10 |
-| **All** | **168** | **57** | **225** |
+| mapped here | 12 | 0 | 12 |
+| open | 49 | 62 | 111 |
+| ruling | 19 | 13 | 32 |
+| gated | 3 | 5 | 8 |
+| not for topo | 5 | 5 | 10 |
+| **All** | **140** | **85** | **225** |
 
-So 76 of 225 endpoint rows have a `topo` form (52 before this change, 24 added by it). Of the rows a form could be written for today with no ruling and no grant from Apple (175), 76 are written. 32 wait on a ruling, 8 on Apple or hardware, and 10 are not for `topo`.
+So 64 of 225 endpoint rows have a `topo` form (52 before this change, 12 added by it). Of the rows a form could be written for today with no ruling and no grant from Apple (175), 64 are written. 32 wait on a ruling, 8 on Apple or hardware, and 10 are not for `topo`.
 
 ## Kits `topo` reaches
 
@@ -265,51 +265,9 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 | ruling | Open any web address or another app, which is also how a Shortcut is run by name | `UIApplication.open(_:options:completionHandler:)`: `topo open-url` opens Claude's sign-in hosts alone today | `topo open URL` |
 | open | Print a file from the guest's home | `UIPrintInteractionController` | `topo print PATH` |
 
-### HealthKit
-
-`topo health`, `Apps/Topo/Tools/HealthTool.swift:146`. New with this change. Read only: the tool asks to share no type. Apple's sheet for every type at once, at the first call that reads and only with Topo in front. A refused read looks like no data, by Apple's design, so the tool can never say "denied". 6 of 14 rows mapped.
-
-| State | Endpoint | Apple's call | `topo` form |
-|---|---|---|---|
-| mapped here | One measure over a span: a total where it adds up, an average with the low and the high where it does not, for 31 measures | `HKStatisticsQueryDescriptor` | `topo health read MEASURE [--from DATE] [--to DATE]` |
-| mapped here | The same for each hour, day, week or month of the span | `HKStatisticsCollectionQueryDescriptor` | `topo health read MEASURE … --by hour\|day\|week\|month` |
-| mapped here | A day at a glance: ten of the measures | `HKStatisticsQueryDescriptor`, once for each | `topo health day [DATE]` |
-| mapped here | The newest reading of a measure, when it was taken and what took it | `HKSampleQueryDescriptor`, newest first, one | `topo health latest MEASURE` |
-| mapped here | Sleep, each night by stage, for each source | `HKCategoryType(.sleepAnalysis)`, `HKSampleQueryDescriptor` | `topo health sleep [--from DATE] [--to DATE]` |
-| mapped here | Workouts: kind, length, distance, energy, average heart rate | `HKWorkout`, `HKSampleQueryDescriptor`, `statistics(for:)` | `topo health workouts [--from DATE] [--to DATE]` |
-| open | Each sample of a measure in a span, one a line | `HKSampleQueryDescriptor` | `topo health samples MEASURE [--from DATE] [--to DATE]` |
-| open | The activity rings | `HKActivitySummaryQueryDescriptor` | `topo health rings [--from DATE]` |
-| open | The other category data: mindful minutes, cycle tracking, symptoms | `HKCategoryType`, `HKSampleQueryDescriptor` | `topo health read` for those types |
-| open | What Health knows of the person: date of birth, sex, blood type | `dateOfBirthComponents()`, `biologicalSex()`, `bloodType()` | `topo health about` |
-| open | Tell Topo when new data lands | `HKObserverQuery`, `enableBackgroundDelivery(for:frequency:)` | `topo health watch MEASURE --tell WORDS` |
-| ruling | Write a sample: a weight, water, a mindful minute | `HKHealthStore.save(_:)` | `topo health add MEASURE VALUE` |
-| ruling | Delete a sample Topo wrote | `HKHealthStore.delete(_:)` | `topo health delete ID` |
-| gated | Clinical records | `HKClinicalType`: a separate capability and Apple's review | none |
-
-### MusicKit
-
-`topo music`, `Apps/Topo/Tools/MusicTool.swift:54`. New with this change. Reads, and drives the Music app's own player; adds nothing to the library and changes no playlist. Needs the MusicKit service on the App ID and the Media & Apple Music permission; playing from the catalogue wants a subscription. 6 of 14 rows mapped.
-
-| State | Endpoint | Apple's call | `topo` form |
-|---|---|---|---|
-| mapped here | What is playing in Music, whether it is playing and how far in | `SystemMusicPlayer.shared.queue.currentEntry`, `state.playbackStatus`, `playbackTime` | `topo music now` |
-| mapped here | Play, pause, skip | `SystemMusicPlayer.play()`, `pause()`, `skipToNextEntry()`, `skipToPreviousEntry()` | `topo music play\|pause\|next\|previous` |
-| mapped here | Search Apple Music's catalogue | `MusicCatalogSearchRequest` | `topo music search TERM [--kind song\|album\|artist\|playlist] [--limit N]` |
-| mapped here | Play a song, an album or a playlist, from the library or the catalogue | `MusicLibraryRequest`, `MusicCatalogResourceRequest`, `SystemMusicPlayer.shared.queue` | `topo music play song\|album\|playlist ID` |
-| mapped here | The person's playlists, and what is on one | `MusicLibraryRequest<Playlist>`, `with([.tracks])` | `topo music playlists`, `topo music playlist ID` |
-| mapped here | What they played lately | `MusicRecentlyPlayedRequest<Song>` | `topo music recent` |
-| open | Search the person's own library | `MusicLibrarySearchRequest` | `topo music search TERM --library` |
-| open | Queue something after what is playing, rather than in its place | `MusicPlayer.Queue.insert(_:position:)` | `topo music queue song\|album\|playlist ID [--next]` |
-| open | Shuffle and repeat | `state.shuffleMode`, `state.repeatMode` | `topo music shuffle on\|off`, `topo music repeat off\|one\|all` |
-| open | Apple Music's picks for the person, and the charts | `MusicPersonalRecommendationsRequest`, `MusicCatalogChartsRequest` | `topo music picks`, `topo music charts` |
-| ruling | Add a catalogue song or album to the library | `MusicLibrary.shared.add(_:)` | `topo music add song\|album ID` |
-| ruling | Make a playlist, or add a song to one | `MusicLibrary.shared.createPlaylist(name:…)`, `add(_:to:)` | `topo music playlist add …` |
-| not for topo | Put an audio file into the library on the phone | MusicKit has no call for it: on iOS only a sync or the Music app on a Mac adds a file | none on the phone; see Scripting Bridge for the Mac |
-| not for topo | Choose the speaker or the HomePod the sound comes out of | MusicKit has no call for it: the route is the person's to pick, in Control Center or `AVRoutePickerView` | none on the phone; see Scripting Bridge for the Mac |
-
 ### Notes and other scriptable apps, by Apple events
 
-`topo notes`, `Apps/Shared/NotesTool.swift:50, :154`. New with this change, and the hub's alone: Apple gives no app a framework for Notes, on a phone or a Mac, so the Mac hub asks the Notes app by Apple events. It does not link Scripting Bridge; one fixed script sends the same events through `/usr/bin/osascript`. Read only. macOS asks the person once whether Topo Hub may control Notes. The names in Apple's column are the apps' scripting dictionaries', which were not read off a Mac for this audit. 4 of 11 rows mapped.
+`topo notes`, `Apps/Shared/NotesTool.swift:62, :158`. New with this change, and the hub's alone: Apple gives no app a framework for Notes, on a phone or a Mac, so the Mac hub asks the Notes app by Apple events. It does not link Scripting Bridge; one fixed script sends the same events through `/usr/bin/osascript`. Read only. macOS asks the person once whether Topo Hub may control Notes. The names in Apple's column are the apps' scripting dictionaries'; Notes' were read off macOS 27.2, the other apps' were not. 4 of 11 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
@@ -328,6 +286,48 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 ## Kits a phone app can reach that `topo` does not
 
 Each would be a new tool, so a new file under `Apps/Topo/Tools/`, a line in `ToolTable`, usually a usage string and often a capability on the App ID. None is written. The forms are proposals in the shape the existing tools have.
+
+### HealthKit
+
+Proposed as `topo health`, read only. Needs: the HealthKit capability on the App ID and Health's own sheet, one for every type at once. A refused read looks like no data, by Apple's design, so a tool can never say "denied".
+
+| State | Endpoint | Apple's call | `topo` form |
+|---|---|---|---|
+| open | One measure over a span: a total where it adds up, an average with the low and the high where it does not, for 31 measures | `HKStatisticsQueryDescriptor` | `topo health read MEASURE [--from DATE] [--to DATE]` |
+| open | The same for each hour, day, week or month of the span | `HKStatisticsCollectionQueryDescriptor` | `topo health read MEASURE … --by hour\|day\|week\|month` |
+| open | A day at a glance: ten of the measures | `HKStatisticsQueryDescriptor`, once for each | `topo health day [DATE]` |
+| open | The newest reading of a measure, when it was taken and what took it | `HKSampleQueryDescriptor`, newest first, one | `topo health latest MEASURE` |
+| open | Sleep, each night by stage, for each source | `HKCategoryType(.sleepAnalysis)`, `HKSampleQueryDescriptor` | `topo health sleep [--from DATE] [--to DATE]` |
+| open | Workouts: kind, length, distance, energy, average heart rate | `HKWorkout`, `HKSampleQueryDescriptor`, `statistics(for:)` | `topo health workouts [--from DATE] [--to DATE]` |
+| open | Each sample of a measure in a span, one a line | `HKSampleQueryDescriptor` | `topo health samples MEASURE [--from DATE] [--to DATE]` |
+| open | The activity rings | `HKActivitySummaryQueryDescriptor` | `topo health rings [--from DATE]` |
+| open | The other category data: mindful minutes, cycle tracking, symptoms | `HKCategoryType`, `HKSampleQueryDescriptor` | `topo health read` for those types |
+| open | What Health knows of the person: date of birth, sex, blood type | `dateOfBirthComponents()`, `biologicalSex()`, `bloodType()` | `topo health about` |
+| open | Tell Topo when new data lands | `HKObserverQuery`, `enableBackgroundDelivery(for:frequency:)` | `topo health watch MEASURE --tell WORDS` |
+| ruling | Write a sample: a weight, water, a mindful minute | `HKHealthStore.save(_:)` | `topo health add MEASURE VALUE` |
+| ruling | Delete a sample Topo wrote | `HKHealthStore.delete(_:)` | `topo health delete ID` |
+| gated | Clinical records | `HKClinicalType`: a separate capability and Apple's review | none |
+
+### MusicKit
+
+Proposed as `topo music`. Needs: the MusicKit service on the App ID and the Media & Apple Music permission; playing from the catalogue wants a subscription.
+
+| State | Endpoint | Apple's call | `topo` form |
+|---|---|---|---|
+| open | What is playing in Music, whether it is playing and how far in | `SystemMusicPlayer.shared.queue.currentEntry`, `state.playbackStatus`, `playbackTime` | `topo music now` |
+| open | Play, pause, skip | `SystemMusicPlayer.play()`, `pause()`, `skipToNextEntry()`, `skipToPreviousEntry()` | `topo music play\|pause\|next\|previous` |
+| open | Search Apple Music's catalogue | `MusicCatalogSearchRequest` | `topo music search TERM [--kind song\|album\|artist\|playlist] [--limit N]` |
+| open | Play a song, an album or a playlist, from the library or the catalogue | `MusicLibraryRequest`, `MusicCatalogResourceRequest`, `SystemMusicPlayer.shared.queue` | `topo music play song\|album\|playlist ID` |
+| open | The person's playlists, and what is on one | `MusicLibraryRequest<Playlist>`, `with([.tracks])` | `topo music playlists`, `topo music playlist ID` |
+| open | What they played lately | `MusicRecentlyPlayedRequest<Song>` | `topo music recent` |
+| open | Search the person's own library | `MusicLibrarySearchRequest` | `topo music search TERM --library` |
+| open | Queue something after what is playing, rather than in its place | `MusicPlayer.Queue.insert(_:position:)` | `topo music queue song\|album\|playlist ID [--next]` |
+| open | Shuffle and repeat | `state.shuffleMode`, `state.repeatMode` | `topo music shuffle on\|off`, `topo music repeat off\|one\|all` |
+| open | Apple Music's picks for the person, and the charts | `MusicPersonalRecommendationsRequest`, `MusicCatalogChartsRequest` | `topo music picks`, `topo music charts` |
+| ruling | Add a catalogue song or album to the library | `MusicLibrary.shared.add(_:)` | `topo music add song\|album ID` |
+| ruling | Make a playlist, or add a song to one | `MusicLibrary.shared.createPlaylist(name:…)`, `add(_:to:)` | `topo music playlist add …` |
+| not for topo | Put an audio file into the library on the phone | MusicKit has no call for it: on iOS only a sync or the Music app on a Mac adds a file | none on the phone; see Scripting Bridge for the Mac |
+| not for topo | Choose the speaker or the HomePod the sound comes out of | MusicKit has no call for it: the route is the person's to pick, in Control Center or `AVRoutePickerView` | none on the phone; see Scripting Bridge for the Mac |
 
 ### WorkoutKit
 
@@ -644,10 +644,10 @@ Accounts, Address Book, Address Book UI, Assets Library, ClockKit, GLKit, iAd, N
 
 ## What decides the rest
 
-- **The 58 open rows in kits already reached** are additions to tools that exist, most of them reads behind a permission the tool already asks. They are the cheapest next step: no new capability, no new usage string except where the row says so.
+- **The 49 open rows in kits already reached** are additions to tools that exist, most of them reads behind a permission the tool already asks. They are the cheapest next step: no new capability, no new usage string except where the row says so.
 - **The 32 ruling rows** are one question asked 32 times: may the mind change or delete what the person already has, send something in their name, or open a page. Today `topo` adds an event, a reminder and a photo, marks a reminder done, and edits and deletes nothing. A plan that names which of these it may do, and what the person sees first, decides them together.
 - **The candidate kits** each cost a capability or a usage string, and a usage string the built product lacks ends the process at the call (`CLAUDE.md`, *The tool service*). WeatherKit and Core Motion are the two with the most a person would ask for.
-- **`RemoteCallRunner.allowed`** names the tools a hub may run on the phone, and `WidgetAction.allowed` the commands a widget may run. A new subcommand of a tool on either list is reachable from there the day it lands, so each new form is judged against both. `topo health`, `topo music` and `topo notes` are on neither: a hub's mind does not read the phone's Health or drive its Music through `topo --device`, which is a ruling to make and not an oversight.
+- **`RemoteCallRunner.allowed`** names the tools a hub may run on the phone, and `WidgetAction.allowed` the commands a widget may run. A new subcommand of a tool on either list is reachable from there the day it lands, so each new form is judged against both. `topo notes`, which is the hub's own, is on neither.
 
 ## Method
 

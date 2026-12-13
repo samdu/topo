@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/check-built-plist.sh against hand-made products: one carrying everything passes, and one
 # missing, or carrying an empty, usage string for each permission the phone's tools ask for fails,
-# naming the key; so does one without the topo URL scheme, the turn's continued-processing identifier, the key that keeps the limited photo library's sheet down, NSAllowsArbitraryLoads, the widget extension, the broadcast extension as one that takes sample buffers and has a program and a principal class, or the share extension with its program, its principal class and its rule of four things, one of each; nor one whose share extension is signed without the app group, nor one carrying FluidAudio's LuxTTS lexicon in any bundle, nor one without the Background Assets keys or the asset-pack downloader. A product signed (ad hoc) without the HomeKit or the HealthKit entitlement fails, one signed with
+# naming the key; so does one without the topo URL scheme, the turn's continued-processing identifier, the key that keeps the limited photo library's sheet down, NSAllowsArbitraryLoads, the widget extension, the broadcast extension as one that takes sample buffers and has a program and a principal class, or the share extension with its program, its principal class and its rule of four things, one of each; nor one whose share extension is signed without the app group, nor one carrying FluidAudio's LuxTTS lexicon in any bundle, nor one without the Background Assets keys or the asset-pack downloader. A product signed (ad hoc) without the HomeKit entitlement fails, one signed with
 # it passes, and an unsigned one passes saying its entitlements were not read. macOS only
 # (plutil, codesign).
 #
@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 keys=(NSRemindersFullAccessUsageDescription NSCalendarsFullAccessUsageDescription
       NSContactsUsageDescription NSLocationWhenInUseUsageDescription NSHomeKitUsageDescription
       NSLocalNetworkUsageDescription NSPhotoLibraryUsageDescription NSPhotoLibraryAddUsageDescription
-      NSHealthShareUsageDescription NSAppleMusicUsageDescription NSAlarmKitUsageDescription)
+      NSAlarmKitUsageDescription)
 
 make_watch() {
     local watch="$1"
@@ -312,7 +312,7 @@ done
 
 # Signed ad hoc, with and without the entitlement: codesign wants an executable to sign.
 sign() {
-    local app="$1" homekit="$2" group="${3:-yes}" health="${4:-$2}"
+    local app="$1" homekit="$2" group="${3:-yes}"
     # Inside out: the app's signature seals the extension's.
     local granted="$work/entitlements-share-$group.plist"
     rm -f "$granted"
@@ -324,16 +324,13 @@ sign() {
     codesign --force --sign - --entitlements "$granted" "$app/PlugIns/TopoBroadcast.appex" 2>/dev/null
     cp /usr/bin/true "$app/Topo"
     plutil -insert CFBundleExecutable -string Topo "$app/Info.plist"
-    local entitlements="$work/entitlements-$homekit-$health.plist"
+    local entitlements="$work/entitlements-$homekit.plist"
     rm -f "$entitlements"
     # PlistBuddy, since plutil reads the dots of an entitlement's name as a key path.
     /usr/libexec/PlistBuddy -c "Add :com.apple.developer.icloud-services array" \
         -c "Add :com.apple.developer.icloud-services:0 string CloudKit" "$entitlements" >/dev/null
     if [ "$homekit" = yes ]; then
         /usr/libexec/PlistBuddy -c "Add :com.apple.developer.homekit bool true" "$entitlements" >/dev/null
-    fi
-    if [ "$health" = yes ]; then
-        /usr/libexec/PlistBuddy -c "Add :com.apple.developer.healthkit bool true" "$entitlements" >/dev/null
     fi
     codesign --force --sign - --entitlements "$entitlements" "$app" 2>/dev/null
 }
@@ -352,14 +349,6 @@ if errors="$("$check" "$work/no-homekit/Topo.app" 2>&1 >/dev/null)"; then
     fail "a product signed without the HomeKit entitlement passed"
 elif [[ "$errors" != *"com.apple.developer.homekit"* ]]; then
     fail "the refusal of a product signed without the HomeKit entitlement does not name it: $errors"
-fi
-
-make_app "$work/no-healthkit/Topo.app"
-sign "$work/no-healthkit/Topo.app" yes yes no
-if errors="$("$check" "$work/no-healthkit/Topo.app" 2>&1 >/dev/null)"; then
-    fail "a product signed without the HealthKit entitlement passed"
-elif [[ "$errors" != *"com.apple.developer.healthkit"* ]]; then
-    fail "the refusal of a product signed without the HealthKit entitlement does not name it: $errors"
 fi
 
 make_app "$work/no-group/Topo.app"
@@ -448,4 +437,4 @@ if [ "$failures" -gt 0 ]; then
     exit 1
 fi
 
-echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio or fetch background mode, without the surfaces' refresh identifier, or declaring the voip mode, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex or TopoShare.appex fails, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit or the HealthKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"
+echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio or fetch background mode, without the surfaces' refresh identifier, or declaring the voip mode, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex or TopoShare.appex fails, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"
