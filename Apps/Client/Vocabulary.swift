@@ -109,8 +109,8 @@ final class Vocabulary {
 /// `similarity` is the bar a heard span must clear, as like the vocabulary word in spelling
 /// (FluidAudio's similarity is edit distance), before the word replaces it. It is the context's
 /// bar, which FluidAudio's word- and term-centric passes read; on a list of 10 terms or fewer its
-/// spotter-rescue pass runs too, and takes its floor from `spotterRescueMinSimilarity` (0) and not
-/// from this, so on such a list the bar does not keep a name off a word unlike it. Daphne's sweep (160 configurations over Sam's own recordings) found 0.65
+/// spotter-rescue pass runs too, and takes its floors from `spotterRescueMinSimilarity` (0.30, one word) and
+/// `spotterRescueMultiWordMinSimilarity` (0.50, several) and not from this, so on such a list the bar does not move them. Daphne's sweep (160 configurations over Sam's own recordings) found 0.65
 /// the gate that zeroed invented words over its list, so it is the standard; a longer list of
 /// names sits under the same bar, and the slider is there for the list a person has.
 ///
