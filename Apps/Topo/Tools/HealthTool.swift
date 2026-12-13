@@ -201,8 +201,8 @@ struct HealthTool: Tool {
         "Health does not say whether Topo was refused a kind of data: if there should be some, the person can look in the Health app, under their picture › Apps › Topo."
 
     func run(_ arguments: [String]) async -> ToolReply {
-        if let call = try? parse(arguments), call != .types, await authorizer.access() == .undetermined,
-           await state() == .background {
+        if let call = try? parse(arguments), call != .types, PermissionBroker.unasked == nil,
+           await authorizer.access() == .undetermined, await state() == .background {
             return Self.offScreen
         }
         let reply = await PhoneTool.run({ (call: Call) -> (any Authorizer)? in

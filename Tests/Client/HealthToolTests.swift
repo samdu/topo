@@ -200,6 +200,20 @@ final class HealthToolTests: XCTestCase {
         XCTAssertEqual(health.asked, [])
     }
 
+    /// A widget's tap in the background: the permission is noted as never asked for, which is what
+    /// brings Topo forward to ask (`WidgetActions`), rather than answered as the mind's call is.
+    func testAWidgetsTapInTheBackgroundNotesThePermission() async {
+        let health = Health()
+        let permission = Permission(.undetermined)
+        let unasked = Unasked()
+        let tool = tool(health, permission, state: .background)
+        let reply = await PermissionBroker.$unasked.withValue(unasked) { await tool.run(["read", "steps"]) }
+        XCTAssertEqual(reply.status, ToolReply.denied)
+        XCTAssertEqual(unasked.names, [permission.name])
+        XCTAssertEqual(permission.prompts, 0)
+        XCTAssertEqual(health.asked, [])
+    }
+
     func testTheFirstCallOnTheScreenAsksOnce() async {
         let health = Health()
         health.readings["steps"] = [HealthReading(start: at("2026-12-12T00:00:00-08:00"), end: now, sum: 8432)]
@@ -353,5 +367,9 @@ final class HealthToolTests: XCTestCase {
         XCTAssertEqual(HealthTool.span(58 * 60), "58m")
         XCTAssertEqual(HealthTool.span(7 * 3600 + 12 * 60), "7h 12m")
         XCTAssertEqual(HealthTool.span(.infinity), "0m")
+    }
+
+    func testAWidgetRunsItOnlyOnceUnlocked() {
+        XCTAssertNotNil(WidgetAction.run(["health", "read", "steps"]).unlockReason)
     }
 }
