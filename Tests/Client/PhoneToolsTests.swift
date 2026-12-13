@@ -848,7 +848,26 @@ final class PhoneToolsTests: XCTestCase {
         }
         XCTAssertEqual(ofTheYear(days: [100]), "every year on the 100th day of the year")
         XCTAssertEqual(ofTheYear(days: [200, -1]), "every year on the 200th, last day of the year")
-        XCTAssertEqual(ofTheYear(weeks: [3, 22]), "every year in the 3rd, 22nd week of the year")
+        XCTAssertEqual(ofTheYear(weeks: [3, 22]), "every year in the 3rd, 22nd week of the year (weeks from Monday)")
+        // Which Sunday is in week 1, or is the first of a week's days, is the week's first day's to say.
+        // Mutant: the first day said of rules of every few weeks alone, which makes each pair one answer.
+        final class SundayWeeks: EKRecurrenceRule {
+            override var firstDayOfTheWeek: Int { 1 }
+        }
+        func onSunday(_ rule: EKRecurrenceRule.Type, _ frequency: EKRecurrenceFrequency, weeks: [NSNumber]? = nil, positions: [NSNumber]? = nil) -> String {
+            EventKitStore.repeats(rule.init(recurrenceWith: frequency, interval: 1,
+                                            daysOfTheWeek: [EKRecurrenceDayOfWeek(.sunday), EKRecurrenceDayOfWeek(.monday)], daysOfTheMonth: nil,
+                                            monthsOfTheYear: nil, weeksOfTheYear: weeks, daysOfTheYear: nil, setPositions: positions, end: nil))
+        }
+        XCTAssertEqual(onSunday(EKRecurrenceRule.self, .yearly, weeks: [1]),
+                       "every year on Sunday, Monday in the 1st week of the year (weeks from Monday)")
+        XCTAssertEqual(onSunday(SundayWeeks.self, .yearly, weeks: [1]),
+                       "every year on Sunday, Monday in the 1st week of the year (weeks from Sunday)")
+        XCTAssertEqual(onSunday(EKRecurrenceRule.self, .weekly, positions: [1]),
+                       "every week on Sunday, Monday (weeks from Monday) (only the 1st of those days)")
+        XCTAssertEqual(onSunday(SundayWeeks.self, .weekly, positions: [1]),
+                       "every week on Sunday, Monday (weeks from Sunday) (only the 1st of those days)")
+        XCTAssertEqual(onSunday(SundayWeeks.self, .weekly), "every week on Sunday, Monday")
         XCTAssertEqual([11, 12, 13, 21, 22, 23, -2].map(EventKitStore.nth), ["11th", "12th", "13th", "21st", "22nd", "23rd", "2nd to last"])
 
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: -900)), "15m before")
@@ -878,6 +897,15 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(EventKitStore.word(EKParticipantType.room), "room")
         XCTAssertEqual(EventKitStore.word(EKParticipantType.person), nil)
         XCTAssertEqual(EventKitStore.day(DateComponents(year: 2026, month: 9, day: 20)), "2026-09-20")
+        // A day with no time is that day here, whatever time zone it is held with: the two zones are
+        // the ends of the clock, so one of them is another day's midnight wherever this runs.
+        // Mutant: the components read in their own zone.
+        for hours in [14, -12] {
+            let zone = TimeZone(secondsFromGMT: hours * 3600)
+            XCTAssertEqual(EventKitStore.day(DateComponents(timeZone: zone, year: 2026, month: 9, day: 20)), "2026-09-20")
+            let timed = DateComponents(timeZone: zone, year: 2026, month: 9, day: 20, hour: 9)
+            XCTAssertEqual(EventKitStore.date(timed), Calendar(identifier: .gregorian).date(from: timed))
+        }
 
         XCTAssertEqual(EventKitStore.priority(0), nil)
         XCTAssertEqual(EventKitStore.priority(1), "high")

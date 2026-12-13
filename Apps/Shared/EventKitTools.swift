@@ -620,7 +620,7 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
     static func record(_ reminder: EKReminder) -> ReminderRecord {
         var due: ToolDates.Reading?
         var held: String?
-        if let components = reminder.dueDateComponents, let date = Calendar.current.date(from: components) {
+        if let components = reminder.dueDateComponents, let date = Self.date(components) {
             due = ToolDates.Reading(date: date, hasTime: components.hour != nil)
             held = Self.held(components, at: date) ?? ToolDates.write(date, in: WatchListing.utc)
         }
@@ -628,9 +628,16 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
                               due: due, done: reminder.isCompleted, notes: reminder.notes, dueHeld: held)
     }
 
+    /// The moment a reminder's components name. A day with no time is that day wherever the device
+    /// is, so a time zone held beside one is left out: read in it, the day can be another here.
+    static func date(_ components: DateComponents) -> Date? {
+        Calendar.current.date(from: components.hour == nil
+            ? DateComponents(year: components.year, month: components.month, day: components.day) : components)
+    }
+
     /// A reminder's day, with its time where it has one.
     static func day(_ components: DateComponents) -> String? {
-        guard let date = Calendar.current.date(from: components) else { return nil }
+        guard let date = Self.date(components) else { return nil }
         return components.hour == nil ? ToolDates.day(date) : ToolDates.write(date)
     }
 
@@ -714,7 +721,8 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
     /// A rule in words: `every week`, `every 2 weeks on Monday, Thursday until 2027-01-01`,
     /// `every month on the 2nd Tuesday`, `every month on the 1st, 15th of the month, 12 times`,
     /// `every year on the 100th day of the year`. The day a week begins on is said where it decides
-    /// the dates: a rule of every few weeks on named days.
+    /// the dates: a rule of every few weeks on named days, one that keeps only some of a week's
+    /// days, and one of numbered weeks of the year.
     static func repeats(_ rule: EKRecurrenceRule) -> String {
         let unit: String
         switch rule.frequency {
@@ -730,9 +738,6 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
                 ? (day.weekNumber == 0 ? "" : "the \(nth(day.weekNumber)) ") + weekdays[day.dayOfTheWeek.rawValue - 1] : nil
         }
         if !days.isEmpty { text += " on " + days.joined(separator: ", ") }
-        if rule.frequency == .weekly, rule.interval > 1, !days.isEmpty, weekdays.indices.contains(rule.firstDayOfTheWeek - 1) {
-            text += " (weeks from \(weekdays[rule.firstDayOfTheWeek - 1]))"
-        }
         let dates = (rule.daysOfTheMonth ?? []).map { nth($0.intValue) }
         if !dates.isEmpty { text += " on the " + dates.joined(separator: ", ") + " of the month" }
         let months = (rule.monthsOfTheYear ?? []).compactMap { Self.months.indices.contains($0.intValue - 1) ? Self.months[$0.intValue - 1] : nil }
@@ -742,6 +747,10 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         let yearDays = (rule.daysOfTheYear ?? []).map { nth($0.intValue) }
         if !yearDays.isEmpty { text += " on the " + yearDays.joined(separator: ", ") + " day of the year" }
         let picked = (rule.setPositions ?? []).map { nth($0.intValue) }
+        let weekly = rule.frequency == .weekly && !days.isEmpty && (rule.interval > 1 || !picked.isEmpty)
+        if weekly || !weeks.isEmpty, weekdays.indices.contains(rule.firstDayOfTheWeek - 1) {
+            text += " (weeks from \(weekdays[rule.firstDayOfTheWeek - 1]))"
+        }
         if !picked.isEmpty { text += " (only the " + picked.joined(separator: ", ") + " of those days)" }
         if let end = rule.recurrenceEnd {
             if let date = end.endDate {
