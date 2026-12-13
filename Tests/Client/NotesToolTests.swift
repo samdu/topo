@@ -215,7 +215,7 @@ final class NotesToolTests: XCTestCase {
     }
 
     /// The script itself, run by JavaScriptCore against a Notes made of plain objects.
-    private func scripted(_ operation: String, _ argument: String = "", refusingWholeFolders: Bool = false) throws -> ScriptedNotes.Answer {
+    private func scripted(_ operation: String, _ argument: String = "", limit: Int = 50, refusingWholeFolders: Bool = false) throws -> ScriptedNotes.Answer {
         let context = try XCTUnwrap(JSContext())
         context.evaluateScript("""
         function list(rows) {
@@ -229,13 +229,31 @@ final class NotesToolTests: XCTestCase {
           each.passwordProtected = function () { return rows.map(function (r) { return !!r.locked; }); };
           each.plaintext = function () {
             if (\(refusingWholeFolders)) throw new Error("not all of them");
-            return rows.map(function (r) { return r.locked ? "" : r.text; });
+            return rows.map(function (r) { return r.text; });
           };
           return each;
         }
-        function folder(name, rows) { return {name: function () { return name; }, notes: list(rows)}; }
+        function folder(name, rows) { return {name: function () { return name; }, notes: list(rows), rows: rows}; }
+        // A note by its id, refused as Notes refuses one that is not there: when it is asked for something.
+        function byId(id) {
+          function ask(answer) {
+            return function () {
+              for (var s = 0; s < shelves.length; s++) for (var r = 0; r < shelves[s].rows.length; r++) {
+                if (shelves[s].rows[r].id === id) return answer(shelves[s].rows[r], shelves[s]);
+              }
+              var missing = new Error("Can't get object.");
+              missing.errorNumber = -1728;
+              throw missing;
+            };
+          }
+          return {
+            name: ask(function (r) { return r.name; }), plaintext: ask(function (r) { return r.text; }),
+            passwordProtected: ask(function (r) { return !!r.locked; }), container: ask(function (r, shelf) { return shelf; }),
+            modificationDate: ask(function (r) { return new Date(r.at); }), creationDate: ask(function (r) { return new Date(0); })
+          };
+        }
         var shelves = [
-          folder("Notes", [{id: "old", name: "Shopping", text: "milk", at: 1000}, {id: "shut", name: "Diary", text: "", at: 2000, locked: true}]),
+          folder("Notes", [{id: "old", name: "Shopping", text: "milk", at: 1000}, {id: "shut", name: "Diary", text: "passport", at: 2000, locked: true}]),
           folder("Work", [{id: "new", name: "Plan", text: "Milk train", at: 3000}]),
           folder("Recently Deleted", [{id: "gone", name: "Old milk", text: "milk", at: 4000}])
         ];
@@ -243,11 +261,11 @@ final class NotesToolTests: XCTestCase {
           var folders = function () { return shelves; };
           // A function's own name is read-only to assignment.
           Object.defineProperty(folders, "name", {value: function () { return shelves.map(function (s) { return s.name(); }); }});
-          return {folders: folders, accounts: function () { return [{name: function () { return "iCloud"; }, folders: folders}]; }};
+          return {folders: folders, notes: {byId: byId}, accounts: function () { return [{name: function () { return "iCloud"; }, folders: folders}]; }};
         }
         """)
         context.evaluateScript(ScriptedNotes.script)
-        let printed = context.objectForKeyedSubscript("run").call(withArguments: [[operation, argument, "50"]])
+        let printed = context.objectForKeyedSubscript("run").call(withArguments: [[operation, argument, String(limit)]])
         XCTAssertNil(context.exception, "\(context.exception!)")
         return try JSONDecoder().decode(ScriptedNotes.Answer.self, from: Data(XCTUnwrap(printed?.toString()).utf8))
     }
@@ -263,6 +281,32 @@ final class NotesToolTests: XCTestCase {
         XCTAssertNil(answer.error)
         XCTAssertEqual(answer.shut, 1)
         XCTAssertEqual(answer.notes?.map(\.id), ["new", "old"])
+    }
+
+    /// Codex on #922: Notes gives out a locked note's text while the person has it unlocked, and a
+    /// search still reads its title alone.
+    func testALockedNoteIsSearchedByItsTitleAlone() throws {
+        for refusing in [false, true] {
+            let inside = try scripted("search", "passport", refusingWholeFolders: refusing)
+            XCTAssertEqual(inside.notes?.map(\.id), [])
+            XCTAssertEqual(inside.shut, 1)
+            XCTAssertEqual(try scripted("search", "diary", refusingWholeFolders: refusing).notes?.map(\.id), ["shut"])
+        }
+    }
+
+    func testTheScriptShowsOneNote() throws {
+        let whole = try XCTUnwrap(scripted("show", "new", limit: 10).note)
+        XCTAssertEqual(whole.text, "Milk train")
+        XCTAssertEqual(whole.cut, false)
+        XCTAssertEqual(whole.folder, "Work")
+        XCTAssertEqual(whole.modified, "1970-01-01T00:00:03.000Z")
+        let long = try XCTUnwrap(scripted("show", "new", limit: 4).note)
+        XCTAssertEqual(long.text, "Milk")
+        XCTAssertEqual(long.cut, true)
+        let shut = try XCTUnwrap(scripted("show", "shut").note)
+        XCTAssertEqual(shut.locked, true)
+        XCTAssertEqual(shut.text, "")
+        XCTAssertEqual(try scripted("show", "nowhere").number, ScriptedNotes.noSuchObject)
     }
 
     func testANoteAndFoldersAreReadFromTheScript() async throws {

@@ -1,4 +1,5 @@
 import Contacts
+import CoreLocation
 import EventKit
 import Foundation
 import os
@@ -839,14 +840,35 @@ final class PhoneToolsTests: XCTestCase {
         let yearly = EKRecurrenceRule(recurrenceWith: .yearly, interval: 1, daysOfTheWeek: nil, daysOfTheMonth: nil, monthsOfTheYear: [3, 9],
                                       weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil, end: nil)
         XCTAssertEqual(EventKitStore.repeats(yearly), "every year in March, September")
+        func ofTheYear(weeks: [NSNumber]? = nil, days: [NSNumber]? = nil) -> String {
+            EventKitStore.repeats(EKRecurrenceRule(recurrenceWith: .yearly, interval: 1, daysOfTheWeek: nil, daysOfTheMonth: nil,
+                                                   monthsOfTheYear: nil, weeksOfTheYear: weeks, daysOfTheYear: days, setPositions: nil, end: nil))
+        }
+        XCTAssertEqual(ofTheYear(days: [100]), "every year on the 100th day of the year")
+        XCTAssertEqual(ofTheYear(days: [200, -1]), "every year on the 200th, last day of the year")
+        XCTAssertEqual(ofTheYear(weeks: [3, 22]), "every year in the 3rd, 22nd week of the year")
         XCTAssertEqual([11, 12, 13, 21, 22, 23, -2].map(EventKitStore.nth), ["11th", "12th", "13th", "21st", "22nd", "23rd", "2nd to last"])
 
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: -900)), "15m before")
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: 0)), "at the start")
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: 7200)), "2h after")
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(absoluteDate: noon)), "at \(ToolDates.write(noon))")
-        XCTAssertEqual(EventKitStore.span(90), "90s")
+        XCTAssertEqual(EventKitStore.span(90), "1m 30s")
+        XCTAssertEqual(EventKitStore.span(5400), "1h 30m")
         XCTAssertEqual(EventKitStore.span(86400), "1d")
+        func fence(_ title: String, _ proximity: EKAlarmProximity, radius: Double = 0, at middle: CLLocation? = nil) -> String {
+            let place = EKStructuredLocation(title: title)
+            place.radius = radius
+            place.geoLocation = middle
+            let alarm = EKAlarm()
+            alarm.structuredLocation = place
+            alarm.proximity = proximity
+            return EventKitStore.alarm(alarm)
+        }
+        XCTAssertEqual(fence("Work", .leave), "on leaving Work")
+        XCTAssertEqual(fence("Home", .enter, radius: 100, at: CLLocation(latitude: 37.76, longitude: -122.42)),
+                       "on arriving at Home (37.76000, -122.42000, within 100 m)")
+        XCTAssertEqual(fence("Home", .none), "at Home, arriving or leaving not said")
 
         XCTAssertEqual(EventKitStore.priority(0), nil)
         XCTAssertEqual(EventKitStore.priority(1), "high")

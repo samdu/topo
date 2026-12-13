@@ -1,5 +1,6 @@
 // The phone's and the hub's: the watch and the television compile this folder too and link no tool service.
 #if canImport(TopoTools)
+import CoreLocation
 import EventKit
 import Foundation
 import TopoTools
@@ -694,18 +695,15 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
     /// `2nd`, `last`, `2nd to last`: EventKit counts from the end in negatives.
     static func nth(_ number: Int) -> String {
         if number < 0 { return number == -1 ? "last" : nth(-number) + " to last" }
-        switch (number % 10, number % 100) {
-        case (_, 11...13): return "\(number)th"
-        case (1, _): return "\(number)st"
-        case (2, _): return "\(number)nd"
-        case (3, _): return "\(number)rd"
-        default: return "\(number)th"
-        }
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .ordinal
+        return formatter.string(from: number as NSNumber) ?? String(number)
     }
 
     /// A rule in words: `every week`, `every 2 weeks on Monday, Thursday until 2027-01-01`,
-    /// `every month on the 2nd Tuesday`, `every month on the 1st, 15th of the month, 12 times`. A rule
-    /// that also names weeks or days of the year says that it does, and not which.
+    /// `every month on the 2nd Tuesday`, `every month on the 1st, 15th of the month, 12 times`,
+    /// `every year on the 100th day of the year`.
     static func repeats(_ rule: EKRecurrenceRule) -> String {
         let unit: String
         switch rule.frequency {
@@ -725,9 +723,12 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         if !dates.isEmpty { text += " on the " + dates.joined(separator: ", ") + " of the month" }
         let months = (rule.monthsOfTheYear ?? []).compactMap { Self.months.indices.contains($0.intValue - 1) ? Self.months[$0.intValue - 1] : nil }
         if !months.isEmpty { text += " in " + months.joined(separator: ", ") }
+        let weeks = (rule.weeksOfTheYear ?? []).map { nth($0.intValue) }
+        if !weeks.isEmpty { text += " in the " + weeks.joined(separator: ", ") + " week of the year" }
+        let yearDays = (rule.daysOfTheYear ?? []).map { nth($0.intValue) }
+        if !yearDays.isEmpty { text += " on the " + yearDays.joined(separator: ", ") + " day of the year" }
         let picked = (rule.setPositions ?? []).map { nth($0.intValue) }
         if !picked.isEmpty { text += " (only the " + picked.joined(separator: ", ") + " of those days)" }
-        if !(rule.weeksOfTheYear ?? []).isEmpty || !(rule.daysOfTheYear ?? []).isEmpty { text += " (on weeks or days of the year not said here)" }
         if let end = rule.recurrenceEnd {
             if let date = end.endDate {
                 text += " until " + ToolDates.day(date)
@@ -738,22 +739,43 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         return text
     }
 
-    /// An alarm in words: at a moment, a span before or after the item's start, or at a place.
+    /// An alarm in words: at a moment, a span before or after the item's start, or on arriving at
+    /// or leaving a place.
     static func alarm(_ alarm: EKAlarm) -> String {
-        if alarm.structuredLocation != nil { return "at a place" }
+        if alarm.structuredLocation != nil || alarm.proximity != .none { return geofence(alarm) }
         if let date = alarm.absoluteDate { return "at " + ToolDates.write(date) }
         let offset = alarm.relativeOffset
         guard offset.isFinite, abs(offset) >= 1, abs(offset) < 1e9 else { return "at the start" }
         return span(abs(offset)) + (offset < 0 ? " before" : " after")
     }
 
-    /// A span as `--in` reads one, in the largest unit that divides it: `90s`, `15m`, `2h`, `1d`.
+    /// `on arriving at Home (37.76000, -122.42000, within 100 m)`, `on leaving Work`: the place's
+    /// name, and its middle and radius where the alarm carries them (a radius of 0 is the system's own).
+    private static func geofence(_ alarm: EKAlarm) -> String {
+        let place = alarm.structuredLocation
+        let name = place?.title.flatMap { $0.isEmpty ? nil : $0 } ?? "a place with no name"
+        var text: String
+        switch alarm.proximity {
+        case .enter: text = "on arriving at " + name
+        case .leave: text = "on leaving " + name
+        default: text = "at \(name), arriving or leaving not said"
+        }
+        var measured: [String] = []
+        if let middle = place?.geoLocation?.coordinate { measured.append(String(format: "%.5f, %.5f", middle.latitude, middle.longitude)) }
+        if let radius = place?.radius, radius.isFinite, radius > 0 { measured.append(String(format: "within %.0f m", radius)) }
+        if !measured.isEmpty { text += " (" + measured.joined(separator: ", ") + ")" }
+        return text
+    }
+
+    /// A span in its units: `15m`, `1h 30m`, `1d`.
     static func span(_ seconds: TimeInterval) -> String {
-        let whole = Int(seconds.rounded())
-        if whole % 86400 == 0 { return "\(whole / 86400)d" }
-        if whole % 3600 == 0 { return "\(whole / 3600)h" }
-        if whole % 60 == 0 { return "\(whole / 60)m" }
-        return "\(whole)s"
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US")
+        let formatter = DateComponentsFormatter()
+        formatter.calendar = calendar
+        formatter.allowedUnits = [.day, .hour, .minute, .second]
+        formatter.unitsStyle = .abbreviated
+        return formatter.string(from: seconds.rounded()) ?? "\(Int(seconds.rounded()))s"
     }
 
     /// One invited: the name, the address where the invitation carries one, what they answered,

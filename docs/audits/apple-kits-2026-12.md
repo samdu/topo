@@ -47,7 +47,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### EventKit
 
-`topo calendar`, `topo reminders`, `Apps/Shared/EventKitTools.swift:335, :143`. On the phone and on the hub. Full access to events and to reminders, asked at a tool's own call. 12 of 24 rows mapped.
+`topo calendar`, `topo reminders`, `Apps/Shared/EventKitTools.swift:336, :144`. On the phone and on the hub. Full access to events and to reminders, asked at a tool's own call. 12 of 24 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
