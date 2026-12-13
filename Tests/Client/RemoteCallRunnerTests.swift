@@ -127,7 +127,7 @@ final class RemoteCallRunnerTests: XCTestCase {
     /// Mutant: a tool a Mac may not have (`control`, whose request sends a secret the phone
     /// keeps; `github` and `secret`, whose answers are tokens) added to `allowed`.
     func testAToolAMacMayNotAskForIsNotRun() async throws {
-        let excluded = ["github", "secret", "files", "screen", "open-url", "photos", "health", "music", "context", "control"]
+        let excluded = ["github", "secret", "files", "screen", "open-url", "photos", "health", "context", "control"]
         XCTAssertTrue(RemoteCallRunner.allowed.isDisjoint(with: excluded))
         let login = LoginLife()
         let database = InMemoryRecordDatabase()

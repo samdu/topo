@@ -17,7 +17,7 @@
 #
 # The usage strings of the permissions the phone's tools ask for are read the same way: iOS ends
 # the process, uncatchably, when an app asks for Reminders, Calendars, Contacts, Location,
-# HomeKit, Photos, Health or Apple Music with no string saying why, and nothing shows it until the
+# HomeKit, Photos or Health with no string saying why, and nothing shows it until the
 # first call that asks.
 # AlarmKit's is read beside them: without it AlarmKit schedules no alarm.
 # `PHPhotoLibraryPreventAutomaticLimitedAccessAlert` is read beside them: without it a limited
@@ -169,7 +169,7 @@ fi
 for key in NSRemindersFullAccessUsageDescription NSCalendarsFullAccessUsageDescription \
            NSContactsUsageDescription NSLocationWhenInUseUsageDescription NSHomeKitUsageDescription \
            NSLocalNetworkUsageDescription NSPhotoLibraryUsageDescription NSPhotoLibraryAddUsageDescription \
-           NSHealthShareUsageDescription NSAppleMusicUsageDescription NSAlarmKitUsageDescription; do
+           NSHealthShareUsageDescription NSAlarmKitUsageDescription; do
     value="$(plutil -extract "$key" raw -o - -- "$plist" 2>/dev/null || true)"
     if [ -z "${value//[[:space:]]/}" ]; then
         if [ "$key" = NSAlarmKitUsageDescription ]; then
@@ -417,5 +417,5 @@ if [ -n "$build" ]; then
     fi
 fi
 
-[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' ten usage strings, the topo URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task and the surfaces' refresh, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
+[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' nine usage strings, the topo URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task and the surfaces' refresh, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
 exit "$status"

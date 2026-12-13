@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 keys=(NSRemindersFullAccessUsageDescription NSCalendarsFullAccessUsageDescription
       NSContactsUsageDescription NSLocationWhenInUseUsageDescription NSHomeKitUsageDescription
       NSLocalNetworkUsageDescription NSPhotoLibraryUsageDescription NSPhotoLibraryAddUsageDescription
-      NSHealthShareUsageDescription NSAppleMusicUsageDescription NSAlarmKitUsageDescription)
+      NSHealthShareUsageDescription NSAlarmKitUsageDescription)
 
 make_watch() {
     local watch="$1"
