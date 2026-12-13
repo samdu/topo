@@ -13,7 +13,7 @@ private let log = TopoLog(.models)
 /// breaks on. The microphone's audio never leaves the device. Daphne chose it on Sam's own
 /// recordings, through the same path, booster and gates (samdu/daphne-assistant#205): boosted WER
 /// 0.027 against v2's 0.059, seventeen of twenty vocabulary words against eighteen, and no invented
-/// jargon from either — measured on FluidAudio 0.17.7's decode path, which 0.18.2's long-form
+/// jargon from either — measured on FluidAudio 0.17.7's decode path, which 0.18.5's long-form
 /// path has changed since.
 ///
 /// The model is a bundle (`BundleStore`, `parakeet-ultra`, 632 MB of CoreML), copied and
