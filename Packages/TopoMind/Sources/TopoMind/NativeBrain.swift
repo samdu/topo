@@ -493,6 +493,13 @@ public actor NativeBrain: Brain {
             }
             recordResident(process.pid)
             let outcome = await Self.ready(process, within: configuration.startBound)
+            // A turn cancelled while the process starts ends the start's write or its wait before
+            // the bound: that is the cancel, said as one, and not a process that ended or gave no
+            // answer (which would also take the launch's arguments for refused).
+            if Task.isCancelled, outcome != .ready {
+                _ = await process.terminate()
+                throw CancellationError()
+            }
             guard self.epoch == epoch else {
                 _ = await process.terminate()
                 throw CancellationError()
@@ -534,7 +541,7 @@ public actor NativeBrain: Brain {
         throw NativeBrainError.notStarted("the session could not be resumed or begun")
     }
 
-    private enum Readiness: Sendable { case ready, noConversation, ended, timedOut }
+    private enum Readiness: Sendable, Equatable { case ready, noConversation, ended, timedOut }
 
     /// Writes `initialize` and waits for its answer, which Claude Code gives once it reads stdin.
     private static func ready(_ process: MindProcess, within bound: Duration) async -> Readiness {

@@ -10,7 +10,9 @@
 # FAKE_IGNORE_TERM=1 ignores SIGTERM, and stays after its stdin closes
 # FAKE_DIE=1         exits at launch, saying FAKE_DIE_SAYS (or "it died") on stderr
 # FAKE_DEAF=1        answers `initialize`, then reads nothing more from its stdin, ever
+# FAKE_HELD_START=1  answers `initialize` once a file named `release-start` is under FAKE_LOG, and not before
 # An input containing FAIL ends with an error result; one containing SLOW waits 1.5 s to answer;
+# one containing HELD answers once a file named `release` is under FAKE_LOG, and not before;
 # one containing HANG writes nothing more after its echo, ever; one containing CHATTY writes a
 # tool_progress heartbeat (2.1.325's line, every 30 s while a tool runs) every 0.25 s for 3 s and
 # then answers; one containing BUSY writes that heartbeat every 0.25 s and never answers. One
@@ -76,6 +78,11 @@ if os.environ.get("FAKE_CHILD") == "1":
     far = subprocess.Popen(["/bin/sleep", "1001"], start_new_session=True)
     record("children.jsonl", {"pids": [near.pid, far.pid]})
 
+def held(path):
+    # Closed until the file is there: only the release, or the process's end, lets it go.
+    while not os.path.exists(path):
+        time.sleep(0.05)
+
 def turn(line):
     content = line["message"]["content"]
     input_id = line.get("uuid")
@@ -100,6 +107,8 @@ def turn(line):
         return
     if "SLOW" in content:
         time.sleep(1.5)
+    if "HELD" in content:
+        held(os.path.join(log, "release"))
     if "HANG" in content:
         while True:
             time.sleep(60)
@@ -182,6 +191,8 @@ for raw in sys.stdin:
         continue
     line = json.loads(raw)
     if line.get("type") == "control_request":
+        if os.environ.get("FAKE_HELD_START") == "1":
+            held(os.path.join(log, "release-start"))
         emit({"type": "control_response", "response": {"subtype": "success", "request_id": line["request_id"],
               "response": {"commands": []}}})
         if os.environ.get("FAKE_DEAF") == "1":

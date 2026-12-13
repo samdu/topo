@@ -14,6 +14,21 @@ struct Confirming: LeaseProbe {
 /// Short leases, so a lapse is seconds and not tens of them.
 let fast = LeaseTiming(duration: 2, heartbeat: 0.5)
 
+/// The clocks a hub's lease is judged on (`HubMind`'s `now` and `monotonic`), held still until a
+/// test moves them. On the real clocks a host that stalls the process for longer than `fast`'s
+/// one-second patience lapses the hub's lease under a test that is not about the lease, and a
+/// hub that polls once an hour never takes it back; on these the lease lapses only when moved.
+final class StillClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var wall = Date()
+    private var elapsed: TimeInterval = 0
+
+    func advance(_ seconds: TimeInterval) { lock.withLock { wall += seconds; elapsed += seconds } }
+
+    var now: @Sendable () -> Date { { [self] in lock.withLock { wall } } }
+    var monotonic: @Sendable () -> TimeInterval { { [self] in lock.withLock { elapsed } } }
+}
+
 /// Reads of the log that a test can hold, counting how many are in flight at once.
 final class GatedReads: ForwardingDatabase, @unchecked Sendable {
     let base: any RecordDatabase
@@ -97,9 +112,28 @@ struct HubRig {
                        model: { .sonnet }, timing: fast, poll: poll)
     }
 
-    /// The phone holding the lease, renewing it every half second.
-    func phoneHoldingLease() async throws -> PrimaryLease {
-        let lease = PrimaryLease(database: db, device: phoneID, endpoint: nil, probe: NoSocketProbe(), timing: fast)
+    /// A hub alone on the log, its lease judged on `clock`, which nothing moves unless the test
+    /// does: the lease is held from the start to the switch's off however the host stalls.
+    /// `poll` and `answeringPoll` are the loop's backstops; an hour, so a pass runs only when
+    /// something asks for one.
+    func hub(still clock: StillClock, over database: (any RecordDatabase)? = nil, poll: Duration = .seconds(3600),
+             answeringPoll: Duration = .seconds(3600)) -> HubMind {
+        let configuration = self.configuration
+        return HubMind(database: database ?? db, device: hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
+                       brain: brain, login: { await MindLogin.check(configuration) },
+                       model: { .sonnet }, timing: fast, poll: poll, answeringPoll: answeringPoll,
+                       now: clock.now, monotonic: clock.monotonic)
+    }
+
+    /// The phone holding the lease, renewing it every half second; on `clock` when one is given,
+    /// so its lease lapses only when the test moves that clock.
+    func phoneHoldingLease(on clock: StillClock? = nil) async throws -> PrimaryLease {
+        let lease = if let clock {
+            PrimaryLease(database: db, device: phoneID, endpoint: nil, probe: NoSocketProbe(), timing: fast,
+                         now: clock.now, monotonic: clock.monotonic)
+        } else {
+            PrimaryLease(database: db, device: phoneID, endpoint: nil, probe: NoSocketProbe(), timing: fast)
+        }
         guard case .primary = try await lease.acquire() else { throw CancellationError() }
         return lease
     }
@@ -157,8 +191,11 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
 
     @Test func onTakesOverOnceAnswersALimbAndNeverTakesBackOnATimer() async throws {
         let h = try HubRig()
-        let phone = try await h.phoneHoldingLease()
-        let hub = h.hub()
+        // Both leases on one clock that stands still: neither lapses under a stalled host, so a
+        // lease that moves is moved by a claim.
+        let clock = StillClock()
+        let phone = try await h.phoneHoldingLease(on: clock)
+        let hub = h.hub(still: clock, poll: .milliseconds(100), answeringPoll: .milliseconds(100))
         await hub.turnOn()
         // The phone's lease was fresh, and the probe confirms it: only the takeover moves it.
         #expect(await eventually { await h.lease()?.holder == h.hubID })
@@ -188,7 +225,8 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
         #expect(after.epoch == claimed.epoch)
         #expect(try await h.replies().count == 2)
         #expect(await hub.snapshot().takeovers == 1)
-        #expect(await hub.snapshot().holds == false)
+        // The hub knows it lost the lease once a heartbeat of its own has met the phone's claim.
+        #expect(await eventually { await hub.snapshot().holds == false })
 
         await phone.abandon()
         await hub.turnOff()

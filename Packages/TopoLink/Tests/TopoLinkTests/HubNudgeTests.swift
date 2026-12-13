@@ -87,11 +87,15 @@ import TopoCore
             await passes.nudged(mark, hold: true)
         }
         defer { Task { await server.stop() } }
+        // Each send's connect is given a bound past any stall of the host: what is under test is
+        // the listener's cap, and a handshake that a loaded host finishes past the phone's 2 s
+        // (`HubNudge.connectBound`) is a send given up as `handshakeTimeout`, not a nudge refused.
         let held = (0..<LeaseProbeServer.nudgesAtOnce).map { i in
-            Task { await HubNudge.send(for: lease(port: port), mark: "m\(i)", key: key) }
+            Task { await HubNudge.send(for: lease(port: port), mark: "m\(i)", key: key, connectBound: 60) }
         }
         try await waitFor { passes.waiting == LeaseProbeServer.nudgesAtOnce }
-        #expect(await HubNudge.send(for: lease(port: port), mark: "over", key: key) == .no)
+        let over = await HubNudge.send(for: lease(port: port), mark: "over", key: key, connectBound: 60)
+        #expect(over == .no)
         #expect(passes.count == LeaseProbeServer.nudgesAtOnce)
         passes.release()
         for task in held { #expect(await task.value == .read) }
@@ -101,11 +105,13 @@ import TopoCore
         let (placeholder, port, key) = try await started(holds: { _, _ in true })
         await placeholder.stop()
         try await Task.sleep(for: .milliseconds(50))
+        // Unreached by the refusal, not by the bound: a stalled host can run a short bound out
+        // before the refusal is read, so the bound is long and the answer says which it was.
+        let bound: TimeInterval = 60
         let began = Date()
-        guard case .unreached = await HubNudge.send(for: lease(port: port), mark: "ab", key: key, connectBound: 0.5) else {
-            Issue.record("a closed port answered"); return
-        }
-        #expect(Date().timeIntervalSince(began) < 2)
+        let answer = await HubNudge.send(for: lease(port: port), mark: "ab", key: key, connectBound: bound)
+        #expect(answer == .unreached("connect"))
+        #expect(Date().timeIntervalSince(began) < bound)
         #expect(await HubNudge.send(for: Lease(holder: hub, endpoint: nil, epoch: 1, expiresAt: Date()), mark: "ab", key: key) == .unreached("noEndpoint"))
     }
 

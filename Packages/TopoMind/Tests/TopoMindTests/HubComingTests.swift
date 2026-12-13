@@ -31,12 +31,13 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
 /// A phone's heads-up (`HubMind.headsUp`): the pass it begins gets ready while the phone's save is
 /// out, and asks the brain once the turn it is told of is read, on a renewal of its own.
 @Suite(.serialized) struct HubComingTests {
-    func quiet(_ h: HubRig, over database: (any RecordDatabase)? = nil, bound: Duration = .seconds(30)) -> HubMind {
+    func quiet(_ h: HubRig, over database: (any RecordDatabase)? = nil, bound: Duration = .seconds(30),
+               clock still: StillClock = StillClock()) -> HubMind {
         let configuration = h.configuration
         return HubMind(database: database ?? h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
                        brain: h.brain, login: { await MindLogin.check(configuration) },
                        model: { .sonnet }, timing: fast, poll: .seconds(3600), answeringPoll: .seconds(3600),
-                       comingBound: bound)
+                       comingBound: bound, now: still.now, monotonic: still.monotonic)
     }
 
     /// Whether the heads-up's pass has read the log: a read mark after its trigger's, since the
@@ -64,8 +65,9 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
         let h = try HubRig()
         let feed = FeedLag(h.db)
         let marks = Marks()
+        let clock = StillClock()
         try await Perf.$observer.withValue({ marks.add($0) }) {
-            let hub = quiet(h, over: feed)
+            let hub = quiet(h, over: feed, clock: clock)
             await hub.turnOn()
             #expect(await started(hub))
             let lease = try #require(await h.lease())
@@ -73,6 +75,9 @@ func ended(_ marks: Marks, after trigger: String) -> String? {
             // A second heads-up while the first's pass is asked for or waits is no.
             #expect(await hub.headsUp(holder: lease.holder, epoch: lease.epoch, mark: "ff00ff00") == nil)
             #expect(await eventually { Self.comingRead(marks.all) })
+            // The wait outlasts any word of the lease the pass had before it (`askWithin`, 0.2 s
+            // at `fast`), and not the lease: the ask needs a renewal made after the wait.
+            clock.advance(1)
             let person = try await phoneSays("hello", h, nonce: "ab12cd34-0000-4000-8000-000000000000", hiddenFrom: feed)
             ticket.saved(person.ref)
             // The nudge down the heads-up's connection is the waiting pass's to answer.

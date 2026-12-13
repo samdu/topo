@@ -57,7 +57,7 @@ func request(_ person: Turn, context: [Turn] = []) -> BrainRequest {
 
 func gone(_ pid: pid_t) -> Bool { !MindProcess.alive(pid) }
 
-@Suite(.serialized) struct NativeBrainTests {
+@Suite(.serialized, .timeLimit(.minutes(1))) struct NativeBrainTests {
     @Test func oneTurnIsAnsweredByTheResidentInItsOwnHome() async throws {
         let rig = try Rig()
         let brain = rig.brain()
@@ -237,11 +237,13 @@ func gone(_ pid: pid_t) -> Bool { !MindProcess.alive(pid) }
     @Test func aCancelledTurnsEndIsNotTheNextTurns() async throws {
         let rig = try Rig()
         let brain = rig.brain()
-        let slow = turn("mac", 1, .person, "SLOW one")
+        // Held by the process until the file is there, so the cancel lands while it is answered.
+        let slow = turn("mac", 1, .person, "HELD one")
         let asking = Task { try await brain.answer(request(slow)) }
-        try await Task.sleep(for: .milliseconds(400))
+        #expect(await eventually { rig.inputs == ["HELD one"] })
         asking.cancel()
         await #expect(throws: CancellationError.self) { _ = try await asking.value }
+        try Data().write(to: rig.log.appending(path: "release"))
         let next = turn("mac", 2, .person, "two")
         let reply = try await brain.answer(request(next))
         #expect(reply.text == "echo: two")
@@ -249,16 +251,33 @@ func gone(_ pid: pid_t) -> Bool { !MindProcess.alive(pid) }
         await brain.shutdown()
     }
 
+    /// Mutant: the start's wait ended by the cancel taken for its bound, which says a process
+    /// that gave no answer to `initialize` and starts another at the next turn.
+    @Test func aTurnCancelledWhileTheProcessStartsIsACancel() async throws {
+        let rig = try Rig(["FAKE_HELD_START": "1"])
+        let brain = rig.brain()
+        let asking = Task { try await brain.answer(request(turn("mac", 1, .person, "one"))) }
+        #expect(await eventually { rig.launches.count == 1 })
+        asking.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await asking.value }
+        #expect(rig.inputs.isEmpty)
+        try Data().write(to: rig.log.appending(path: "release-start"))
+        let reply = try await brain.answer(request(turn("mac", 2, .person, "two")))
+        #expect(reply.text == "echo: two")
+        await brain.shutdown()
+    }
+
     @Test func aRetryOfACancelledTurnListensRatherThanSendingAgain() async throws {
         let rig = try Rig()
         let brain = rig.brain()
-        let slow = turn("mac", 1, .person, "SLOW one")
+        let slow = turn("mac", 1, .person, "HELD one")
         let asking = Task { try await brain.answer(request(slow)) }
-        try await Task.sleep(for: .milliseconds(400))
+        #expect(await eventually { rig.inputs == ["HELD one"] })
         asking.cancel()
         _ = try? await asking.value
+        try Data().write(to: rig.log.appending(path: "release"))
         let reply = try await brain.answer(request(slow))
-        #expect(reply.text == "echo: SLOW one")
+        #expect(reply.text == "echo: HELD one")
         #expect(rig.inputs.count == 1)
         await brain.shutdown()
     }

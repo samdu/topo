@@ -30,12 +30,7 @@ final class Frames: @unchecked Sendable {
 }
 
 @Suite(.serialized) struct HubStreamTests {
-    func quiet(_ h: HubRig) -> HubMind {
-        let configuration = h.configuration
-        return HubMind(database: h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
-                       brain: h.brain, login: { await MindLogin.check(configuration) },
-                       model: { .sonnet }, timing: fast, poll: .seconds(3600), answeringPoll: .seconds(3600))
-    }
+    func quiet(_ h: HubRig) -> HubMind { h.hub(still: StillClock()) }
 
     func started(_ hub: HubMind) async -> Bool {
         await eventually { let s = await hub.snapshot(); return s.holds && s.passes == 1 && s.lastPass != nil }
@@ -102,7 +97,7 @@ final class Frames: @unchecked Sendable {
         // What was streamed is the reply the log holds, byte for byte, and no `cut` ends it.
         #expect(try await h.replies().map(\.text) == [frames.words])
         #expect(!frames.frames.contains(.cut))
-        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) != nil)
+        try #require(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) != nil)
         // A step whose lease was found held while the mind turned off answers nothing.
         #expect(await stepRaced(hub, lease, mark, id) { await hub.turnOff() } == nil)
         // A mind stopped keeps no step, and no thought.
@@ -129,7 +124,7 @@ final class Frames: @unchecked Sendable {
         }
         try Data().write(to: h.rig.log.appending(path: "release"))
         #expect(await eventually { answered.lock.withLock { answered.value } == true })
-        #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) != nil)
+        try #require(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) != nil)
         #expect(await stepRaced(hub, lease, mark, id) { await hub.willSleep() } == nil)
         await hub.didWake()
         await hub.turnOff()
@@ -145,7 +140,15 @@ final class Frames: @unchecked Sendable {
             for await _ in release { break }
         }
         let asked = Task { await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: id) }
-        for await _ in held { break }
+        // A step answered before it was held ends the wait too, as a failure: the race was never run.
+        Task { _ = await asked.value; heldGo.finish() }
+        var wasHeld = false
+        for await _ in held { wasHeld = true; break }
+        guard wasHeld else {
+            Issue.record("the step was answered before it was held")
+            await hub.onStepHeld(nil)
+            return await asked.value
+        }
         await stop()
         // The cast holds the call again, so only the guard read after the lease answers nothing.
         let turn = Turn(ref: TurnRef(device: DeviceID("ios-1"), sequence: 1), parents: [], role: .person, text: "t",
