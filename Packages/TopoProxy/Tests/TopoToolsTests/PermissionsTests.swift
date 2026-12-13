@@ -100,6 +100,26 @@ final class FakeAuthorizer: Authorizer, @unchecked Sendable {
         }
         #expect(fake.prompts == 1)
     }
+
+    /// A widget's tap in the background asks nothing: a permission never asked is kept by name,
+    /// the call answered as needing Topo in front, and the same call outside it asks as before.
+    @Test func undeterminedUnderUnaskedPromptsNothingAndSaysSo() async throws {
+        let fake = FakeAuthorizer(.undetermined, name: "Alarms")
+        let unasked = Unasked()
+        let broker = PermissionBroker()
+        let reply = try #require(await PermissionBroker.$unasked.withValue(unasked) { await broker.admit(fake) })
+        #expect(reply.status == ToolReply.denied)
+        #expect(reply.text.contains("asks only with Topo in front"))
+        #expect(unasked.names == ["Alarms"])
+        #expect(fake.prompts == 0)
+        // Granted or refused already, there is nothing to ask, and the box stays empty.
+        let granted = Unasked()
+        #expect(await PermissionBroker.$unasked.withValue(granted) { await broker.admit(FakeAuthorizer(.granted)) } == nil)
+        #expect(granted.isEmpty)
+        // In front, the same call asks.
+        #expect(await broker.admit(fake) == nil)
+        #expect(fake.prompts == 1)
+    }
 }
 
 @Suite struct MacPermissionTests {

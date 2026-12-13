@@ -314,14 +314,16 @@ struct HomeTool: Tool {
     /// How long one read of an accessory is waited on before its value is said as `?`.
     var readBound: Duration = .seconds(4)
     /// Characteristics this tool refuses to set however the call names them, by short name or by
-    /// HomeKit type: the widgets' tool table refuses a lock's and a garage door's target state
-    /// (`widgetRefused`); the guest's refuses none.
+    /// HomeKit type: the widgets' tool table for a tap that has not come through the system's
+    /// unlock refuses a lock's and a garage door's target state (`widgetRefused`); the guest's,
+    /// and an unlocked tap's, refuse none.
     var refusing: Set<String> = []
 
-    /// What a widget's `run` may not set: the short names `WidgetAction` refuses before the call
-    /// is resolved, the HomeKit types, so a renamed short name cannot let one through, and a
-    /// scene action that cannot be read, so a scene fails closed.
-    static let widgetRefused: Set<String> = WidgetAction.refusedCharacteristics
+    /// What a widget's `run` sets only on a tap that came through the system's unlock: the short
+    /// names `WidgetAction` asks for unlock for before the call is resolved, the HomeKit types, so
+    /// a renamed short name cannot let one through, and a scene action that cannot be read, so a
+    /// scene fails closed.
+    static let widgetRefused: Set<String> = WidgetAction.unlockCharacteristics
         .union([HMCharacteristicTypeTargetLockMechanismState, HMCharacteristicTypeTargetDoorState, HomeScene.unknownAction])
 
     let name = "home"
@@ -481,7 +483,7 @@ struct HomeTool: Tool {
     /// Refuses a characteristic this tool does not set, by the short name it resolved to.
     static func admit(_ characteristic: HomeCharacteristic, of accessory: HomeAccessory, refusing: Set<String>) throws {
         guard refusing.contains(characteristic.name) || refusing.contains(characteristic.type) else { return }
-        throw ToolFailure("\(accessory.name) \(characteristic.name) is not a widget's to set; a lock or a door goes through a turn",
+        throw ToolFailure("\(accessory.name) \(characteristic.name) is a lock's or a door's target, which a widget sets only once the phone is unlocked; give the control \"unlock\": true",
                           status: ToolReply.refused)
     }
 
@@ -491,10 +493,10 @@ struct HomeTool: Tool {
         let refused = refusing.intersection(scene.writes)
         guard !refused.isEmpty else { return }
         if refused == [HomeScene.unknownAction] {
-            throw ToolFailure("the scene \(scene.name) holds an action that cannot be read, which is not a widget's to run; run it through a turn",
+            throw ToolFailure("the scene \(scene.name) holds an action that cannot be read, which a widget runs only once the phone is unlocked; give the control \"unlock\": true",
                               status: ToolReply.refused)
         }
-        throw ToolFailure("the scene \(scene.name) sets a lock or a door, which is not a widget's to run; a lock or a door goes through a turn",
+        throw ToolFailure("the scene \(scene.name) sets a lock or a door, which a widget runs only once the phone is unlocked; give the control \"unlock\": true",
                           status: ToolReply.refused)
     }
 

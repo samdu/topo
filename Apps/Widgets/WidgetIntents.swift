@@ -5,8 +5,9 @@ import WidgetKit
 /// What a control on one of the mind's widgets hands on when it is tapped, compiled into the app
 /// and the extension alike so the widget can name them and the app can run them.
 ///
-/// Two types, because whether an intent brings the app forward is a static property of its type:
-/// a `turn` has to open Topo, and a `run` must not.
+/// Separate types, because whether an intent brings the app forward, and whether it asks for the
+/// phone to be unlocked, are static properties of its type: a `turn` has to open Topo, a `run`
+/// must not, and a sensitive run asks for unlock (`WidgetUnlockedRunIntent`).
 ///
 /// A `run` is a `LiveActivityIntent` because that is what runs in the app's process rather than
 /// the extension's, with the app launched into the background if it is not running, and the app
@@ -79,18 +80,38 @@ protocol WidgetTapHandler: AnyObject {
     /// A `turn` control's tap, recorded in the app group under its nonce (`recorded`, false where
     /// the process has no app group): put what is pending on the line.
     func cued(_ cue: SurfaceStore.Cue, recorded: Bool) async
-    /// A `run` control's tap: judge the revision, run the call, record the status.
-    func run(slot: String, control: String, revision: Int, turningOn: Bool?) async
+    /// A `run`, `request` or `url` control's tap: judge the revision, run the call or the request,
+    /// record the status, or answer the URL to open. `unlocked` is a tap the system authenticated
+    /// (`WidgetUnlockedRunIntent`), or one made again in front; `inFront` is a tap made again with
+    /// Topo in front, where a permission can be asked for.
+    func run(slot: String, control: String, revision: Int, turningOn: Bool?, unlocked: Bool, inFront: Bool) async -> TapOutcome
     /// A placed control's tap on control slot `slot` (`button-3`), drawn at `revision`; a
     /// toggle's carries the state asked for. What it does is the slot's document's at that
-    /// revision. Answers whether Topo is to come forward.
-    func controlTapped(slot: String, revision: Int, turningOn: Bool?) async -> ControlTap
+    /// revision. Answers where Topo is to be.
+    func controlTapped(slot: String, revision: Int, turningOn: Bool?, inFront: Bool) async -> TapOutcome
+    /// Opens a `url` action's URL, with Topo in front.
+    func open(_ url: URL) async
 }
 
-/// Where a control's tap leaves Topo: a `run` or a `request` in the background, a turn, an
-/// `open` or a signed-out phone's tap in front.
-enum ControlTap: Sendable {
-    case background, foreground
+/// Where a tap leaves Topo: in the background (a `run` or a `request` done), in front (a turn, an
+/// `open` or a signed-out phone's tap), in front and then tapped again there (`again`: the tap
+/// needs the phone unlocked, or a permission asked for, which only an app in front can do), or in
+/// front to open a URL.
+enum TapOutcome: Sendable, Equatable {
+    case background, foreground, again
+    case open(URL)
+}
+
+/// Carries a tap's outcome out for an intent: continuing in the foreground where it says so (on a
+/// locked phone the system asks for Face ID or the passcode first), tapping again in front for
+/// `again`, and opening a URL once Topo is in front.
+@MainActor
+func settle<Intent: AppIntent>(_ intent: Intent, _ tap: @MainActor (_ inFront: Bool) async -> TapOutcome) async throws {
+    var outcome = await tap(false)
+    guard outcome != .background else { return }
+    try await intent.continueInForeground(alwaysConfirm: false)
+    if outcome == .again { outcome = await tap(true) }
+    if case .open(let url) = outcome { await WidgetIntents.handler?.open(url) }
 }
 
 /// A placed Topo Button's tap. One intent type serves every action, because a control's template
@@ -99,7 +120,9 @@ enum ControlTap: Sendable {
 /// `LiveActivityIntent`, so it runs in the app's process, launched into the background when it is
 /// not running (measured from Control Center, backgrounded and killed); it continues
 /// in the foreground when the app answers so, with no prompt. It keeps the default
-/// authentication policy: no Face ID is asked for a press on the lock screen or the Action button.
+/// authentication policy, since the template takes this one type for every slot: a press whose
+/// document needs unlock (`ControlDocument.needsUnlock`) continues in the foreground before it
+/// runs, which on a locked phone asks for Face ID or the passcode.
 struct ControlButtonIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Press Topo's button"
     static let isDiscoverable = false
@@ -117,8 +140,9 @@ struct ControlButtonIntent: LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        let tap = await WidgetIntents.handler?.controlTapped(slot: slot, revision: revision, turningOn: nil) ?? .foreground
-        if tap == .foreground { try await continueInForeground(alwaysConfirm: false) }
+        try await settle(self) { inFront in
+            await WidgetIntents.handler?.controlTapped(slot: slot, revision: revision, turningOn: nil, inFront: inFront) ?? .foreground
+        }
         return .result()
     }
 }
@@ -143,8 +167,9 @@ struct ControlToggleIntent: SetValueIntent, LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        let tap = await WidgetIntents.handler?.controlTapped(slot: slot, revision: revision, turningOn: value) ?? .foreground
-        if tap == .foreground { try await continueInForeground(alwaysConfirm: false) }
+        try await settle(self) { inFront in
+            await WidgetIntents.handler?.controlTapped(slot: slot, revision: revision, turningOn: value, inFront: inFront) ?? .foreground
+        }
         return .result()
     }
 }
@@ -187,10 +212,13 @@ struct WidgetCueIntent: AppIntent {
     }
 }
 
-/// A `run` control: one `topo` call from the allowlist, run in the app with no turn.
+/// A `run`, `request` or `url` control: any one `topo` call or one HTTP request, run in the app
+/// with no turn, or a URL opened with Topo in front. A run that needs a permission never asked
+/// for continues in the foreground and runs again there, where the prompt can show.
 struct WidgetRunIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Run Topo's control"
     static let isDiscoverable = false
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
 
     @Parameter(title: "Slot") var slot: String
     @Parameter(title: "Control") var control: String
@@ -208,7 +236,44 @@ struct WidgetRunIntent: LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await WidgetIntents.handler?.run(slot: slot, control: control, revision: revision, turningOn: turningOn)
+        try await settle(self) { inFront in
+            await WidgetIntents.handler?.run(slot: slot, control: control, revision: revision, turningOn: turningOn,
+                                             unlocked: false, inFront: inFront) ?? .foreground
+        }
+        return .result()
+    }
+}
+
+/// `WidgetRunIntent` for a control whose tap needs the phone unlocked (`WidgetControl.unlock`):
+/// the system asks for Face ID or the passcode before it runs, which it does only for a phone
+/// that is locked. The policy is a static property of an intent's type, so this is a type of its
+/// own, and the widget draws it in place of the other for such a control.
+struct WidgetUnlockedRunIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Run Topo's control"
+    static let isDiscoverable = false
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
+
+    @Parameter(title: "Slot") var slot: String
+    @Parameter(title: "Control") var control: String
+    @Parameter(title: "Revision") var revision: Int
+    @Parameter(title: "Turning on") var turningOn: Bool?
+
+    init() {}
+
+    init(slot: String, control: String, revision: Int, turningOn: Bool? = nil) {
+        self.slot = slot
+        self.control = control
+        self.revision = revision
+        self.turningOn = turningOn
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try await settle(self) { inFront in
+            await WidgetIntents.handler?.run(slot: slot, control: control, revision: revision, turningOn: turningOn,
+                                             unlocked: true, inFront: inFront) ?? .foreground
+        }
         return .result()
     }
 }

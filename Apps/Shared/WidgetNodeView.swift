@@ -257,7 +257,7 @@ struct WidgetNodeView: View {
             case (.toggle, _):
                 Toggle(isOn: control.on, intent: WatchOpenIntent()) { label(control) }
                     .toggleStyle(WidgetSwitch())
-            case (_, .open), (_, .run):
+            case (_, .open), (_, .run), (_, .request), (_, .url):
                 Button(intent: WatchOpenIntent()) { label(control) }
             }
         }
@@ -274,7 +274,13 @@ struct WidgetNodeView: View {
                 Toggle(isOn: control.on, intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                 turningOn: !control.on)) { label(control) }
                     .toggleStyle(WidgetSwitch())
-            case (.toggle, .run):
+            case (.toggle, _) where control.unlock:
+                Toggle(isOn: control.on, intent: WidgetUnlockedRunIntent(slot: context.slot, control: control.id,
+                                                                        revision: context.revision, turningOn: !control.on)) {
+                    label(control)
+                }
+                .toggleStyle(WidgetSwitch())
+            case (.toggle, _):
                 Toggle(isOn: control.on, intent: WidgetRunIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                 turningOn: !control.on)) { label(control) }
                     .toggleStyle(WidgetSwitch())
@@ -282,7 +288,13 @@ struct WidgetNodeView: View {
                 Button(intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
-            case (_, .run):
+            case (_, _) where control.unlock:
+                // A run, a request or a URL whose tap asks for the phone to be unlocked first.
+                Button(intent: WidgetUnlockedRunIntent(slot: context.slot, control: control.id, revision: context.revision)) {
+                    label(control)
+                }
+            case (_, _):
+                // A run, a request or a URL: the app runs it, or opens the URL with Topo in front.
                 Button(intent: WidgetRunIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
