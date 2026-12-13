@@ -919,7 +919,7 @@ suite_scripts() {
     names=()
     started=()
     for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload hub-dev-build hub-release hub-mind \
-                suite-gate ci-require-tests check-built-plist check-built-assets maps-opens-nothing places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
+                suite-gate ci-require-tests check-built-plist check-identity check-app-ids check-built-assets maps-opens-nothing places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
                 model-manifest review-prompt review-cap review-carry validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall \
                 fetch-yq; do
       if [ ! -x "scripts/tests/$test-test.sh" ]; then
@@ -1057,6 +1057,17 @@ suite_others() {
   # case: the weights reach TestFlight and the App Store as the asset pack.
   scripts/check-built-assets.sh build/device/Build/Products/Release-iphoneos/Topo.app \
     || { err "the built app carries a model or weights."; status=1; }
+  # Topo Test, the same targets under its own identity (docs/install.md), into the same derived
+  # data, so what differs is the plists, the icon and the link: a bundle that still named the
+  # released app's group, scheme or extension would act on that app's data. Unsigned, so its
+  # groups are read where it is signed, before it is published or installed.
+  run "$RESULTS/TopoTest-iOS-Release-build.log" xcodebuild build -project Topo.xcodeproj -scheme Topo "${PACKAGES[@]}" \
+    -configuration Release -destination 'generic/platform=iOS' \
+    -derivedDataPath build/device -xcconfig Distribution/TopoTest.xcconfig \
+    CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=999 \
+    || { err "Topo Test for iOS devices failed to build."; status=1; }
+  scripts/check-built-plist.sh --identity Distribution/TopoTest.xcconfig build/device/Build/Products/Release-iphoneos/Topo.app 999 \
+    || { err "the built Topo Test is not wholly Topo Test."; status=1; }
   run "$RESULTS/TopoHub-build.log" xcodebuild build -project Topo.xcodeproj -scheme TopoHub "${PACKAGES[@]}" \
     -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO \
     || { err "TopoHub failed to build."; status=1; }

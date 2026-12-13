@@ -13,7 +13,10 @@
 # every setup line to be done (TOPO_PERF_SETUP=1, `perf.setup.done`) before its first question.
 # A reinstalled phone is a new device to the lease, so it usually opens as a viewer: make it the
 # primary at the phone ("Make this device the primary…"). Its timeout is an hour unless --timeout says.
-# --build makes the Release build first (build/dd, signed for TOPO_DEVELOPMENT_TEAM if set); --app installs that bundle; with neither the
+# The app is Topo Test (Distribution/TopoTest.xcconfig), beside the released Topo and never over it: an --app that is
+# any other bundle is refused before the phone is asked anything.
+# --build makes the Release build first (build/dd, signed for TOPO_DEVELOPMENT_TEAM if set), once every App ID it is
+# signed for is there (scripts/check-app-ids.sh); --app installs that bundle; with neither the
 # build already on the phone is the one timed. It exits 4 when a question got no reply. The marks land in --out (default
 # build/perf/<UTC stamp>.txt), one `mark t=<epoch ms> <name>` a line, which is what
 # experiments/topo-perf/parse.py reads.
@@ -23,7 +26,10 @@ cd "$(dirname "$0")/.."
 # environment, which xcodebuild writes into the build description.
 source scripts/secret-env.sh
 
-bundle=zone.hexagon.topo
+# Topo Test, never the released Topo: a build from here is development-signed, and over the released
+# app it would replace it and leave the person on Development's records (docs/install.md).
+identity=Distribution/TopoTest.xcconfig
+bundle=zone.hexagon.topo.test
 device="${TOPO_PERF_DEVICE:-}"
 app="" build=no gap=5 timeout="" out="" spoken=0 fresh=0
 while [ $# -gt 0 ]; do
@@ -58,20 +64,26 @@ out="${out:-build/perf/$(date -u +%Y%m%dT%H%M%SZ).txt}"
 mkdir -p "$(dirname "$out")"
 
 if [ "$build" = yes ]; then
+  # -allowProvisioningUpdates would register a missing one, which is Sam's to do.
+  scripts/check-app-ids.sh --identity "$identity"
   echo "==> building Release"
   mkdir -p build
   "${scrubbed[@]}" xcodebuild -project Topo.xcodeproj -scheme Topo -configuration Release \
-    -destination 'generic/platform=iOS' -derivedDataPath build/dd build \
+    -destination 'generic/platform=iOS' -derivedDataPath build/dd -xcconfig "$identity" build \
     -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
     ${TOPO_DEVELOPMENT_TEAM:+DEVELOPMENT_TEAM=$TOPO_DEVELOPMENT_TEAM} \
     > build/perf-build.log 2>&1 || { tail -30 build/perf-build.log >&2; exit 1; }
   app="build/dd/Build/Products/Release-iphoneos/Topo.app"
+  scripts/check-built-plist.sh --identity "$identity" --signed "$app" >&2
+fi
+if [ -n "$app" ]; then
+  # Nothing is installed, and nothing deleted, unless there is a Topo Test bundle to put there: a
+  # folder that is not one, or another app, the released Topo included, is refused before the
+  # phone is asked anything.
+  identifier="$( [ -f "$app/Info.plist" ] && plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist" 2>/dev/null || true)"
+  [ "$identifier" = "$bundle" ] || { echo "$app is ${identifier:-no app that says its bundle ID}, not $bundle, so nothing was installed or deleted" >&2; exit 2; }
 fi
 if [ "$fresh" = 1 ]; then
-  # Nothing is deleted unless there is a Topo bundle to put back: a folder that is not one, or
-  # another app, is refused before the phone is asked anything.
-  identifier="$( [ -f "$app/Info.plist" ] && plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist" 2>/dev/null || true)"
-  [ "$identifier" = "$bundle" ] || { echo "--fresh: $app is not a $bundle bundle, so nothing was deleted" >&2; exit 2; }
   # Whether the phone has the app is asked, not inferred from an error's words: a delete that
   # failed would leave the container, and a warm run would read as a first one.
   listed="$(mktemp "${TMPDIR:-/tmp}/perf-run-apps.XXXXXX")"

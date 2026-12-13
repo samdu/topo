@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import Security
+import TopoIdentity
 
 /// Where the vault folder is. Two homes: the app's own Documents, which every phone has from the
 /// first launch and Files shows under On My iPhone › Topo, and a folder in iCloud Drive the person
@@ -59,9 +60,10 @@ enum VaultHome {
     /// Obsidian's container. Its vaults are the folders one level under its `Documents`.
     static let obsidianContainer = "iCloud~md~obsidian"
     /// What the vault is called when the person picks iCloud Drive itself and the app makes the
+    /// folder: `Topo`, and `Topo Test` in Topo Test, so two apps on one phone never mirror one
     /// folder. The mind has one name today and this is it; when a person names their own, that
     /// name is what this reads.
-    static let vaultName = "Topo"
+    static let vaultName = TopoIdentity.current.name
     /// The folder Obsidian's vaults are made in, from iCloud Drive's root.
     static let obsidianFolderName = "Obsidian"
 

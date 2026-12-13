@@ -1,4 +1,5 @@
 import Foundation
+import TopoIdentity
 
 /// A service Topo connects to on the person's behalf. Its token is held by the app in the device
 /// keychain and never written into the guest: the guest asks the app for it over the tool service
@@ -70,14 +71,14 @@ extension ConnectionStore {
     }
 }
 
-/// The keychain, service `zone.hexagon.topo.connections`, one account a service, synced in the
-/// access group `syncGroup`, which the phone's app and the hub are both entitled to, so a token
+/// The keychain, service `zone.hexagon.topo.connections` (the identity's: `TopoIdentity`), one
+/// account a service, synced in the access group `syncGroup`, which the phone's app and the hub are both entitled to, so a token
 /// connected on either is the other's too (`KeychainItem.syncGroup`). A token an earlier build kept
 /// on this device alone is moved into the group as it is read (`KeychainItem.promote`).
 public struct KeychainConnectionStore: ConnectionStore {
-    public static let service = "zone.hexagon.topo.connections"
+    public static let service = TopoIdentity.current.connections
     /// The team's prefix (`DEVELOPMENT_TEAM` in `project.yml`) and the group the entitlements name.
-    public static let syncGroup = "4A5NSJ6Y3G.zone.hexagon.topo.connections"
+    public static let syncGroup = "4A5NSJ6Y3G.\(TopoIdentity.current.connections)"
 
     #if os(macOS)
     /// A file-based keychain for the tests (`KeychainItem.keychainPath`).

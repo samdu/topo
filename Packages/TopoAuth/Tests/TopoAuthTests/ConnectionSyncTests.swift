@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TopoAuth
+import TopoIdentity
 
 /// The connections sync through iCloud Keychain, and only the person's Disconnect removes them
 /// everywhere: a sign-out, a takeover, a demotion or a first launch stops this device holding one
@@ -70,3 +71,16 @@ import TopoAuth
     }
 }
 #endif
+
+/// The phone and the hub share the store, and a Disconnect clears the synced copy on every device,
+/// so both what the item is found by and the group it is synced in are the identity's: one left
+/// the released app's would have Topo Test's Disconnect take the released app's token away.
+@Suite struct ConnectionsIdentityTests {
+    @Test func theStoresServiceAndGroupAreTheIdentitys() {
+        #expect(KeychainConnectionStore.service == TopoIdentity.current.connections)
+        #expect(KeychainConnectionStore.syncGroup == "4A5NSJ6Y3G.\(TopoIdentity.current.connections)")
+        // A test runner says no identity, so what it has is the released app's, as it is on phones.
+        #expect(KeychainConnectionStore.service == "zone.hexagon.topo.connections")
+        #expect(KeychainConnectionStore.syncGroup == "4A5NSJ6Y3G.zone.hexagon.topo.connections")
+    }
+}

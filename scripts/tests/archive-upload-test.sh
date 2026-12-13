@@ -25,7 +25,7 @@ fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 
 tree="$work/tree"
 mkdir -p "$tree/scripts" "$tree/Distribution" "$work/bin"
-cp "$here/../archive-upload.sh" "$here/../mac-suite.sh" "$here/../asc-pem.sh" "$here/../check-built-assets.sh" "$here/../secret-env.sh" "$tree/scripts/"
+cp "$here/../archive-upload.sh" "$here/../mac-suite.sh" "$here/../asc-pem.sh" "$here/../asc-key.sh" "$here/../check-built-assets.sh" "$here/../secret-env.sh" "$tree/scripts/"
 # The bundle scripts: `pin` answers VOICE_PIN or EAR_PIN, the bundle the record names unless set.
 cat > "$tree/scripts/phonon-bundles.sh" <<'FAKE'
 #!/bin/sh
@@ -83,6 +83,8 @@ done
 # An archive's app, carrying a stray voice bundle when STRAY_VOICE is set.
 if [ "$1" = archive ] && [ -n "$archive" ]; then
   mkdir -p "$archive/Products/Applications/Topo.app"
+  printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string></dict></plist>' \
+    "${FAKE_IDENTIFIER:-zone.hexagon.topo}" > "$archive/Products/Applications/Topo.app/Info.plist"
   [ -z "${STRAY_VOICE-}" ] || mkdir -p "$archive/Products/Applications/Topo.app/phonon-40m-en"
 fi
 state=none
@@ -542,6 +544,19 @@ if FAKE_XCODEGEN_VERSION=2.45.0 ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer AS
 fi
 grep -q '^xcodegen generate\|^xcodebuild\|build-ish' "$work/xcodegen-version" && fail "another XcodeGen generated or built: $(cat "$work/xcodegen-version")"
 grep -q "not Version: 2.46.0" "$work/out" || fail "another XcodeGen is not said: $(cat "$work/out")"
+
+# Topo Test is never archived for TestFlight: its settings handed in through the environment build
+# nothing, and an archive that is it all the same is neither exported nor uploaded.
+if XCODE_XCCONFIG_FILE=Distribution/TopoTest.xcconfig ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/settings" --upload; then
+    fail "an upload with another identity's settings in the environment went on"
+fi
+grep -q '^xcodebuild\|upload-\|build-ish' "$work/settings" && fail "an upload with another identity's settings built something: $(cat "$work/settings")"
+grep -q 'XCODE_XCCONFIG_FILE' "$work/out" || fail "the settings in the environment are not said: $(cat "$work/out")"
+if FAKE_IDENTIFIER=zone.hexagon.topo.test ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer ASC_PRIVATE_KEY="$hex" run "$work/test-app" --upload; then
+    fail "an archive of Topo Test was uploaded"
+fi
+grep -q 'exportArchive\|--upload-package' "$work/test-app" && fail "an archive of Topo Test was exported or uploaded: $(cat "$work/test-app")"
+grep -q 'zone.hexagon.topo.test, not zone.hexagon.topo' "$work/out" || fail "an archive of Topo Test is not said: $(cat "$work/out")"
 
 [ "$failures" -eq 0 ] || { echo "$failures case(s) failed" >&2; exit 1; }
 echo "archive-upload.sh: an upload is refused before anything is built, naming the flag to run with, unless each pack not uploaded with it is served by App Store Connect at the version recorded for the bundle its script pins, and ready; a tree whose generation changes the committed project builds nothing; a pack uploaded with the build is recorded at the version listed after it, and one not ready stops the build's upload; an archive carrying the voice's bundle is refused; --voice packages the voice's pack and uploads it before the build, and --ear the ear's; with a key kept as hex, in the environment or the keychain, or in 1Password where the keychain answers empty, the archive, the export and altool each get it as a .p8 that is a key, and it is gone after; what is not a key builds nothing; with none the archive runs plain and an upload or a validation is refused before anything is built; the packages resolve into build/packages, kept for the pins they were resolved from"

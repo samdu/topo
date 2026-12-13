@@ -31,7 +31,7 @@ PATH="$record:$PATH" expect 2 --device none --fresh 'hello'
 # delete when FAKE_UNINSTALL=fail, and refuses every launch, so a run ends there.
 if command -v plutil >/dev/null; then
   mkdir -p "$record/Topo.app"
-  printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>zone.hexagon.topo</string></dict></plist>' > "$record/Topo.app/Info.plist"
+  printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>zone.hexagon.topo.test</string></dict></plist>' > "$record/Topo.app/Info.plist"
   cat > "$record/xcrun" <<FAKE
 #!/bin/bash
 echo "\$*" >> "$record/calls"
@@ -46,8 +46,8 @@ esac
 exit 0
 FAKE
   chmod +x "$record/xcrun"
-  printf '{"result":{"apps":[{"bundleIdentifier":"zone.hexagon.topo"}]}}' > "$record/installed.json"
-  printf '{"result":{"apps":[]}}' > "$record/absent.json"
+  printf '{"result":{"apps":[{"bundleIdentifier":"zone.hexagon.topo"},{"bundleIdentifier":"zone.hexagon.topo.test"}]}}' > "$record/installed.json"
+  printf '{"result":{"apps":[{"bundleIdentifier":"zone.hexagon.topo"}]}}' > "$record/absent.json"
   printf '{}' > "$record/shapeless.json"
   : > "$record/empty.json"
   printf '{"result":{"apps":[{}]}}' > "$record/nameless.json"
@@ -63,6 +63,14 @@ FAKE
     for call in $5; do ! grep -q "$call" "$record/calls" || { echo "FAIL: --fresh with $2/$3 made a '$call' call"; fail=1; }; done
   }
   fresh 1 "$record/installed.json" ok "uninstall|device install app" ""
+  grep uninstall "$record/calls" | grep -qE 'zone\.hexagon\.topo( |$)' && { echo "FAIL: --fresh deleted the public Topo"; fail=1; }
+  # The public Topo is refused, fresh or not, before the phone is asked anything.
+  mkdir -p "$record/Public.app"
+  sed 's/zone\.hexagon\.topo\.test/zone.hexagon.topo/' "$record/Topo.app/Info.plist" > "$record/Public.app/Info.plist"
+  : > "$record/calls"
+  PATH="$record:$PATH" expect 2 --device fake --app "$record/Public.app" 'hello'
+  PATH="$record:$PATH" expect 2 --device fake --fresh --app "$record/Public.app" 'hello'
+  [ ! -s "$record/calls" ] || { echo "FAIL: the public Topo reached the phone: $(cat "$record/calls")"; fail=1; }
   # The delete comes before the install, or it would take away the build just installed.
   [ "$(grep -n -m1 uninstall "$record/calls" | cut -d: -f1)" -lt "$(grep -n -m1 'device install app' "$record/calls" | cut -d: -f1)" ] \
     || { echo "FAIL: --fresh installed before it deleted"; fail=1; }
