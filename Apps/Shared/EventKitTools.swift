@@ -3,6 +3,7 @@
 import CoreLocation
 import EventKit
 import Foundation
+import TopoCore
 import TopoTools
 
 // MARK: - Calendars and lists
