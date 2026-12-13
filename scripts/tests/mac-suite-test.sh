@@ -117,7 +117,22 @@ case "$*" in
   *"-derivedDataPath build/device"*) [ ! -e build/device/built ] || echo "device-build over what was there" >> "$CALLS"; : > build/device/built ;;
   *) exit 0 ;;
 esac'
-fake "$work/bin/xcodegen" 'case "$1" in --version) echo "Version: 2.46.0" ;; esac'
+# Generation changes the committed project when FAKE_DRIFT says how: `pbxproj` edits it, `scheme`
+# writes a scheme the commit does not hold, `renamed` writes the project under another name (a
+# renamed project; `ignored` the same in a folder git ignores), `workspace` rewrites the workspace's
+# own contents, and `resolved` rewrites the workspace's pins, which a resolution does too.
+fake "$work/bin/xcodegen" 'case "$1" in
+  --version) echo "Version: 2.46.0" ;;
+  dump) case "${FAKE_DRIFT-}" in renamed) echo "{\"name\":\"TopoNext\"}" ;; ignored) echo "{\"name\":\"build/TopoNext\"}" ;; *) echo "{\"name\":\"Topo\"}" ;; esac ;;
+  generate) [ -z "${FAKE_DRIFT-}" ] || [ "$PWD" != "$TREE" ] || case "$FAKE_DRIFT" in
+      pbxproj) echo drift >> Topo.xcodeproj/project.pbxproj ;;
+      scheme) mkdir -p Topo.xcodeproj/xcshareddata/xcschemes; : > Topo.xcodeproj/xcshareddata/xcschemes/New.xcscheme ;;
+      renamed) mkdir -p TopoNext.xcodeproj; : > TopoNext.xcodeproj/project.pbxproj ;;
+      ignored) mkdir -p build/TopoNext.xcodeproj; : > build/TopoNext.xcodeproj/project.pbxproj ;;
+      workspace) mkdir -p Topo.xcodeproj/project.xcworkspace; echo "<Workspace/>" >> Topo.xcodeproj/project.xcworkspace/contents.xcworkspacedata ;;
+      resolved) mkdir -p Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm; echo pins > Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved ;;
+    esac ;;
+esac'
 fake "$work/bin/swift" "$secret"'
 [ "${HOLD_AT-}" != swift ] || [ "$1" != test ] || { '"$hold"'; }; exit 0'
 fake "$work/bin/sw_vers" 'exit 0'
@@ -164,6 +179,15 @@ done
 for package in TopoAuth TopoCore TopoLink TopoMascot TopoMind TopoProxy TopoTurn; do
   mkdir -p "$tree/Packages/$package" && : > "$tree/Packages/$package/Package.swift"
 done
+# The tree is a checkout, as a validation's is, holding the committed project generation is held to.
+export TREE="$tree"
+mkdir -p "$tree/Topo.xcodeproj/xcshareddata/xcschemes"
+echo committed > "$tree/Topo.xcodeproj/project.pbxproj"
+echo committed > "$tree/Topo.xcodeproj/xcshareddata/xcschemes/Topo.xcscheme"
+git -C "$tree" init -q -b scratch
+git -C "$tree" config core.hooksPath /dev/null
+git -C "$tree" -c user.name=t -c user.email=t@t add Topo.xcodeproj
+git -C "$tree" -c user.name=t -c user.email=t@t commit -qm project
 
 # suite <case> [suite...] — runs the scratch mac-suite.sh; its exit in $status, its calls in $CALLS.
 suite() {
@@ -233,7 +257,10 @@ is "green: four test actions, each without xcodebuild's diagnostics" \
 # for the pins it was resolved from and made afresh for any other, since Xcode 27.2 carries the
 # trait set of the last resolution into the next.
 is "green: every build and test of the project resolves its packages into build/packages" \
-  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj ' "$CALLS"):$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-clonedSourcePackagesDirPath build/packages( |$)' "$CALLS")" "9:9"
+  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj ' "$CALLS"):$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-clonedSourcePackagesDirPath build/packages( |$)' "$CALLS")" "10:10"
+is "green: others compiles the simulator's sign-in, which only runs by hand" \
+  "$(calls 'xcodebuild build-for-testing -project Topo.xcodeproj -scheme TopoSimulatorSignIn')" 1
+is "green: generation left the committed project as it was, and nothing gated it" "$(git -C "$tree" status --porcelain -- Topo.xcodeproj)" ""
 
 # A device a SIGKILLed run left behind, named for a pid no longer running, is deleted before a
 # new one is made; one named for a running pid is another run's and is left alone.
@@ -279,7 +306,7 @@ suite device-moved others
 is "pins that moved: exits 0" "$status" 0
 is "pins that moved: built in a directory made afresh" "$(calls 'device-build over what was there')" 0
 is "pins that moved: the package state is made afresh" "$([ -e "$tree/build/packages/workspace-state.json" ] || echo afresh):$(cat "$tree/build/packages/Package.resolved" 2>/dev/null)" "afresh:$(pin two bbb)"
-is "pins that moved: every resolution of the suite came after the state was made afresh" "$(resolved "$(pin two bbb)"):$(calls 'packages=')" "5:5"
+is "pins that moved: every resolution of the suite came after the state was made afresh" "$(resolved "$(pin two bbb)"):$(calls 'packages=')" "6:6"
 # The same in each suite that resolves on its own: the state is fresh before its first resolution.
 pin three > "$pins"
 suite packages-unit topo_unit
@@ -639,9 +666,49 @@ is "off the pin: exits 1" "$status" 1
 is "off the pin: each suite a failure" "$(results)" "topo_unit=failure others=failure "
 is "off the pin: nothing built or tested" "$(grep -c '^xcodebuild .*\(build\|test\)' "$CALLS")" 0
 
+# Generation that changes the committed project: no suite runs, each one asked for is a failure,
+# and the log names the file. The same for a scheme the commit does not hold, and for a git that
+# cannot say.
+for drift in pbxproj scheme workspace renamed ignored; do
+  FAKE_DRIFT="$drift" suite "drift-$drift" topo_unit others
+  is "drift ($drift): exits 1" "$status" 1
+  is "drift ($drift): each suite a failure" "$(results)" "topo_unit=failure others=failure "
+  is "drift ($drift): nothing built or tested" "$(grep -c '^xcodebuild .*\(build\|test\)' "$CALLS")" 0
+  case "$drift" in
+    renamed | ignored) said='generates .*TopoNext\.xcodeproj, not the Topo\.xcodeproj' ;;
+    *) said='changes the committed Topo.xcodeproj' ;;
+  esac
+  grep -q "$said" "$work/drift-$drift.log" && grep -q '\.xcodeproj' "$work/drift-$drift.log" \
+    && ok "drift ($drift): the log says so and names the project" || fail "drift ($drift): the log does not say so: $(cat "$work/drift-$drift.log")"
+  git -C "$tree" checkout -q -- Topo.xcodeproj
+  git -C "$tree" ls-files --error-unmatch Topo.xcodeproj/project.xcworkspace/contents.xcworkspacedata >/dev/null 2>&1 \
+    || rm -f "$tree/Topo.xcodeproj/project.xcworkspace/contents.xcworkspacedata"
+  rm -f "$tree/Topo.xcodeproj/xcshareddata/xcschemes/New.xcscheme" "$tree/TopoNext.xcodeproj/project.pbxproj" "$tree/build/TopoNext.xcodeproj/project.pbxproj"
+done
+# Untracked files hidden by the configuration are still drift; the workspace's pins are not.
+git -C "$tree" config status.showUntrackedFiles no
+FAKE_DRIFT=scheme suite drift-hidden topo_unit
+is "drift (an untracked scheme, untracked files hidden): exits 1" "$status" 1
+git -C "$tree" config --unset status.showUntrackedFiles
+rm -f "$tree/Topo.xcodeproj/xcshareddata/xcschemes/New.xcscheme"
+FAKE_DRIFT=resolved suite drift-resolved topo_unit
+is "the workspace's pins rewritten: not drift" "$status" 0 || cat "$work/drift-resolved.log" >&2
+git -C "$tree" checkout -q -- Topo.xcodeproj 2>/dev/null || true
+rm -f "$tree/Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+GIT_DIR="$work/no-repository" suite drift-unknown topo_unit
+is "drift unknown (git cannot say): exits 1" "$status" 1
+is "drift unknown: the suite a failure" "$(results)" "topo_unit=failure "
+grep -q 'git could not say' "$work/drift-unknown.log" && ok "drift unknown: the log says git could not say" \
+  || fail "drift unknown: $(cat "$work/drift-unknown.log")"
+
 # xcode_app <dir> <name> <version> — an installed Xcode as the locator reads it.
+# Its git is the real one, which the drift check asks through the /usr/bin shim under DEVELOPER_DIR.
+# The fake Xcodes hold no git, and /usr/bin/git asks DEVELOPER_DIR's: the run is given the real one.
+real_git="$(xcrun --find git)"
+printf '#!/bin/sh\nexec %q "$@"\n' "$real_git" > "$work/bin/git"
+chmod +x "$work/bin/git"
 xcode_app() {
-  mkdir -p "$1/$2/Contents/Developer"
+  mkdir -p "$1/$2/Contents/Developer/usr/bin"
   plutil -create xml1 "$1/$2/Contents/version.plist"
   plutil -insert CFBundleShortVersionString -string "$3" "$1/$2/Contents/version.plist"
 }
