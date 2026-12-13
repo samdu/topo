@@ -154,7 +154,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### HomeKit
 
-`topo home`, `Apps/Topo/Tools/HomeTool.swift:329`. One characteristic of one accessory per write; locks and doors are refused to widgets. 5 of 12 rows mapped.
+`topo home`, `Apps/Topo/Tools/HomeTool.swift:329`. One characteristic of one accessory per write; a widget sets a lock or a door only once the phone is unlocked. 5 of 12 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
