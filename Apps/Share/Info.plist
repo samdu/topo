@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Topo</string>
+	<string>$(TOPO_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -41,5 +41,11 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
 	</dict>
+	<key>TopoID</key>
+	<string>$(TOPO_ID)</string>
+	<key>TopoName</key>
+	<string>$(TOPO_NAME)</string>
+	<key>TopoScheme</key>
+	<string>$(TOPO_SCHEME)</string>
 </dict>
 </plist>
