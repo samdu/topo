@@ -146,6 +146,8 @@ struct TopoApp: App {
         harness.onHubTurn = { [weak harness] in
             RemoteCallRunner.shared.watch(while: { harness?.hubAtWork ?? false })
         }
+        // A limb's turn that names a file shared or attached here carries it for the hub's mind.
+        harness.attachmentData = { ShareInbox.fileData(nonce: $0.nonce, name: $0.name) }
         harness.nudge = { lease, mark, frames in
             guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return false }
             let answer = await HubNudge.send(for: lease, mark: mark, keys: .shared, in: nudgeRecords, reachable: { host, _ in
