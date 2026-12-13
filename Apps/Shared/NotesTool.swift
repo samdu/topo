@@ -184,7 +184,7 @@ struct ScriptedNotes: NoteStore {
         for (var i = 0; i < locked.length; i++) out.push(locked[i] ? "" : notes[i].plaintext());
         return out;
       }
-      // Notes' own folder of deleted notes, which its dictionary marks in no way but its name.
+      // Notes' own trash, which its dictionary marks in no way but its name.
       var trash = "Recently Deleted";
       try {
         var app = Application("Notes");
