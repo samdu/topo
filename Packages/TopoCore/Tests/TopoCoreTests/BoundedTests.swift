@@ -41,8 +41,9 @@ import Testing
         #expect(await eventually { cancelled.withLock { $0 } })
     }
 
-    /// A caller cancelled before it calls: nil, and the work told so.
+    /// A caller cancelled before it calls: nil at once.
     @Test func aCallerCancelledBeforeTheCallGetsNil() async {
+        let began = ContinuousClock.now
         let call = Task { () -> Int? in
             while !Task.isCancelled { await Task.yield() }
             return await Bounded.within(.seconds(30)) {
@@ -53,28 +54,35 @@ import Testing
         call.cancel()
         let answer = await call.value
         #expect(answer == nil)
+        #expect(ContinuousClock.now - began < .seconds(10))
     }
 
     /// A cancel whose thread has set the task's flag and not yet run its handler, landing while the
     /// tasks are made: nil at once, never the work's answer to its own cancel. The flag is answered
     /// for (unset at the first read, set at the second) and no cancel is sent, so the handler never
-    /// runs and the second read alone can answer.
+    /// runs and only the second read answers at once. Repeated, because without that answer the
+    /// cancelled bound's nil can still beat the work's 1; it stops at the first wrong one.
     @Test func aCancelWhoseHandlerHasNotRunIsStillNil() async {
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
-        let began = ContinuousClock.now
-        var reads = 0
-        let answer: Int? = await Bounded.within(.seconds(30), isCancelled: {
-            reads += 1
-            return reads > 1
-        }) {
-            try? await Task.sleep(for: .seconds(30))
-            cancelled.withLock { $0 = Task.isCancelled }
-            return 1
+        for _ in 0..<200 {
+            let cancelled = OSAllocatedUnfairLock(initialState: false)
+            let began = ContinuousClock.now
+            var reads = 0
+            let answer: Int? = await Bounded.within(.seconds(30), isCancelled: {
+                reads += 1
+                return reads > 1
+            }) {
+                try? await Task.sleep(for: .seconds(30))
+                cancelled.withLock { $0 = Task.isCancelled }
+                return 1
+            }
+            let prompt = ContinuousClock.now - began < .seconds(10)
+            let told = await eventually { cancelled.withLock { $0 } }
+            #expect(answer == nil)
+            #expect(reads == 2)
+            #expect(prompt)
+            #expect(told)
+            guard answer == nil, reads == 2, prompt, told else { return }
         }
-        #expect(answer == nil)
-        #expect(reads == 2)
-        #expect(ContinuousClock.now - began < .seconds(10))
-        #expect(await eventually { cancelled.withLock { $0 } })
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
