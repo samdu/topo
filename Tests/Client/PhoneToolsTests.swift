@@ -793,7 +793,7 @@ final class PhoneToolsTests: XCTestCase {
         let store = Reminders()
         store.records = [ReminderRecord(id: "r1", title: "Water the plants", list: "Home",
                                         due: ToolDates.Reading(date: noon, hasTime: false), done: false, notes: "The fern\ntoo")]
-        store.details["r1"] = ItemDetail(link: "https://example.com/fern", repeats: ["every week"], alarms: ["at the start"], priority: "high")
+        store.details["r1"] = ItemDetail(link: "https://example.com/fern", repeats: ["every week"], alarms: ["at the start"], starts: "2026-09-20", priority: "high")
         let tool = RemindersTool(store: store, authorizer: Permission(), broker: PermissionBroker())
         let shown = await tool.run(["show", "r1"])
         XCTAssertEqual(shown.text, """
@@ -801,6 +801,7 @@ final class PhoneToolsTests: XCTestCase {
         list: Home
         due \(ToolDates.day(noon))
         not done
+        starts: 2026-09-20
         priority: high
         link: https://example.com/fern
         repeats: every week
@@ -825,7 +826,7 @@ final class PhoneToolsTests: XCTestCase {
                                        daysOfTheWeek: [EKRecurrenceDayOfWeek(.monday), EKRecurrenceDayOfWeek(.thursday)],
                                        daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil,
                                        setPositions: nil, end: EKRecurrenceEnd(occurrenceCount: 12))
-        XCTAssertEqual(EventKitStore.repeats(counted), "every 2 weeks on Monday, Thursday, 12 times")
+        XCTAssertEqual(EventKitStore.repeats(counted), "every 2 weeks on Monday, Thursday (weeks from Monday), 12 times")
         let until = EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, end: EKRecurrenceEnd(end: noon))
         XCTAssertEqual(EventKitStore.repeats(until), "every month until \(ToolDates.day(noon))")
         func monthly(_ days: [EKRecurrenceDayOfWeek]? = nil, dates: [NSNumber]? = nil, positions: [NSNumber]? = nil) -> String {
@@ -869,6 +870,13 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(fence("Home", .enter, radius: 100, at: CLLocation(latitude: 37.76, longitude: -122.42)),
                        "on arriving at Home (37.76000, -122.42000, within 100 m)")
         XCTAssertEqual(fence("Home", .none), "at Home, arriving or leaving not said")
+        let timed = EKAlarm(relativeOffset: -900)
+        timed.structuredLocation = EKStructuredLocation(title: "Work")
+        timed.proximity = .leave
+        XCTAssertEqual(EventKitStore.alarm(timed), "on leaving Work, 15m before")
+        XCTAssertEqual(EventKitStore.word(EKParticipantType.room), "room")
+        XCTAssertEqual(EventKitStore.word(EKParticipantType.person), nil)
+        XCTAssertEqual(EventKitStore.day(DateComponents(year: 2026, month: 9, day: 20)), "2026-09-20")
 
         XCTAssertEqual(EventKitStore.priority(0), nil)
         XCTAssertEqual(EventKitStore.priority(1), "high")

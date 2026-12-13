@@ -51,6 +51,7 @@ struct ItemDetail: Sendable, Equatable {
     var organizer: String?
     var attendees: [String] = []
     /// A reminder's alone.
+    var starts: String?
     var priority: String?
     var completed: Date?
 
@@ -59,6 +60,7 @@ struct ItemDetail: Sendable, Equatable {
         var lines: [String] = []
         if let status { lines.append("status: \(status)") }
         if let availability { lines.append("shows as: \(availability)") }
+        if let starts { lines.append("starts: \(starts)") }
         if let priority { lines.append("priority: \(priority)") }
         if let completed { lines.append("completed: \(ToolDates.write(completed))") }
         if let link { lines.append("link: \(link)") }
@@ -161,8 +163,8 @@ struct RemindersTool: Tool {
     topo reminders add TITLE [--list NAME] [--due DATE] [--notes TEXT]
                                         add one (to the default list unless --list names one)
     topo reminders done ID              mark one done
-    topo reminders show ID              one reminder, a field a line: its link, priority, when it repeats,
-                                        its alarms and its notes whole
+    topo reminders show ID              one reminder, a field a line: when it starts, its link, priority,
+                                        when it repeats, its alarms and its notes whole
 
     DATE is 2026-09-27 (a day), 2026-09-27T14:30 (this device's time zone) or 2026-09-27T14:30:00-07:00.
     """
@@ -607,6 +609,7 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         try await confined.run { store, _ in
             guard let reminder = store.calendarItem(withIdentifier: id) as? EKReminder else { return nil }
             var detail = Self.detail(reminder)
+            detail.starts = reminder.startDateComponents.flatMap(Self.day)
             detail.priority = Self.priority(reminder.priority)
             detail.completed = reminder.completionDate
             return (reminder: Self.record(reminder), detail: detail)
@@ -622,6 +625,12 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         }
         return ReminderRecord(id: reminder.calendarItemIdentifier, title: reminder.title ?? "", list: reminder.calendar?.title ?? "",
                               due: due, done: reminder.isCompleted, notes: reminder.notes, dueHeld: held)
+    }
+
+    /// A reminder's day, with its time where it has one.
+    static func day(_ components: DateComponents) -> String? {
+        guard let date = Calendar.current.date(from: components) else { return nil }
+        return components.hour == nil ? ToolDates.day(date) : ToolDates.write(date)
     }
 
     /// `ReminderRecord.dueHeld`: the components as they are held where they name no time zone,
@@ -703,7 +712,8 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
 
     /// A rule in words: `every week`, `every 2 weeks on Monday, Thursday until 2027-01-01`,
     /// `every month on the 2nd Tuesday`, `every month on the 1st, 15th of the month, 12 times`,
-    /// `every year on the 100th day of the year`.
+    /// `every year on the 100th day of the year`. The day a week begins on is said where it decides
+    /// the dates: a rule of every few weeks on named days.
     static func repeats(_ rule: EKRecurrenceRule) -> String {
         let unit: String
         switch rule.frequency {
@@ -719,6 +729,9 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
                 ? (day.weekNumber == 0 ? "" : "the \(nth(day.weekNumber)) ") + weekdays[day.dayOfTheWeek.rawValue - 1] : nil
         }
         if !days.isEmpty { text += " on " + days.joined(separator: ", ") }
+        if rule.frequency == .weekly, rule.interval > 1, !days.isEmpty, weekdays.indices.contains(rule.firstDayOfTheWeek - 1) {
+            text += " (weeks from \(weekdays[rule.firstDayOfTheWeek - 1]))"
+        }
         let dates = (rule.daysOfTheMonth ?? []).map { nth($0.intValue) }
         if !dates.isEmpty { text += " on the " + dates.joined(separator: ", ") + " of the month" }
         let months = (rule.monthsOfTheYear ?? []).compactMap { Self.months.indices.contains($0.intValue - 1) ? Self.months[$0.intValue - 1] : nil }
@@ -742,10 +755,16 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
     /// An alarm in words: at a moment, a span before or after the item's start, or on arriving at
     /// or leaving a place.
     static func alarm(_ alarm: EKAlarm) -> String {
-        if alarm.structuredLocation != nil || alarm.proximity != .none { return geofence(alarm) }
+        let time = time(alarm)
+        guard alarm.structuredLocation != nil || alarm.proximity != .none else { return time ?? "at the start" }
+        return ([geofence(alarm)] + (time.map { [$0] } ?? [])).joined(separator: ", ")
+    }
+
+    /// An alarm's moment or its span from the item's start, or nil for one that names neither.
+    private static func time(_ alarm: EKAlarm) -> String? {
         if let date = alarm.absoluteDate { return "at " + ToolDates.write(date) }
         let offset = alarm.relativeOffset
-        guard offset.isFinite, abs(offset) >= 1, abs(offset) < 1e9 else { return "at the start" }
+        guard offset.isFinite, abs(offset) >= 1, abs(offset) < 1e9 else { return nil }
         return span(abs(offset)) + (offset < 0 ? " before" : " after")
     }
 
@@ -779,7 +798,8 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
     }
 
     /// One invited: the name, the address where the invitation carries one, what they answered,
-    /// and whether they are optional, the chair, or the person.
+    /// whether it is a room, a group or a resource, and whether they are optional, the chair, or
+    /// the person.
     static func participant(_ participant: EKParticipant) -> String {
         var address: String?
         if participant.url.scheme?.lowercased() == "mailto" {
@@ -793,7 +813,7 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         default: role = nil
         }
         return PhoneTool.line([participant.name ?? address, participant.name == nil ? nil : address,
-                               word(participant.participantStatus), role, participant.isCurrentUser ? "the person" : nil])
+                               word(participant.participantStatus), word(participant.participantType), role, participant.isCurrentUser ? "the person" : nil])
     }
 
     static func word(_ status: EKParticipantStatus) -> String? {
@@ -805,6 +825,16 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         case .delegated: "delegated"
         case .completed: "completed"
         case .inProcess: "in process"
+        default: nil
+        }
+    }
+
+    /// Nothing for a person, or for a kind the invitation does not say.
+    static func word(_ type: EKParticipantType) -> String? {
+        switch type {
+        case .room: "room"
+        case .resource: "resource"
+        case .group: "group"
         default: nil
         }
     }
