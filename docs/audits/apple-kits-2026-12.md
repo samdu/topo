@@ -647,7 +647,7 @@ Accounts, Address Book, Address Book UI, Assets Library, ClockKit, GLKit, iAd, N
 - **The 49 open rows in kits already reached** are additions to tools that exist, most of them reads behind a permission the tool already asks. They are the cheapest next step: no new capability, no new usage string except where the row says so.
 - **The 32 ruling rows** are one question asked 32 times: may the mind change or delete what the person already has, send something in their name, or open a page. Today `topo` adds an event, a reminder and a photo, marks a reminder done, and edits and deletes nothing. A plan that names which of these it may do, and what the person sees first, decides them together.
 - **The candidate kits** each cost a capability or a usage string, and a usage string the built product lacks ends the process at the call (`CLAUDE.md`, *The tool service*). WeatherKit and Core Motion are the two with the most a person would ask for.
-- **`RemoteCallRunner.allowed`** names the tools a hub may run on the phone, and `WidgetAction.allowed` the commands a widget may run. A new subcommand of a tool on either list is reachable from there the day it lands, so each new form is judged against both. `topo notes`, which is the hub's own, is on neither.
+- **`RemoteCallRunner.allowed`** names the tools a hub may run on the phone, and a widget's control may run any of the phone's tools, those in `WidgetAction.unlockTools` only once the phone is unlocked. A new subcommand of a tool is reachable from a widget the day it lands, and from the hub where its tool is on that list, so each new form is judged against both. `topo notes` is the hub's own and is reached by neither.
 
 ## Method
 
