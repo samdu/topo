@@ -63,6 +63,9 @@ FAKE
     for call in $5; do ! grep -q "$call" "$record/calls" || { echo "FAIL: --fresh with $2/$3 made a '$call' call"; fail=1; }; done
   }
   fresh 1 "$record/installed.json" ok "uninstall|device install app" ""
+  # The delete comes before the install, or it would take away the build just installed.
+  [ "$(grep -n -m1 uninstall "$record/calls" | cut -d: -f1)" -lt "$(grep -n -m1 'device install app' "$record/calls" | cut -d: -f1)" ] \
+    || { echo "FAIL: --fresh installed before it deleted"; fail=1; }
   grep uninstall "$record/calls" | grep -qE 'zone\.hexagon\.topo( |$)' && { echo "FAIL: --fresh deleted the public Topo"; fail=1; }
   # The public Topo is refused, fresh or not, before the phone is asked anything.
   mkdir -p "$record/Public.app"
@@ -71,9 +74,6 @@ FAKE
   PATH="$record:$PATH" expect 2 --device fake --app "$record/Public.app" 'hello'
   PATH="$record:$PATH" expect 2 --device fake --fresh --app "$record/Public.app" 'hello'
   [ ! -s "$record/calls" ] || { echo "FAIL: the public Topo reached the phone: $(cat "$record/calls")"; fail=1; }
-  # The delete comes before the install, or it would take away the build just installed.
-  [ "$(grep -n -m1 uninstall "$record/calls" | cut -d: -f1)" -lt "$(grep -n -m1 'device install app' "$record/calls" | cut -d: -f1)" ] \
-    || { echo "FAIL: --fresh installed before it deleted"; fail=1; }
   fresh 1 "$record/installed.json" fail "uninstall" "device install app"
   fresh 1 "$record/absent.json" ok "device install app" "uninstall"
   for answer in "$record/shapeless.json" "$record/empty.json" "$record/nameless.json" "$record/null-id.json" fail; do
@@ -115,12 +115,36 @@ got=$?
 cat > "$fake/xcodebuild" <<'FAKE'
 #!/bin/bash
 if env | grep -v '^MARKER=' | grep -qF "$MARKER"; then echo secret > "$FAKE_DIR/build"; else echo clean > "$FAKE_DIR/build"; fi
+echo "$*" > "$FAKE_DIR/build-arguments"
 exit 1
 FAKE
 chmod +x "$fake/xcodebuild"
+# App Store Connect is a curl that answers with every App ID there, or with nothing.
+cat > "$fake/curl" <<'FAKE'
+#!/bin/bash
+cat > /dev/null
+[ -z "$NO_IDS" ] || exit 22
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+python3 - "$out" <<'PY'
+import json, sys
+kinds = ["APP_GROUPS", "ICLOUD", "PUSH_NOTIFICATIONS", "HOMEKIT"]
+ids = ["zone.hexagon.topo.test" + s for s in ("", ".widgets", ".share", ".broadcast", ".assets", ".watch", ".watch.widgets")]
+links = [{"type": "bundleIdCapabilities", "id": k} for k in kinds]
+json.dump({"data": [{"attributes": {"identifier": i}, "relationships": {"bundleIdCapabilities": {"data": links}}} for i in ids],
+           "included": [{"type": "bundleIdCapabilities", "id": k, "attributes": {"capabilityType": k}} for k in kinds]}, open(sys.argv[1], "w"))
+PY
+FAKE
+chmod +x "$fake/curl"
+export ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer
+ASC_PRIVATE_KEY="$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt)"; export ASC_PRIVATE_KEY
+# With the App IDs not known to be there nothing is built, since the build could register one.
+NO_IDS=1 MARKER=none FAKE_DIR="$fake" PATH="$fake:$PATH" scripts/perf-run.sh --device fake --build --out "$fake/build-marks.txt" 'hello' >/dev/null 2>&1 \
+  && { echo "FAIL: a build whose App IDs could not be read went on"; fail=1; }
+[ ! -e "$fake/build" ] || { echo "FAIL: xcodebuild ran though the App IDs could not be read"; fail=1; }
 MARKER="fake-secret-$$" CLAUDE_SETUP_TOKEN="fake-secret-$$" GH_TOKEN="fake-secret-$$" FAKE_DIR="$fake" PATH="$fake:$PATH" \
   scripts/perf-run.sh --device fake --build --out "$fake/build-marks.txt" 'hello' >/dev/null 2>&1
 [ "$(cat "$fake/build" 2>/dev/null)" = clean ] || { echo "FAIL: the build ran with a secret in its environment ($(cat "$fake/build" 2>/dev/null || echo "it did not run"))"; fail=1; }
+grep -q -- '-xcconfig Distribution/TopoTest.xcconfig' "$fake/build-arguments" 2>/dev/null || { echo "FAIL: the build was not given Topo Test's settings"; fail=1; }
 
 [ "$fail" = 0 ] && echo "perf-run-test: ok"
 exit "$fail"
