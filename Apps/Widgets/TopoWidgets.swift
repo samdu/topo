@@ -95,7 +95,7 @@ struct SurfaceEntryView: View {
         switch action {
         case .open: WidgetURL.open
         case .turn: WidgetURL.cue(slot: context.slot, control: WidgetDocument.wholeTap, revision: context.revision)
-        case .run: nil
+        case .run, .request, .url: nil
         }
     }
 }
