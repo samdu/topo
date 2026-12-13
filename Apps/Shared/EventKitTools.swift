@@ -42,7 +42,7 @@ struct CalendarRecord: Sendable, Equatable {
 struct ItemDetail: Sendable, Equatable {
     var notes: String?
     var link: String?
-    /// A line for each rule the item repeats by: `every 2 weeks on Monday until 2027-01-01`.
+    /// A line for each rule the item repeats by: `every month on the 2nd Tuesday, 12 times`.
     var repeats: [String] = []
     /// A line for each alarm: `15m before`, `at 2026-09-27T09:00:00-07:00`.
     var alarms: [String] = []
@@ -586,7 +586,7 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
             reminder.notes = notes
             if let due {
                 let units: Set<Calendar.Component> = due.hasTime ? [.year, .month, .day, .hour, .minute, .timeZone] : [.year, .month, .day]
-                reminder.dueDateComponents = Calendar.current.dateComponents(units, from: due.date)
+                reminder.dueDateComponents = Calendar(identifier: .gregorian).dateComponents(units, from: due.date)
             }
             try cancellation.check()
             try store.save(reminder, commit: true)
@@ -628,10 +628,11 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
                               due: due, done: reminder.isCompleted, notes: reminder.notes, dueHeld: held)
     }
 
-    /// The moment a reminder's components name. A day with no time is that day wherever the device
-    /// is, so a time zone held beside one is left out: read in it, the day can be another here.
+    /// The moment a reminder's components name. They are the Gregorian calendar's, whatever the
+    /// device's own is. A day with no time is that day wherever the device is, so a time zone held
+    /// beside one is left out: read in it, the day can be another here.
     static func date(_ components: DateComponents) -> Date? {
-        Calendar.current.date(from: components.hour == nil
+        Calendar(identifier: .gregorian).date(from: components.hour == nil
             ? DateComponents(year: components.year, month: components.month, day: components.day) : components)
     }
 
@@ -718,11 +719,12 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         return formatter.string(from: number as NSNumber) ?? String(number)
     }
 
-    /// A rule in words: `every week`, `every 2 weeks on Monday, Thursday until 2027-01-01`,
+    /// A rule in words: `every week`, `every 2 weeks on Monday, Thursday (weeks from Monday)`,
     /// `every month on the 2nd Tuesday`, `every month on the 1st, 15th of the month, 12 times`,
     /// `every year on the 100th day of the year`. The day a week begins on is said where it decides
     /// the dates: a rule of every few weeks on named days, one that keeps only some of a week's
-    /// days, and one of numbered weeks of the year.
+    /// days, and one of numbered weeks of the year; a rule that does not name it (0) has none said.
+    /// The end is said as the moment it is, since a day read off it can be the day before here.
     static func repeats(_ rule: EKRecurrenceRule) -> String {
         let unit: String
         switch rule.frequency {
@@ -754,7 +756,7 @@ final class EventKitStore: ReminderStore, EventStore, Sendable {
         if !picked.isEmpty { text += " (only the " + picked.joined(separator: ", ") + " of those days)" }
         if let end = rule.recurrenceEnd {
             if let date = end.endDate {
-                text += " until " + ToolDates.day(date)
+                text += " until " + ToolDates.write(date)
             } else if end.occurrenceCount > 0 {
                 text += ", \(end.occurrenceCount) times"
             }

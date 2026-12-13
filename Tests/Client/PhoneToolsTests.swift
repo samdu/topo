@@ -829,7 +829,7 @@ final class PhoneToolsTests: XCTestCase {
                                        setPositions: nil, end: EKRecurrenceEnd(occurrenceCount: 12))
         XCTAssertEqual(EventKitStore.repeats(counted), "every 2 weeks on Monday, Thursday (weeks from Monday), 12 times")
         let until = EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, end: EKRecurrenceEnd(end: noon))
-        XCTAssertEqual(EventKitStore.repeats(until), "every month until \(ToolDates.day(noon))")
+        XCTAssertEqual(EventKitStore.repeats(until), "every month until \(ToolDates.write(noon))")
         func monthly(_ days: [EKRecurrenceDayOfWeek]? = nil, dates: [NSNumber]? = nil, positions: [NSNumber]? = nil) -> String {
             EventKitStore.repeats(EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, daysOfTheWeek: days, daysOfTheMonth: dates,
                                                    monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: positions, end: nil))
