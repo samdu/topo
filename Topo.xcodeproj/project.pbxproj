@@ -154,6 +154,7 @@
 		2DAA00DAF3CFBB3AED935C81 /* accessoryRectangular-light.png in Resources */ = {isa = PBXBuildFile; fileRef = B7CAAB020BF4E999F8A65869 /* accessoryRectangular-light.png */; };
 		2DB26E2E9DD8FA0757FB7500 /* AboutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC10F86563FE12BC674EFBB /* AboutView.swift */; };
 		2DEF9C81428F08E13848D373 /* SignOutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AF008F3C113182739CEB6D7 /* SignOutTests.swift */; };
+		2E533BB8966BBB68E474C44D /* HealthToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 144479844551E2C68049478B /* HealthToolTests.swift */; };
 		2F263A74BCA25FC238EE7893 /* bloop_read.wav in Resources */ = {isa = PBXBuildFile; fileRef = E63B8B2B32E551E4B0A6F51F /* bloop_read.wav */; };
 		2F2C24F4D930E90272D6ED1D /* LookDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B4AAF2BA51E20FAEF2AB1FA /* LookDocumentTests.swift */; };
 		2F93822585092FA85502C0F9 /* ChatNoticesRenderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 766030764883BAAC87FAA3B1 /* ChatNoticesRenderTests.swift */; };
@@ -495,6 +496,7 @@
 		A0088390BB4C5039D27EBA6A /* MascotSwim.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A7259DEDF9EF03D753FD7C8 /* MascotSwim.swift */; };
 		A0298613747D4395827C0E40 /* NextTurn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 168BFCB3EC9C31AD43D68959 /* NextTurn.swift */; };
 		A03A91385AAB3873EC901FF3 /* VaultMount.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6BCB70D375EC37F314FCB10 /* VaultMount.swift */; };
+		A055AF26EF2021D8CC2A5EFC /* HealthTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EFF3DB8FF0F53C4A852FE0D /* HealthTool.swift */; };
 		A0CB70E9F5876CDC83B84D04 /* ComposerStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E3F7EEC977B79E8BB72BBDC /* ComposerStateTests.swift */; };
 		A10BCD35B7F11E5E75D790B7 /* TopoAlarmMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = F54B18265182AC56C06E8B76 /* TopoAlarmMetadata.swift */; };
 		A10FFE217C7B37F36B501F07 /* DeviceIdentityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCDC74A1818899420B9F821E /* DeviceIdentityTests.swift */; };
@@ -545,6 +547,7 @@
 		AB0C7C4754391EDC4D4A7E0B /* THIRD-PARTY in Resources */ = {isa = PBXBuildFile; fileRef = 2FD4079560A6CA3A8CDC3922 /* THIRD-PARTY */; };
 		ABEB31488EE7F3EA35BDD112 /* licence-libarchive-unicode-tables.txt in Resources */ = {isa = PBXBuildFile; fileRef = F2F66E48EF5DF3901770D5FE /* licence-libarchive-unicode-tables.txt */; };
 		ACA2CC9DA42104416DFB31B4 /* WidgetTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D550B30D535A628FF48FCC4 /* WidgetTool.swift */; };
+		ACB8C5922AD9E9B6130A36F5 /* MusicTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D1F816BF03C45E5C991E0A0 /* MusicTool.swift */; };
 		AD4A6EEB4D4C51B787EDB813 /* TopoWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = C273B9B05389AA1C5777F528 /* TopoWidgets.swift */; };
 		AD4F9E8277006852F3904EED /* TranscriptView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D888582E5FD9BE0365C2CB2B /* TranscriptView.swift */; };
 		AD600224E44E19C6A28F3F14 /* InputEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AAF67A847EC5EFE19ED4A86 /* InputEngine.swift */; };
@@ -570,6 +573,7 @@
 		B31C1CCDA08AB7D27679B8D4 /* TurnTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1152955B609CEF64E63E91D /* TurnTimeline.swift */; };
 		B3943DDC6AC07591190127ED /* VoiceToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BD6F008FEF0A72909C70901 /* VoiceToolTests.swift */; };
 		B3B84E525F90B0060529D896 /* GuestClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 771746CA069BC2B3B60EC32C /* GuestClock.swift */; };
+		B498E850916A3AB35E26B4DB /* MusicToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A157CDB225E83113D566E6A /* MusicToolTests.swift */; };
 		B4F9B93DE9603D8CA5C352EA /* VoiceInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 175EA8671E9C84024DDB99D4 /* VoiceInput.swift */; };
 		B630AF198CFBDA95BC965D15 /* ConnectedGlyph.swift in Sources */ = {isa = PBXBuildFile; fileRef = E50B079C5145D2763C1CD2C4 /* ConnectedGlyph.swift */; };
 		B63B6F52C265588ADE976B9B /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = B3BA0E084B64DA5739DA87CC /* FluidAudio */; };
@@ -948,6 +952,7 @@
 		0EE26BC3B71DBCF5F73F6B15 /* ComposerGeometryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerGeometryTests.swift; sourceTree = "<group>"; };
 		0EF1677D8D77561257325F30 /* VaultMountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultMountTests.swift; sourceTree = "<group>"; };
 		0EF8D46AAAD5C1D655276034 /* OpenURLTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenURLTool.swift; sourceTree = "<group>"; };
+		0EFF3DB8FF0F53C4A852FE0D /* HealthTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthTool.swift; sourceTree = "<group>"; };
 		0F4DF7D7567E50E64E3AD2DA /* ShareStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareStore.swift; sourceTree = "<group>"; };
 		0F9A6E61220725887C726B26 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		10C7E3FD777A713DA6298113 /* WatchRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRootView.swift; sourceTree = "<group>"; };
@@ -962,6 +967,7 @@
 		12F58195D812623D0E6E9353 /* PhotosTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotosTool.swift; sourceTree = "<group>"; };
 		13B1C43B8F1C775A87CD4F70 /* ContactsTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsTool.swift; sourceTree = "<group>"; };
 		13ECC73FF9E6B054343D56C5 /* TopoWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TopoWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		144479844551E2C68049478B /* HealthToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthToolTests.swift; sourceTree = "<group>"; };
 		168BFCB3EC9C31AD43D68959 /* NextTurn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextTurn.swift; sourceTree = "<group>"; };
 		175EA8671E9C84024DDB99D4 /* VoiceInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInput.swift; sourceTree = "<group>"; };
 		17DE2B33A2255E112B603120 /* DraftTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DraftTests.swift; sourceTree = "<group>"; };
@@ -999,6 +1005,7 @@
 		2B5ACB9C8CE65EA4689A78C9 /* LookDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LookDocument.swift; sourceTree = "<group>"; };
 		2BD6F008FEF0A72909C70901 /* VoiceToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceToolTests.swift; sourceTree = "<group>"; };
 		2C2027C9D3BD0D942AAE112C /* licence-libarchive-xxhash.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "licence-libarchive-xxhash.txt"; sourceTree = "<group>"; };
+		2D1F816BF03C45E5C991E0A0 /* MusicTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicTool.swift; sourceTree = "<group>"; };
 		2DDAC8EACAE809E951210532 /* Fixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fixture.swift; sourceTree = "<group>"; };
 		2E3F7EEC977B79E8BB72BBDC /* ComposerStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerStateTests.swift; sourceTree = "<group>"; };
 		2EE74C052C6AF9D170C3FDE3 /* TopoWatchTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TopoWatchTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1202,6 +1209,7 @@
 		999383D4C5743811758B9CEF /* MarkdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTests.swift; sourceTree = "<group>"; };
 		99BDC10D89B3058B7BEDD787 /* ShareInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareInbox.swift; sourceTree = "<group>"; };
 		9A03F8DA19F37B857BA8F079 /* Harness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Harness.swift; sourceTree = "<group>"; };
+		9A157CDB225E83113D566E6A /* MusicToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicToolTests.swift; sourceTree = "<group>"; };
 		9B7CF6CF5796598AF8B0437D /* WidgetDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetDocument.swift; sourceTree = "<group>"; };
 		9B8C93F154A9636985BC8036 /* SigningOut.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SigningOut.swift; sourceTree = "<group>"; };
 		9BFD3E05B6F844512DA16A9C /* ControlActionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlActionTests.swift; sourceTree = "<group>"; };
@@ -1923,6 +1931,7 @@
 				667A80E4EEE18FB3F1494035 /* ControlTool.swift */,
 				1C9781748E990C71B5291594 /* FilesTool.swift */,
 				9FFBCB76953EE398AF63FB9D /* GitHubTool.swift */,
+				0EFF3DB8FF0F53C4A852FE0D /* HealthTool.swift */,
 				C1331DD9A0C14E9AC8FDD78E /* HomeFile.swift */,
 				EB40574A451BCD56247E1E50 /* HomeTool.swift */,
 				84E8FFDC241EE10C721569CE /* LocationTool.swift */,
@@ -1930,6 +1939,7 @@
 				D237ABF387E8A76064A494FA /* LookTool.swift */,
 				0A7664872F28702F6C903A44 /* MapsLink.swift */,
 				CF31113B87FCBEE95414EAD2 /* MapsTool.swift */,
+				2D1F816BF03C45E5C991E0A0 /* MusicTool.swift */,
 				5AEBDE5DBDF558DA07A77435 /* NotifyTool.swift */,
 				0EF8D46AAAD5C1D655276034 /* OpenURLTool.swift */,
 				0020CF7C0756AB6572998A9F /* PerfTool.swift */,
@@ -2000,6 +2010,7 @@
 				182C93B186B35E485CEC75D3 /* GuestPolicyTests.swift */,
 				49BBD13C41FB226A52106EDB /* GuestResolverTests.swift */,
 				FE4AF028080DB70F273DBCD0 /* HarnessTests.swift */,
+				144479844551E2C68049478B /* HealthToolTests.swift */,
 				672AFF46F146DFDD25CBF0EE /* HomeFakes.swift */,
 				E8F8C8EE2AAC417D93BC731D /* HomeToolTests.swift */,
 				3DB0EC4398EEE02968CFDD97 /* InMemoryBookmarkStore.swift */,
@@ -2033,6 +2044,7 @@
 				BCD2D48725224C0E601F432D /* MemoryTests.swift */,
 				D4FE72F136CFD7989E309D1C /* ModelDownloadsTests.swift */,
 				8A748EFA767D96A544B2291F /* ModelHousekeepingTests.swift */,
+				9A157CDB225E83113D566E6A /* MusicToolTests.swift */,
 				CC4FA1FD6A3C9491A4ACF0A8 /* MuteTests.swift */,
 				5C5D5EA3AC974059B62B6B47 /* NextTurnTests.swift */,
 				F3C9A8EBCF9CED5055729B96 /* NoiseSuppressionTests.swift */,
@@ -3395,6 +3407,7 @@
 				A3381D225EFB375D366AE077 /* GuestPolicyTests.swift in Sources */,
 				046F0F4E477130E71E66A3B9 /* GuestResolverTests.swift in Sources */,
 				FE66D8B31DDB83EEF3F5FAD2 /* HarnessTests.swift in Sources */,
+				2E533BB8966BBB68E474C44D /* HealthToolTests.swift in Sources */,
 				789E9864FF9DC107D1F4FCA0 /* HomeFakes.swift in Sources */,
 				425A5715320AF00903761EB2 /* HomeToolTests.swift in Sources */,
 				10507D867F492EB5635BF1EA /* InMemoryBookmarkStore.swift in Sources */,
@@ -3428,6 +3441,7 @@
 				A861E04568B9169AD4FC67B0 /* MemoryTests.swift in Sources */,
 				7CB6A24D84137A9DC47A4A43 /* ModelDownloadsTests.swift in Sources */,
 				C982228B0C0311E58F6AF437 /* ModelHousekeepingTests.swift in Sources */,
+				B498E850916A3AB35E26B4DB /* MusicToolTests.swift in Sources */,
 				93BC1079E1436D4122BDB0B0 /* MuteTests.swift in Sources */,
 				D616142B4D2005BE5105B280 /* NextTurnTests.swift in Sources */,
 				A4E7774DAB1E860202638C03 /* NoiseSuppressionTests.swift in Sources */,
@@ -3587,6 +3601,7 @@
 				DFE6FD39A75F554D4799ED75 /* GuestResident.swift in Sources */,
 				CC49A0C7A2E6F3B755DD2ABB /* GuestResolver.swift in Sources */,
 				5E1111510510B24B236906B5 /* Harness.swift in Sources */,
+				A055AF26EF2021D8CC2A5EFC /* HealthTool.swift in Sources */,
 				1D5A416568CC257DD6F51F1D /* HomeFile.swift in Sources */,
 				C133BF5CB55B8F346380C2C0 /* HomeTool.swift in Sources */,
 				270CF918BC91543CC3F4E812 /* InputEngine.swift in Sources */,
@@ -3609,6 +3624,7 @@
 				A56C590D71541D09A430FDF9 /* MemoryView.swift in Sources */,
 				EB5D170F823BF4964F6331DB /* ModelDownloads.swift in Sources */,
 				97D07427DA98C956921275FD /* ModelHousekeeping.swift in Sources */,
+				ACB8C5922AD9E9B6130A36F5 /* MusicTool.swift in Sources */,
 				1B9E9CB9DD780A0C56591B99 /* NextTurn.swift in Sources */,
 				29A3D120B4B66455DFDF5E21 /* NotePush.swift in Sources */,
 				5878914BB6E8230BB6DB9916 /* NotesTool.swift in Sources */,
@@ -3865,9 +3881,11 @@
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				INFOPLIST_FILE = Apps/Topo/Info.plist;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_NSAppleMusicUsageDescription = "Topo finds music, sees what is playing and plays it in the Music app when you ask it to.";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Topo reads your calendar and adds events when you ask it to.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Topo takes a photo with the camera when you choose Take a photo beside the microphone.";
 				INFOPLIST_KEY_NSContactsUsageDescription = "Topo looks people up in your contacts when you ask about them.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Topo reads your activity, heart, body, sleep and workout data when you ask about them. What it reads is sent to Claude to answer you, and the answer is kept in your conversation in iCloud. It writes nothing to Health.";
 				INFOPLIST_KEY_NSHomeKitUsageDescription = "Topo reads and controls your home's accessories when you ask it to.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Topo talks to your Mac on your home network, so its replies reach you as they are written, and sends the requests your controls make to devices there.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Topo checks where you are when you ask something that depends on it.";
@@ -4209,9 +4227,11 @@
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				INFOPLIST_FILE = Apps/Topo/Info.plist;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_NSAppleMusicUsageDescription = "Topo finds music, sees what is playing and plays it in the Music app when you ask it to.";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Topo reads your calendar and adds events when you ask it to.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Topo takes a photo with the camera when you choose Take a photo beside the microphone.";
 				INFOPLIST_KEY_NSContactsUsageDescription = "Topo looks people up in your contacts when you ask about them.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Topo reads your activity, heart, body, sleep and workout data when you ask about them. What it reads is sent to Claude to answer you, and the answer is kept in your conversation in iCloud. It writes nothing to Health.";
 				INFOPLIST_KEY_NSHomeKitUsageDescription = "Topo reads and controls your home's accessories when you ask it to.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Topo talks to your Mac on your home network, so its replies reach you as they are written, and sends the requests your controls make to devices there.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Topo checks where you are when you ask something that depends on it.";

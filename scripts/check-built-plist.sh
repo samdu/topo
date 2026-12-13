@@ -17,7 +17,8 @@
 #
 # The usage strings of the permissions the phone's tools ask for are read the same way: iOS ends
 # the process, uncatchably, when an app asks for Reminders, Calendars, Contacts, Location,
-# HomeKit or Photos with no string saying why, and nothing shows it until the first call that asks.
+# HomeKit, Photos, Health or Apple Music with no string saying why, and nothing shows it until the
+# first call that asks.
 # AlarmKit's is read beside them: without it AlarmKit schedules no alarm.
 # `PHPhotoLibraryPreventAutomaticLimitedAccessAlert` is read beside them: without it a limited
 # photo library puts the system's sheet for choosing more up at a tool's call.
@@ -27,8 +28,8 @@
 # `NSAppTransportSecurity` is read the same way as the URL scheme below: no setting generates it,
 # and without it a control's request to a plain `http` URL fails at every press.
 #
-# HomeKit needs the `com.apple.developer.homekit` entitlement besides, which is read off the
-# signature of a signed product. An unsigned product (the PR check's device build) carries no
+# HomeKit needs the `com.apple.developer.homekit` entitlement besides, and Health the
+# `com.apple.developer.healthkit` one, which are read off the signature of a signed product. An unsigned product (the PR check's device build) carries no
 # entitlements to read, and the script says so rather than passing it as checked.
 #
 # `CFBundleURLTypes` is read the same way and for the same reason: the widgets open `topo://`,
@@ -168,7 +169,7 @@ fi
 for key in NSRemindersFullAccessUsageDescription NSCalendarsFullAccessUsageDescription \
            NSContactsUsageDescription NSLocationWhenInUseUsageDescription NSHomeKitUsageDescription \
            NSLocalNetworkUsageDescription NSPhotoLibraryUsageDescription NSPhotoLibraryAddUsageDescription \
-           NSAlarmKitUsageDescription; do
+           NSHealthShareUsageDescription NSAppleMusicUsageDescription NSAlarmKitUsageDescription; do
     value="$(plutil -extract "$key" raw -o - -- "$plist" 2>/dev/null || true)"
     if [ -z "${value//[[:space:]]/}" ]; then
         if [ "$key" = NSAlarmKitUsageDescription ]; then
@@ -189,8 +190,12 @@ if codesign -d "$app" >/dev/null 2>&1; then
         echo "$app is signed without the com.apple.developer.homekit entitlement; the first topo home call would fail" >&2
         status=1
     fi
+    if [ "$(/usr/libexec/PlistBuddy -c "Print :com.apple.developer.healthkit" "$signed" 2>/dev/null || true)" != "true" ]; then
+        echo "$app is signed without the com.apple.developer.healthkit entitlement; the first topo health call would fail" >&2
+        status=1
+    fi
     rm -f "$signed"
-    entitlements="the HomeKit entitlement"
+    entitlements="the HomeKit entitlement and the HealthKit entitlement"
 fi
 
 schemes="$(plutil -extract CFBundleURLTypes json -o - -- "$plist" 2>/dev/null || true)"
@@ -412,5 +417,5 @@ if [ -n "$build" ]; then
     fi
 fi
 
-[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' eight usage strings, the topo URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task and the surfaces' refresh, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
+[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' ten usage strings, the topo URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task and the surfaces' refresh, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
 exit "$status"
