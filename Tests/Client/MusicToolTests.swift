@@ -151,6 +151,20 @@ final class MusicToolTests: XCTestCase {
         XCTAssertEqual(music.asked, [])
     }
 
+    /// A widget's tap in the background: the permission is noted as never asked for, which is what
+    /// brings Topo forward to ask (`WidgetActions`), rather than answered as the mind's call is.
+    func testAWidgetsTapInTheBackgroundNotesThePermission() async {
+        let music = Music()
+        let permission = Permission(.undetermined)
+        let unasked = Unasked()
+        let tool = tool(music, permission, state: .background)
+        let reply = await PermissionBroker.$unasked.withValue(unasked) { await tool.run(["now"]) }
+        XCTAssertEqual(reply.status, ToolReply.denied)
+        XCTAssertEqual(unasked.names, [permission.name])
+        XCTAssertEqual(permission.prompts, 0)
+        XCTAssertEqual(music.asked, [])
+    }
+
     func testTheFirstCallOnTheScreenAsksOnce() async {
         let music = Music()
         let permission = Permission(.undetermined)

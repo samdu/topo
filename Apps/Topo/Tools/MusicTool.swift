@@ -102,7 +102,8 @@ struct MusicTool: Tool {
         "topo: the prompt for Apple Music was not answered, so Topo has been allowed nothing yet. Ask the person to open Topo, then call again.\n")
 
     func run(_ arguments: [String]) async -> ToolReply {
-        if (try? parse(arguments)) != nil, await authorizer.access() == .undetermined, await state() == .background {
+        if (try? parse(arguments)) != nil, PermissionBroker.unasked == nil,
+           await authorizer.access() == .undetermined, await state() == .background {
             return Self.offScreen
         }
         let reply = await PhoneTool.run(authorizer, broker: broker, usage: usage, parse: { try parse(arguments) }) { call in

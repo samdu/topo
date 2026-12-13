@@ -9,10 +9,30 @@ import TopoTools
 import UniformTypeIdentifiers
 
 /// What a control's `run` is judged to be when its slot is set: the tap judges it again in full.
-enum WidgetRunVerdict: Equatable, Sendable {
-    case ok
-    case unchecked(String)
-    case refused(String)
+/// Whether the call could be checked and whether a tap asks for unlock are apart: a sensitive call
+/// with no reader, or a lock's target with no home loaded, is both unchecked and asks for unlock,
+/// and is said as both.
+struct WidgetRunVerdict: Equatable, Sendable {
+    /// Why the call was kept without being read through its tool's reader; nil when it was.
+    var unchecked: String?
+    /// Why a tap asks for the phone to be unlocked before it runs; nil when it runs as tapped.
+    var unlock: String?
+    /// Why the call is refused, for being malformed; a refused call is neither of the others.
+    var refused: String?
+
+    static let ok = WidgetRunVerdict()
+    static func unchecked(_ why: String, unlock: String? = nil) -> Self { Self(unchecked: why, unlock: unlock) }
+    /// A call that is well formed and asks for the phone to be unlocked at the tap, and why.
+    static func unlock(_ why: String) -> Self { Self(unlock: why) }
+    static func refused(_ why: String) -> Self { Self(refused: why) }
+
+    /// Both forms of a toggle's call as one: a refusal of either refuses it, and either's
+    /// unchecked or unlock stands.
+    func and(_ other: Self) -> Self {
+        if refused != nil { return self }
+        if other.refused != nil { return other }
+        return Self(unchecked: unchecked ?? other.unchecked, unlock: unlock ?? other.unlock)
+    }
 }
 
 /// `topo widget set`, `image` and `clear` over a `SurfaceStore`, this device's copy of the
@@ -60,16 +80,22 @@ struct WidgetSlotEdits: Sendable {
         var document = reading.document
         var notes = reading.notes
         var unchecked: [String] = []
+        var unlocks: [String] = []
         for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
-            switch await judge(control) {
-            case .ok:
-                break
-            case .unchecked(let why):
-                unchecked.append("unchecked: \(control.id): \(why)")
-            case .refused(let why):
+            var unlock = control.unlock ? (control.action.unlockReason ?? "the document asks for it") : nil
+            let verdict = await judge(control)
+            if let why = verdict.refused {
                 notes.append("\(control.id): its run \(why); it opens Topo instead")
                 document.setAction(.open, ofControl: control.id)
+                unlock = nil
+            } else {
+                if let why = verdict.unchecked { unchecked.append("unchecked: \(control.id): \(why)") }
+                if let why = verdict.unlock {
+                    unlock = why
+                    document.setUnlock(ofControl: control.id)
+                }
             }
+            if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
         }
         if let refused = await expecting([slot], .whole) { return refused }
         let revision: Int
@@ -89,6 +115,7 @@ struct WidgetSlotEdits: Sendable {
         var lines = ["set: \(slot), revision \(revision)"]
         lines += notes.map { "refused: \($0)" }
         lines += unchecked
+        lines += unlocks
         let said = lines.joined(separator: "\n") + "\n"
         return notes.isEmpty ? .ok(said) : .refused(said)
     }
@@ -245,9 +272,16 @@ struct WidgetSlotEdits: Sendable {
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
-    {"kind": "run", "topo": [...]} runs one topo call with no turn, one of:
-    \(WidgetAction.allowed.map { "topo " + $0.joined(separator: " ") }.joined(separator: ", ")).
-    A toggle's run gets on or off appended. A home set on a lock's or a door's target is refused.
+    {"kind": "run", "topo": [...]} runs any one topo call with no turn, judged at set by its tool's own reader;
+    {"kind": "request", "method": "POST", "url": "http://…", "headers": {"Authorization": "${secret:NAME}"}, "body": "…"}
+    makes one HTTP request with no turn, as topo control's does (secrets kept with topo control secret set;
+    a toggle's is {"kind": "request", "on": {…}, "off": {…}}); {"kind": "url", "url": "…"} (a button's) opens a
+    URL with Topo in front: a page, an app, or a Shortcut, shortcuts://run-shortcut?name=Play%20Podcasts.
+    A toggle's run gets on or off appended. A call that needs a permission never asked brings Topo forward to ask.
+    "unlock": true on a control asks for Face ID or the passcode before a tap on a locked phone runs it; a request,
+    a run of \(WidgetAction.unlockTools.sorted().joined(separator: ", ")),
+    and a home set of a lock's or a door's target (or a scene that sets one) ask for it whatever the document says.
+    A run set cannot read (no reader, or no home loaded) is said as unchecked:, and as unlock: as well when it asks.
     When a slot matters: "relevant": up to \(WidgetDocument.relevantLimit) of {"from": ISO 8601, "to": ISO 8601},
     {"place": "home"|"work"|"school"|"commute"}, {"near": {"lat": …, "lon": …, "radius": 50–50000 metres}},
     {"sleep": "bedtime"|"wakeup"}, {"headphones": true}. The watch's Smart Stack decides, and may bring the
@@ -292,6 +326,18 @@ struct WidgetSlotEdits: Sendable {
             ]}
           ]
         },
+        "systemSmall": {
+          "kind": "vstack", "spacing": 6, "children": [
+            {"kind": "button", "id": "treat", "label": [{"kind": "glyph", "symbol": "pawprint"}, {"kind": "text", "text": "Treat"}],
+             "action": {"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on",
+                        "headers": {"Authorization": "${secret:ha-token}", "Content-Type": "application/json"},
+                        "body": "{\"entity_id\": \"script.give_daphne_a_treat\"}"}},
+            {"kind": "button", "id": "tea", "label": [{"kind": "glyph", "symbol": "timer"}, {"kind": "text", "text": "Tea"}],
+             "action": {"kind": "run", "topo": ["timer", "3m", "Tea"]}},
+            {"kind": "button", "id": "podcasts", "label": [{"kind": "glyph", "symbol": "headphones"}, {"kind": "text", "text": "Podcasts"}],
+             "action": {"kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"}}
+          ]
+        },
         "accessoryRectangular": {
           "kind": "vstack", "alignment": "leading", "children": [
             {"kind": "text", "text": "Topo", "style": "headline"},
@@ -311,9 +357,27 @@ extension WidgetDocument {
     mutating func setAction(_ action: WidgetAction, ofControl id: String) {
         for (family, node) in families { families[family] = node.settingAction(action, ofControl: id) }
     }
+
+    /// Makes a tap of the control `id` ask for the phone to be unlocked, wherever it is drawn.
+    mutating func setUnlock(ofControl id: String) {
+        for (family, node) in families { families[family] = node.settingUnlock(ofControl: id) }
+    }
 }
 
 extension WidgetNode {
+    func settingUnlock(ofControl id: String) -> WidgetNode {
+        switch self {
+        case .stack(var stack):
+            stack.children = stack.children.map { $0.settingUnlock(ofControl: id) }
+            return .stack(stack)
+        case .control(var control) where control.id == id:
+            control.unlock = true
+            return .control(control)
+        default:
+            return self
+        }
+    }
+
     func settingAction(_ action: WidgetAction, ofControl id: String) -> WidgetNode {
         switch self {
         case .stack(var stack):

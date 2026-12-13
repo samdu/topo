@@ -1,5 +1,6 @@
 import Foundation
 import TopoTools
+import UIKit
 
 /// The app's side of a tap on one of the mind's widgets or controls, set as `WidgetIntents.handler`
 /// at launch so an intent the system launched the app for finds it.
@@ -22,23 +23,39 @@ final class WidgetTaps: WidgetTapHandler {
         Task { await cues.drain() }
     }
 
-    func run(slot: String, control: String, revision: Int, turningOn: Bool?) async {
-        await actions.run(slot: slot, control: control, revision: revision, turningOn: turningOn)
+    func run(slot: String, control: String, revision: Int, turningOn: Bool?, unlocked: Bool, inFront: Bool) async -> TapOutcome {
+        // A tap made again in front came through the system's unlock to get there.
+        await actions.tap(slot: slot, control: control, revision: revision, turningOn: turningOn,
+                          unlocked: unlocked || inFront, inFront: inFront)
+    }
+
+    func open(_ url: URL) async {
+        await UIApplication.shared.open(url)
     }
 
     /// A control's tap, as the slot's document at the tap's revision says: a turn's cue recorded
-    /// (under a nonce minted here, once) and a drain of it started, then Topo in front; `open` in front; a `run`
-    /// through `WidgetActions`, in the background. A slot holding no document is a signed-out
-    /// phone's, whose tap opens Topo and records nothing; a tap on another revision is
+    /// (under a nonce minted here, once) and a drain of it started, then Topo in front; `open` in
+    /// front; a `url` opened in front; a `run` or a `request` through `WidgetActions`, in the
+    /// background, or in front first when a permission is to be asked for. A press that needs the
+    /// phone unlocked (`ControlDocument.needsUnlock`) does nothing, records no cue and runs
+    /// nothing, until it is pressed again in front. A slot holding no document is a
+    /// signed-out phone's, whose tap opens Topo and records nothing; a tap on another revision is
     /// `WidgetActions`' to refuse, whatever either revision's action is.
-    func controlTapped(slot: String, revision: Int, turningOn: Bool?) async -> ControlTap {
+    func controlTapped(slot: String, revision: Int, turningOn: Bool?, inFront: Bool = false) async -> TapOutcome {
         guard ControlSlot.kind(of: slot) != nil, let store = cues.store(),
               let reading = store.readControl(slot: slot), reading.readable else { return .foreground }
         let stored = ControlSlot.stored(slot)
         let document = reading.document
         guard document.revision == revision else {
-            await actions.run(slot: stored, control: ControlSlot.control, revision: revision, turningOn: turningOn)
-            return .background
+            return await actions.tap(slot: stored, control: ControlSlot.control, revision: revision, turningOn: turningOn,
+                                     unlocked: inFront, inFront: inFront)
+        }
+        // A press that needs unlock records and sends nothing before the system's unlock, whatever
+        // its action: it comes forward first, which on a locked phone is the unlock, and is pressed
+        // again there. A turn's cue, once recorded, is drained in the background and sent, so it
+        // would go out before the unlock, and cancelling the unlock could not take it back.
+        if document.needsUnlock && !inFront {
+            return .again
         }
         switch document.action {
         case .turn:
@@ -49,9 +66,12 @@ final class WidgetTaps: WidgetTapHandler {
             return .foreground
         case .open:
             return .foreground
+        case .url(let text):
+            return URL(string: text).map(TapOutcome.open) ?? .foreground
         case .run, .request:
-            await actions.run(slot: stored, control: ControlSlot.control, revision: revision, turningOn: turningOn)
-            return .background
+            // The only way to the system's unlock a control has is to come forward.
+            return await actions.tap(slot: stored, control: ControlSlot.control, revision: revision, turningOn: turningOn,
+                                     unlocked: inFront, inFront: inFront)
         }
     }
 }
@@ -69,6 +89,12 @@ private struct Tapped {
     var argv: (Bool?) -> [String]?
     /// A control's request, given the state a toggle is turning to; nil when the action is no request.
     var request: (Bool?) -> ControlRequest.Form? = { _ in nil }
+    /// A `url` action's URL; nil when the action is none.
+    var url: URL? = nil
+    /// Whether a tap runs only once the phone is unlocked.
+    var unlock = false
+    /// Whether a tap runs only with Topo in front (`WidgetAction.needsFront`).
+    var front = false
     /// A turn's words, given the state a toggle is turning to; nil when the action is no turn.
     var turn: (Bool?) -> String?
     /// Asks for what shows the slot to be drawn again.
@@ -93,6 +119,7 @@ private struct Tapped {
             guard id == ControlSlot.control, let document = store.readControl(slot: control)?.document else { return nil }
             return Tapped(revision: document.revision, isControl: true, isToggle: document.kind == .toggle, on: document.on,
                           argv: { document.argv(turningOn: $0) }, request: { document.request(turningOn: $0) },
+                          url: Self.url(document.action), unlock: document.needsUnlock, front: document.action.needsFront,
                           turn: { document.turn(slot: control, turningOn: $0) },
                           reload: { $0.reloadControls(kind: document.kind.controlKind) })
         }
@@ -103,8 +130,15 @@ private struct Tapped {
                           turn: { _ in document.turn(slot: slot, control: id, turningOn: nil) }, reload: reload)
         }
         return Tapped(revision: document.revision, isControl: true, isToggle: control.kind == .toggle, on: control.on,
-                      argv: { control.argv(turningOn: $0) }, turn: { document.turn(slot: slot, control: id, turningOn: $0) },
-                      reload: reload)
+                      argv: { control.argv(turningOn: $0) }, request: { control.request(turningOn: $0) },
+                      url: Self.url(control.action), unlock: control.unlock || control.action.unlockReason != nil,
+                      front: control.action.needsFront,
+                      turn: { document.turn(slot: slot, control: id, turningOn: $0) }, reload: reload)
+    }
+
+    static func url(_ action: WidgetAction) -> URL? {
+        guard case .url(let text) = action else { return nil }
+        return URL(string: text)
     }
 
     /// What a slot that holds nothing now shows is drawn again.
@@ -216,31 +250,42 @@ final class WidgetCues {
     }
 }
 
-/// A `run` control's tap: the revision judged, the call judged against the allowlist again, then
-/// run through `ToolService.bounded` over the widgets' own tool table — the guest's tools, the
-/// same bound, cancellation and permission broker, with `home` refusing a lock's and a door's
-/// target — and its status, never its words, written to `taps.jsonl`. A control slot's run is the
-/// same, read from its `ControlDocument` and reloading its control kind; a control's `request` takes
-/// the same path up to the call, where `ControlRequest.perform` takes the place of the tool table,
-/// and records its status with the HTTP code.
+/// A `run` control's tap: the revision judged, the call checked again (`WidgetAction.refusal`)
+/// and, when the control needs the phone unlocked, run only for a tap that came through the
+/// system's unlock; then run through `ToolService.bounded` over the widgets' own tool table — the
+/// guest's tools, the same bound, cancellation and permission broker, with `home` setting a lock's
+/// or a door's target, or running a scene that sets one, only for a tap that came unlocked — and
+/// its status, never its words, written to `taps.jsonl`. A tap in the background asks for no
+/// permission (`PermissionBroker.unasked`): a call that needs one never asked for does nothing,
+/// and the tap is made again with Topo in front. A control slot's run is the same, read from its
+/// `ControlDocument` and reloading its control kind; a `request` takes the same path up to the
+/// call, where `ControlRequest.perform` takes the place of the tool table, and records its status
+/// with the HTTP code. A `url` records nothing and is answered for the intent to open in front.
 @MainActor
 final class WidgetActions {
+    /// The table a tap that has not come through the system's unlock runs on, whose `home`
+    /// refuses a lock's and a door's target (`table(_:)`).
     let table: ToolTable
+    /// The table an unlocked tap runs on: the guest's tools as they are.
+    let unlockedTable: ToolTable
+    /// Asks for local network access to a request's host at the next foreground, when it was
+    /// never asked: a request in the background while it is undetermined is denied unasked.
+    let askLocal: @MainActor (URL) -> Void
     let store: @MainActor () -> SurfaceStore?
     let reloader: SurfaceReloader
     let bound: Duration
     /// Makes a control's request (`ControlRequest.perform`); a suite hands one of its own secrets.
     let perform: @Sendable (ControlRequest.Form) async -> ControlRequest.Answer
     /// The slot's document as the tap finds it: the store's, read through the reader. A suite
-    /// hands one the reader would not keep, to hold the tap's own allowlist check.
+    /// hands one the reader would not keep, to hold the tap's own checks.
     let read: @MainActor (SurfaceStore, String) -> WidgetDocument?
     /// The slot's record owed the toggle's state (slot, control), laid on the record as it is.
     let changed: @MainActor (String, String) -> Void
     /// Each control's last run, which its next waits on, so a control's effects land in the
     /// order its taps were handled.
-    private var chains: [String: Task<Void, Never>] = [:]
+    private var chains: [String: Task<Bool, Never>] = [:]
     /// Every run in flight, the ones a chain waits behind included, which a sign-out cancels.
-    private var running: [UUID: Task<Void, Never>] = [:]
+    private var running: [UUID: Task<Bool, Never>] = [:]
     /// Each toggle's state as its device took it last while its runs are chained, kept per target,
     /// since a rewrite can point the toggle at another device: the last run that succeeded on it,
     /// whatever revision drew it, or the mind's word about it since (`confirm`).
@@ -253,15 +298,20 @@ final class WidgetActions {
     private var sequence = 0
     private var latest: [String: Int] = [:]
 
-    init(table: ToolTable, store: @escaping @MainActor () -> SurfaceStore? = { SurfaceStore.shared() },
+    init(table: ToolTable, unlocked: ToolTable? = nil, store: @escaping @MainActor () -> SurfaceStore? = { SurfaceStore.shared() },
          reloader: SurfaceReloader = .shared, bound: Duration = ToolService.defaultBound,
          perform: @escaping @Sendable (ControlRequest.Form) async -> ControlRequest.Answer = {
              await ControlRequest.perform($0, secrets: ControlSecrets())
          },
          read: @escaping @MainActor (SurfaceStore, String) -> WidgetDocument? = { $0.read(slot: $1)?.document },
          changed: @escaping @MainActor (String, String) -> Void = { SurfaceSync.shared.toggled(slot: $0, control: $1) },
+         askLocal: @escaping @MainActor (URL) -> Void = { url in
+             if LocalNetworkAccess.shared.state == .notAsked { LocalNetworkAccess.shared.ask(for: url) }
+         },
          login: LoginLife = .shared) {
         self.table = table
+        self.unlockedTable = unlocked ?? table
+        self.askLocal = askLocal
         self.store = store
         self.reloader = reloader
         self.bound = bound
@@ -288,8 +338,8 @@ final class WidgetActions {
         settled[key, default: [:]][current.target] = on
     }
 
-    /// The widgets' tool table: the guest's tools, with `home` refusing a lock's and a door's
-    /// target, and any scene that sets one (`HomeTool.widgetRefused`).
+    /// The widgets' tool table for a tap not unlocked: the guest's tools, with `home` refusing a
+    /// lock's and a door's target, and any scene that sets one (`HomeTool.widgetRefused`).
     static func table(_ tools: [any Tool]) -> ToolTable {
         ToolTable(tools.map { tool in
             guard var home = tool as? HomeTool else { return tool }
@@ -298,8 +348,18 @@ final class WidgetActions {
         })
     }
 
-    func run(slot: String, control id: String, revision: Int, turningOn: Bool?) async {
-        guard let store = store() else { return }
+    /// A tap, as `tap` takes it, made in front and not unlocked: what a suite calls.
+    func run(slot: String, control id: String, revision: Int, turningOn: Bool?, unlocked: Bool = false) async {
+        _ = await tap(slot: slot, control: id, revision: revision, turningOn: turningOn, unlocked: unlocked, inFront: true)
+    }
+
+    /// A tap: `unlocked` when it came through the system's unlock, `inFront` when Topo is in front,
+    /// where a permission can be asked for. Answers `again` when it is to be made again in front
+    /// (it needs the phone unlocked, a permission asked for, or Topo in front to put something up
+    /// on the screen, `WidgetAction.needsFront`), having done nothing, and `open`
+    /// for a URL.
+    func tap(slot: String, control id: String, revision: Int, turningOn: Bool?, unlocked: Bool, inFront: Bool) async -> TapOutcome {
+        guard let store = store() else { return .background }
         let read = read
         func find() -> Tapped? { Tapped.find(store, slot: slot, id: id, read: read) }
         func reload() { Tapped.reloadGone(reloader, slot: slot) }
@@ -311,16 +371,27 @@ final class WidgetActions {
         guard let tapped = find(), tapped.revision == revision, tapped.isControl else {
             // A tap drawn in an earlier login — a widget still showing after a sign-out — is
             // recorded nowhere, so nothing of it reaches the next login's taps.
-            if store.isEarlierLogin(revision) { return reload() }
-            return record("stale")
+            if store.isEarlierLogin(revision) { reload(); return .background }
+            record("stale")
+            return .background
         }
-        // The kept copy is read through the reader again, which takes a run off the allowlist
-        // back to `open`; the allowlist is asked again here all the same. A request was judged by
-        // the same reader, and has no allowlist to ask.
+        // A URL opens with Topo in front, which on a locked phone asks for unlock by itself.
+        if let url = tapped.url { return .open(url) }
+        // The kept copy was read through the reader, which takes a call that is none back to
+        // `open`; it is checked again here all the same. A request was judged by the same reader.
         let isRequest = tapped.request(nil) != nil
         guard isRequest || (tapped.argv(true).map({ WidgetAction.refusal($0) == nil }) == true
                             && tapped.argv(false).map({ WidgetAction.refusal($0) == nil }) == true) else {
-            return record(String(ToolReply.refused))
+            record(String(ToolReply.refused))
+            return .background
+        }
+        // Nothing is flipped or run before the system's unlock: the tap is made again once it has
+        // come through it, and a control's drawn state is read again meanwhile.
+        // Nor is a call that puts something up on the screen run in the background, where nothing
+        // can show: the tap is made again with Topo in front, which runs it.
+        if (tapped.unlock && !unlocked) || (tapped.front && !inFront) {
+            tapped.reload(reloader)
+            return .again
         }
         // A widget's toggle turns to the opposite of its stored state, flipped as the tap is
         // handled, not of the state the tapped entry drew; a control's to the state the person
@@ -342,9 +413,10 @@ final class WidgetActions {
                     stored = try store.flip(slot: slot, control: id, revision: revision)
                 }
             } catch {
-                return record("stale")
+                record("stale")
+                return .background
             }
-            guard let stored else { return record("stale") }
+            guard let stored else { record("stale"); return .background }
             was = stored
             now = (control == nil ? nil : turningOn) ?? !stored
             // The state before the first tap at this revision, whatever chain an older revision's
@@ -354,7 +426,7 @@ final class WidgetActions {
         let argv = tapped.argv(now)
         let form = tapped.request(now)
         let target = tapped.target
-        guard argv != nil || form != nil else { return record(String(ToolReply.refused)) }
+        guard argv != nil || form != nil else { record(String(ToolReply.refused)); return .background }
         // After the control's last run, whatever it answered, so two quick taps' writes land in
         // the order they were flipped and a failed one holds up none after it.
         // Numbered only once the tap has a run, so a tap refused above never stands as the latest.
@@ -362,20 +434,27 @@ final class WidgetActions {
         let tap = sequence
         latest[key] = tap
         let previous = chains[key]
-        let (table, bound, perform) = (table, bound, perform)
-        let task = Task { @MainActor in
-            await previous?.value
+        let (table, bound, perform, askLocal) = (unlocked ? unlockedTable : table, bound, perform, askLocal)
+        // In the background no permission is asked for: one never asked makes the call do nothing,
+        // and the tap is made again in front.
+        let unasked = inFront ? nil : Unasked()
+        let task = Task { @MainActor () -> Bool in
+            _ = await previous?.value
             let status: Int32
             var code: Int?
             if let form {
                 let answer = await perform(form)
                 (status, code) = (answer.status, answer.code)
+                if let url = URL(string: form.url), LocalNetworkAccess.mayBeLocal(url) { askLocal(url) }
             } else {
-                status = await ToolService.bounded(argv ?? [], table: table, until: .now + bound, bound: bound).status
+                status = await PermissionBroker.$unasked.withValue(unasked) {
+                    await ToolService.bounded(argv ?? [], table: table, until: .now + bound, bound: bound).status
+                }
             }
+            let deferred = unasked?.isEmpty == false
             // A run that outlived its slot's document — a sign-out cleared it — writes nothing, so
             // the next login sees no tap of this one's controls.
-            guard !Task.isCancelled, let current = find() else { return }
+            guard !Task.isCancelled, let current = find() else { return false }
             // The runs end in the taps' order, so the device is in the state of the last one that
             // took, whatever revision drew it, or the mind's word since. Only the last tap writes
             // the toggle, at the revision the slot holds now, since a later tap drew its own state
@@ -395,14 +474,16 @@ final class WidgetActions {
                     }
                 }
             }
-            // A slot written anew since keeps no tap of the revision it replaced.
-            guard current.revision == revision else { return reload() }
+            // A slot written anew since keeps no tap of the revision it replaced; a call that waits
+            // on a permission is recorded when it is made again in front.
+            guard current.revision == revision, !deferred else { reload(); return deferred }
             record(String(status), kind: form == nil ? "run" : "request", code: code)
+            return false
         }
         chains[key] = task
         let token = UUID()
         running[token] = task
-        await task.value
+        let again = await task.value
         running[token] = nil
         if chains[key] == task {
             chains[key] = nil
@@ -410,5 +491,6 @@ final class WidgetActions {
             baseline = baseline.filter { !$0.key.hasPrefix(key + "/") }
             latest[key] = nil
         }
+        return again ? .again : .background
     }
 }
