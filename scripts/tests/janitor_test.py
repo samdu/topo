@@ -36,7 +36,11 @@ def ago(td):
 
 
 def lately(td):
-    """A time td before the clock a whole pass runs on."""
+    """A time td before the clock a whole pass runs on. A line says an age in whole
+    hours from two hours on, and the age of a fixed time, `ago`'s, turns over once an
+    hour by the real clock. Passes whose lines are to fold into one take their times
+    from here, once for all of them and at a half hour past two or more, so no
+    turnover comes between them."""
     return (datetime.now(timezone.utc) - td).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -3870,9 +3874,10 @@ class WholePass(unittest.TestCase):
         with open(self.state, "w") as f:
             json.dump(state, f)
         s = None
+        updated = lately(timedelta(hours=2, minutes=30))
         for i in range(4):
             # Each pass the PRs have a new head, so each pass has its PR lines to queue.
-            drafts = [pr(number=100 + j, headRefOid=f"{i}{j:039d}") for j in range(49)]
+            drafts = [pr(number=100 + j, headRefOid=f"{i}{j:039d}", updatedAt=updated) for j in range(49)]
             s = self.scripted(prs=drafts, issues_error="HTTP 502", worktrees="worktree /r/topo\nHEAD 1111\nbranch refs/heads/main\n\n")
             p, _ = self.run_pass(s)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -3931,8 +3936,9 @@ class WholePass(unittest.TestCase):
         self.run_pass(s)
         queued = lambda: [l for l in self.undelivered() if l.startswith("issue:")]
         self.assertEqual(len(queued()), 2, "an empty queue takes the pass's issue lines")
+        green = run_at(timedelta(hours=2, minutes=40))   # updated ten minutes after: green for 2 h 30 min
         for i in range(3):
-            s = self.scripted(prs=[pr(body="- [ ] device: phone", headRefOid=f"feedface{i}")], runs={f"feedface{i}": [run()]},
+            s = self.scripted(prs=[pr(body="- [ ] device: phone", headRefOid=f"feedface{i}")], runs={f"feedface{i}": [green]},
                               issues=[issue(40, "A"), issue(41, "B"), issue(42, "C"), issue(43, "D")])
             p, _ = self.run_pass(s)
             self.assertEqual(p.returncode, 0, p.stderr)
