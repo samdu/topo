@@ -49,6 +49,8 @@ protocol MacMusicService: Sendable {
     /// The library's songs by when each was last played, newest first.
     func recent(limit: Int) async throws -> [MacSong]
     func song(id: String) async throws -> MacSong?
+    /// The library's songs whose title, artist and album hold every word of `term` between them.
+    func search(_ term: String, limit: Int) async throws -> (songs: [MacSong], more: Int)
     func now() async throws -> MacPlaying
     func play(song id: String) async throws
     func play(playlist id: String) async throws
@@ -71,12 +73,17 @@ struct MacMusicTool: Tool {
     /// As the phone's: at most this many playlists, songs of one, or songs played lately.
     static let listed = 100
     static let lately = 25
+    /// What a search answers unless `--limit` says, and the most it may.
+    static let found = 25
+    static let foundMost = 100
 
     let name = "music"
     let summary = "play the person's music in the Music app on this Mac, and choose the speakers it plays to"
     let usage = """
     topo music playlists                the playlists in this Mac's Music library, id first
     topo music playlist ID              what is on one of them, in order: kind, id, title, artist, album, length
+    topo music search TERM --library [--limit N]
+                                        the library's songs whose title, artist and album hold every word of TERM
     topo music recent                   the library's songs played lately, newest first
     topo music now                      what the Music app has on, and whether it is playing
     topo music play                     carry on with what is paused
@@ -100,6 +107,7 @@ struct MacMusicTool: Tool {
         case playlists
         case playlist(id: String)
         case recent
+        case search(String, limit: Int)
         case now
         case play(Kind, id: String)
         case transport(MacTransport)
@@ -124,6 +132,11 @@ struct MacMusicTool: Tool {
             case .recent:
                 return .ok(PhoneTool.lines(try await service.recent(limit: Self.lately).map(Self.line),
                                            none: "nothing in this Mac's Music library has been played"))
+            case let .search(term, limit):
+                let found = try await service.search(term, limit: limit)
+                var lines = found.songs.map(Self.line)
+                if found.more > 0 { lines.append("and \(found.more) more; ask with more words, or a larger --limit") }
+                return .ok(PhoneTool.lines(lines, none: "no song in this Mac's Music library matches \(PhoneTool.flat(term))"))
             case .now:
                 return .ok(Self.said(try await service.now()) + "\n")
             case let .play(.song, id):
@@ -259,13 +272,25 @@ struct MacMusicTool: Tool {
     }
 
     func parse(_ arguments: [String]) throws -> Call {
-        // The phone's `search` takes options the hub's forms do not; its refusal is the form's, not theirs.
-        if arguments.first == "search" {
-            throw ToolFailure("this Mac's topo music has no search: Apple Music's catalogue is not reached from here. playlists and recent list what is in the library",
-                              status: ToolReply.usage)
-        }
-        let words = try Arguments(arguments).words
+        // `kind` is the phone's search's, read so that its refusal is the catalogue's and not the option's.
+        let parsed = try Arguments(arguments, options: ["limit", "kind"], flags: ["library"])
+        let words = parsed.words
+        if words.first != "search" { try parsed.only([], for: words.first ?? "music") }
         switch (words.first, words.count) {
+        case ("search", 2) where !words[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+            guard parsed.flags.contains("library") else {
+                throw ToolFailure("Apple Music's catalogue is not reached from this Mac; search TERM --library searches the songs in its Music library",
+                                  status: ToolReply.usage)
+            }
+            try parsed.only(["library", "limit"], for: "search TERM --library")
+            var limit = Self.found
+            if let given = parsed.options["limit"] {
+                guard let count = Int(given), (1...Self.foundMost).contains(count) else {
+                    throw ToolFailure("--limit \(given) is not a number from 1 to \(Self.foundMost)", status: ToolReply.usage)
+                }
+                limit = count
+            }
+            return .search(words[1], limit: limit)
         case ("playlists", 1): return .playlists
         case ("playlist", 2): return .playlist(id: try Self.id(words[1]))
         case ("recent", 1): return .recent
@@ -286,14 +311,14 @@ struct MacMusicTool: Tool {
             return .choose(names)
         case ("import", 2) where !words[1].isEmpty: return .add(path: words[1])
         default:
-            throw Misuse("music takes playlists, playlist, recent, now, play, pause, next, previous, speakers or import")
+            throw Misuse("music takes playlists, playlist, search, recent, now, play, pause, next, previous, speakers or import")
         }
     }
 
     /// Music's persistent ID: sixteen hexadecimal digits. A phone's listing gives ids of another kind.
     private static func id(_ word: String) throws -> String {
         guard word.utf8.count == 16, word.utf8.allSatisfy({ Character(UnicodeScalar($0)).isHexDigit }) else {
-            throw ToolFailure("\(PhoneTool.flat(word)) is not an id of this Mac's Music library; playlists, playlist and recent give them, and a phone's ids are not this Mac's",
+            throw ToolFailure("\(PhoneTool.flat(word)) is not an id of this Mac's Music library; playlists, playlist, search and recent give them, and a phone's ids are not this Mac's",
                               status: ToolReply.usage)
         }
         return word.uppercased()
@@ -392,11 +417,21 @@ struct ScriptedMusic: MacMusicService {
           }
           return JSON.stringify(answer);
         }
-        if (op === "recent" || op === "song") {
+        if (op === "recent" || op === "song" || op === "search") {
           var library = app.libraryPlaylists[0].tracks;
           if (op === "song") {
             var at = all(function () { return library.persistentID(); }).indexOf(arg);
             return JSON.stringify(at < 0 ? {missing: true} : {songs: [song(library[at])]});
+          }
+          if (op === "search") {
+            var wanted = arg.toLowerCase().split(/\s+/).filter(function (w) { return w !== ""; });
+            var columns = [function () { return library.name(); }, function () { return library.artist(); }, function () { return library.album(); }].map(all);
+            var hits = [];
+            columns[0].forEach(function (_, i) {
+              var held = columns.map(function (c) { return String(c[i] || ""); }).join("\n").toLowerCase();
+              if (wanted.every(function (w) { return held.indexOf(w) >= 0; })) hits.push(i);
+            });
+            return JSON.stringify({songs: hits.slice(0, limit).map(function (i) { return song(library[i]); }), more: Math.max(0, hits.length - limit)});
           }
           var played = [];
           all(function () { return library.playedDate(); }).forEach(function (date, i) {
@@ -534,6 +569,12 @@ struct ScriptedMusic: MacMusicService {
         if answer.missing == true { return nil }
         guard let song = answer.songs?.first else { throw Self.unreadable }
         return Self.song(song)
+    }
+
+    func search(_ term: String, limit: Int) async throws -> (songs: [MacSong], more: Int) {
+        let answer = try await read("search", term, limit: limit)
+        guard let songs = answer.songs else { throw Self.unreadable }
+        return (songs.map(Self.song), answer.more ?? 0)
     }
 
     func now() async throws -> MacPlaying {

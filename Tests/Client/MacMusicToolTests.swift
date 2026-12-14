@@ -59,6 +59,8 @@ final class MacMusicToolTests: XCTestCase {
         XCTAssertEqual(try tool.parse(["playlists"]), .playlists)
         XCTAssertEqual(try tool.parse(["playlist", "00000000000000b2"]), .playlist(id: list))
         XCTAssertEqual(try tool.parse(["recent"]), .recent)
+        XCTAssertEqual(try tool.parse(["search", "low tide", "--library"]), .search("low tide", limit: MacMusicTool.found))
+        XCTAssertEqual(try tool.parse(["search", "tide", "--library", "--limit", "3"]), .search("tide", limit: 3))
         XCTAssertEqual(try tool.parse(["now"]), .now)
         XCTAssertEqual(try tool.parse(["play"]), .transport(.play))
         XCTAssertEqual(try tool.parse(["play", "song", tune]), .play(.song, id: tune))
@@ -79,13 +81,15 @@ final class MacMusicToolTests: XCTestCase {
             ["speakers", "set"], ["speakers", "set", " "], ["speakers", "Attic"], ["import"], ["import", ""],
             // The phone's form: the catalogue is not reached from the Mac.
             ["search", "tide"], ["search", "tide", "--kind", "song"],
+            ["search", " ", "--library"], ["search", "tide", "--library", "--kind", "song"], ["search", "tide", "--library", "--limit", "0"],
+            ["search", "tide", "--library", "--limit", "101"], ["recent", "--library"],
         ] {
             let reply = await MacMusicTool(service: script.service).run(arguments)
             XCTAssertEqual(reply.status, ToolReply.usage, arguments.joined(separator: " "))
         }
         XCTAssertEqual(script.ran, [])
         let search = await run(script, "search", "tide")
-        XCTAssertTrue(search.text.contains("catalogue is not reached from here"), search.text)
+        XCTAssertTrue(search.text.contains("catalogue is not reached from this Mac; search TERM --library"), search.text)
     }
 
     // MARK: What is said
@@ -105,6 +109,10 @@ final class MacMusicToolTests: XCTestCase {
         XCTAssertEqual(gone.text, "topo: no playlist with the id \(list) in this Mac's Music library\n")
         let recent = await run(Script(song), "recent")
         XCTAssertEqual(recent.text, "song | 00000000000000A1 | Tide | The Lamps | Harbour | 3:42\n")
+        let found = await run(Script(#"{"songs":[{"id":"00000000000000A1","name":"Tide"}],"more":2}"#), "search", "tide", "--library", "--limit", "1")
+        XCTAssertEqual(found.text, "song | 00000000000000A1 | Tide\nand 2 more; ask with more words, or a larger --limit\n")
+        let unfound = await run(Script(#"{"songs":[],"more":0}"#), "search", "reef", "--library")
+        XCTAssertEqual(unfound.text, "no song in this Mac's Music library matches reef\n")
         let unplayed = await run(Script(#"{"songs":[]}"#), "recent")
         XCTAssertEqual(unplayed.text, "nothing in this Mac's Music library has been played\n")
     }
@@ -384,6 +392,12 @@ final class MacMusicToolTests: XCTestCase {
         let found = try XCTUnwrap(scripted("song", "A1").songs?.first)
         XCTAssertEqual(found, .init(id: "A1", name: "Tide", artist: "The Lamps", album: "Harbour", seconds: 222.5))
         XCTAssertEqual(try scripted("song", "Z9").missing, true)
+        XCTAssertEqual(try scripted("search", " LAMPS  tide ").songs?.map(\.id), ["A1"])
+        let lamps = try scripted("search", "lamps", limit: 1)
+        XCTAssertEqual(lamps.songs?.map(\.id), ["A1"])
+        XCTAssertEqual(lamps.more, 1)
+        XCTAssertEqual(try scripted("search", "reef").songs, [])
+        XCTAssertEqual(try scripted("search", "tide", with: "songs = [];").songs, [])
         XCTAssertNil(try scripted("song", "A3").songs?.first?.seconds)
     }
 
@@ -409,7 +423,7 @@ final class MacMusicToolTests: XCTestCase {
 
     /// Only a collection with nothing in it is empty: every other refusal is said.
     func testARefusalIsNotAnEmptyLibrary() throws {
-        for operation in ["playlists", "recent", "speakers", "playlist", "song"] {
+        for operation in ["playlists", "recent", "speakers", "playlist", "song", "search"] {
             let answer = try scripted(operation, "A1", refusing: ScriptedMusic.notAllowed)
             XCTAssertEqual(answer.number, ScriptedMusic.notAllowed, operation)
         }

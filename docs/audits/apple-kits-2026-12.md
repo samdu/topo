@@ -320,7 +320,7 @@ Proposed as `topo music`. Needs: the MusicKit service on the App ID and the Medi
 | open | Play a song, an album or a playlist, from the library or the catalogue | `MusicLibraryRequest`, `MusicCatalogResourceRequest`, `SystemMusicPlayer.shared.queue` | `topo music play song\|album\|playlist ID` |
 | open | The person's playlists, and what is on one | `MusicLibraryRequest<Playlist>`, `with([.tracks])` | `topo music playlists`, `topo music playlist ID` |
 | open | What they played lately | `MusicRecentlyPlayedRequest<Song>` | `topo music recent` |
-| open | Search the person's own library | `MusicLibrarySearchRequest` | `topo music search TERM --library` |
+| open | Search the person's own library | `MusicLibrarySearchRequest` | `topo music search TERM --library`, on the hub's `topo music` alone today |
 | open | Queue something after what is playing, rather than in its place | `MusicPlayer.Queue.insert(_:position:)` | `topo music queue song\|album\|playlist ID [--next]` |
 | open | Shuffle and repeat | `state.shuffleMode`, `state.repeatMode` | `topo music shuffle on\|off`, `topo music repeat off\|one\|all` |
 | open | Apple Music's picks for the person, and the charts | `MusicPersonalRecommendationsRequest`, `MusicCatalogChartsRequest` | `topo music picks`, `topo music charts` |
