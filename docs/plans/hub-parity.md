@@ -1,5 +1,7 @@
 # Both sides: a hub half for every phone tool
 
+**Parked, 2026-12-13, by the owner:** to be discussed with the owner before any work starts. It comes after the Topo Test and public split, and it does not hold a build cut.
+
 Issues #944 and #943. Every tool in `Apps/Topo/Tools/` gets a hub half or a written reason it has none, and every tool only the hub has is checked for a phone half. This is a plan: no code comes with it.
 
 **In one line:** 13 of the 19 phone-only tools get a hub half (`topo music` among them, under #943), 6 have a written reason (one of them, `timer`, waits for the owner's word), 3 of the hub's own forms get a phone half and 2 do not. Without music that is about **151 engineer-hours in 19 PRs**: 55 hours for the five tools the owner named (contacts, maps, photos, notify, home), 96 for the rest. `topo home` is the biggest single piece of the five, because Apple gives HomeKit to no app distributed as the hub is.
