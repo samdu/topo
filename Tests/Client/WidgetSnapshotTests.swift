@@ -242,7 +242,7 @@ final class WidgetSnapshotTests: XCTestCase {
 
     /// The fixtures hold every kind their family takes: all of them on the home screen.
     func testTheHomeScreenFixturesHoldEveryKind() throws {
-        let every: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "topo",
+        let every: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "chart", "topo",
                                   "spacer", "divider", "button", "toggle", "link"]
         for family in [WidgetFamilyName.systemSmall, .systemMedium, .systemLarge] {
             var kinds: Set<String> = []

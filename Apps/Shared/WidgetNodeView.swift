@@ -1,5 +1,6 @@
 #if os(iOS) || os(watchOS)
 import AppIntents
+import Charts
 import SwiftUI
 #if canImport(TopoMascot)
 import TopoMascot
@@ -68,6 +69,7 @@ struct WidgetNodeView: View {
         case .gauge(let gauge): gaugeView(gauge)
         case .progress(let progress):
             progressView(progress)
+        case .chart(let chart): WidgetChartView(chart: chart)
         case .topo(let pose):
             // Pictures take the room the words and the controls leave.
             WidgetMascotView(pose: pose).layoutPriority(-1)
@@ -301,6 +303,75 @@ struct WidgetNodeView: View {
             }
         }
 #endif
+    }
+}
+
+/// A line chart, drawn by Swift Charts: the band, the series over it in the document's order, then
+/// the markers. The ranges are the document's, which hold everything it draws, so nothing is
+/// rounded out to a tidier scale.
+struct WidgetChartView: View {
+    let chart: WidgetNode.Chart
+
+    static let markerSize: CGFloat = 6
+    static let markerText = Font.system(size: 10, weight: .semibold)
+    static let axisText = Font.system(size: 9)
+
+    var body: some View {
+        Chart {
+            if let band = chart.band {
+                ForEach(band.spans, id: \.x) { span in
+                    AreaMark(x: .value("x", span.x), yStart: .value("low", span.low), yEnd: .value("high", span.high))
+                        .foregroundStyle(band.colour?.color ?? Theme.textMuted.opacity(0.25))
+                }
+            }
+            ForEach(Array(chart.series.enumerated()), id: \.offset) { index, series in
+                ForEach(series.points, id: \.x) { point in
+                    LineMark(x: .value("x", point.x), y: .value("y", point.y), series: .value("series", index))
+                        .foregroundStyle(series.colour?.color ?? Theme.highlight)
+                        .lineStyle(Self.stroke(series))
+                }
+            }
+            ForEach(Array(chart.markers.enumerated()), id: \.offset) { _, marker in
+                PointMark(x: .value("x", marker.at.x), y: .value("y", marker.at.y))
+                    .symbolSize(Self.markerSize * Self.markerSize)
+                    .foregroundStyle(marker.colour?.color ?? Theme.text)
+                    .annotation(position: marker.side == .above ? .top : .bottom, spacing: 1,
+                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                        if let text = marker.text {
+                            Text(verbatim: text).font(Self.markerText).foregroundStyle(marker.colour?.color ?? Theme.text)
+                        }
+                    }
+            }
+        }
+        .chartXScale(domain: chart.x.min...chart.x.max)
+        .chartYScale(domain: chart.y.min...chart.y.max)
+        .chartXAxis {
+            AxisMarks(position: .bottom, values: chart.x.labels.map(\.at)) { value in
+                // The ends' labels are held inside the chart rather than centred over its edge.
+                let at = value.as(Double.self)
+                AxisValueLabel(anchor: at == chart.x.min ? .topLeading : at == chart.x.max ? .topTrailing : .top, collisionResolution: .disabled) {
+                    label(chart.x, value.index)
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: chart.y.labels.map(\.at)) { value in
+                AxisValueLabel(collisionResolution: .disabled) { label(chart.y, value.index) }
+            }
+        }
+        .chartLegend(.hidden)
+    }
+
+    /// A dashed line is dots, so it reads as one beside a thinner solid line in a single ink.
+    private static func stroke(_ series: WidgetNode.Chart.Series) -> StrokeStyle {
+        StrokeStyle(lineWidth: series.width, lineCap: .round, lineJoin: .round, dash: series.dashed ? [0.1, series.width * 2] : [])
+    }
+
+    @ViewBuilder
+    private func label(_ axis: WidgetNode.Chart.Axis, _ index: Int) -> some View {
+        if axis.labels.indices.contains(index) {
+            Text(verbatim: axis.labels[index].text).font(Self.axisText).foregroundStyle(Theme.textMuted)
+        }
     }
 }
 

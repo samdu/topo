@@ -90,6 +90,85 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(mark.fraction(at: from + 500), 1)
     }
 
+    // MARK: A line chart
+
+    private func readChart(_ fields: String) throws -> (WidgetNode.Chart, notes: [String]) {
+        let reading = read(#"{"kind": "chart", \#(fields)}"#)
+        let node = try tree(reading)
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [], "the kept copy is not read whole")
+        XCTAssertEqual(again.document.families, reading.document.families)
+        return (try XCTUnwrap({ if case .chart(let chart) = node { chart } else { nil } }(), "not a chart"), reading.notes)
+    }
+
+    static let line = #""series": [{"points": [[6, 50], [12, 64], [18, 58]]}]"#
+
+    /// Points are put in order of x; a range left out is everything drawn, the band and markers too.
+    func testAChartsRangeIsWhatItDraws() throws {
+        let (chart, notes) = try readChart(#""series": [{"points": [[18, 58], [6, 50], [12, 64]]}], "band": {"points": [[0, 45, 55], [24, 48, 60]]}, "markers": [{"x": 12, "y": 70}]"#)
+        XCTAssertEqual(notes, [])
+        XCTAssertEqual(chart.series.first?.points.map(\.x), [6, 12, 18])
+        XCTAssertEqual([chart.x.min, chart.x.max, chart.y.min, chart.y.max], [0, 24, 45, 70])
+    }
+
+    /// A range that leaves out something drawn is widened to it, so no line runs off the chart.
+    func testARangeIsWidenedToHoldWhatIsDrawn() throws {
+        let (chart, notes) = try readChart(#"\#(Self.line), "y": {"min": 55, "max": 100}"#)
+        XCTAssertEqual([chart.y.min, chart.y.max], [50, 100])
+        XCTAssertEqual(notes.count, 1, "\(notes)")
+        XCTAssertTrue(notes.first?.contains("y.min is 55.0, above a point at 50.0") == true, "\(notes)")
+    }
+
+    /// A flat line has no range of its own, and neither axis is ever empty.
+    func testAFlatLineHasARange() throws {
+        let (chart, _) = try readChart(#""series": [{"points": [[1, 7], [2, 7]]}]"#)
+        XCTAssertLessThan(chart.y.min, 7)
+        XCTAssertGreaterThan(chart.y.max, 7)
+    }
+
+    /// Each bad part costs itself alone: the first line stands, with its range.
+    func testABadPartOfAChartCostsItselfAlone() throws {
+        let cases: [(String, String)] = [
+            (#""series": [{"points": [[6, 50], "x", [7], [8, 1, 2], [9, true], [6, 51], [12, 64], [18, 58]]}]"#, "has 5 that are not [x, y], each x once, the first at 1"),
+            (#""series": [{"points": [[6, 50], [12, 64], [18, 58]], "width": 9}]"#, "width is 9.0"),
+            (#""series": [{"points": [[6, 50], [12, 64], [18, 58]]}, {"points": [[1, 2]]}]"#, "series[1].points has fewer than the two points"),
+            (#""series": [{"points": [[6, 50], [12, 64], [18, 58]]}, 4]"#, "series[1] is not an object"),
+            (#"\#(Self.line), "band": {"points": [[6, 60, 50], [7, 51, 52]]}"#, "band.points has 1 that is not [x, low, high]"),
+            (#"\#(Self.line), "band": 3"#, "band is not an object of points"),
+            (#"\#(Self.line), "markers": [{"x": 6}]"#, "markers[0] has an x or a y that is not a number"),
+            (#"\#(Self.line), "x": {"labels": [{"at": 30, "text": "30"}]}"#, "x.labels[0] is not"),
+            (#"\#(Self.line), "x": {"min": 4, "max": 4}"#, "x.max is not above min"),
+            (#"\#(Self.line), "y": "auto""#, "y is not an object of min, max and labels"),
+            (#"\#(Self.line), "grid": true"#, "grid is not a field"),
+        ]
+        for (fields, why) in cases {
+            let (chart, notes) = try readChart(fields)
+            XCTAssertTrue(notes.contains { $0.contains(why) }, "\(fields): \(notes)")
+            XCTAssertEqual(chart.series, [.init(points: [.init(x: 6, y: 50), .init(x: 12, y: 64), .init(x: 18, y: 58)])], fields)
+            XCTAssertEqual([chart.x.min, chart.x.max, chart.y.min, chart.y.max], [6, 18, 50, 64], fields)
+            XCTAssertNil(chart.band, fields)
+            XCTAssertEqual(chart.markers, [], fields)
+        }
+    }
+
+    func testAChartIsHeldToItsBudgets() throws {
+        let points = (0..<120).map { "[\($0), 1]" }.joined(separator: ", ")
+        let many = Array(repeating: #"{"points": [[0, 1], [1, 2]]}"#, count: 6).joined(separator: ", ")
+        let long = String(repeating: "m", count: 20)
+        let (first, notes) = try readChart(#""series": [{"points": [\#(points)]}], "markers": [{"x": 1, "y": 1, "text": "\#(long)"}]"#)
+        XCTAssertEqual(first.series.first?.points.count, WidgetDocument.pointLimit)
+        XCTAssertEqual(first.markers.first?.text?.count, WidgetDocument.markTextLimit)
+        XCTAssertEqual(notes.count, 2, "\(notes)")
+        XCTAssertEqual(try readChart(#""series": [\#(many)]"#).0.series.count, WidgetDocument.seriesLimit)
+    }
+
+    /// A chart with nothing to draw is dropped, and its neighbours stand.
+    func testAChartWithNothingToDrawIsDropped() throws {
+        let reading = read(#"{"kind": "vstack", "children": [{"kind": "chart", "series": []}, {"kind": "divider"}]}"#)
+        XCTAssertEqual(try children(tree(reading)), [.divider])
+        XCTAssertTrue(reading.notes.contains { $0.contains("no series and no band to draw") }, "\(reading.notes)")
+    }
+
     // MARK: Review Focus 1
 
     /// One case per rule, each refused with a note that names the field and why.
@@ -497,6 +576,8 @@ final class WidgetDocumentTests: XCTestCase {
          {"kind": "image", "name": "photo", "fit": "fill", "corner": 8},
          {"kind": "gauge", "value": 3, "min": 0, "max": 10, "label": "Steps", "style": "linear", "colour": "highlight"},
          {"kind": "progress", "value": 0.25},
+         {"kind": "chart", "series": [{"points": [[0, 1], [1.5, 2.25]], "colour": "signal", "width": 1, "dashed": true}], "band": {"points": [[0, 0, 1], [1, 1, 3]], "colour": "#88888844"},
+          "markers": [{"x": 1.5, "y": 2.25, "text": "high", "side": "below", "colour": "primary"}], "x": {"min": -1, "max": 2, "labels": [{"at": 0, "text": "0"}]}, "y": {"labels": [{"at": 3, "text": "3"}]}},
          {"kind": "spacer", "min": 4}, {"kind": "divider"},
          {"kind": "zstack", "alignment": "bottomTrailing", "children": []}
        ]},
