@@ -591,11 +591,11 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(onAMinute.entries.map { $0.date.timeIntervalSince(now) }, [0, 60, 120])
     }
 
-    /// Six departures that fit have every one of their minutes, each number right until the next
+    /// Six departures whose minutes fit in the entries (about 80 of 120) have every one of their minutes, each number right until the next
     /// entry; a date past telling apart takes no entries from them.
     func testEveryTimeThatFitsIsRightUntilTheNextEntry() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let times = [420, 841, 1262, 1685, 2110, 2400].map { now + TimeInterval($0) }
+        let times = [180, 421, 602, 845, 1110, 1390].map { now + TimeInterval($0) }
         let far = #"{"kind": "text", "date": "1000000-01-01T00:00:17Z", "dateStyle": "minutes"}"#
         let texts = (times.map { minutes($0) } + [far]).joined(separator: ", ")
         let made = try timeline(#"{"families": {"systemSmall": {"kind": "vstack", "children": [\#(texts)]}}}"#, now: now)
