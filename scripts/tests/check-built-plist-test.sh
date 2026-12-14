@@ -473,6 +473,52 @@ out="$("$check" --identity "$settings" "$work/test/Topo.app" 7 2>&1)" || fail "a
 "$check" "$work/test/Topo.app" 7 >/dev/null 2>&1 && fail "a Topo Test passed as Topo"
 "$check" --identity "$settings" "$work/whole/Topo.app" 7 >/dev/null 2>&1 && fail "a Topo passed as Topo Test"
 "$check" --identity "$settings" --signed "$work/test/Topo.app" 7 >/dev/null 2>&1 && fail "an unsigned product passed a check of a signed one"
+# Signed ad hoc in all seven bundles, inside out, with the entitlements a development build has.
+# <app> <CloudKit environment, or none> <the phone app's keychain group>
+sign_test() {
+    local app="$1" path bundle
+    for path in .watch.widgets:Watch/TopoWatch.app/PlugIns/TopoWatchWidgets.appex .watch:Watch/TopoWatch.app \
+        .widgets:PlugIns/TopoWidgets.appex .share:PlugIns/TopoShare.appex .broadcast:PlugIns/TopoBroadcast.appex \
+        .assets:Extensions/TopoAssets.appex :; do
+        bundle="$app/${path#*:}"; bundle="${bundle%/}"
+        if ! plutil -extract CFBundleExecutable raw -o - -- "$bundle/Info.plist" >/dev/null 2>&1; then
+            cp /usr/bin/true "$bundle/program"
+            plutil -insert CFBundleExecutable -string program "$bundle/Info.plist"
+        fi
+        python3 - "$work/test.entitlements" "${path%%:*}" "$2" "$3" <<'PY'
+import plistlib, sys
+out, suffix, environment, keychain = sys.argv[1:]
+team, topo = "4A5NSJ6Y3G", "zone.hexagon.topo.test"
+said = {"application-identifier": f"{team}.{topo}{suffix}", "get-task-allow": True,
+        "com.apple.security.application-groups": [f"group.{topo}.watch" if suffix.startswith(".watch") else f"group.{topo}"]}
+if suffix in ("", ".watch"):
+    said["com.apple.developer.icloud-services"] = ["CloudKit"]
+    said["com.apple.developer.icloud-container-identifiers"] = ["iCloud.zone.hexagon.topo", "iCloud.zone.hexagon.topo.board"]
+    if environment != "none":
+        said["com.apple.developer.icloud-container-environment"] = environment
+if suffix == "":
+    said["com.apple.developer.homekit"] = True
+    said["keychain-access-groups"] = [f"{team}.{topo}", f"{team}.{keychain}"]
+plistlib.dump(said, open(out, "wb"))
+PY
+        codesign --force --sign - --entitlements "$work/test.entitlements" "$bundle" 2>/dev/null || fail "could not sign $bundle for the test"
+    done
+}
+for signed in "Development|zone.hexagon.topo.test.connections|" "none|zone.hexagon.topo.test.connections|" \
+    "Production|zone.hexagon.topo.test.connections|signed for CloudKit's Production" \
+    "Development|zone.hexagon.topo.connections|keychain-access-groups"; do
+    IFS='|' read -r environment keychain refusal <<<"$signed"
+    rm -rf "$work/signed-test"
+    make_test "$work/signed-test/Topo.app"
+    sign_test "$work/signed-test/Topo.app" "$environment" "$keychain"
+    if out="$("$check" --identity "$settings" --signed "$work/signed-test/Topo.app" 7 2>&1)"; then
+        [ -z "$refusal" ] || fail "a signed Topo Test with environment $environment and $keychain passed"
+    elif [ -z "$refusal" ]; then
+        fail "a whole signed Topo Test (environment $environment) was refused: $out"
+    elif [[ "$out" != *"$refusal"* ]]; then
+        fail "the refusal of a Topo Test with environment $environment and $keychain does not say '$refusal': $out"
+    fi
+done
 for left in 'BAAppGroupID|"group.zone.hexagon.topo"|Info.plist' \
     'BGTaskSchedulerPermittedIdentifiers|["zone.hexagon.topo.turn.*","zone.hexagon.topo.test.surfaces"]|Info.plist' \
     'BGTaskSchedulerPermittedIdentifiers|["zone.hexagon.topo.test.turn.*","zone.hexagon.topo.surfaces"]|Info.plist' \
@@ -509,4 +555,4 @@ if [ "$failures" -gt 0 ]; then
     exit 1
 fi
 
-echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio or fetch background mode, without the surfaces' refresh identifier, or declaring the voip mode, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex or TopoShare.appex fails, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; a whole Topo Test passes as itself alone and one with a name of the released app's left in it fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"
+echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio or fetch background mode, without the surfaces' refresh identifier, or declaring the voip mode, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex or TopoShare.appex fails, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; a whole Topo Test passes as itself alone, signed or not, and one with a name of the released app's left in it, or signed for Production or for the released app's connections, fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"
