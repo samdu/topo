@@ -69,9 +69,9 @@ struct WidgetNodeView: View {
         case .gauge(let gauge): gaugeView(gauge)
         case .progress(let progress):
             progressView(progress)
-        case .chart(let chart): WidgetChartView(chart: chart)
+        // Pictures, a chart among them, take the room the words and the controls leave.
+        case .chart(let chart): WidgetChartView(chart: chart).layoutPriority(-1)
         case .topo(let pose):
-            // Pictures take the room the words and the controls leave.
             WidgetMascotView(pose: pose).layoutPriority(-1)
         case .spacer(let min): Spacer(minLength: min)
         case .divider: Divider()

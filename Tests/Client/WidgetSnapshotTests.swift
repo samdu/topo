@@ -295,7 +295,7 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(try ink(0, in: banded).box.height, 4, accuracy: 1, "the band covers the line")
     }
 
-    /// A marker is a square at its point with its words on the side asked for, held inside the
+    /// A marker is a dot at its point with its words on the side asked for, held inside the
     /// chart at its edge; and each axis's labels draw, each other words another picture.
     func testAChartDrawsItsMarkersAndLabels() throws {
         typealias Chart = WidgetNode.Chart
@@ -307,7 +307,7 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(bare.box.midX, 69, accuracy: 1.5)
         XCTAssertEqual(bare.box.midY, 69, accuracy: 1.5)
         XCTAssertEqual(bare.box.width, 6, accuracy: 1)
-        XCTAssertEqual(bare.area, 36, accuracy: 8, "a marker is not a square")
+        XCTAssertEqual(bare.area, .pi * 9, accuracy: 5, "a marker is not a dot")
         let above = try ink(1, in: marked(5, 5, "88")), below = try ink(1, in: marked(5, 5, "88", .below))
         XCTAssertLessThan(above.box.minY, bare.box.minY - 6)
         XCTAssertEqual(above.box.maxY, bare.box.maxY, accuracy: 1)
