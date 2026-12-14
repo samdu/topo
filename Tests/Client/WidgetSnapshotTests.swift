@@ -312,12 +312,12 @@ final class WidgetSnapshotTests: XCTestCase {
             Self.pixels(try Self.render(.text(text), family: .systemSmall, size: size, dark: false, now: moment))
         }
         let text = WidgetNode.Text(text: "Bus", date: now + 450, dateStyle: .minutes, past: "gone")
-        let cases: [(TimeInterval, String)] = [(0, "Bus 7"), (30, "Bus 6"), (420, "Bus 0"), (480, "Bus gone")]
+        let cases: [(TimeInterval, String)] = [(0, "Bus 7"), (30, "Bus 7"), (31, "Bus 6"), (420, "Bus 0"), (480, "Bus gone")]
         for (later, words) in cases {
             let moment = now + later
             XCTAssertEqual(Self.changed(try drawn(text, at: moment), try drawn(.init(text: words), at: moment)), 0, words)
         }
-        XCTAssertGreaterThan(Self.changed(try drawn(text, at: now), try drawn(text, at: now + 30)), 0, "two moments, one picture")
+        XCTAssertGreaterThan(Self.changed(try drawn(text, at: now), try drawn(text, at: now + 31)), 0, "two moments, one picture")
 
         // With no entry to come after it, a time ahead is the system's to tick, and one gone is `past`.
         func alone(_ text: WidgetNode.Text) throws -> [UInt8] {

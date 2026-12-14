@@ -601,7 +601,7 @@ final class WidgetActionTests: XCTestCase {
         let made = try timeline(#"{"families": {"systemSmall": {"kind": "vstack", "children": [\#(texts)]}}}"#, now: now)
         XCTAssertLessThan(made.entries.count, SurfaceProvider.minuteEntries)
         XCTAssertEqual(made.policy, .never)
-        XCTAssertEqual(made.entries.last?.date, times.last)
+        XCTAssertEqual(made.entries.last?.date, try XCTUnwrap(times.last) + WidgetNode.Text.instant)
         for (entry, next) in zip(made.entries, made.entries.dropFirst()) {
             XCTAssertLessThan(entry.date, next.date)
             let justBefore = next.date - 0.5

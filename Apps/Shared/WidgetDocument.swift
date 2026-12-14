@@ -623,7 +623,8 @@ indirect enum WidgetNode: Equatable, Sendable {
         }
 
         /// How long after a whole minute is left the next number is drawn: at the moment itself that
-        /// minute is still whole, and an entry stands until the one after it.
+        /// minute is still whole, and an entry stands until the one after it. The date's own moment
+        /// waits as long, so times whole minutes apart turn together, in one entry.
         static let instant: TimeInterval = 0.001
         /// The furthest a time is counted to, about thirty years: a `Date` past some thousands of
         /// centuries no longer tells its own minutes apart.
@@ -634,8 +635,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         static func nextMinute(to date: Date, after now: Date) -> Date? {
             let left = date.timeIntervalSince(now)
             guard left > 0, left < furthest else { return nil }
-            let whole = (left / 60).rounded(.down)
-            return whole > 0 ? date - whole * 60 + instant : date
+            return date - (left / 60).rounded(.down) * 60 + instant
         }
     }
 
