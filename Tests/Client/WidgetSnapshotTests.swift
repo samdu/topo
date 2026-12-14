@@ -73,9 +73,9 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     static func render(_ node: WidgetNode, family: WidgetFamilyName, size: CGSize, dark: Bool,
-                       privateText: Bool = false, failed: Set<String> = []) throws -> CGImage {
+                       privateText: Bool = false, failed: Set<String> = [], now: Date = Date()) throws -> CGImage {
         let context = WidgetContext(slot: "fixture", revision: 1, family: family, images: ["photo": photo], privateText: privateText,
-                                    failed: failed)
+                                    failed: failed, now: now)
         let view = WidgetNodeView(node: node, context: context)
             .padding(family.isAccessory ? 0 : 16)
             .frame(width: size.width, height: size.height)
@@ -242,7 +242,7 @@ final class WidgetSnapshotTests: XCTestCase {
 
     /// The fixtures hold every kind their family takes: all of them on the home screen.
     func testTheHomeScreenFixturesHoldEveryKind() throws {
-        let every: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "topo",
+        let every: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "topo",
                                   "spacer", "divider", "button", "toggle", "link"]
         for family in [WidgetFamilyName.systemSmall, .systemMedium, .systemLarge] {
             var kinds: Set<String> = []
@@ -256,6 +256,43 @@ final class WidgetSnapshotTests: XCTestCase {
     private static func reply(_ text: String) -> Turn {
         Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 2), parents: [], role: .assistant, text: text,
              at: Date(timeIntervalSince1970: 1_900_000_000))
+    }
+
+    /// A bar drawn in shapes is as thick as its document says, filled as far as its value, and
+    /// keeps the caret at the entry's moment; a shape is the size it was given.
+    func testABarInShapesIsItsThicknessAndKeepsItsCaret() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let size = CGSize(width: 170, height: 170)
+        let red = WidgetColour.hex(light: "#FF0000", dark: "#FF0000"), blue = WidgetColour.hex(light: "#0000FF", dark: "#0000FF")
+        func drawn(_ node: WidgetNode, at moment: Date) throws -> [UInt8] {
+            Self.pixels(try Self.render(node, family: .systemSmall, size: size, dark: false, now: moment))
+        }
+        /// The points a colour covers, across and down, at their widest.
+        func extent(_ pixels: [UInt8], red: Bool) -> CGSize {
+            let across = Int(size.width * Self.scale)
+            var xs: Set<Int> = [], ys: Set<Int> = []
+            for pixel in 0..<(pixels.count / 4) {
+                let (r, g, b) = (pixels[pixel * 4], pixels[pixel * 4 + 1], pixels[pixel * 4 + 2])
+                guard g < 60, red ? (r > 200 && b < 60) : (b > 200 && r < 60) else { continue }
+                xs.insert(pixel % across)
+                ys.insert(pixel / across)
+            }
+            return CGSize(width: CGFloat(xs.count) / Self.scale, height: CGFloat(ys.count) / Self.scale)
+        }
+        for thickness in [4.0, 12.0] {
+            let bar = WidgetNode.Progress(value: 0.25, colour: red, mark: .init(from: now, to: now + 3600), thickness: thickness, track: blue)
+            let start = try drawn(.progress(bar), at: now)
+            // The family's width less its padding is 138 points.
+            XCTAssertEqual(extent(start, red: true).width, 138 * 0.25, accuracy: 1.5)
+            XCTAssertEqual(extent(start, red: true).height, thickness, accuracy: 1)
+            XCTAssertEqual(extent(start, red: false).width, 138 * 0.75, accuracy: thickness)
+            XCTAssertGreaterThan(Self.changed(start, try drawn(.progress(bar), at: now + 1800)), 0, "the caret did not move")
+        }
+        let shape = try drawn(.shape(.init(form: .rectangle, colour: red, width: 40, height: 9)), at: now)
+        XCTAssertEqual(extent(shape, red: true).width, 40, accuracy: 1)
+        XCTAssertEqual(extent(shape, red: true).height, 9, accuracy: 1)
+        let rule = try drawn(.shape(.init(form: .capsule, colour: red, height: 3)), at: now)
+        XCTAssertEqual(extent(rule, red: true).width, 138, accuracy: 2)
     }
 
     /// The default written for a reply whose every word is a sentinel holds none of it on a

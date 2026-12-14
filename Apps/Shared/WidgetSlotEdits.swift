@@ -266,9 +266,12 @@ struct WidgetSlotEdits: Sendable {
     Families: \(WidgetFamilyName.allCases.filter { $0 != .accessoryCorner }.map(\.rawValue).joined(separator: ", ")).
     A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
     Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them.
-    Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, topo, spacer, divider, button, toggle, link.
+    Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, topo, spacer, divider, button, toggle, link.
     A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
-    that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say.
+    that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say. Its
+    "thickness" (1 to 32 points) and "track" (the colour of the part not filled) style the bar.
+    A shape is {"kind": "shape", "shape": "capsule"|"rectangle", "colour": …, "width": …, "height": …, "corner": …}
+    (0.5 to 400 points a side, a rectangle's corner 0 to 32); a side left out takes the room there is.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
@@ -309,12 +312,14 @@ struct WidgetSlotEdits: Sendable {
             ]},
             {"kind": "divider"},
             {"kind": "hstack", "spacing": 8, "children": [
+              {"kind": "shape", "shape": "capsule", "colour": "highlight", "width": 4, "height": 24},
               {"kind": "zstack", "children": [
                 {"kind": "glyph", "symbol": "circle.fill", "colour": "surface", "size": 24},
                 {"kind": "glyph", "symbol": "sun.max.fill", "colour": "highlight", "size": 18}
               ]},
               {"kind": "gauge", "value": 18, "min": 0, "max": 30, "label": "°C", "style": "circularCapacity"},
-              {"kind": "progress", "value": 0.4, "colour": "signal", "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
+              {"kind": "progress", "value": 0.4, "colour": "signal", "thickness": 5, "track": "border",
+               "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
             ]},
             {"kind": "hstack", "spacing": 8, "children": [
               {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}],

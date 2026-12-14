@@ -11,6 +11,7 @@
     {"kind": "divider"},
     {"kind": "hstack", "spacing": 6, "children": [
       {"kind": "glyph", "symbol": "trash", "colour": "primary", "size": 16},
+      {"kind": "shape", "colour": ["#8D5B86", "#CD96C4"], "width": 16, "height": 16, "corner": 4},
       {"kind": "image", "name": "photo", "fit": "fit", "corner": 6},
       {"kind": "spacer", "min": 8},
       {"kind": "zstack", "alignment": "topTrailing", "children": [{"kind": "glyph", "symbol": "bell", "size": 16}, {"kind": "glyph", "symbol": "circle.fill", "size": 10, "colour": "signal"}]}
