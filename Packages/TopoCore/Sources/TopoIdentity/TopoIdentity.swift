@@ -29,7 +29,8 @@ public struct TopoIdentity: Equatable, Sendable {
         self.scheme = scheme
     }
 
-    init(info: [String: Any]) {
+    /// What a bundle's Info.plist says, the released app's value for each key it lacks.
+    public init(info: [String: Any]) {
         func value(_ key: String, or released: String) -> String {
             guard let said = info[key] as? String, !said.isEmpty else { return released }
             return said

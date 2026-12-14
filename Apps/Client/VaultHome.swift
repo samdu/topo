@@ -63,7 +63,7 @@ enum VaultHome {
     /// folder: `Topo`, and `Topo Test` in Topo Test, so two apps on one phone never mirror one
     /// folder. The mind has one name today and this is it; when a person names their own, that
     /// name is what this reads.
-    static let vaultName = TopoIdentity.current.name
+    static func vaultName(_ identity: TopoIdentity = .current) -> String { identity.name }
     /// The folder Obsidian's vaults are made in, from iCloud Drive's root.
     static let obsidianFolderName = "Obsidian"
 
@@ -134,13 +134,13 @@ enum VaultHome {
     /// The folder the vault lives in, for a pick. A vault folder is itself; iCloud Drive's root
     /// is where `Obsidian/<the mind's name>` is made, since a folder anywhere else in iCloud Drive
     /// is one Obsidian does not open.
-    static func folder(for pick: Pick, picked: URL) -> URL {
+    static func folder(for pick: Pick, picked: URL, identity: TopoIdentity = .current) -> URL {
         switch pick {
         case .obsidianVault:
             picked
         case .iCloudDriveRoot:
             picked.appending(path: obsidianFolderName, directoryHint: .isDirectory)
-                .appending(path: vaultName, directoryHint: .isDirectory)
+                .appending(path: vaultName(identity), directoryHint: .isDirectory)
         }
     }
 

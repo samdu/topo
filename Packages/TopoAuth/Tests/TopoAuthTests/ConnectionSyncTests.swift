@@ -30,7 +30,7 @@ import TopoIdentity
 @Suite struct KeychainSyncGroupTests {
     private func item(_ keychain: TemporaryKeychain) -> KeychainItem {
         var item = KeychainItem(service: "zone.hexagon.topo.tests", account: "sync-group",
-                                syncGroup: KeychainConnectionStore.syncGroup)
+                                syncGroup: KeychainConnectionStore().syncGroup)
         item.keychainPath = keychain.path
         return item
     }
@@ -77,10 +77,29 @@ import TopoIdentity
 /// the released app's would have Topo Test's Disconnect take the released app's token away.
 @Suite struct ConnectionsIdentityTests {
     @Test func theStoresServiceAndGroupAreTheIdentitys() {
-        #expect(KeychainConnectionStore.service == TopoIdentity.current.connections)
-        #expect(KeychainConnectionStore.syncGroup == "4A5NSJ6Y3G.\(TopoIdentity.current.connections)")
+        let test = KeychainConnectionStore(identity: TopoIdentity(info: ["TopoID": "zone.hexagon.topo.test"]))
+        #expect(test.service == "zone.hexagon.topo.test.connections")
+        #expect(test.syncGroup == "4A5NSJ6Y3G.zone.hexagon.topo.test.connections")
         // A test runner says no identity, so what it has is the released app's, as it is on phones.
-        #expect(KeychainConnectionStore.service == "zone.hexagon.topo.connections")
-        #expect(KeychainConnectionStore.syncGroup == "4A5NSJ6Y3G.zone.hexagon.topo.connections")
+        let topo = KeychainConnectionStore()
+        #expect(topo.service == "zone.hexagon.topo.connections")
+        #expect(topo.syncGroup == "4A5NSJ6Y3G.zone.hexagon.topo.connections")
     }
+
+    #if os(macOS)
+    /// One keychain, as one phone has: what one app keeps the other neither reads nor clears.
+    @Test func neitherAppReachesTheOthersConnection() throws {
+        let keychain = try TemporaryKeychain()
+        defer { keychain.delete() }
+        var topo = KeychainConnectionStore()
+        var test = KeychainConnectionStore(identity: TopoIdentity(info: ["TopoID": "zone.hexagon.topo.test"]))
+        topo.keychainPath = keychain.path
+        test.keychainPath = keychain.path
+        let token = Connection(token: "gho_abc", account: "samdu")
+        try topo.save(token, for: .github)
+        #expect(try test.load(.github) == nil)
+        try test.clear(.github)
+        #expect(try topo.load(.github) == token)
+    }
+    #endif
 }

@@ -52,10 +52,20 @@ FAKE
   : > "$record/empty.json"
   printf '{"result":{"apps":[{}]}}' > "$record/nameless.json"
   printf '{"result":{"apps":[{"bundleIdentifier":null}]}}' > "$record/null-id.json"
+  # The script from a tree whose product check answers as told (what it refuses is its own
+  # tests' to say: check-built-plist-test.sh, check-identity-test.sh).
+  mkdir -p "$record/tree/scripts"
+  cp scripts/perf-run.sh scripts/secret-env.sh "$record/tree/scripts/"
+  cat > "$record/tree/scripts/check-built-plist.sh" <<FAKE
+#!/bin/bash
+echo "\$*" >> "$record/checked"
+[ "\$FAKE_CHECK" != refuses ]
+FAKE
+  chmod +x "$record/tree/scripts/check-built-plist.sh"
   fresh() { # <want status> <apps> <uninstall> <calls that must appear, |-separated> <calls that must not>
     : > "$record/calls"
     FAKE_APPS="$2" FAKE_UNINSTALL="$3" PATH="$record:$PATH" env -u TOPO_PERF_DEVICE \
-      scripts/perf-run.sh --device fake --fresh --app "$record/Topo.app" --timeout 5 'hello' >/dev/null 2>&1
+      "$record/tree/scripts/perf-run.sh" --device fake --fresh --app "$record/Topo.app" --timeout 5 'hello' >/dev/null 2>&1
     local got=$?
     [ "$got" = "$1" ] || { echo "FAIL: --fresh with $2/$3 exited $got, wanted $1"; fail=1; }
     local IFS='|'
@@ -67,6 +77,20 @@ FAKE
   [ "$(grep -n -m1 uninstall "$record/calls" | cut -d: -f1)" -lt "$(grep -n -m1 'device install app' "$record/calls" | cut -d: -f1)" ] \
     || { echo "FAIL: --fresh installed before it deleted"; fail=1; }
   grep uninstall "$record/calls" | grep -qE 'zone\.hexagon\.topo( |$)' && { echo "FAIL: --fresh deleted the public Topo"; fail=1; }
+  # A bundle with Topo Test's ID that the product check refuses (the released app's groups in it, or
+  # signed for Production) is neither installed nor deleted for, fresh or not.
+  grep -qxF -- "--identity Distribution/TopoTest.xcconfig --signed $record/Topo.app" "$record/checked" 2>/dev/null \
+    || { echo "FAIL: --app was not checked as a signed Topo Test"; fail=1; }
+  : > "$record/calls"
+  for flag in "" --fresh; do
+    FAKE_CHECK=refuses FAKE_APPS="$record/installed.json" PATH="$record:$PATH" env -u TOPO_PERF_DEVICE \
+      "$record/tree/scripts/perf-run.sh" --device fake $flag --app "$record/Topo.app" --timeout 5 'hello' >/dev/null 2>&1
+    got=$?
+    [ "$got" = 2 ] || { echo "FAIL: an --app the product check refuses${flag:+, $flag,} exited $got, wanted 2"; fail=1; }
+  done
+  # And the real check is what refuses it in this tree: a bundle that is only a plist is none.
+  PATH="$record:$PATH" expect 2 --device fake --app "$record/Topo.app" 'hello'
+  [ ! -s "$record/calls" ] || { echo "FAIL: a product the check refused reached the phone: $(cat "$record/calls")"; fail=1; }
   # The public Topo is refused, fresh or not, before the phone is asked anything.
   mkdir -p "$record/Public.app"
   sed 's/zone\.hexagon\.topo\.test/zone.hexagon.topo/' "$record/Topo.app/Info.plist" > "$record/Public.app/Info.plist"

@@ -57,14 +57,25 @@ check whole || fail "a whole answer was refused: $(cat "$work/out")"
 [ "$(wc -l < "$work/calls")" -eq 1 ] || fail "a check made more than one request: $(cat "$work/calls")"
 grep -qE -- '(-X|--request|--data|-d |-F|-T)' "$work/calls" && fail "the request is more than a read: $(cat "$work/calls")"
 grep -q 'Authorization' "$work/calls" && fail "the token is among curl's arguments"
-python3 - "$work/stdin" <<'PY' || fail "the token on curl's input is not an App Store Connect token"
-import base64, json, re, sys
+printf '%s\n' "$key" | openssl pkey -pubout -out "$work/public.pem" 2>/dev/null
+python3 - "$work/stdin" "$work" <<'PY' || fail "the token on curl's input is not an App Store Connect token"
+import base64, json, pathlib, re, subprocess, sys
 token = re.fullmatch(r'header = "Authorization: Bearer (\S+)"\n', open(sys.argv[1]).read())[1]
 head, claims, signature = (base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)) for p in token.split("."))
 assert json.loads(head) == {"alg": "ES256", "kid": "KEYID12345", "typ": "JWT"}
 said = json.loads(claims)
 assert said["iss"] == "an-issuer" and said["aud"] == "appstoreconnect-v1" and 0 < said["exp"] - said["iat"] <= 1200
 assert len(signature) == 64
+# It is the key's own over the header and claims, put back in the DER openssl reads.
+def integer(raw):
+    raw = raw.lstrip(b"\0") or b"\0"
+    raw = b"\0" + raw if raw[0] & 0x80 else raw
+    return bytes([2, len(raw)]) + raw
+numbers = integer(signature[:32]) + integer(signature[32:])
+work = pathlib.Path(sys.argv[2])
+(work / "signature.der").write_bytes(bytes([0x30, len(numbers)]) + numbers)
+subprocess.run(["openssl", "dgst", "-sha256", "-verify", work / "public.pem", "-signature", work / "signature.der"],
+               input=token.rsplit(".", 1)[0].encode(), capture_output=True, check=True)
 PY
 for suffix in "" .widgets .share .broadcast .assets .watch .watch.widgets; do
   answer gone "del ids['$suffix']"

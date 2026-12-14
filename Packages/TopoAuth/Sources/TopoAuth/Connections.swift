@@ -77,19 +77,23 @@ extension ConnectionStore {
 /// (`KeychainItem.syncGroup`); Topo Test's is its own, and no hub's. A token an earlier build kept
 /// on this device alone is moved into the group as it is read (`KeychainItem.promote`).
 public struct KeychainConnectionStore: ConnectionStore {
-    public static let service = TopoIdentity.current.connections
+    /// The keychain service, one per identity.
+    public let service: String
     /// The team's prefix (`DEVELOPMENT_TEAM` in `project.yml`) and the group the entitlements name.
-    public static let syncGroup = "4A5NSJ6Y3G.\(TopoIdentity.current.connections)"
+    public let syncGroup: String
 
     #if os(macOS)
     /// A file-based keychain for the tests (`KeychainItem.keychainPath`).
     public var keychainPath: String?
     #endif
 
-    public init() {}
+    public init(identity: TopoIdentity = .current) {
+        service = identity.connections
+        syncGroup = "4A5NSJ6Y3G.\(identity.connections)"
+    }
 
     private func item(_ service: ConnectionService) -> KeychainItem {
-        var item = KeychainItem(service: Self.service, account: service.rawValue, syncGroup: Self.syncGroup)
+        var item = KeychainItem(service: self.service, account: service.rawValue, syncGroup: syncGroup)
         #if os(macOS)
         item.keychainPath = keychainPath
         #endif

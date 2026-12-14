@@ -14,7 +14,8 @@
 # A reinstalled phone is a new device to the lease, so it usually opens as a viewer: make it the
 # primary at the phone ("Make this device the primary…"). Its timeout is an hour unless --timeout says.
 # The app is Topo Test (Distribution/TopoTest.xcconfig), beside the released Topo and never over it: an --app that is
-# any other bundle is refused before the phone is asked anything.
+# any other bundle, or that scripts/check-built-plist.sh refuses as Topo Test, signatures included, is refused before
+# the phone is asked anything.
 # --build makes the Release build first (build/dd, signed for TOPO_DEVELOPMENT_TEAM if set), once every App ID it is
 # signed for is there (scripts/check-app-ids.sh); --app installs that bundle; with neither the
 # build already on the phone is the one timed. It exits 4 when a question got no reply. The marks land in --out (default
@@ -74,7 +75,6 @@ if [ "$build" = yes ]; then
     ${TOPO_DEVELOPMENT_TEAM:+DEVELOPMENT_TEAM=$TOPO_DEVELOPMENT_TEAM} \
     > build/perf-build.log 2>&1 || { tail -30 build/perf-build.log >&2; exit 1; }
   app="build/dd/Build/Products/Release-iphoneos/Topo.app"
-  scripts/check-built-plist.sh --identity "$identity" --signed "$app" >&2
 fi
 if [ -n "$app" ]; then
   # Nothing is installed, and nothing deleted, unless there is a Topo Test bundle to put there: a
@@ -82,6 +82,10 @@ if [ -n "$app" ]; then
   # phone is asked anything.
   identifier="$( [ -f "$app/Info.plist" ] && plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist" 2>/dev/null || true)"
   [ "$identifier" = "$bundle" ] || { echo "$app is ${identifier:-no app that says its bundle ID}, not $bundle, so nothing was installed or deleted" >&2; exit 2; }
+  # And it is that in every bundle and signature, built here or handed in: one that names the
+  # released app's groups, or is signed for CloudKit's Production, would act on its data.
+  scripts/check-built-plist.sh --identity "$identity" --signed "$app" >&2 \
+    || { echo "$app is not wholly Topo Test, so nothing was installed or deleted" >&2; exit 2; }
 fi
 if [ "$fresh" = 1 ]; then
   # Whether the phone has the app is asked, not inferred from an error's words: a delete that
