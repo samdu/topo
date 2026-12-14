@@ -72,6 +72,7 @@ cp "$pins" "$packages/Package.resolved" 2>/dev/null || true
   -configuration Release \
   -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath "$derived" \
+  -packageAuthorizationProvider netrc \
   -clonedSourcePackagesDirPath "$packages" \
   -allowProvisioningUpdates \
   -allowProvisioningDeviceRegistration \
