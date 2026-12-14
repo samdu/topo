@@ -31,19 +31,19 @@ Every technology in Apple's developer documentation index, sorted by what it is 
 
 | Endpoints | In the 15 reached kits | In the 33 candidate kits | All |
 |---|---|---|---|
-| mapped | 52 | 0 | 52 |
+| mapped | 55 | 0 | 55 |
 | mapped here | 12 | 0 | 12 |
-| open | 49 | 62 | 111 |
-| ruling | 19 | 13 | 32 |
+| open | 47 | 62 | 109 |
+| ruling | 18 | 13 | 31 |
 | gated | 3 | 5 | 8 |
 | not for topo | 5 | 5 | 10 |
 | **All** | **140** | **85** | **225** |
 
-So 64 of 225 endpoint rows have a `topo` form (52 before this change, 12 added by it). Of the rows a form could be written for today with no ruling and no grant from Apple (175), 64 are written. 32 wait on a ruling, 8 on Apple or hardware, and 10 are not for `topo`.
+So 67 of 225 endpoint rows have a `topo` form. Of the rows a form could be written for today with no ruling and no grant from Apple (176), 67 are written. 31 wait on a ruling, 8 on Apple or hardware, and 10 are not for `topo`.
 
 ## Kits `topo` reaches
 
-The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo reminders` are the hub's too, and `topo notes` is the hub's alone (`docs/hub.md`). `topo look`, `topo voice`, `topo context`, `topo perf`, `topo github`, `topo secret` and the hub's `topo devices`, `topo device` and `topo inbox` reach Topo's own state and no Apple kit, so they have no rows.
+The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo reminders` are the hub's too, and `topo notes` and a `topo music` over the Mac's Music app are the hub's alone (`docs/hub.md`). `topo look`, `topo voice`, `topo context`, `topo perf`, `topo github`, `topo secret` and the hub's `topo devices`, `topo device` and `topo inbox` reach Topo's own state and no Apple kit, so they have no rows.
 
 ### EventKit
 
@@ -267,7 +267,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### Notes and other scriptable apps, by Apple events
 
-`topo notes`, `Apps/Shared/NotesTool.swift:62, :158`. New with this change, and the hub's alone: Apple gives no app a framework for Notes, on a phone or a Mac, so the Mac hub asks the Notes app by Apple events. It does not link Scripting Bridge; one fixed script sends the same events through `/usr/bin/osascript`. Read only. macOS asks the person once whether Topo Hub may control Notes. The names in Apple's column are the apps' scripting dictionaries'; Notes' were read off macOS 27.2, the other apps' were not. 4 of 11 rows mapped.
+`topo notes`, `Apps/Shared/NotesTool.swift:62, :158`, and the hub's `topo music`, `Apps/Shared/MacMusicTool.swift`. The hub's alone: Apple gives no app a framework for Notes, on a phone or a Mac, so the Mac hub asks the Notes app by Apple events. It does not link Scripting Bridge; fixed scripts send the same events through `/usr/bin/osascript`. Notes is read only. macOS asks the person once for each app whether Topo Hub may control it. The names in Apple's column are the apps' scripting dictionaries', Notes' and Music's read off macOS 27.2. The hub's `topo music` also has the phone's forms for playlists, what was played lately, what is on and the transport; those are MusicKit's rows below. 7 of 11 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
@@ -276,11 +276,11 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 | mapped here | One note's text, with its folder and dates | Notes: `notes.byId(…)`, `plaintext`, `creationDate`, `passwordProtected` | `topo notes show ID` |
 | mapped here | The folders and their accounts | Notes: `folders`, `container` | `topo notes folders` |
 | open | What is attached to a note, by name | Notes: `attachments` of a note | `topo notes attachments ID` |
-| open | The speakers and HomePods the Mac's Music app can play to, and which are on | Music: `AirPlay devices`, `selected` | `topo music speakers` on the hub |
-| open | Play on a HomePod: choose the Mac's Music app's speakers | Music: `current AirPlay devices` | `topo music speakers set NAME…` on the hub |
+| mapped | The speakers and HomePods the Mac's Music app can play to, and which are on | Music: `AirPlay devices`, `selected` | `topo music speakers` on the hub |
+| mapped | Play on a HomePod: choose the Mac's Music app's speakers | Music: `current AirPlay devices` | `topo music speakers set NAME…` on the hub |
 | ruling | Make a note | Notes: `make new note` | `topo notes add TITLE --text TEXT` |
 | ruling | Change, move or delete a note | Notes: `body`, `move`, `delete` | `topo notes edit ID …` |
-| ruling | Put an audio file into the Music library on the Mac, which iCloud Music Library then carries to the phone | Music: `add` | `topo music import PATH` on the hub |
+| mapped | Put an audio file into the Music library on the Mac, which iCloud Music Library then carries to the phone | Music: `add` | `topo music import PATH` on the hub |
 | not for topo | The text of a note locked with a password | Notes gives a script none | none |
 
 ## Kits a phone app can reach that `topo` does not

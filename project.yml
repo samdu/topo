@@ -678,9 +678,9 @@ targets:
         # EventKit's events, for the mind's `topo calendar` (HubTools): without it a hardened or
         # sandboxed hub is refused at once, with no prompt. Reminders asks with no entitlement.
         com.apple.security.personal-information.calendars: true
-        # Apple events, for the mind's `topo notes` (NotesTool): the Notes app is asked by a script
-        # `osascript` runs as the hub's child, and under the hardened runtime macOS refuses the
-        # event, with no prompt, to an app without this.
+        # Apple events, for the mind's `topo notes` (NotesTool) and `topo music` (MacMusicTool): the
+        # Notes and Music apps are asked by a script `osascript` runs as the hub's child, and under
+        # the hardened runtime macOS refuses the event, with no prompt, to an app without this.
         com.apple.security.automation.apple-events: true
         # The log's container and the board's: the hub reads both, and the
         # board is a container of its own because it is shared across the
@@ -700,9 +700,9 @@ targets:
         # without them is ended at that call.
         NSCalendarsFullAccessUsageDescription: Topo reads your calendar and adds events when you ask it to, and tells you what is new on it when you have it watch.
         NSRemindersFullAccessUsageDescription: Topo reads and adds your reminders when you ask it to, and tells you what is new when you have it watch.
-        # What macOS's prompt says at the mind's first `topo notes`: without it the event to Notes
-        # is refused with no prompt.
-        NSAppleEventsUsageDescription: Topo reads your notes in the Notes app when you ask about them. It changes none.
+        # What macOS's prompt says at the mind's first `topo notes` and first `topo music`, one
+        # prompt for each app: without it the event is refused with no prompt.
+        NSAppleEventsUsageDescription: When you ask it to, Topo reads your notes in the Notes app, changing none, and plays music, chooses speakers and adds songs in the Music app.
         # Never literals: Sparkle orders builds by CFBundleVersion, which scripts/hub-release.sh
         # passes on the command line.
         CFBundleShortVersionString: $(MARKETING_VERSION)

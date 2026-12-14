@@ -474,6 +474,14 @@ final class HubModel {
                         bound: ScriptedNotes.bound)
                     return (ran.status, ran.output)
                 })),
+                // The Music app on this Mac, asked as Notes is, under an Automation prompt of its own.
+                MacMusicTool(service: ScriptedMusic(run: { command, environment, bound in
+                    let ran = await InboxService.shell(
+                        command, in: FileManager.default.temporaryDirectory,
+                        environment: environment.merging(["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]) { given, _ in given },
+                        bound: bound)
+                    return (ran.status, ran.output)
+                })),
                 // `op` on this Mac, with the token read from the keychain at each call; the hub has
                 // no sign-out whose refused clear would stand (`refusal`).
                 SecretTool(store: connections.store, onePassword: MacOnePassword(), refusal: { nil },
