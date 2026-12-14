@@ -571,9 +571,9 @@ final class WidgetActionTests: XCTestCase {
     func testMinutesPastTheirEntriesAreAskedAgain() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let dates = WidgetReader.dates
-        let far = minutes(now + 5 * 3600)
+        let far = minutes(now + 5 * 3600 + 30)
         let mark = #"{"kind": "progress", "value": 0.4, "mark": {"from": "\#(dates.string(from: now - 3600))", "to": "\#(dates.string(from: now + 4 * 3600))"}}"#
-        let last = now + TimeInterval(SurfaceProvider.minuteEntries * 60)
+        let last = now + TimeInterval((SurfaceProvider.minuteEntries - 1) * 60 + 30) + WidgetNode.Text.instant
         let alone = try timeline(#"{"families": {"systemSmall": \#(far)}}"#, now: now)
         XCTAssertEqual(alone.entries.count, SurfaceProvider.minuteEntries + 1)
         XCTAssertEqual(alone.entries.last?.date, last)
@@ -584,15 +584,15 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(both.entries.map(\.date), both.entries.map(\.date).sorted())
         XCTAssertEqual(Set(both.entries.map(\.date)).count, both.entries.count, "two entries at one moment")
 
-        let cut = try timeline(#"{"until": "\#(dates.string(from: now + 150))", "families": {"systemSmall": \#(far)}}"#, now: now)
-        XCTAssertEqual(cut.entries.map { $0.date.timeIntervalSince(now) }, [0, 60, 120, 150])
-        XCTAssertEqual(cut.policy, .after(now + 150))
-        let onAMinute = try timeline(#"{"until": "\#(dates.string(from: now + 120))", "families": {"systemSmall": \#(far)}}"#, now: now)
-        XCTAssertEqual(onAMinute.entries.map { $0.date.timeIntervalSince(now) }, [0, 60, 120])
+        let cut = try timeline(#"{"until": "\#(dates.string(from: now + 130))", "families": {"systemSmall": \#(far)}}"#, now: now)
+        XCTAssertEqual(cut.entries.map { $0.date.timeIntervalSince(now).rounded() }, [0, 30, 90, 130])
+        XCTAssertEqual(cut.policy, .after(now + 130))
+        let onAMinute = try timeline(#"{"until": "\#(dates.string(from: now + 90))", "families": {"systemSmall": \#(far)}}"#, now: now)
+        XCTAssertEqual(onAMinute.entries.map { $0.date.timeIntervalSince(now).rounded() }, [0, 30, 90])
     }
 
-    /// Six departures whose minutes fit in the entries (about 80 of 120) have every one of their minutes, each number right until the next
-    /// entry; a date too far off to count takes no entries from them.
+    /// Six departures whose minutes fit in the entries (about 80 of 120) have every one of their
+    /// minutes, each number right until the next entry; a date too far off to count takes no entries from them.
     func testEveryTimeThatFitsIsRightUntilTheNextEntry() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let times = [180, 421, 602, 845, 1110, 1390].map { now + TimeInterval($0) }
@@ -612,14 +612,20 @@ final class WidgetActionTests: XCTestCase {
         }
     }
 
-    /// More times than have entries of their own: bounded, and still forty minutes or so of them.
+    /// More times than have entries of their own: an entry at each minute of the soonest three
+    /// still ahead, a later one taking its place among them as each is gone.
     func testManyTimesKeepToTheSoonestsMinutes() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let many = (0..<20).map { minutes(now + 3600 + Double($0) * 61) }.joined(separator: ", ")
+        let times = (0..<20).map { 1_810 + $0 * 61 }
+        let many = times.map { minutes(now + TimeInterval($0)) }.joined(separator: ", ")
         let made = try timeline(#"{"families": {"systemSmall": {"kind": "vstack", "children": [\#(many)]}}}"#, now: now)
-        XCTAssertEqual(made.entries.count, SurfaceProvider.minuteEntries + 1)
-        let last = try XCTUnwrap(made.entries.last).date
-        XCTAssertGreaterThanOrEqual(last.timeIntervalSince(now), Double(SurfaceProvider.minuteEntries / SurfaceProvider.minuteTimes - 1) * 60)
+        // Told second by second, not by the provider's own steps.
+        let expected = (1...3_000).filter { second in
+            times.filter { $0 >= second }.prefix(3).contains { ($0 - second) % 60 == 0 }
+        }.prefix(SurfaceProvider.minuteEntries)
+        XCTAssertGreaterThan(try XCTUnwrap(expected.last), times[5], "no time is gone within the entries")
+        XCTAssertEqual(made.entries.dropFirst().map { Int($0.date.timeIntervalSince(now).rounded()) }, Array(expected))
+        XCTAssertEqual(made.policy, .after(try XCTUnwrap(made.entries.last).date))
     }
 
     /// A control's runs land in the order its taps were handled, whichever call is quicker, and a

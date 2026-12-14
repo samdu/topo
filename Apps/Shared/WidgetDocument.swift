@@ -614,26 +614,28 @@ indirect enum WidgetNode: Equatable, Sendable {
         /// What `minutes` draws once the date has come, in place of 0.
         var past: String?
 
-        /// Two moments nearer than this are one, since a date less some minutes is not exact.
-        static let instant: TimeInterval = 0.001
-
-        /// What `minutes` draws from `now` until the next minute goes: the whole minutes left to
-        /// `date`, rounded down, and once it has come `past`, or 0. An entry stands until the one
-        /// after it, so on a minute's boundary this is the minute beginning, not the one ended.
+        /// What `minutes` draws at `now`: the whole minutes left to `date`, rounded down, and once
+        /// it has come `past`, or 0. Not the system's own timer format, which at a minute's
+        /// precision draws "7 minutes" rather than a number and has no words for a time gone.
         func minutes(to date: Date, at now: Date) -> String {
-            let left = date.timeIntervalSince(now) - Self.instant
+            let left = date.timeIntervalSince(now)
             return left > 0 ? String(Int(left / 60)) : past ?? "0"
         }
 
+        /// How long after a whole minute is left the next number is drawn: at the moment itself that
+        /// minute is still whole, and an entry stands until the one after it.
+        static let instant: TimeInterval = 0.001
         /// The furthest a time is counted to, about thirty years: a `Date` past some thousands of
         /// centuries no longer tells its own minutes apart.
         static let furthest: TimeInterval = 1e9
 
-        /// The moment after `now` at which `minutes` draws something else, or nil once `date` has
+        /// The moment after `now` from which `minutes` draws something else, or nil once `date` has
         /// come or while it is past `furthest`.
         static func nextMinute(to date: Date, after now: Date) -> Date? {
-            let left = date.timeIntervalSince(now) - instant
-            return left > 0 && left < furthest ? date - (left / 60).rounded(.down) * 60 : nil
+            let left = date.timeIntervalSince(now)
+            guard left > 0, left < furthest else { return nil }
+            let whole = (left / 60).rounded(.down)
+            return whole > 0 ? date - whole * 60 + instant : date
         }
     }
 

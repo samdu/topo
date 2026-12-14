@@ -131,18 +131,34 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(drawn.past?.count, WidgetDocument.accessoryTextLimit)
     }
 
-    /// Rounded down, never negative; on a boundary, where an entry is made, the minute beginning.
+    /// Rounded down, never negative; a minute is whole at its own boundary and gone just after.
     func testMinutesAreWholeAndNeverNegative() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         var text = WidgetNode.Text()
-        let cases: [(TimeInterval, String)] = [(479, "7"), (421, "7"), (420, "6"), (61, "1"), (60, "0"), (1, "0"), (0, "0"), (-600, "0")]
+        let cases: [(TimeInterval, String)] = [(479, "7"), (421, "7"), (420, "7"), (419.999, "6"), (60.0005, "1"), (60, "1"), (59.999, "0"), (0.0005, "0"), (0, "0"), (-600, "0")]
         for (left, drawn) in cases {
             XCTAssertEqual(text.minutes(to: now + left, at: now), drawn, "\(left) s")
         }
         text.past = "gone"
-        XCTAssertEqual(text.minutes(to: now + 1, at: now), "0")
+        XCTAssertEqual(text.minutes(to: now + 0.0005, at: now), "0")
         XCTAssertEqual(text.minutes(to: now, at: now), "gone")
         XCTAssertEqual(text.minutes(to: now - 600, at: now), "gone")
+    }
+
+    /// From any moment, the number drawn stands until the next one's moment and is another there.
+    func testTheNextMinuteIsWhenTheNumberChanges() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let text = WidgetNode.Text(past: "gone")
+        for left: TimeInterval in [0.5, 59.999, 60, 60.0005, 61, 420, 479.25] {
+            let next = try XCTUnwrap(WidgetNode.Text.nextMinute(to: now + left, after: now), "\(left) s")
+            XCTAssertGreaterThan(next, now, "\(left) s")
+            XCTAssertNotEqual(text.minutes(to: now + left, at: next), text.minutes(to: now + left, at: now), "\(left) s")
+            if next.timeIntervalSince(now) > 0.01 {
+                XCTAssertEqual(text.minutes(to: now + left, at: next - 0.002), text.minutes(to: now + left, at: now), "\(left) s")
+            }
+        }
+        XCTAssertNil(WidgetNode.Text.nextMinute(to: now, after: now))
+        XCTAssertNil(WidgetNode.Text.nextMinute(to: now + 2 * WidgetNode.Text.furthest, after: now))
     }
 
     // MARK: Review Focus 1
