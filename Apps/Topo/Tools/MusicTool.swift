@@ -49,8 +49,8 @@ protocol MusicService: Sendable {
     func transport(_ act: MusicTransport) async throws
 }
 
-/// `topo music`: find music, see what is playing, and drive the Music app's player. It is in no
-/// widget's or remote call's allowlist.
+/// `topo music`: find music, see what is playing, and drive the Music app's player. A widget's
+/// control may run it; a remote call may not (`RemoteCallRunner.allowed`).
 struct MusicTool: Tool {
     let service: any MusicService
     let authorizer: any Authorizer
