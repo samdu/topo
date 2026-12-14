@@ -7,6 +7,7 @@
   {"kind": "hstack", "spacing": 6, "children": [
     {"kind": "glyph", "symbol": "star.fill", "colour": "signal", "size": 14},
     {"kind": "image", "name": "photo", "fit": "fill", "corner": 4},
+    {"kind": "chart", "series": [{"points": [[0, 2], [1, 5], [2, 3], [3, 6]], "colour": "highlight"}]},
     {"kind": "zstack", "children": [{"kind": "glyph", "symbol": "circle", "size": 18}, {"kind": "text", "text": "3", "style": "caption", "weight": "bold"}]}
   ]},
   {"kind": "progress", "value": 0.4, "colour": "secondary"},

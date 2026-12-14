@@ -12,6 +12,7 @@
     {"kind": "hstack", "spacing": 6, "children": [
       {"kind": "glyph", "symbol": "trash", "colour": "primary", "size": 16},
       {"kind": "image", "name": "photo", "fit": "fit", "corner": 6},
+      {"kind": "chart", "series": [{"points": [[0, 2], [1, 5], [2, 3], [3, 6]], "colour": "secondary"}], "band": {"points": [[0, 1, 4], [3, 4, 7]]}},
       {"kind": "spacer", "min": 8},
       {"kind": "zstack", "alignment": "topTrailing", "children": [{"kind": "glyph", "symbol": "bell", "size": 16}, {"kind": "glyph", "symbol": "circle.fill", "size": 10, "colour": "signal"}]}
     ]}
