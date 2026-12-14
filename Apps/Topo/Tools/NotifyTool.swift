@@ -8,16 +8,38 @@ struct PendingNotification: Sendable, Equatable {
     var due: Date?
 }
 
+/// A notification that has been shown and is still in Notification Center.
+struct DeliveredNotification: Sendable, Equatable {
+    var id: String
+    var title: String
+    var at: Date
+}
+
+/// What the person allows Topo's notifications to do, in the words `topo notify settings` says.
+struct NotificationStanding: Sendable, Equatable {
+    var authorization: String
+    var alerts: String
+    var sound: String
+    var lockScreen: String
+    var notificationCenter: String
+    var timeSensitive: String
+    var scheduledSummary: String
+    var previews: String
+}
+
 /// The notifications Topo has scheduled: `UNUserNotificationCenter` on the phone, a fake in the suites.
 protocol NotificationScheduler: Sendable {
     func schedule(id: String, title: String, body: String?, at: Date) async throws
     func pending() async -> [PendingNotification]
     /// Whether there was one with that id to cancel.
     func cancel(id: String) async -> Bool
+    /// The ones shown and not yet cleared.
+    func delivered() async -> [DeliveredNotification]
+    func standing() async -> NotificationStanding
 }
 
 /// `topo notify`: a notification on this phone, now or later. Only Topo's own are listed or
-/// cancelled.
+/// cancelled. `settings` reads what the person allows and asks for nothing.
 struct NotifyTool: Tool {
     let scheduler: any NotificationScheduler
     let authorizer: any Authorizer
@@ -29,14 +51,17 @@ struct NotifyTool: Tool {
     static let prefix = "topo-"
 
     let name = "notify"
-    let summary = "a notification on this phone, now or at a time; list or cancel the ones pending"
+    let summary = "a notification on this phone, now or at a time; list or cancel the ones pending; what the person allows"
     let usage = """
     topo notify TITLE [BODY] [--at DATE | --in SPAN]
                                         a notification now, at DATE, or after SPAN (90s, 15m, 2h, 1d)
     topo notify list                    the ones pending, id first
     topo notify cancel ID               cancel one
+    topo notify delivered               the ones shown and still in Notification Center, newest first
+    topo notify settings                what the person allows: alerts, sound, the lock screen, summaries
 
-    A notification is not titled list or cancel: those words are the forms above.
+    A notification is not titled list, cancel, delivered or settings: those words are the forms above.
+    settings asks for no permission: it says whether there is one.
 
     DATE is 2026-09-27T14:30 (the phone's time zone) or 2026-09-27T14:30:00-07:00.
     """
@@ -44,13 +69,23 @@ struct NotifyTool: Tool {
     enum Call: Equatable {
         case list
         case cancel(id: String)
+        case delivered
+        case settings
         /// Due at `at`, or `after` seconds from when it is scheduled, or now when neither.
         case schedule(title: String, body: String?, at: Date?, after: TimeInterval?)
     }
 
     func run(_ arguments: [String]) async -> ToolReply {
-        await PhoneTool.run(authorizer, broker: broker, usage: usage, parse: { try parse(arguments) }) { call in
+        await PhoneTool.run({ $0 == .settings ? nil : authorizer }, broker: broker, usage: usage, parse: { try parse(arguments) }) { call in
             switch call {
+            case .delivered:
+                // Every one: the system hands an app only its own, and those iCloud delivered carry
+                // ids Topo did not choose.
+                let lines = await scheduler.delivered().sorted { $0.at > $1.at }
+                    .map { PhoneTool.line([$0.id, $0.title, "shown " + ToolDates.write($0.at)]) }
+                return .ok(PhoneTool.lines(lines, none: "nothing of Topo's is in Notification Center"))
+            case .settings:
+                return .ok(Self.lines(await scheduler.standing()).joined(separator: "\n") + "\n")
             case .list:
                 let lines = await scheduler.pending().filter { $0.id.hasPrefix(Self.prefix) }
                     .sorted { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }
@@ -71,10 +106,32 @@ struct NotifyTool: Tool {
         }
     }
 
+    /// What `topo notify settings` answers: one setting a line.
+    static func lines(_ standing: NotificationStanding) -> [String] {
+        [
+            "authorization: \(standing.authorization)",
+            "alerts: \(standing.alerts)",
+            "sound: \(standing.sound)",
+            "lock screen: \(standing.lockScreen)",
+            "notification center: \(standing.notificationCenter)",
+            "time sensitive: \(standing.timeSensitive)",
+            "scheduled summary: \(standing.scheduledSummary)",
+            "previews: \(standing.previews)",
+        ]
+    }
+
     /// The call the arguments make, or why they make none: nothing here needs the permission.
     func parse(_ arguments: [String]) throws -> Call {
         let parsed = try Arguments(arguments, options: ["at", "in"])
         switch parsed.words.first {
+        case "delivered" where parsed.words.count == 1:
+            try parsed.only([], for: "notify delivered")
+            return .delivered
+        case "settings" where parsed.words.count == 1:
+            try parsed.only([], for: "notify settings")
+            return .settings
+        case "delivered", "settings":
+            throw Misuse("notify \(parsed.words[0]) takes nothing more")
         case "list" where parsed.words.count == 1:
             try parsed.only([], for: "notify list")
             return .list
@@ -100,7 +157,7 @@ struct NotifyTool: Tool {
             }
             return .schedule(title: title, body: body, at: nil, after: nil)
         default:
-            throw Misuse("notify takes a title, list or cancel")
+            throw Misuse("notify takes a title, list, cancel, delivered or settings")
         }
     }
 }
@@ -149,5 +206,61 @@ struct UserNotificationScheduler: NotificationScheduler {
         guard await center.pendingNotificationRequests().contains(where: { $0.identifier == id }) else { return false }
         center.removePendingNotificationRequests(withIdentifiers: [id])
         return true
+    }
+
+    func delivered() async -> [DeliveredNotification] {
+        await UNUserNotificationCenter.current().deliveredNotifications().map {
+            DeliveredNotification(id: $0.request.identifier, title: $0.request.content.title, at: $0.date)
+        }
+    }
+
+    func standing() async -> NotificationStanding {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        var alerts = Self.word(settings.alertSetting)
+        if settings.alertSetting == .enabled { alerts += " (\(Self.word(settings.alertStyle)))" }
+        return NotificationStanding(
+            authorization: Self.word(settings.authorizationStatus), alerts: alerts, sound: Self.word(settings.soundSetting),
+            lockScreen: Self.word(settings.lockScreenSetting), notificationCenter: Self.word(settings.notificationCenterSetting),
+            timeSensitive: Self.word(settings.timeSensitiveSetting), scheduledSummary: Self.word(settings.scheduledDeliverySetting),
+            previews: Self.word(settings.showPreviewsSetting))
+    }
+
+    /// A setting iOS does not offer Topo (one it never asked for, like the badge) is `not available`.
+    static func word(_ setting: UNNotificationSetting) -> String {
+        switch setting {
+        case .enabled: "on"
+        case .disabled: "off"
+        case .notSupported: "not available"
+        @unknown default: "unknown"
+        }
+    }
+
+    static func word(_ status: UNAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: "never asked"
+        case .denied: "denied"
+        case .authorized: "allowed"
+        case .provisional: "provisional (delivered quietly)"
+        case .ephemeral: "ephemeral"
+        @unknown default: "unknown"
+        }
+    }
+
+    static func word(_ style: UNAlertStyle) -> String {
+        switch style {
+        case .none: "no banner"
+        case .banner: "banners that leave by themselves"
+        case .alert: "banners that stay"
+        @unknown default: "unknown"
+        }
+    }
+
+    static func word(_ previews: UNShowPreviewsSetting) -> String {
+        switch previews {
+        case .always: "always"
+        case .whenAuthenticated: "when unlocked"
+        case .never: "never"
+        @unknown default: "unknown"
+        }
     }
 }
