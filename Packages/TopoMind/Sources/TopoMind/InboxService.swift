@@ -327,8 +327,8 @@ public actor InboxService {
     /// The group does not outlive the hub or the service: a cancelled call ends it within a second
     /// (`InboxService.stop`, the hub's quit), and a watcher process of its own (`MindProcess.watch`,
     /// the mind's) ends it when this process goes any other way, a crash or a kill included.
-    static func shell(_ command: String, in directory: URL, environment: [String: String],
-                      bound: TimeInterval = runBound) async -> Ran {
+    public static func shell(_ command: String, in directory: URL, environment: [String: String],
+                             bound: TimeInterval = runBound) async -> Ran {
         let stopped = Flag()
         // A call already cancelled starts nothing.
         guard !Task.isCancelled else { return Ran(status: 124, output: "") }
