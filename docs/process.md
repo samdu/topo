@@ -30,6 +30,16 @@ An item that is already built and owes only validation and a review needs no pla
 
 The rest is what changes, why, and what proves it. The proof section is explicit about what is proved by the suite, what by the simulator, and what only a physical device can show. A plan question the spec and the item do not settle goes to the PM, who rules (*Rulings*).
 
+## Both sides
+
+A capability planned for the phone or for the hub is planned for the other in the same plan: its half there, or the written reason it has none, citing Apple's page where the reason is the platform's. A half is left out when it would have nothing to act on there, when the platform gives it no route at all, or when the owner does not want it. A platform that lacks only the framework is not such a reason: that half is built another way, or leaving it out is put to the owner as a choice. How the second half is built is settled in this order:
+
+1. **The platform has the same framework, or a nearly identical one.** The half is the first one's implementation ported as closely as it can be: shared code with a thin shell on each platform, the same forms, output and exit codes. Wrapping somebody else's tool is the last resort.
+2. **It has no equivalent.** The half is built however suits that platform, prior art welcome.
+3. **It allows significantly more.** Forms beyond the first half's are fine, beside the shared ones.
+
+The rule stands while the work that brings the existing tools up to it (`docs/plans/hub-parity.md`) is parked.
+
 ## The steps
 
 1. **Build.** The engineer implements on its branch, pushes with `scripts/validate-and-push.sh` — which runs the suites the commit needs on buddybox, pushes only a green commit and posts the result to it (`docs/testing.md`), so a red suite means no PR — through the `buildbot` agent, which runs it in a fresh context and hands back only the verdict, and opens the PR **as a draft** on its first green commit, not its last: a branch that lives only on a Mac is seen by no janitor, no pane and no sweep, and work has been lost that way. What already runs in Daphne (samdu/daphne-assistant) is lifted as it stands, in the same PR as the feature that needs it, and changed only where Topo's architecture forces a change; it is not re-derived in stages, because every stage is a PR with its own suites and its own device round. Every later push goes the same way. The description is the contract: what was done, and a **Proof** section listing what was verified, as a checklist. A PR that does an issue's work says `Fixes #N` in its description, so the merge closes the issue. Anything only a device can show is an unchecked box — `- [ ] device: …`, worded as *Device checks* says. Every claim in it is exactly as strong as the code and the tests behind it: the reviewer reads the description literally, so an absolute — "every mutation", "nothing is written uncoordinated" — is a finding waiting for the one instance nobody grepped for, and a behaviour verified only on the device, or only by eye, is stated as that rather than as a property of the code.
@@ -45,6 +55,8 @@ A red suite is read one of two ways:
 
 - **The PR broke it.** The engineer fixes it. Nothing reaches the PM.
 - **The engineer believes it is flaky or environmental.** It says so to the PM, which is the arbiter and does not take its word: the evidence is the same test passing on a rerun of the same commit, or failing on main. The PM investigates, or has an investigator do it, and rules. Flaky: a fixer is dispatched at once, outside the cap of three sprint engineers, and the PR reruns once the fix lands. Not flaky: it goes back to the engineer as a real failure.
+
+A failure that keeps to one Mac gets a diagnosis assigned at its first or second occurrence. Pausing that Mac is a stopgap, reported alongside the fix being worked and never the response by itself (`docs/testing.md`, *A lent Mac that keeps failing*).
 
 ## Device checks
 
