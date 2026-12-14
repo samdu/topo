@@ -40,9 +40,10 @@ private let tune = "00000000000000A1"
 private let list = "00000000000000B2"
 private let song = #"{"songs":[{"id":"00000000000000A1","name":"Tide","artist":"The Lamps","album":"Harbour","seconds":222.4}]}"#
 
-private func speakers(_ rows: (name: String, kind: String, on: Bool)...) -> String {
-    let each = rows.map { #"{"name":"\#($0.name)","kind":"\#($0.kind)","available":\#($0.kind != "gone"),"selected":\#($0.on),"volume":30}"# }
-    return #"{"speakers":[\#(each.joined(separator: ","))]}"#
+/// Every speaker that is on is connected, unless the Music app is said not to reach `lost`.
+private func speakers(playing: Bool = false, airplay: Bool = true, lost: String = "", _ rows: (name: String, kind: String, on: Bool)...) -> String {
+    let each = rows.map { #"{"name":"\#($0.name)","kind":"\#($0.kind)","available":\#($0.kind != "gone"),"selected":\#($0.on),"active":\#($0.on && $0.name != lost),"volume":30,"audio":\#($0.kind != "Screen")}"# }
+    return #"{"speakers":[\#(each.joined(separator: ","))],"airplay":\#(airplay),"state":"\#(playing ? "playing" : "paused")"}"#
 }
 
 private let mac = speakers(("This Mac", "computer", true), ("Attic", "HomePod", false), ("Cook’s Corner", "HomePod", false), ("Shed", "gone", false))
@@ -184,7 +185,7 @@ final class MacMusicToolTests: XCTestCase {
         let script = Script(mac, "ok\n", after)
         let reply = await run(script, "speakers", "set", "cook's corner", "Attic", "attic")
         XCTAssertEqual(reply.text, """
-        the Music app is set to play to:
+        the Music app is set to play to, and whether the sound reaches them shows once it plays:
         Attic | HomePod | on | volume 30
         Cook’s Corner | HomePod | on | volume 30
 
@@ -206,6 +207,43 @@ final class MacMusicToolTests: XCTestCase {
         let reply = await run(twins, "speakers", "set", "Attic")
         XCTAssertTrue(reply.text.contains("does not name one speaker and no other"), reply.text)
         XCTAssertEqual(twins.acts, [])
+        // The script asks by name, so a screen that plays no sound shares one all the same.
+        let screen = Script(speakers(("Attic", "Screen", false), ("Attic", "HomePod", false)))
+        let shared = await run(screen, "speakers", "set", "Attic")
+        XCTAssertEqual(shared.status, ToolReply.failed)
+        XCTAssertEqual(screen.acts, [])
+        let listed = await run(screen, "speakers")
+        XCTAssertEqual(listed.text, "Attic | HomePod | off\n")
+    }
+
+    /// A speaker another device took stays chosen while Music plays out of the Mac, and choosing
+    /// it again connects nothing (music-butler's `airplay-findings.md`, Q1).
+    func testASpeakerChosenAndNotHeardIsConnectedAfreshAndNeverSaidAsPlaying() async {
+        let lost = speakers(playing: true, airplay: false, lost: "Attic", ("This Mac", "computer", false), ("Attic", "HomePod", true))
+        let back = speakers(playing: true, ("This Mac", "computer", false), ("Attic", "HomePod", true))
+        let listed = await run(Script(lost), "speakers")
+        XCTAssertEqual(listed.text, "This Mac | computer | off\nAttic | HomePod | on, not heard | volume 30\n")
+        let healed = Script(lost, "ok\n", back)
+        let reply = await run(healed, "speakers", "set", "Attic")
+        XCTAssertEqual(reply.text, "the Music app is playing to:\nAttic | HomePod | on | volume 30\n")
+        XCTAssertEqual(healed.acts, [["rechoose", "Attic"]])
+        let still = await run(Script(lost, "ok\n", lost), "speakers", "set", "Attic")
+        XCTAssertEqual(still.status, ToolReply.failed)
+        XCTAssertTrue(still.text.contains("the sound does not reach Attic"), still.text)
+        // Paused, Music says only that it let go; connected, the same choice is left alone.
+        let paused = Script(speakers(airplay: false, ("Attic", "HomePod", true)), "ok\n", speakers(("Attic", "HomePod", true)))
+        _ = await run(paused, "speakers", "set", "Attic")
+        XCTAssertEqual(paused.acts, [["rechoose", "Attic"]])
+        let same = Script(back, "ok\n", back)
+        _ = await run(same, "speakers", "set", "Attic")
+        XCTAssertEqual(same.acts, [["choose", "Attic"]])
+        // One of two connected, and the Mac alone, which has nothing to connect to.
+        let half = speakers(playing: true, lost: "Loft", ("Attic", "HomePod", true), ("Loft", "HomePod", true))
+        let partial = await run(Script(half, "ok\n", half), "speakers", "set", "Attic", "Loft")
+        XCTAssertTrue(partial.text.contains("does not reach Loft;"), partial.text)
+        let mac = speakers(playing: true, airplay: false, lost: "This Mac", ("This Mac", "computer", true))
+        let alone = await run(Script(mac, "ok\n", mac), "speakers", "set", "This Mac")
+        XCTAssertEqual(alone.text, "the Music app is playing to:\nThis Mac | computer | on | volume 30\n")
     }
 
     /// Music answers a choice it did not take as one it did.
@@ -213,6 +251,10 @@ final class MacMusicToolTests: XCTestCase {
         let reply = await run(Script(mac, "ok\n", mac), "speakers", "set", "Attic")
         XCTAssertEqual(reply.status, ToolReply.failed)
         XCTAssertEqual(reply.text, "topo: the Music app was asked to play to Attic, and has on: This Mac\n")
+        // Refused part of the way, what is on is still said.
+        let part = await run(Script(mac, "error\n-15014\nAn error of type -15014 has occurred.", mac), "speakers", "set", "Attic")
+        XCTAssertEqual(part.status, ToolReply.failed)
+        XCTAssertTrue(part.text.contains("has on: This Mac. the Music app refused that"), part.text)
         let beside = await run(Script(mac, "ok\n", speakers(("This Mac", "computer", true), ("Attic", "HomePod", true))), "speakers", "set", "Attic")
         XCTAssertEqual(beside.status, ToolReply.failed)
         let unread = await run(Script(answers: [(0, mac), (0, "ok\n"), (137, "")]), "speakers", "set", "Attic")
@@ -250,7 +292,7 @@ final class MacMusicToolTests: XCTestCase {
     func testTheScriptsAreHandedTheCallAsArgumentsAndNeverAsText() async throws {
         let name = "Attic\"; do shell script \"true"
         let script = Script("ok\n")
-        try await script.service.choose([name])
+        try await script.service.choose([name], afresh: false)
         XCTAssertEqual(script.ran, [Script.Ran(command: ScriptedMusic.actCommand, environment: [
             "TOPO_MUSIC_SCRIPT": ScriptedMusic.acts, "TOPO_MUSIC_OP": "choose", "TOPO_MUSIC_ARG": name,
         ], bound: ScriptedMusic.boundAfter)])
@@ -342,19 +384,20 @@ final class MacMusicToolTests: XCTestCase {
         var followed = [{persistentID: "C1", name: "New songs", tracks: collection(songs.slice(0, 1), song)}];
         var open = true, state = "playing", current = songs[0];
         var rooms = [
-          {name: "This Mac", kind: "computer", available: true, selected: true, soundVolume: 50, supportsAudio: true},
-          {name: "Screen", kind: "TV", available: true, selected: false, soundVolume: 50, supportsAudio: false},
-          {name: "Attic", kind: "HomePod", available: false, selected: false, soundVolume: 50, supportsAudio: true}
+          {name: "This Mac", kind: "computer", available: true, selected: true, active: false, soundVolume: 50, supportsAudio: true},
+          {name: "Screen", kind: "TV", available: true, selected: false, active: false, soundVolume: 50, supportsAudio: false},
+          {name: "Attic", kind: "HomePod", available: false, selected: false, active: true, soundVolume: 50, supportsAudio: true}
         ];
         \(setup)
         function Application() {
           return {
             running: function () { return open; }, playerState: function () { return state; }, playerPosition: function () { return 12.5; },
+            airplayEnabled: function () { return true; },
             get currentTrack() {
               function ask(p) { return function () { if (!current) throw failed(\(refusing ?? -1728)); return current[p]; }; }
               return {name: ask("name"), artist: ask("artist")};
             },
-            airplayDevices: collection(rooms, ["name", "kind", "available", "selected", "soundVolume", "supportsAudio"]),
+            airplayDevices: collection(rooms, ["name", "kind", "available", "selected", "active", "soundVolume", "supportsAudio"]),
             userPlaylists: collection(own, ["persistentID", "name", "specialKind"]),
             subscriptionPlaylists: collection(followed, ["persistentID", "name"]),
             libraryPlaylists: [{tracks: collection(songs, song)}]
@@ -414,10 +457,15 @@ final class MacMusicToolTests: XCTestCase {
     }
 
     func testTheScriptListsWhatPlaysSound() throws {
-        let rows = try XCTUnwrap(scripted("speakers").speakers)
-        XCTAssertEqual(rows.map(\.name), ["This Mac", "Attic"])
-        XCTAssertEqual(rows.map(\.selected), [true, false])
-        XCTAssertEqual(rows.map(\.available), [true, false])
+        let answer = try scripted("speakers")
+        let rows = try XCTUnwrap(answer.speakers)
+        XCTAssertEqual(rows.map(\.name), ["This Mac", "Screen", "Attic"])
+        XCTAssertEqual(rows.map(\.audio), [true, false, true])
+        XCTAssertEqual(rows.map(\.selected), [true, false, false])
+        XCTAssertEqual(rows.map(\.active), [false, false, true])
+        XCTAssertEqual(rows.map(\.available), [true, true, false])
+        XCTAssertEqual(answer.airplay, true)
+        XCTAssertEqual(answer.state, "playing")
         XCTAssertEqual(try scripted("speakers", with: "rooms = [];").speakers, [])
     }
 
@@ -427,7 +475,10 @@ final class MacMusicToolTests: XCTestCase {
             let answer = try scripted(operation, "A1", refusing: ScriptedMusic.notAllowed)
             XCTAssertEqual(answer.number, ScriptedMusic.notAllowed, operation)
         }
-        XCTAssertEqual(try scripted("now", with: "current = null;", refusing: ScriptedMusic.notAllowed).number, ScriptedMusic.notAllowed)
+        // No current track is -1728; any other number is Music not answering, and not nothing queued.
+        for number in [ScriptedMusic.notAllowed, -1712] {
+            XCTAssertEqual(try scripted("now", with: "state = 'stopped'; current = null;", refusing: number).number, number)
+        }
     }
 
     /// The acting script is run by no suite: what it must hold is read off its text.
@@ -437,6 +488,35 @@ final class MacMusicToolTests: XCTestCase {
         let first = try XCTUnwrap(acts.range(of: #"tell application "Music""#))
         XCTAssertLessThan(guarded.lowerBound, first.lowerBound)
         XCTAssertTrue(acts.contains("if not keepsComputer then set selected of (every AirPlay device whose kind is computer) to false"))
-        for act in MacTransport.allCases { XCTAssertTrue(acts.contains("theAct is \"\(act.rawValue)\""), act.rawValue) }
+        XCTAssertTrue(acts.contains(#"if theAct is in {"pause", "next", "previous"} then"#))
+        for (act, words) in [("play", "play"), ("pause", "pause"), ("next", "next track"), ("previous", "previous track")] {
+            XCTAssertTrue(acts.contains("if theAct is \"\(act)\" then\n      tell application \"Music\" to \(words)\n"), act)
+        }
+        XCTAssertTrue(acts.contains("whose persistent ID is theWord) with once"))
+        // Let go of by way of the Mac, and then chosen.
+        let away = try XCTUnwrap(acts.range(of: #"if theAct is "rechoose" then set current AirPlay devices to {first AirPlay device whose kind is computer}"#))
+        let chosen = try XCTUnwrap(acts.range(of: "set current AirPlay devices to theTargets"))
+        XCTAssertLessThan(away.lowerBound, chosen.lowerBound)
+    }
+
+    /// The tool service has answered for a cancelled call: nothing more is asked of Music for it.
+    func testACancelledCallActsOnNothing() async {
+        let script = Script(song, "ok\n")
+        let inner = script.service
+        let service = ScriptedMusic { command, environment, bound in
+            let ran = await inner.run(command, environment, bound)
+            withUnsafeCurrentTask { $0?.cancel() }
+            return ran
+        }
+        let reply = await Task { await MacMusicTool(service: service).run(["play", "song", tune]) }.value
+        XCTAssertEqual(reply, PhoneTool.late)
+        XCTAssertEqual(script.acts, [])
+        let before = Script("ok\n")
+        let early = await Task { () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            do { _ = try await before.service.transport(.next); return false } catch { return error is CancellationError }
+        }.value
+        XCTAssertTrue(early)
+        XCTAssertEqual(before.ran, [])
     }
 }

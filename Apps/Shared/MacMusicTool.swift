@@ -1,5 +1,5 @@
-// The hub's: MusicKit's player of the Music app is the phone's alone (`MusicTool`), so on a Mac the
-// Music app is asked by script, as Notes is (`NotesTool`). The watch and the television compile this
+// The hub's: MusicKit's player of the Music app is not on macOS, so on a Mac the Music app is asked
+// by script, as Notes is (`NotesTool`). The watch and the television compile this
 // folder too and link no tool service.
 #if canImport(TopoTools)
 import Foundation
@@ -32,9 +32,30 @@ struct MacSpeaker: Sendable, Equatable {
     var name: String
     var kind: String
     var available: Bool
-    /// Chosen, which is not heard: a speaker another device has taken can read so until Music plays.
+    /// Chosen, which is not heard: one another device has taken can stay so while the sound comes
+    /// out of the Mac.
     var selected: Bool
+    /// Music is connected to it. Read only while Music plays, and never off the Mac itself, whose
+    /// own is wrong.
+    var active: Bool
     var volume: Int?
+    /// False for a screen that takes video alone, which is no speaker but has a name all the same.
+    var sounds = true
+
+    var isMac: Bool { kind == "computer" }
+}
+
+struct MacSpeakers: Sendable, Equatable {
+    var all: [MacSpeaker]
+    var playing: Bool
+    /// Music's AirPlay is on: off, what it plays comes out of the Mac whatever is selected.
+    var airplay: Bool
+
+    var listed: [MacSpeaker] { all.filter(\.sounds) }
+    var selected: [MacSpeaker] { all.filter(\.selected) }
+    /// The speakers chosen that the sound does not reach. While nothing plays, Music says only
+    /// whether it has let go of them all.
+    var unheard: [MacSpeaker] { selected.filter { !$0.isMac && !(airplay && (!playing || $0.active)) } }
 }
 
 enum MacTransport: String, Sendable, Equatable, CaseIterable {
@@ -56,9 +77,10 @@ protocol MacMusicService: Sendable {
     func play(playlist id: String) async throws
     /// False when Music is not open and was left so; `play` opens it.
     func transport(_ act: MacTransport) async throws -> Bool
-    func speakers() async throws -> [MacSpeaker]
-    /// Plays to the speakers of those names, and to no other.
-    func choose(_ names: [String]) async throws
+    func speakers() async throws -> MacSpeakers
+    /// Plays to the speakers of those names, and to no other; `afresh` lets go of them first, since
+    /// choosing again what is chosen connects nothing.
+    func choose(_ names: [String], afresh: Bool) async throws
     /// Adds the file to the library; the song's id and title where Music says them.
     func add(path: String) async throws -> (id: String, title: String)?
 }
@@ -70,7 +92,7 @@ struct MacMusicTool: Tool {
     /// What `~/` in a path is.
     var home: String = NSHomeDirectory()
 
-    /// As the phone's: at most this many playlists, songs of one, or songs played lately.
+    /// At most this many playlists, songs of one, or songs played lately.
     static let listed = 100
     static let lately = 25
     /// What a search answers unless `--limit` says, and the most it may.
@@ -89,8 +111,10 @@ struct MacMusicTool: Tool {
     topo music play                     carry on with what is paused
     topo music play song|playlist ID    play that now, in place of what was on; an id from this Mac's own listings
     topo music pause | next | previous
-    topo music speakers                 the speakers Music can play to: name, kind, on or off, volume of those on
-    topo music speakers set NAME…       play to these speakers and no others, each name as listed
+    topo music speakers                 the speakers Music can play to: name, kind, on or off, volume of those on;
+                                        "on, not heard" is chosen but not connected, as when another device took it
+    topo music speakers set NAME…       play to these speakers and no others, each name as listed; a set of the
+                                        same ones again connects afresh those not heard
     topo music import PATH              add an audio file on this Mac to its Music library
 
     This is the Music app of the Mac the hub runs on, and whatever it plays is heard in the house. Another
@@ -156,8 +180,8 @@ struct MacMusicTool: Tool {
                 return .ok("asked the Music app to \(act.rawValue); \(now.map { "it has: \(Self.said($0))" } ?? "what it has now could not be read")\n")
             case .speakers:
                 let speakers = try await service.speakers()
-                var lines = speakers.map(Self.line)
-                if Self.alone(speakers) { lines.append(Self.finding) }
+                var lines = speakers.listed.map { Self.line($0, heard: !speakers.playing || !speakers.unheard.contains($0)) }
+                if Self.alone(speakers.listed) { lines.append(Self.finding) }
                 return .ok(PhoneTool.lines(lines, none: "the Music app lists no speakers"))
             case let .choose(names):
                 return .ok(try await choose(names))
@@ -170,27 +194,40 @@ struct MacMusicTool: Tool {
     }
 
     /// The names are matched to what Music lists before anything is changed, and what Music then has
-    /// on is read back: it can keep the Mac on beside the rest, or let a speaker go without a word.
+    /// is read back: it can keep the Mac on beside the rest, or play out of the Mac with a speaker
+    /// still chosen.
     private func choose(_ names: [String]) async throws -> String {
-        let speakers = try await service.speakers()
-        let wanted = try Self.resolve(names, among: speakers)
-        try await service.choose(wanted)
-        let after: [MacSpeaker]
+        let before = try await service.speakers()
+        let wanted = try Self.resolve(names, among: before.all)
+        let asked = "the Music app was asked to play to \(wanted.joined(separator: ", "))"
+        var refusal: ToolFailure?
+        do {
+            try await service.choose(wanted, afresh: Set(before.selected.map(\.name)) == Set(wanted) && !before.unheard.isEmpty)
+        } catch let failure as ToolFailure where failure.status == ToolReply.failed {
+            // It may have been refused part of the way: what it has on is said all the same.
+            refusal = failure
+        }
+        let after: MacSpeakers
         do {
             after = try await service.speakers()
         } catch let failure as ToolFailure {
-            throw ToolFailure("the Music app was asked to play to \(wanted.joined(separator: ", ")), and what it has on could not be read: \(failure.text)",
-                              status: failure.status)
+            throw ToolFailure("\(asked), and what it has on could not be read: \((refusal ?? failure).text)", status: failure.status)
         }
-        let on = after.filter(\.selected).map(\.name)
-        guard Set(on) == Set(wanted) else {
-            throw ToolFailure("the Music app was asked to play to \(wanted.joined(separator: ", ")), and has on: \(on.isEmpty ? "none" : on.map(PhoneTool.flat).joined(separator: ", "))")
+        let on = after.selected.map(\.name)
+        let said = on.isEmpty ? "none" : on.map(PhoneTool.flat).joined(separator: ", ")
+        if let refusal { throw ToolFailure("\(asked), and has on: \(said). \(refusal.text)") }
+        guard Set(on) == Set(wanted) else { throw ToolFailure("\(asked), and has on: \(said)") }
+        let unheard = after.unheard
+        if after.playing, !unheard.isEmpty {
+            throw ToolFailure("\(asked), and the sound does not reach \(unheard.map { PhoneTool.flat($0.name) }.joined(separator: ", ")); it may be coming out of this Mac. Another device may have taken it; the same call again connects it afresh")
         }
-        return PhoneTool.lines(["the Music app is set to play to:"] + after.filter(\.selected).map(Self.line), none: "")
+        let lines = after.selected.map { Self.line($0, heard: true) }
+        return PhoneTool.lines([after.playing ? "the Music app is playing to:" : "the Music app is set to play to, and whether the sound reaches them shows once it plays:"] + lines, none: "")
     }
 
     /// The speakers the names mean, as Music spells them: each whole, in either case and either apostrophe.
-    static func resolve(_ names: [String], among speakers: [MacSpeaker]) throws -> [String] {
+    static func resolve(_ names: [String], among all: [MacSpeaker]) throws -> [String] {
+        let speakers = all.filter(\.sounds)
         func folded(_ name: String) -> String {
             name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "’", with: "'").lowercased()
         }
@@ -204,7 +241,7 @@ struct MacMusicTool: Tool {
                                   + (alone(speakers) ? ". \(finding)" : ""))
             }
             // The script asks for a speaker by its name, one to a line.
-            guard found.count == 1, speaker.name.rangeOfCharacter(from: .newlines) == nil else {
+            guard found.count == 1, all.filter({ $0.name == speaker.name }).count == 1, speaker.name.rangeOfCharacter(from: .newlines) == nil else {
                 throw ToolFailure("\(PhoneTool.flat(name)) does not name one speaker and no other; nothing was changed. The person can rename one in the Home app")
             }
             guard speaker.available else {
@@ -216,7 +253,7 @@ struct MacMusicTool: Tool {
     }
 
     /// Only the Mac itself is listed, which is also how the list reads while Music looks for the rest.
-    static func alone(_ speakers: [MacSpeaker]) -> Bool { speakers.allSatisfy { $0.kind == "computer" } }
+    static func alone(_ speakers: [MacSpeaker]) -> Bool { speakers.allSatisfy(\.isMac) }
     static let finding = "a Music app opened just now takes up to half a minute to find the speakers in the house; ask again then"
 
     /// The file the path names, if it is one Music adds as a song: a playlist's or a library's own
@@ -238,7 +275,8 @@ struct MacMusicTool: Tool {
     }
 
     private static func missing(_ kind: Kind, _ id: String) -> ToolFailure {
-        ToolFailure("no \(kind.rawValue) with the id \(id) in this Mac's Music library")
+        ToolFailure("no \(kind.rawValue) with the id \(id) in this Mac's Music library"
+                    + (kind == .song ? "; a song only on a playlist the person follows is played with its playlist" : ""))
     }
 
     private static func listing(_ lines: [String], more: Int) -> [String] {
@@ -249,8 +287,8 @@ struct MacMusicTool: Tool {
         PhoneTool.line(["song", song.id, song.title, song.artist, song.album, song.seconds.map(length)])
     }
 
-    static func line(_ speaker: MacSpeaker) -> String {
-        PhoneTool.line([speaker.name, speaker.kind, speaker.selected ? "on" : "off",
+    static func line(_ speaker: MacSpeaker, heard: Bool) -> String {
+        PhoneTool.line([speaker.name, speaker.kind, speaker.selected ? (heard ? "on" : "on, not heard") : "off",
                         speaker.selected ? speaker.volume.map { "volume \($0)" } : nil, speaker.available ? nil : "not available"])
     }
 
@@ -263,7 +301,7 @@ struct MacMusicTool: Tool {
         }
     }
 
-    /// `3:42`, `1:02:05`, as the phone's.
+    /// `3:42`, `1:02:05`.
     static func length(_ seconds: TimeInterval) -> String {
         guard seconds.isFinite, seconds >= 0, seconds < 1e7 else { return "0:00" }
         let whole = Int(seconds.rounded())
@@ -374,18 +412,19 @@ struct ScriptedMusic: MacMusicService {
             now.name = text(app.currentTrack.name());
             now.artist = text(app.currentTrack.artist());
             now.position = number(app.playerPosition());
-          } catch (e) { if (e.errorNumber === -1743) throw e; }
+          } catch (e) { if (e.errorNumber !== -1728) throw e; }
           return JSON.stringify(now);
         }
         if (op === "speakers") {
           var d = app.airplayDevices, speakers = [];
           var names = all(function () { return d.name(); });
-          if (names.length === 0) return JSON.stringify({speakers: []});
-          var kinds = d.kind(), available = d.available(), selected = d.selected(), volumes = d.soundVolume(), audio = d.supportsAudio();
+          var answer = {speakers: speakers, airplay: !!app.airplayEnabled(), state: String(app.playerState())};
+          if (names.length === 0) return JSON.stringify(answer);
+          var kinds = d.kind(), available = d.available(), selected = d.selected(), active = d.active(), volumes = d.soundVolume(), audio = d.supportsAudio();
           for (var i = 0; i < names.length; i++) {
-            if (audio[i]) speakers.push({name: String(names[i]), kind: String(kinds[i]), available: !!available[i], selected: !!selected[i], volume: number(volumes[i])});
+            speakers.push({name: String(names[i]), kind: String(kinds[i]), available: !!available[i], selected: !!selected[i], active: !!active[i], volume: number(volumes[i]), audio: !!audio[i]});
           }
-          return JSON.stringify({speakers: speakers});
+          return JSON.stringify(answer);
         }
         if (op === "playlists" || op === "playlist") {
           var lists = [], own = app.userPlaylists, followed = app.subscriptionPlaylists;
@@ -450,7 +489,9 @@ struct ScriptedMusic: MacMusicService {
     /// Answers `ok`, with an added song's id and title on lines of their own; `closed` where Music is
     /// not open and the act is not one to open it for; or `error`, Apple's number and its words.
     /// A choice of speakers made while the Mac alone is on keeps the Mac on beside them, so the Mac
-    /// is turned off after it unless it was asked for. A file is named outside the block that
+    /// is turned off after it unless it was asked for. Choosing what is already chosen does nothing,
+    /// so `rechoose` goes by way of the Mac. While Music plays, a choice waits up to 5 s for every
+    /// speaker to be connected. A file is named outside the block that
     /// speaks to Music, which cannot make one of a path itself.
     static let acts = #"""
     on run argv
@@ -472,18 +513,33 @@ struct ScriptedMusic: MacMusicService {
           tell application "Music" to play (first track of library playlist 1 whose persistent ID is theWord) with once
         else if theAct is "playlist" then
           tell application "Music" to play (first playlist whose persistent ID is theWord)
-        else if theAct is "choose" then
+        else if theAct is "choose" or theAct is "rechoose" then
           set theNames to paragraphs of theWord
           tell application "Music"
             set theTargets to {}
+            set theRooms to {}
             set keepsComputer to false
             repeat with aName in theNames
               set aDevice to AirPlay device (aName as text)
-              if kind of aDevice is computer then set keepsComputer to true
+              if kind of aDevice is computer then
+                set keepsComputer to true
+              else
+                set end of theRooms to aDevice
+              end if
               set end of theTargets to aDevice
             end repeat
+            if theAct is "rechoose" then set current AirPlay devices to {first AirPlay device whose kind is computer}
             set current AirPlay devices to theTargets
             if not keepsComputer then set selected of (every AirPlay device whose kind is computer) to false
+            repeat 10 times
+              if (count of theRooms) is 0 or player state is not playing then exit repeat
+              set allHeard to AirPlay enabled
+              repeat with aRoom in theRooms
+                if not (active of (contents of aRoom)) then set allHeard to false
+              end repeat
+              if allHeard then exit repeat
+              delay 0.5
+            end repeat
           end tell
         else if theAct is "add" then
           set theFile to POSIX file theWord
@@ -528,7 +584,9 @@ struct ScriptedMusic: MacMusicService {
             var kind: String
             var available: Bool
             var selected: Bool
+            var active: Bool
             var volume: Int?
+            var audio: Bool
         }
 
         var error: String?
@@ -544,6 +602,7 @@ struct ScriptedMusic: MacMusicService {
         var songs: [Song]?
         var more: Int?
         var speakers: [Speaker]?
+        var airplay: Bool?
     }
 
     func playlists(limit: Int) async throws -> (playlists: [MacPlaylist], more: Int) {
@@ -585,15 +644,19 @@ struct ScriptedMusic: MacMusicService {
         return .open(state: seeking ? "seeking" : state, title: Self.said(answer.name), artist: Self.said(answer.artist), at: answer.position ?? 0)
     }
 
-    func speakers() async throws -> [MacSpeaker] {
-        guard let speakers = try await read("speakers").speakers else { throw Self.unreadable }
-        return speakers.map { MacSpeaker(name: $0.name, kind: $0.kind, available: $0.available, selected: $0.selected, volume: $0.volume) }
+    func speakers() async throws -> MacSpeakers {
+        let answer = try await read("speakers")
+        guard let speakers = answer.speakers, let airplay = answer.airplay, let state = answer.state else { throw Self.unreadable }
+        return MacSpeakers(all: speakers.map {
+            MacSpeaker(name: $0.name, kind: $0.kind, available: $0.available, selected: $0.selected, active: $0.active,
+                       volume: $0.volume, sounds: $0.audio)
+        }, playing: state == "playing", airplay: airplay)
     }
 
     func play(song id: String) async throws { _ = try await act("song", id, after: true) }
     func play(playlist id: String) async throws { _ = try await act("playlist", id, after: true) }
     func transport(_ act: MacTransport) async throws -> Bool { try await self.act(act.rawValue) != ["closed"] }
-    func choose(_ names: [String]) async throws { _ = try await act("choose", names.joined(separator: "\n"), after: true) }
+    func choose(_ names: [String], afresh: Bool) async throws { _ = try await act(afresh ? "rechoose" : "choose", names.joined(separator: "\n"), after: true) }
 
     func add(path: String) async throws -> (id: String, title: String)? {
         let lines = try await act("add", path)
