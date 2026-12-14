@@ -625,10 +625,12 @@ indirect enum WidgetNode: Equatable, Sendable {
             return left > 0 ? String(Int(left / 60)) : past ?? "0"
         }
 
-        /// The moment after `now` at which `minutes` draws something else, or nil once `date` has come.
+        /// The moment after `now` at which `minutes` draws something else, or nil once `date` has
+        /// come, or where it is so far off that its minutes are not told apart.
         static func nextMinute(to date: Date, after now: Date) -> Date? {
             let left = date.timeIntervalSince(now) - instant
-            return left > 0 ? date - (left / 60).rounded(.down) * 60 : nil
+            let next = date - (left / 60).rounded(.down) * 60
+            return left > 0 && next > now ? next : nil
         }
     }
 
@@ -1117,7 +1119,7 @@ final class WidgetReader {
         text.dateStyle = fields.named("dateStyle", WidgetNode.Text.DateStyle.self) ?? .relative
         let past = words(fields, "past")
         if activity, text.dateStyle == .minutes {
-            fields.note("dateStyle", "is minutes, which an activity has no timeline to count down by, so it is drawn relative; timer counts by itself")
+            fields.note("dateStyle", "is minutes, which an activity has no timeline to count down by, so it is drawn relative, with no past; timer counts by itself")
             text.dateStyle = .relative
         } else if text.date != nil, text.dateStyle == .minutes {
             text.past = past

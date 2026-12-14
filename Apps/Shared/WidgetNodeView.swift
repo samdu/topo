@@ -47,8 +47,8 @@ struct WidgetContext: Sendable {
     /// The moment the entry stands for: where a progress bar's caret is drawn in its window, and
     /// what a text's `minutes` are counted from.
     var now = Date()
-    /// No entry comes after this one (the watch's Smart Stack card), so `minutes` would stand still
-    /// and is drawn `relative`, which the system ticks.
+    /// No entry comes after this one (the watch's Smart Stack card), so `minutes` would stand still:
+    /// to a time still ahead it is drawn `relative`, which the system ticks.
     var standsAlone = false
 }
 
@@ -127,7 +127,7 @@ struct WidgetNodeView: View {
 
     private func words(_ text: WidgetNode.Text) -> Text {
         guard let date = text.date else { return Text(verbatim: text.text) }
-        let drawn = text.dateStyle == .minutes && !context.standsAlone
+        let drawn = text.dateStyle == .minutes && !(context.standsAlone && date > context.now)
             ? Text(verbatim: text.minutes(to: date, at: context.now))
             : Text(date, style: Self.dateStyles[text.dateStyle] ?? .relative)
         return text.text.isEmpty ? drawn : Text(verbatim: text.text + " ") + drawn

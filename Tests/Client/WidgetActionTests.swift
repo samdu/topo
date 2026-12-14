@@ -554,7 +554,7 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(counted(one, from: now), ["0: 1", "30: 0", "90: gone"])
         XCTAssertEqual(one.policy, .never)
 
-        // Three departures, two with minutes that turn at other seconds, one inside a control's label.
+        // Three departures, one with minutes that turn at other seconds, inside a control's label.
         let whole = Date(timeIntervalSince1970: 1_800_000_000)
         let label = #"{"kind": "button", "id": "b", "label": [\#(minutes(whole + 100))], "action": {"kind": "open"}}"#
         let three = try timeline(#"{"families": {"systemSmall": {"kind": "hstack", "children": [\#(minutes(whole + 20)), \#(label), \#(minutes(whole + 140))]}}}"#, now: whole)
@@ -587,9 +587,32 @@ final class WidgetActionTests: XCTestCase {
         let cut = try timeline(#"{"until": "\#(dates.string(from: now + 150))", "families": {"systemSmall": \#(far)}}"#, now: now)
         XCTAssertEqual(cut.entries.map { $0.date.timeIntervalSince(now) }, [0, 60, 120, 150])
         XCTAssertEqual(cut.policy, .after(now + 150))
+        let onAMinute = try timeline(#"{"until": "\#(dates.string(from: now + 120))", "families": {"systemSmall": \#(far)}}"#, now: now)
+        XCTAssertEqual(onAMinute.entries.map { $0.date.timeIntervalSince(now) }, [0, 60, 120])
     }
 
-    /// More times than have entries of their own: bounded, and each drawn right at every entry.
+    /// Six departures that fit have every one of their minutes, each number right until the next
+    /// entry; a date past telling apart takes no entries from them.
+    func testEveryTimeThatFitsIsRightUntilTheNextEntry() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let times = [420, 841, 1262, 1685, 2110, 2400].map { now + TimeInterval($0) }
+        let far = #"{"kind": "text", "date": "1000000-01-01T00:00:17Z", "dateStyle": "minutes"}"#
+        let texts = (times.map { minutes($0) } + [far]).joined(separator: ", ")
+        let made = try timeline(#"{"families": {"systemSmall": {"kind": "vstack", "children": [\#(texts)]}}}"#, now: now)
+        XCTAssertLessThan(made.entries.count, SurfaceProvider.minuteEntries)
+        XCTAssertEqual(made.policy, .never)
+        XCTAssertEqual(made.entries.last?.date, times.last)
+        for (entry, next) in zip(made.entries, made.entries.dropFirst()) {
+            XCTAssertLessThan(entry.date, next.date)
+            let justBefore = next.date - 0.5
+            for time in times where time > justBefore {
+                let drawn = WidgetNode.Text().minutes(to: time, at: entry.date)
+                XCTAssertEqual(drawn, String(Int(time.timeIntervalSince(justBefore) / 60)), "at \(entry.date.timeIntervalSince(now)) s")
+            }
+        }
+    }
+
+    /// More times than have entries of their own: bounded, and still forty minutes or so of them.
     func testManyTimesKeepToTheSoonestsMinutes() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let many = (0..<20).map { minutes(now + 3600 + Double($0) * 61) }.joined(separator: ", ")

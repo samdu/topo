@@ -72,8 +72,9 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     /// How many entries texts counting `minutes` are given before the provider is asked again: two
     /// hours of one time, forty minutes of three whose minutes turn at different seconds.
     static let minuteEntries = 120
-    /// How many of the times still ahead, the soonest first, have an entry at each of their
-    /// minutes. One past these is drawn afresh at the others' entries, so it lags by under a minute.
+    /// Where every time's minutes do not fit in `minuteEntries`, how many of the times still ahead,
+    /// the soonest first, have an entry at each of theirs. One past these is drawn afresh at the
+    /// others' entries, so it lags by under a minute.
     static let minuteTimes = 3
 
     /// One entry now; while a progress bar's mark runs, one every `markStep` with the caret moved
@@ -113,8 +114,8 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     }
 
     /// The moments after `now` and before `end` at which a text drawn as `minutes` changes, in
-    /// order, the last of them its time itself: at most `minuteEntries`, of the soonest
-    /// `minuteTimes` times still ahead at each.
+    /// order: every one of every time's when they fit in `minuteEntries`, and otherwise that many of
+    /// the soonest `minuteTimes` times still ahead at each.
     static func minuteMoments(_ surface: Surface, after now: Date, before end: Date) -> [Date] {
         guard case .drawn(let node, _, _, _) = surface else { return [] }
         var times: Set<Date> = []
@@ -122,15 +123,19 @@ struct SurfaceProvider: AppIntentTimelineProvider {
             if case .text(let text) = each, text.dateStyle == .minutes, let date = text.date { times.insert(date) }
         }
         let soonest = times.sorted()
-        var moments: [Date] = []
-        var moment = now
-        while moments.count < minuteEntries,
-              let next = soonest.lazy.compactMap({ WidgetNode.Text.nextMinute(to: $0, after: moment) }).prefix(minuteTimes).min(),
-              next < end {
-            moments.append(next)
-            moment = next
+        func moments(of count: Int) -> [Date] {
+            var moments: [Date] = []
+            var moment = now
+            while moments.count < minuteEntries,
+                  let next = soonest.lazy.compactMap({ WidgetNode.Text.nextMinute(to: $0, after: moment) }).prefix(count).min(),
+                  next < end {
+                moments.append(next)
+                moment = next
+            }
+            return moments
         }
-        return moments
+        let every = moments(of: soonest.count)
+        return every.count < minuteEntries ? every : moments(of: minuteTimes)
     }
 
     /// The latest end of a mark still running after `now` in what is drawn, or nil.

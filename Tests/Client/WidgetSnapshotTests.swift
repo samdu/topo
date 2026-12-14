@@ -73,9 +73,9 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     static func render(_ node: WidgetNode, family: WidgetFamilyName, size: CGSize, dark: Bool,
-                       privateText: Bool = false, failed: Set<String> = [], now: Date = Date()) throws -> CGImage {
+                       privateText: Bool = false, failed: Set<String> = [], now: Date = Date(), standsAlone: Bool = false) throws -> CGImage {
         let context = WidgetContext(slot: "fixture", revision: 1, family: family, images: ["photo": photo], privateText: privateText,
-                                    failed: failed, now: now)
+                                    failed: failed, now: now, standsAlone: standsAlone)
         let view = WidgetNodeView(node: node, context: context)
             .padding(family.isAccessory ? 0 : 16)
             .frame(width: size.width, height: size.height)
@@ -311,11 +311,22 @@ final class WidgetSnapshotTests: XCTestCase {
         func drawn(_ text: WidgetNode.Text, at moment: Date) throws -> [UInt8] {
             Self.pixels(try Self.render(.text(text), family: .systemSmall, size: size, dark: false, now: moment))
         }
-        let text = WidgetNode.Text(text: "Bus", date: now + 7 * 60 + 30, dateStyle: .minutes, past: "gone")
-        for (moment, words) in [(now, "Bus 7"), (now + 30, "Bus 6"), (now + 7 * 60, "Bus 0"), (now + 8 * 60, "Bus gone")] {
+        let text = WidgetNode.Text(text: "Bus", date: now + 450, dateStyle: .minutes, past: "gone")
+        let cases: [(TimeInterval, String)] = [(0, "Bus 7"), (30, "Bus 6"), (420, "Bus 0"), (480, "Bus gone")]
+        for (later, words) in cases {
+            let moment = now + later
             XCTAssertEqual(Self.changed(try drawn(text, at: moment), try drawn(.init(text: words), at: moment)), 0, words)
         }
         XCTAssertGreaterThan(Self.changed(try drawn(text, at: now), try drawn(text, at: now + 30)), 0, "two moments, one picture")
+
+        // With no entry to come after it, a time ahead is the system's to tick, and one gone is `past`.
+        func alone(_ text: WidgetNode.Text) throws -> [UInt8] {
+            Self.pixels(try Self.render(.text(text), family: .systemSmall, size: size, dark: false, standsAlone: true))
+        }
+        let ahead = Date() + 3600 + 1800
+        XCTAssertGreaterThan(Self.changed(try alone(.init(date: ahead, dateStyle: .minutes)), try drawn(.init(date: ahead, dateStyle: .minutes), at: Date())), 0,
+                             "a card that cannot count drew the number")
+        XCTAssertEqual(Self.changed(try alone(.init(date: Date() - 300, dateStyle: .minutes, past: "gone")), try alone(.init(text: "gone"))), 0)
     }
 
     /// A control whose last run failed is drawn with its mark: each control of each fixture, marked,

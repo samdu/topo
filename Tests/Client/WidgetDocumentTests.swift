@@ -135,7 +135,8 @@ final class WidgetDocumentTests: XCTestCase {
     func testMinutesAreWholeAndNeverNegative() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         var text = WidgetNode.Text()
-        for (left, drawn) in [(7 * 60 + 59.0, "7"), (7 * 60 + 1, "7"), (7 * 60, "6"), (61, "1"), (60, "0"), (1, "0"), (0, "0"), (-600, "0")] {
+        let cases: [(TimeInterval, String)] = [(479, "7"), (421, "7"), (420, "6"), (61, "1"), (60, "0"), (1, "0"), (0, "0"), (-600, "0")]
+        for (left, drawn) in cases {
             XCTAssertEqual(text.minutes(to: now + left, at: now), drawn, "\(left) s")
         }
         text.past = "gone"
