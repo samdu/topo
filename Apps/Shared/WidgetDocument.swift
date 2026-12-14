@@ -625,12 +625,15 @@ indirect enum WidgetNode: Equatable, Sendable {
             return left > 0 ? String(Int(left / 60)) : past ?? "0"
         }
 
+        /// The furthest a time is counted to, about thirty years: a `Date` past some thousands of
+        /// centuries no longer tells its own minutes apart.
+        static let furthest: TimeInterval = 1e9
+
         /// The moment after `now` at which `minutes` draws something else, or nil once `date` has
-        /// come, or where it is so far off that its minutes are not told apart.
+        /// come or while it is past `furthest`.
         static func nextMinute(to date: Date, after now: Date) -> Date? {
             let left = date.timeIntervalSince(now) - instant
-            let next = date - (left / 60).rounded(.down) * 60
-            return left > 0 && next > now ? next : nil
+            return left > 0 && left < furthest ? date - (left / 60).rounded(.down) * 60 : nil
         }
     }
 
