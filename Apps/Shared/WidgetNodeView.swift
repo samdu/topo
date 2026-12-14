@@ -237,8 +237,8 @@ struct WidgetNodeView: View {
         }
     }
 
-    /// Its sides are the most it takes rather than fixed, so one wider than its family (a tree
-    /// written for a larger one, say) is drawn to the edge and pushes nothing off the widget.
+    /// Its sides are fixed rather than the most it takes: a shape that could give way is the first
+    /// thing a crowded stack squeezes, to nothing.
     private func shapeView(_ shape: WidgetNode.Shape) -> some View {
         let width = shape.width.map { CGFloat($0) }, height = shape.height.map { CGFloat($0) }
         return Group {
@@ -247,7 +247,7 @@ struct WidgetNodeView: View {
             case .rectangle: RoundedRectangle(cornerRadius: shape.corner).fill(shape.colour?.color ?? Theme.highlight)
             }
         }
-        .frame(idealWidth: width, maxWidth: width, idealHeight: height, maxHeight: height)
+        .frame(width: width, height: height)
         .accessibilityHidden(true)
     }
 

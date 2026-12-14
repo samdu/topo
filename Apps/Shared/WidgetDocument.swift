@@ -661,7 +661,7 @@ indirect enum WidgetNode: Equatable, Sendable {
     }
 
     /// A filled shape: a rule, a swatch, a bar, or with both sides given a badge's ground. A side
-    /// given is the most it takes, less where there is less room, and one not given takes it all.
+    /// given is fixed, and one not given takes the room there is.
     struct Shape: Equatable, Sendable {
         enum Form: String, CaseIterable, Sendable { case capsule, rectangle }
         var form: Form = .rectangle

@@ -318,15 +318,15 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(Self.changed(plain, try drawn(.shape(.init(colour: .token(.highlight), width: 40, height: 20)), at: now)), 0)
     }
 
-    /// A shape wider and taller than the family is drawn to its edge, and what is beside it stays
-    /// where a shape that fits leaves it.
-    func testAShapeTooLargeForTheFamilyPushesNothingOff() throws {
-        func drawn(width: Double, height: Double) throws -> [UInt8] {
-            let stack = WidgetNode.Stack(axis: .vstack, children: [.text(.init(text: "Go")), .shape(.init(width: width, height: height))], alignment: "leading")
-            return Self.pixels(try Self.render(.stack(stack), family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false))
-        }
-        XCTAssertEqual(Self.changed(try drawn(width: 300, height: 4), try drawn(width: 138, height: 4)), 0)
-        XCTAssertEqual(Self.changed(try drawn(width: 400, height: 400), try drawn(width: 138, height: 138)), 0)
+    /// A shape keeps its size in a stack with more in it than fits.
+    func testAShapeKeepsItsSizeInACrowdedStack() throws {
+        let red = WidgetColour.hex(light: "#FF0000", dark: "#FF0000")
+        let row = WidgetNode.stack(.init(axis: .hstack, children: [.text(.init(text: "Go")), .shape(.init(colour: red, width: 5, height: 18))]))
+        let lines = (0..<12).map { WidgetNode.text(.init(text: "Line \($0)")) }
+        let pixels = Self.pixels(try Self.render(.stack(.init(axis: .vstack, children: Array(lines[..<6]) + [row] + Array(lines[6...]))),
+                                                 family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false))
+        let covered = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] > 200 && pixels[$0 + 1] < 60 && pixels[$0 + 2] < 60 }.count
+        XCTAssertEqual(Double(covered) / Double(Self.scale * Self.scale), 90, accuracy: 8)
     }
 
     /// The default written for a reply whose every word is a sentinel holds none of it on a

@@ -272,8 +272,9 @@ struct WidgetSlotEdits: Sendable {
     "thickness" (1 to 32 points) and "track" (the colour of the part not filled) style the bar; make the track
     see-through (#RRGGBBAA), since a tinted Home Screen draws every colour as one and tells them apart by opacity.
     A shape is {"kind": "shape", "shape": "capsule"|"rectangle", "colour": …, "width": …, "height": …, "corner": …}
-    (0.5 to 400 points a side, a rectangle's corner 0 to 32), a highlight rectangle unless it says. A side is
-    no more than the room there is, and one left out takes all of it, Topo's and an image's included.
+    (0.5 to 400 points a side, a rectangle's corner 0 to 32), a highlight rectangle unless it says. A side given
+    is fixed, so one larger than the family pushes what is beside it off the widget (a small one has about 138
+    points across); one left out takes all the room there is, Topo's and an image's included.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
