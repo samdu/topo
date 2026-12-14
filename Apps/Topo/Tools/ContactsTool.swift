@@ -1,5 +1,6 @@
 import Contacts
 import Foundation
+import TopoCore
 import TopoTools
 
 struct ContactRecord: Sendable, Equatable {

@@ -176,10 +176,13 @@ struct ScriptedNotes: NoteStore {
         var t = s.slice(0, n), last = t.charCodeAt(t.length - 1);
         return last >= 0xD800 && last <= 0xDBFF ? t.slice(0, -1) : t;
       }
-      // The text of each of a folder's notes. Where Notes refuses the folder's as one (a locked note
-      // among them), each is asked for alone and a locked one has none.
+      // The text of each of a folder's notes, a locked one's always none: Notes gives it out while
+      // the person has it unlocked. Where Notes refuses the folder's as one (a locked note among
+      // them), each is asked for alone.
       function texts(notes, locked) {
-        try { return notes.plaintext(); } catch (e) { if (e.errorNumber === -1743) throw e; }
+        try {
+          return notes.plaintext().map(function (text, i) { return locked[i] ? "" : text; });
+        } catch (e) { if (e.errorNumber === -1743) throw e; }
         var out = [];
         for (var i = 0; i < locked.length; i++) out.push(locked[i] ? "" : notes[i].plaintext());
         return out;

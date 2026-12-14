@@ -1,7 +1,9 @@
 import Contacts
+import CoreLocation
 import EventKit
 import Foundation
 import os
+import TopoCore
 import TopoTools
 import UserNotifications
 import XCTest
@@ -792,7 +794,7 @@ final class PhoneToolsTests: XCTestCase {
         let store = Reminders()
         store.records = [ReminderRecord(id: "r1", title: "Water the plants", list: "Home",
                                         due: ToolDates.Reading(date: noon, hasTime: false), done: false, notes: "The fern\ntoo")]
-        store.details["r1"] = ItemDetail(link: "https://example.com/fern", repeats: ["every week"], alarms: ["at the start"], priority: "high")
+        store.details["r1"] = ItemDetail(link: "https://example.com/fern", repeats: ["every week"], alarms: ["at the start"], starts: "2026-09-20", priority: "high")
         let tool = RemindersTool(store: store, authorizer: Permission(), broker: PermissionBroker())
         let shown = await tool.run(["show", "r1"])
         XCTAssertEqual(shown.text, """
@@ -800,6 +802,7 @@ final class PhoneToolsTests: XCTestCase {
         list: Home
         due \(ToolDates.day(noon))
         not done
+        starts: 2026-09-20
         priority: high
         link: https://example.com/fern
         repeats: every week
@@ -824,9 +827,9 @@ final class PhoneToolsTests: XCTestCase {
                                        daysOfTheWeek: [EKRecurrenceDayOfWeek(.monday), EKRecurrenceDayOfWeek(.thursday)],
                                        daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil,
                                        setPositions: nil, end: EKRecurrenceEnd(occurrenceCount: 12))
-        XCTAssertEqual(EventKitStore.repeats(counted), "every 2 weeks on Monday, Thursday, 12 times")
+        XCTAssertEqual(EventKitStore.repeats(counted), "every 2 weeks on Monday, Thursday (weeks from Monday), 12 times")
         let until = EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, end: EKRecurrenceEnd(end: noon))
-        XCTAssertEqual(EventKitStore.repeats(until), "every month until \(ToolDates.day(noon))")
+        XCTAssertEqual(EventKitStore.repeats(until), "every month until \(ToolDates.write(noon))")
         func monthly(_ days: [EKRecurrenceDayOfWeek]? = nil, dates: [NSNumber]? = nil, positions: [NSNumber]? = nil) -> String {
             EventKitStore.repeats(EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, daysOfTheWeek: days, daysOfTheMonth: dates,
                                                    monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: positions, end: nil))
@@ -839,14 +842,70 @@ final class PhoneToolsTests: XCTestCase {
         let yearly = EKRecurrenceRule(recurrenceWith: .yearly, interval: 1, daysOfTheWeek: nil, daysOfTheMonth: nil, monthsOfTheYear: [3, 9],
                                       weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil, end: nil)
         XCTAssertEqual(EventKitStore.repeats(yearly), "every year in March, September")
+        func ofTheYear(weeks: [NSNumber]? = nil, days: [NSNumber]? = nil) -> String {
+            EventKitStore.repeats(EKRecurrenceRule(recurrenceWith: .yearly, interval: 1, daysOfTheWeek: nil, daysOfTheMonth: nil,
+                                                   monthsOfTheYear: nil, weeksOfTheYear: weeks, daysOfTheYear: days, setPositions: nil, end: nil))
+        }
+        XCTAssertEqual(ofTheYear(days: [100]), "every year on the 100th day of the year")
+        XCTAssertEqual(ofTheYear(days: [200, -1]), "every year on the 200th, last day of the year")
+        XCTAssertEqual(ofTheYear(weeks: [3, 22]), "every year in the 3rd, 22nd week of the year (weeks from Monday)")
+        // Which Sunday is in week 1, or is the first of a week's days, is the week's first day's to say.
+        // Mutant: the first day said of rules of every few weeks alone, which makes each pair one answer.
+        final class SundayWeeks: EKRecurrenceRule {
+            override var firstDayOfTheWeek: Int { 1 }
+        }
+        func onSunday(_ rule: EKRecurrenceRule.Type, _ frequency: EKRecurrenceFrequency, weeks: [NSNumber]? = nil, positions: [NSNumber]? = nil) -> String {
+            EventKitStore.repeats(rule.init(recurrenceWith: frequency, interval: 1,
+                                            daysOfTheWeek: [EKRecurrenceDayOfWeek(.sunday), EKRecurrenceDayOfWeek(.monday)], daysOfTheMonth: nil,
+                                            monthsOfTheYear: nil, weeksOfTheYear: weeks, daysOfTheYear: nil, setPositions: positions, end: nil))
+        }
+        XCTAssertEqual(onSunday(EKRecurrenceRule.self, .yearly, weeks: [1]),
+                       "every year on Sunday, Monday in the 1st week of the year (weeks from Monday)")
+        XCTAssertEqual(onSunday(SundayWeeks.self, .yearly, weeks: [1]),
+                       "every year on Sunday, Monday in the 1st week of the year (weeks from Sunday)")
+        XCTAssertEqual(onSunday(EKRecurrenceRule.self, .weekly, positions: [1]),
+                       "every week on Sunday, Monday (weeks from Monday) (only the 1st of those days)")
+        XCTAssertEqual(onSunday(SundayWeeks.self, .weekly, positions: [1]),
+                       "every week on Sunday, Monday (weeks from Sunday) (only the 1st of those days)")
+        XCTAssertEqual(onSunday(SundayWeeks.self, .weekly), "every week on Sunday, Monday")
         XCTAssertEqual([11, 12, 13, 21, 22, 23, -2].map(EventKitStore.nth), ["11th", "12th", "13th", "21st", "22nd", "23rd", "2nd to last"])
 
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: -900)), "15m before")
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: 0)), "at the start")
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: 7200)), "2h after")
         XCTAssertEqual(EventKitStore.alarm(EKAlarm(absoluteDate: noon)), "at \(ToolDates.write(noon))")
-        XCTAssertEqual(EventKitStore.span(90), "90s")
+        XCTAssertEqual(EventKitStore.span(90), "1m 30s")
+        XCTAssertEqual(EventKitStore.span(5400), "1h 30m")
         XCTAssertEqual(EventKitStore.span(86400), "1d")
+        func fence(_ title: String, _ proximity: EKAlarmProximity, radius: Double = 0, at middle: CLLocation? = nil) -> String {
+            let place = EKStructuredLocation(title: title)
+            place.radius = radius
+            place.geoLocation = middle
+            let alarm = EKAlarm()
+            alarm.structuredLocation = place
+            alarm.proximity = proximity
+            return EventKitStore.alarm(alarm)
+        }
+        XCTAssertEqual(fence("Work", .leave), "on leaving Work")
+        XCTAssertEqual(fence("Home", .enter, radius: 100, at: CLLocation(latitude: 37.76, longitude: -122.42)),
+                       "on arriving at Home (37.76000, -122.42000, within 100 m)")
+        XCTAssertEqual(fence("Home", .none), "at Home, arriving or leaving not said")
+        let timed = EKAlarm(relativeOffset: -900)
+        timed.structuredLocation = EKStructuredLocation(title: "Work")
+        timed.proximity = .leave
+        XCTAssertEqual(EventKitStore.alarm(timed), "on leaving Work, 15m before")
+        XCTAssertEqual(EventKitStore.word(EKParticipantType.room), "room")
+        XCTAssertEqual(EventKitStore.word(EKParticipantType.person), nil)
+        XCTAssertEqual(EventKitStore.day(DateComponents(year: 2026, month: 9, day: 20)), "2026-09-20")
+        // A day with no time is that day here, whatever time zone it is held with: the two zones are
+        // the ends of the clock, so one of them is another day's midnight wherever this runs.
+        // Mutant: the components read in their own zone.
+        for hours in [14, -12] {
+            let zone = TimeZone(secondsFromGMT: hours * 3600)
+            XCTAssertEqual(EventKitStore.day(DateComponents(timeZone: zone, year: 2026, month: 9, day: 20)), "2026-09-20")
+            let timed = DateComponents(timeZone: zone, year: 2026, month: 9, day: 20, hour: 9)
+            XCTAssertEqual(EventKitStore.date(timed), Calendar(identifier: .gregorian).date(from: timed))
+        }
 
         XCTAssertEqual(EventKitStore.priority(0), nil)
         XCTAssertEqual(EventKitStore.priority(1), "high")

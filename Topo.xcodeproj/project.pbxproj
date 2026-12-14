@@ -4695,7 +4695,7 @@
 			repositoryURL = "https://github.com/FluidInference/FluidAudio";
 			requirement = {
 				kind = exactVersion;
-				version = 0.18.2;
+				version = 0.18.5;
 			};
 			traits = (
 				NemoTextProcessing,
