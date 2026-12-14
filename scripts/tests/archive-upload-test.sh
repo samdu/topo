@@ -324,6 +324,8 @@ rm -rf "$tree/build/packages"
 run "$work/packages-first" || fail "an archive failed: $(cat "$work/out")"
 grep '^xcodebuild \[none\] archive ' "$work/packages-first" | grep -q -- "-clonedSourcePackagesDirPath $tree/build/packages " \
     || fail "the archive does not resolve into build/packages: $(cat "$work/packages-first")"
+grep '^xcodebuild \[none\] archive ' "$work/packages-first" | grep -q -- "-packageAuthorizationProvider netrc " \
+    || fail "the archive may ask the login keychain for a package's credentials: $(cat "$work/packages-first")"
 grep -qx 'packages: fresh pins: one' "$work/packages-first" || fail "a first archive did not resolve against a fresh state naming its pins: $(cat "$work/packages-first")"
 sed -i '' 's/"aaa"/"bbb"/' "$tree/build/packages/Package.resolved"
 run "$work/packages-same" || fail "an archive failed: $(cat "$work/out")"

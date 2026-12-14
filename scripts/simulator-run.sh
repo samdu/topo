@@ -618,7 +618,7 @@ server.serve_forever()' "$pagefile" &
     TEST_RUNNER_TOPO_SIGNIN_PORT="$served_port" TEST_RUNNER_TOPO_SIGNIN_NONCE="$nonce" \
     TEST_RUNNER_TOPO_LEAKCHECK_ROUTE="$([ "$route" = failing ] && echo redacted || echo "$route")" \
     TEST_RUNNER_TOPO_LEAKCHECK_FAIL="$([ "$route" = failing ] && echo 1 || echo 0)" \
-      tracked "${scrubbed[@]}" xcodebuild test -project Topo.xcodeproj -scheme TopoSimulatorSignIn -configuration Debug \
+      tracked "${scrubbed[@]}" xcodebuild test -packageAuthorizationProvider netrc -project Topo.xcodeproj -scheme TopoSimulatorSignIn -configuration Debug \
         -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" \
         -only-testing:TopoSimulatorSignInTests/LeakCheckTests \
         -collect-test-diagnostics never -resultBundlePath "$results" && ran=0 || ran=$?
@@ -721,7 +721,7 @@ sign_in() {
   TEST_RUNNER_TOPO_SIGNIN_NONCE="$nonce" TEST_RUNNER_TOPO_SIGNIN_CODE="${SIGNIN_CODE:-}" \
   TEST_RUNNER_TOPO_SIGNIN_RENEW="$([ "$renew" = yes ] && echo 1 || echo 0)" \
   TEST_RUNNER_TOPO_SIGNIN_RESUME="$([ "$resume" = yes ] && echo 1 || echo 0)" \
-    tracked_out="$signout" tracked "${scrubbed[@]}" xcodebuild test -project Topo.xcodeproj -scheme TopoSimulatorSignIn -configuration Debug \
+    tracked_out="$signout" tracked "${scrubbed[@]}" xcodebuild test -packageAuthorizationProvider netrc -project Topo.xcodeproj -scheme TopoSimulatorSignIn -configuration Debug \
       -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" \
       -only-testing:TopoSimulatorSignInTests/SimulatorSignInTests \
       -collect-test-diagnostics never -resultBundlePath "$results" || status=$?
@@ -928,7 +928,7 @@ if [ "$talk" = yes ]; then
   # app reads it itself at launch (DebugRun.servedToken). The test is built before the listener
   # starts, so a slow build does not use up its 30 minutes.
   echo "==> building the talk test (TopoTalkTests)"
-  tracked "${scrubbed[@]}" xcodebuild build-for-testing -project Topo.xcodeproj -scheme TopoTalk \
+  tracked "${scrubbed[@]}" xcodebuild build-for-testing -packageAuthorizationProvider netrc -project Topo.xcodeproj -scheme TopoTalk \
     -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived"
   nonce="$(uuidgen)"
   serve_once "$nonce" token
@@ -940,7 +940,7 @@ if [ "$talk" = yes ]; then
   TEST_RUNNER_TOPO_DEBUG_TOKEN_PORT="$served_port" TEST_RUNNER_TOPO_DEBUG_TOKEN_NONCE="$nonce" \
   TEST_RUNNER_TOPO_UITEST_EAR_MODELS="$models" \
   TEST_RUNNER_TOPO_UITEST_VOICE_MODELS="$voice_models/phonon-40m-en" \
-    tracked "${scrubbed[@]}" xcodebuild test-without-building -project Topo.xcodeproj -scheme TopoTalk \
+    tracked "${scrubbed[@]}" xcodebuild test-without-building -packageAuthorizationProvider netrc -project Topo.xcodeproj -scheme TopoTalk \
       -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" \
       -collect-test-diagnostics never -resultBundlePath "$results" || status=$?
   scripts/ci-audio-lane.sh check after || status=1
@@ -955,7 +955,7 @@ fi
 
 if [ "$build" = yes ]; then
   echo "==> building"
-  tracked "${scrubbed[@]}" xcodebuild -project Topo.xcodeproj -scheme Topo -configuration Debug \
+  tracked "${scrubbed[@]}" xcodebuild -packageAuthorizationProvider netrc -project Topo.xcodeproj -scheme Topo -configuration Debug \
     -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" \
     build
 fi
@@ -973,7 +973,7 @@ if [ "$pressmic" = yes ]; then
   boot_device
   xcrun simctl privacy "$udid" reset all "$bundle"
   TEST_RUNNER_TOPO_UITEST_PRIVACY_RESET=1 \
-    tracked "${scrubbed[@]}" xcodebuild test -project Topo.xcodeproj -scheme Topo -configuration Debug \
+    tracked "${scrubbed[@]}" xcodebuild test -packageAuthorizationProvider netrc -project Topo.xcodeproj -scheme Topo -configuration Debug \
       -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" \
       -collect-test-diagnostics never -only-testing:TopoUITests
 fi
