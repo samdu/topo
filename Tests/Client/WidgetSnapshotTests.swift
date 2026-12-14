@@ -298,8 +298,9 @@ final class WidgetSnapshotTests: XCTestCase {
         let thin = try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5)), at: now)
         XCTAssertEqual(extent(thin, red: true).height, 5, accuracy: 1)
         XCTAssertEqual(Self.changed(thin, try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5, track: .token(.border))), at: now)), 0)
-        XCTAssertGreaterThan(Self.changed(thin, try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5, track: .token(.clear))), at: now)),
-                             Self.changedTolerance, "the default track is not drawn")
+        // `border` is nearer the ground than `channelTolerance`, so this one is compared whole.
+        XCTAssertNotEqual(thin, try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5, track: .token(.clear))), at: now),
+                          "the default track is not drawn")
         let tracked = try drawn(.progress(.init(value: 0.5, colour: red, track: blue)), at: now)
         XCTAssertEqual(extent(tracked, red: true).height, 16, accuracy: 1)
         XCTAssertEqual(extent(tracked, red: false).height, 16, accuracy: 1)
