@@ -138,8 +138,8 @@ chmod +x "$fake/curl"
 export ASC_KEY_ID=KEYID12345 ASC_ISSUER_ID=an-issuer
 ASC_PRIVATE_KEY="$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt)"; export ASC_PRIVATE_KEY
 # With the App IDs not known to be there nothing is built, since the build could register one.
-NO_IDS=1 MARKER=none FAKE_DIR="$fake" PATH="$fake:$PATH" scripts/perf-run.sh --device fake --build --out "$fake/build-marks.txt" 'hello' >/dev/null 2>&1 \
-  && { echo "FAIL: a build whose App IDs could not be read went on"; fail=1; }
+NO_IDS=1 MARKER=none FAKE_DIR="$fake" PATH="$fake:$PATH" scripts/perf-run.sh --device fake --build --out "$fake/build-marks.txt" 'hello' > "$fake/no-ids.txt" 2>&1
+grep -q "did not answer which App IDs" "$fake/no-ids.txt" || { echo "FAIL: a build whose App IDs could not be read does not say so"; fail=1; }
 [ ! -e "$fake/build" ] || { echo "FAIL: xcodebuild ran though the App IDs could not be read"; fail=1; }
 MARKER="fake-secret-$$" CLAUDE_SETUP_TOKEN="fake-secret-$$" GH_TOKEN="fake-secret-$$" FAKE_DIR="$fake" PATH="$fake:$PATH" \
   scripts/perf-run.sh --device fake --build --out "$fake/build-marks.txt" 'hello' >/dev/null 2>&1

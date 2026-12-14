@@ -22,7 +22,7 @@ xcodebuild -project Topo.xcodeproj -scheme Topo -xcconfig Distribution/TopoTest.
 
 A build with none of the settings is the public Topo. Two checks stand between a build and a phone, and a script that signs Topo Test runs both:
 
-- `scripts/check-app-ids.sh`, before xcodebuild, asks App Store Connect whether each of Topo Test's App IDs is registered with its capabilities, and stops naming what is missing. Identifiers, capabilities and groups are made by Sam at developer.apple.com and by no script; `-allowProvisioningUpdates` would otherwise register a missing one by itself.
+- `scripts/check-app-ids.sh`, before xcodebuild, asks App Store Connect whether each of Topo Test's App IDs is registered with its capabilities, and stops naming what is missing. Topo Test's identifiers, capabilities and groups are made by Sam at developer.apple.com and by no script; `-allowProvisioningUpdates` would otherwise register a missing one by itself.
 - `scripts/check-built-plist.sh --identity Distribution/TopoTest.xcconfig --signed <Topo.app>`, over the signed product, reads every bundle's plist and signature (`scripts/check-identity.py`) and refuses one that names anything of the public app's, or is signed for any CloudKit environment but Development.
 
 `scripts/archive-upload.sh` refuses an archive that is not the public Topo, so Topo Test does not reach TestFlight.
