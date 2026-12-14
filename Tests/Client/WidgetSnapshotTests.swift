@@ -293,6 +293,39 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(extent(shape, red: true).height, 9, accuracy: 1)
         let rule = try drawn(.shape(.init(form: .capsule, colour: red, height: 3)), at: now)
         XCTAssertEqual(extent(rule, red: true).width, 138, accuracy: 2)
+
+        // Either field alone styles the bar, the other at its default.
+        let thin = try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5)), at: now)
+        XCTAssertEqual(extent(thin, red: true).height, 5, accuracy: 1)
+        XCTAssertEqual(Self.changed(thin, try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5, track: .token(.border))), at: now)), 0)
+        XCTAssertGreaterThan(Self.changed(thin, try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5, track: .token(.clear))), at: now)),
+                             Self.changedTolerance, "the default track is not drawn")
+        let tracked = try drawn(.progress(.init(value: 0.5, colour: red, track: blue)), at: now)
+        XCTAssertEqual(extent(tracked, red: true).height, 16, accuracy: 1)
+        XCTAssertEqual(extent(tracked, red: false).height, 16, accuracy: 1)
+
+        /// The square points a shape in red covers, which its ends and corners take from.
+        func area(_ shape: WidgetNode.Shape) throws -> Double {
+            let pixels = try drawn(.shape(shape), at: now)
+            let covered = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] > 200 && pixels[$0 + 1] < 60 && pixels[$0 + 2] < 60 }.count
+            return Double(covered) / Double(Self.scale * Self.scale)
+        }
+        XCTAssertEqual(try area(.init(colour: red, width: 40, height: 20)), 800, accuracy: 8)
+        XCTAssertEqual(try area(.init(form: .capsule, colour: red, width: 40, height: 20)), 714, accuracy: 20)
+        XCTAssertEqual(try area(.init(colour: red, width: 40, height: 40, corner: 16)), 1380, accuracy: 50)
+        let plain = try drawn(.shape(.init(width: 40, height: 20)), at: now)
+        XCTAssertEqual(Self.changed(plain, try drawn(.shape(.init(colour: .token(.highlight), width: 40, height: 20)), at: now)), 0)
+    }
+
+    /// A shape wider and taller than the family is drawn to its edge, and what is beside it stays
+    /// where a shape that fits leaves it.
+    func testAShapeTooLargeForTheFamilyPushesNothingOff() throws {
+        func drawn(width: Double, height: Double) throws -> [UInt8] {
+            let stack = WidgetNode.Stack(axis: .vstack, children: [.text(.init(text: "Go")), .shape(.init(width: width, height: height))], alignment: "leading")
+            return Self.pixels(try Self.render(.stack(stack), family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false))
+        }
+        XCTAssertEqual(Self.changed(try drawn(width: 300, height: 4), try drawn(width: 138, height: 4)), 0)
+        XCTAssertEqual(Self.changed(try drawn(width: 400, height: 400), try drawn(width: 138, height: 138)), 0)
     }
 
     /// The default written for a reply whose every word is a sentinel holds none of it on a

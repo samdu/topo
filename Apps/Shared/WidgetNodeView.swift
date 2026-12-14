@@ -184,8 +184,8 @@ struct WidgetNodeView: View {
     /// The caret's height in points: a mark over the bar, not a second bar.
     static let caretSize: CGFloat = 6
 
-    /// A capacity gauge rather than a `ProgressView`, which draws as UIKit's own bar and which no
-    /// renderer but the system's can draw (or shapes, `barView`). With a mark, a caret over the bar at how far the entry's
+    /// The bar (`barView`), which is no `ProgressView`: that draws as UIKit's own bar, which no
+    /// renderer but the system's can draw. With a mark, a caret over the bar at how far the entry's
     /// moment is through the mark's window, in the bar's own width; the provider makes an entry
     /// every few minutes while a window runs, so it moves with no reload.
     @ViewBuilder
@@ -237,14 +237,17 @@ struct WidgetNodeView: View {
         }
     }
 
+    /// Its sides are the most it takes rather than fixed, so one wider than its family (a tree
+    /// written for a larger one, say) is drawn to the edge and pushes nothing off the widget.
     private func shapeView(_ shape: WidgetNode.Shape) -> some View {
-        Group {
+        let width = shape.width.map { CGFloat($0) }, height = shape.height.map { CGFloat($0) }
+        return Group {
             switch shape.form {
             case .capsule: Capsule().fill(shape.colour?.color ?? Theme.highlight)
             case .rectangle: RoundedRectangle(cornerRadius: shape.corner).fill(shape.colour?.color ?? Theme.highlight)
             }
         }
-        .frame(width: shape.width.map { CGFloat($0) }, height: shape.height.map { CGFloat($0) })
+        .frame(idealWidth: width, maxWidth: width, idealHeight: height, maxHeight: height)
         .accessibilityHidden(true)
     }
 

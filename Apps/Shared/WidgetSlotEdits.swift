@@ -269,9 +269,11 @@ struct WidgetSlotEdits: Sendable {
     Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, topo, spacer, divider, button, toggle, link.
     A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
     that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say. Its
-    "thickness" (1 to 32 points) and "track" (the colour of the part not filled) style the bar.
+    "thickness" (1 to 32 points) and "track" (the colour of the part not filled) style the bar; make the track
+    see-through (#RRGGBBAA), since a tinted Home Screen draws every colour as one and tells them apart by opacity.
     A shape is {"kind": "shape", "shape": "capsule"|"rectangle", "colour": …, "width": …, "height": …, "corner": …}
-    (0.5 to 400 points a side, a rectangle's corner 0 to 32); a side left out takes the room there is.
+    (0.5 to 400 points a side, a rectangle's corner 0 to 32), a highlight rectangle unless it says. A side is
+    no more than the room there is, and one left out takes all of it, Topo's and an image's included.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
