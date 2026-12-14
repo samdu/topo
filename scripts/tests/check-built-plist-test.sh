@@ -37,6 +37,7 @@ make_watch() {
     mkdir -p "$watch/PlugIns/TopoWatchWidgets.appex"
     plutil -create xml1 "$watch/Info.plist"
     plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"zone.hexagon.topo.watch","CFBundleURLSchemes":["topo"]}]' "$watch/Info.plist"
+    plutil -insert WKCompanionAppBundleIdentifier -string zone.hexagon.topo "$watch/Info.plist"
     plutil -create xml1 "$watch/PlugIns/TopoWatchWidgets.appex/Info.plist"
     plutil -insert NSExtension -json '{"NSExtensionPointIdentifier":"com.apple.widgetkit-extension"}' \
         "$watch/PlugIns/TopoWatchWidgets.appex/Info.plist"
@@ -60,7 +61,6 @@ make_app() {
     make_watch "$app/Watch/TopoWatch.app"
     plutil -insert CFBundleVersion -string 7 "$app/Watch/TopoWatch.app/Info.plist"
     plutil -insert CFBundleShortVersionString -string 0.1 "$app/Watch/TopoWatch.app/Info.plist"
-    plutil -insert WKCompanionAppBundleIdentifier -string zone.hexagon.topo "$app/Watch/TopoWatch.app/Info.plist"
     plutil -insert WKRunsIndependentlyOfCompanionApp -bool YES "$app/Watch/TopoWatch.app/Info.plist"
     for usage in "${keys[@]}"; do
         plutil -insert "$usage" -string "Topo uses this when you ask it to." "$app/Info.plist"
