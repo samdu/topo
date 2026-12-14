@@ -69,9 +69,11 @@ struct WidgetNodeView: View {
         case .gauge(let gauge): gaugeView(gauge)
         case .progress(let progress):
             progressView(progress)
-        // Pictures, a chart among them, take the room the words and the controls leave.
-        case .chart(let chart): WidgetChartView(chart: chart).layoutPriority(-1)
+        // Not a picture's priority: a row that holds one would take the room first, and the chart
+        // would be drawn flat.
+        case .chart(let chart): WidgetChartView(chart: chart)
         case .topo(let pose):
+            // Pictures take the room the words and the controls leave.
             WidgetMascotView(pose: pose).layoutPriority(-1)
         case .spacer(let min): Spacer(minLength: min)
         case .divider: Divider()
@@ -312,7 +314,8 @@ struct WidgetNodeView: View {
 struct WidgetChartView: View {
     let chart: WidgetNode.Chart
 
-    static let markerSize: CGFloat = 6
+    /// A marker's dot covers this many square points, which is how Swift Charts sizes one.
+    static let markerArea: CGFloat = 36
     static let markerText = Font.system(size: 10, weight: .semibold)
     static let axisText = Font.system(size: 9)
 
@@ -333,7 +336,7 @@ struct WidgetChartView: View {
             }
             ForEach(Array(chart.markers.enumerated()), id: \.offset) { _, marker in
                 PointMark(x: .value("x", marker.at.x), y: .value("y", marker.at.y))
-                    .symbolSize(Self.markerSize * Self.markerSize)
+                    .symbolSize(Self.markerArea)
                     .foregroundStyle(marker.colour?.color ?? Theme.text)
                     .annotation(position: marker.side == .above ? .top : .bottom, spacing: 1,
                                 overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {

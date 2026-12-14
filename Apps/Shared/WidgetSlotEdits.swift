@@ -273,8 +273,8 @@ struct WidgetSlotEdits: Sendable {
     "band": {"points": [[x, low, high], …], "colour"} shaded behind them, "markers": up to \(WidgetDocument.markLimit) of
     {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}]}.
     x and y are plain numbers (an hour, a degree), at most \(WidgetDocument.pointLimit) points a line; a range left out is the points' own.
-    A marker's words need about 14 points past its dot, so give y a "max" above the highest one. A chart shares with images and
-    Topo the room the words leave: give it a row of its own.
+    A marker's words need about 14 points past its dot, so give y a "max" above the highest one. A chart takes the
+    room the words leave, before an image or Topo beside it: give it a row of its own.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
