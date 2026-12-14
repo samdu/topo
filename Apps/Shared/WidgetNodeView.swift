@@ -209,8 +209,9 @@ struct WidgetNodeView: View {
         }
     }
 
-    /// A bar's thickness when its document gives a track and no thickness.
-    static let barThickness: CGFloat = 6
+    /// A bar's thickness when its document gives a track and no thickness: what the system's gauge
+    /// draws, so a track alone changes the colour and nothing else.
+    static let barThickness: CGFloat = 16
 
     /// The bar itself: the system's gauge, or shapes when the document gives a thickness or a
     /// track, since the gauge fixes both. The filled part is cut by the track's own ends, so a
