@@ -73,9 +73,9 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     static func render(_ node: WidgetNode, family: WidgetFamilyName, size: CGSize, dark: Bool,
-                       privateText: Bool = false, failed: Set<String> = []) throws -> CGImage {
+                       privateText: Bool = false, failed: Set<String> = [], now: Date = Date()) throws -> CGImage {
         let context = WidgetContext(slot: "fixture", revision: 1, family: family, images: ["photo": photo], privateText: privateText,
-                                    failed: failed)
+                                    failed: failed, now: now)
         let view = WidgetNodeView(node: node, context: context)
             .padding(family.isAccessory ? 0 : 16)
             .frame(width: size.width, height: size.height)
@@ -302,6 +302,20 @@ final class WidgetSnapshotTests: XCTestCase {
             XCTAssertEqual(reading.notes, [])
             for (family, _) in Self.families { XCTAssertNotNil(document.tree(for: family), family.rawValue) }
         }
+    }
+
+    /// `minutes` draws the number at the entry's own moment, as the same words written would be.
+    func testMinutesAreDrawnAtTheEntrysMoment() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let size = CGSize(width: 170, height: 170)
+        func drawn(_ text: WidgetNode.Text, at moment: Date) throws -> [UInt8] {
+            Self.pixels(try Self.render(.text(text), family: .systemSmall, size: size, dark: false, now: moment))
+        }
+        let text = WidgetNode.Text(text: "Bus", date: now + 7 * 60 + 30, dateStyle: .minutes, past: "gone")
+        for (moment, words) in [(now, "Bus 7"), (now + 30, "Bus 6"), (now + 7 * 60, "Bus 0"), (now + 8 * 60, "Bus gone")] {
+            XCTAssertEqual(Self.changed(try drawn(text, at: moment), try drawn(.init(text: words), at: moment)), 0, words)
+        }
+        XCTAssertGreaterThan(Self.changed(try drawn(text, at: now), try drawn(text, at: now + 30)), 0, "two moments, one picture")
     }
 
     /// A control whose last run failed is drawn with its mark: each control of each fixture, marked,

@@ -1,6 +1,7 @@
 import Foundation
 import HomeKit
 import TopoTools
+import WidgetKit
 import XCTest
 
 @testable import Topo
@@ -517,6 +518,85 @@ final class WidgetActionTests: XCTestCase {
         let timeline = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: now, store: store)
         XCTAssertEqual(timeline.policy, .after(now + SurfaceProvider.markHorizon))
         XCTAssertEqual(timeline.entries.last?.date, until)
+    }
+
+    private func minutes(_ date: Date, past: String = "gone") -> String {
+        #"{"kind": "text", "date": "\#(WidgetReader.fractionalDates.string(from: date))", "dateStyle": "minutes", "past": "\#(past)"}"#
+    }
+
+    /// What each entry of a timeline draws for its `minutes` texts, by its seconds from `now`.
+    private func counted(_ timeline: Timeline<SurfaceEntry>, from now: Date) -> [String] {
+        timeline.entries.map { entry in
+            guard case .drawn(let node, let context, _, _) = entry.surface else { return "not drawn" }
+            XCTAssertEqual(context.now, entry.date)
+            var words: [String] = []
+            node.walk { each in
+                if case .text(let text) = each, text.dateStyle == .minutes, let date = text.date {
+                    words.append(text.minutes(to: date, at: context.now))
+                }
+            }
+            return "\(Int(entry.date.timeIntervalSince(now).rounded())): " + words.joined(separator: ", ")
+        }
+    }
+
+    private func timeline(_ text: String, now: Date) throws -> Timeline<SurfaceEntry> {
+        let reading = WidgetDocument.read(text)
+        XCTAssertEqual(reading.notes, [])
+        try store.write(reading.document, slot: "demo")
+        return SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: now, store: store)
+    }
+
+    /// An entry at each moment a number changes, each time's own, the last at the last time; then
+    /// nothing is left to count and the provider is not asked again.
+    func testMinutesCountDownWithNoReload() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000.4)
+        let one = try timeline(#"{"families": {"systemSmall": \#(minutes(Date(timeIntervalSince1970: 1_800_000_090)))}}"#, now: now)
+        XCTAssertEqual(counted(one, from: now), ["0: 1", "30: 0", "90: gone"])
+        XCTAssertEqual(one.policy, .never)
+
+        // Three departures, two with minutes that turn at other seconds, one inside a control's label.
+        let whole = Date(timeIntervalSince1970: 1_800_000_000)
+        let label = #"{"kind": "button", "id": "b", "label": [\#(minutes(whole + 100))], "action": {"kind": "open"}}"#
+        let three = try timeline(#"{"families": {"systemSmall": {"kind": "hstack", "children": [\#(minutes(whole + 20)), \#(label), \#(minutes(whole + 140))]}}}"#, now: whole)
+        XCTAssertEqual(counted(three, from: whole), ["0: 0, 1, 2", "20: gone, 1, 1", "40: gone, 0, 1", "80: gone, 0, 0", "100: gone, gone, 0",
+                                                     "140: gone, gone, gone"])
+
+        let past = try timeline(#"{"families": {"systemSmall": \#(minutes(whole - 60))}}"#, now: whole)
+        XCTAssertEqual(counted(past, from: whole), ["0: gone"])
+        XCTAssertEqual(past.policy, .never)
+    }
+
+    /// A time past the entries one timeline holds is asked again at the last of them, whatever
+    /// mark or `until` runs later; an earlier `until` ends the count.
+    func testMinutesPastTheirEntriesAreAskedAgain() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let dates = WidgetReader.dates
+        let far = minutes(now + 5 * 3600)
+        let mark = #"{"kind": "progress", "value": 0.4, "mark": {"from": "\#(dates.string(from: now - 3600))", "to": "\#(dates.string(from: now + 4 * 3600))"}}"#
+        let last = now + TimeInterval(SurfaceProvider.minuteEntries * 60)
+        let alone = try timeline(#"{"families": {"systemSmall": \#(far)}}"#, now: now)
+        XCTAssertEqual(alone.entries.count, SurfaceProvider.minuteEntries + 1)
+        XCTAssertEqual(alone.entries.last?.date, last)
+        XCTAssertEqual(alone.policy, .after(last))
+
+        let both = try timeline(#"{"until": "\#(dates.string(from: now + 86_400))", "families": {"systemSmall": {"kind": "vstack", "children": [\#(far), \#(mark)]}}}"#, now: now)
+        XCTAssertEqual(both.policy, .after(last))
+        XCTAssertEqual(both.entries.map(\.date), both.entries.map(\.date).sorted())
+        XCTAssertEqual(Set(both.entries.map(\.date)).count, both.entries.count, "two entries at one moment")
+
+        let cut = try timeline(#"{"until": "\#(dates.string(from: now + 150))", "families": {"systemSmall": \#(far)}}"#, now: now)
+        XCTAssertEqual(cut.entries.map { $0.date.timeIntervalSince(now) }, [0, 60, 120, 150])
+        XCTAssertEqual(cut.policy, .after(now + 150))
+    }
+
+    /// More times than have entries of their own: bounded, and each drawn right at every entry.
+    func testManyTimesKeepToTheSoonestsMinutes() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let many = (0..<20).map { minutes(now + 3600 + Double($0) * 61) }.joined(separator: ", ")
+        let made = try timeline(#"{"families": {"systemSmall": {"kind": "vstack", "children": [\#(many)]}}}"#, now: now)
+        XCTAssertEqual(made.entries.count, SurfaceProvider.minuteEntries + 1)
+        let last = try XCTUnwrap(made.entries.last).date
+        XCTAssertGreaterThanOrEqual(last.timeIntervalSince(now), Double(SurfaceProvider.minuteEntries / SurfaceProvider.minuteTimes - 1) * 60)
     }
 
     /// A control's runs land in the order its taps were handled, whichever call is quicker, and a

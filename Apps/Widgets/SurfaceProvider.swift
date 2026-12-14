@@ -22,7 +22,8 @@ enum Surface: Sendable {
     /// Nothing written: the phone is signed out, or has never been signed in.
     case signedOut
 
-    /// The same drawing at another moment: where the carets fall is all that differs.
+    /// The same drawing at another moment: where the carets fall and what the minutes count to are
+    /// all that differs.
     func at(_ moment: Date) -> Surface {
         guard case .drawn(let node, var context, let tint, let tap) = self else { return self }
         context.now = moment
@@ -68,34 +69,68 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     static let markStep: TimeInterval = 5 * 60
     static let markHorizon: TimeInterval = 6 * 60 * 60
 
+    /// How many entries texts counting `minutes` are given before the provider is asked again: two
+    /// hours of one time, forty minutes of three whose minutes turn at different seconds.
+    static let minuteEntries = 120
+    /// How many of the times still ahead, the soonest first, have an entry at each of their
+    /// minutes. One past these is drawn afresh at the others' entries, so it lags by under a minute.
+    static let minuteTimes = 3
+
     /// One entry now; while a progress bar's mark runs, one every `markStep` with the caret moved
-    /// on, up to the last mark's end or `markHorizon`; and one at the slot's `until` when it has
-    /// one, after which the default is drawn. The provider is asked again at the earlier of the
-    /// caret's last entry and `until`, so a mark running past the horizon keeps moving under a
-    /// later `until`. A document with neither is read again only when the app reloads it.
+    /// on, up to the last mark's end or `markHorizon`; while a text counts the minutes to a time
+    /// ahead, one at each moment its number changes (`minuteMoments`); and one at the slot's
+    /// `until` when it has one, after which the default is drawn. The provider is asked again at
+    /// the earliest of the caret's last entry, the last of minutes cut at `minuteEntries`, and
+    /// `until`, so what runs past its entries keeps moving under a later `until`. A document with
+    /// none of them, or whose times have all come, is read again only when the app reloads it.
     static func timeline(slot: String?, family: WidgetFamilyName, now: Date,
                          store: SurfaceStore? = SurfaceStore.shared()) -> Timeline<SurfaceEntry> {
         let current = SurfaceEntry(date: now, surface: surface(slot: slot, family: family, at: now, store: store))
         let until = slot.flatMap { store?.read(slot: $0)?.document.until }.flatMap { $0 > now ? $0 : nil }
-        var entries = [current]
+        var moments: Set<Date> = []
         var refresh: Date?
         if let end = markEnd(current.surface, after: now) {
             let stop = min(end, now + markHorizon, until ?? .distantFuture)
             var moment = now + markStep
             while moment < stop {
-                entries.append(SurfaceEntry(date: moment, surface: current.surface.at(moment)))
+                moments.insert(moment)
                 moment += markStep
             }
             // The window's end, or the horizon, is its own entry, so the caret reaches the end of
             // the bar and moves on to the horizon whenever the reload comes; `until` has its own.
-            if stop < (until ?? .distantFuture) { entries.append(SurfaceEntry(date: stop, surface: current.surface.at(stop))) }
+            if stop < (until ?? .distantFuture) { moments.insert(stop) }
             refresh = stop
         }
+        let minutes = minuteMoments(current.surface, after: now, before: until ?? .distantFuture)
+        moments.formUnion(minutes)
+        if minutes.count == minuteEntries, let last = minutes.last { refresh = min(refresh ?? last, last) }
+        var entries = [current] + moments.sorted().map { SurfaceEntry(date: $0, surface: current.surface.at($0)) }
         if let until {
             entries.append(SurfaceEntry(date: until, surface: surface(slot: slot, family: family, at: until, store: store)))
             return Timeline(entries: entries, policy: .after(min(refresh ?? until, until)))
         }
         return Timeline(entries: entries, policy: refresh.map { .after($0) } ?? .never)
+    }
+
+    /// The moments after `now` and before `end` at which a text drawn as `minutes` changes, in
+    /// order, the last of them its time itself: at most `minuteEntries`, of the soonest
+    /// `minuteTimes` times still ahead at each.
+    static func minuteMoments(_ surface: Surface, after now: Date, before end: Date) -> [Date] {
+        guard case .drawn(let node, _, _, _) = surface else { return [] }
+        var times: Set<Date> = []
+        node.walk { each in
+            if case .text(let text) = each, text.dateStyle == .minutes, let date = text.date { times.insert(date) }
+        }
+        let soonest = times.sorted()
+        var moments: [Date] = []
+        var moment = now
+        while moments.count < minuteEntries,
+              let next = soonest.lazy.compactMap({ WidgetNode.Text.nextMinute(to: $0, after: moment) }).prefix(minuteTimes).min(),
+              next < end {
+            moments.append(next)
+            moment = next
+        }
+        return moments
     }
 
     /// The latest end of a mark still running after `now` in what is drawn, or nil.
