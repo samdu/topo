@@ -191,7 +191,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### AlarmKit
 
-`topo timer`, `Apps/Topo/Tools/TimerTool.swift:250`. The one kit issue 694 counts as mapped all the way. 8 of 8 rows mapped.
+`topo timer`, `Apps/Topo/Tools/TimerTool.swift:243`. The one kit issue 694 counts as mapped all the way. 8 of 8 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
@@ -267,14 +267,14 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### MusicKit
 
-`topo music`, `Apps/Topo/Tools/MusicTool.swift:54`. New with this change. Reads, and drives the Music app's own player; adds nothing to the library and changes no playlist. Needs the MusicKit service on the App ID and the Media & Apple Music permission; playing from the catalogue wants a subscription. 6 of 14 rows mapped.
+`topo music`, `Apps/Topo/Tools/MusicTool.swift:61`. New with this change. Reads, and drives the Music app's own player; adds nothing to the library and changes no playlist. Needs the MusicKit service on the App ID and the Media & Apple Music permission; playing from the catalogue wants a subscription. 6 of 14 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
 | mapped here | What is playing in Music, whether it is playing and how far in | `SystemMusicPlayer.shared.queue.currentEntry`, `state.playbackStatus`, `playbackTime` | `topo music now` |
 | mapped here | Play, pause, skip | `SystemMusicPlayer.play()`, `pause()`, `skipToNextEntry()`, `skipToPreviousEntry()` | `topo music play\|pause\|next\|previous` |
 | mapped here | Search Apple Music's catalogue | `MusicCatalogSearchRequest` | `topo music search TERM [--kind song\|album\|artist\|playlist] [--limit N]` |
-| mapped here | Play a song, an album or a playlist, from the library or the catalogue | `MusicLibraryRequest`, `MusicCatalogResourceRequest`, `SystemMusicPlayer.shared.queue` | `topo music play song\|album\|playlist ID` |
+| mapped here | Play a song, an album or a playlist, from the library or the catalogue; an album or a playlist in order, with shuffle and the repeat of one song turned off | `MusicLibraryRequest`, `MusicCatalogResourceRequest`, `SystemMusicPlayer.shared.queue` | `topo music play song\|album\|playlist ID` |
 | mapped here | The person's playlists, and what is on one | `MusicLibraryRequest<Playlist>`, `with([.tracks])` | `topo music playlists`, `topo music playlist ID` |
 | mapped here | What they played lately | `MusicRecentlyPlayedRequest<Song>` | `topo music recent` |
 | open | Search the person's own library | `MusicLibrarySearchRequest` | `topo music search TERM --library` |
