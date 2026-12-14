@@ -1,4 +1,5 @@
 import Foundation
+import MusicKit
 import TopoTools
 import UIKit
 import XCTest
@@ -6,13 +7,16 @@ import XCTest
 @testable import Topo
 
 /// A permission standing where the test puts it, counting its prompts.
-private final class Permission: Authorizer, @unchecked Sendable {
+private final class Permission: ThrowingPrompt, @unchecked Sendable {
     let name = "Media & Apple Music"
     private let lock = NSLock()
     private var standing: Access
     /// What the prompt leaves standing.
     private let after: Access
     private var _prompts = 0
+    /// Called as the standing is read: where a test sends Topo to the background between the
+    /// broker's read and the prompt.
+    var onAccess: @Sendable () async -> Void = {}
 
     init(_ standing: Access = .granted, after: Access = .granted) {
         self.standing = standing
@@ -20,13 +24,34 @@ private final class Permission: Authorizer, @unchecked Sendable {
     }
 
     var prompts: Int { lock.withLock { _prompts } }
-    func access() async -> Access { lock.withLock { standing } }
-    func request() async -> Bool {
+    func access() async -> Access {
+        await onAccess()
+        return lock.withLock { standing }
+    }
+    func request() async -> Bool { await prompt() == .granted }
+    func prompt() async -> Access {
         lock.withLock {
             _prompts += 1
             standing = after
-            return after == .granted
+            return after
         }
+    }
+}
+
+/// Where the test puts Topo.
+@MainActor
+private final class Standing {
+    var value = UIApplication.State.active
+    nonisolated init() {}
+}
+
+/// The Music app's shuffle and repeat as the person left them.
+private final class Order: PlayOrder {
+    var shuffleMode: MusicPlayer.ShuffleMode?
+    var repeatMode: MusicPlayer.RepeatMode?
+    init(_ shuffle: MusicPlayer.ShuffleMode?, _ again: MusicPlayer.RepeatMode?) {
+        shuffleMode = shuffle
+        repeatMode = again
     }
 }
 
@@ -108,7 +133,7 @@ final class MusicToolTests: XCTestCase {
     func testTheCallsTheToolTakes() throws {
         let tool = tool()
         XCTAssertEqual(try tool.parse(["search", "example song"]),
-                       .search(term: "example song", kinds: MusicKind.allCases, limit: MusicTool.found))
+                       .search(term: "example song", kinds: MusicKind.searched, limit: MusicTool.found))
         XCTAssertEqual(try tool.parse(["search", "example", "--kind", "album", "--limit", "12"]),
                        .search(term: "example", kinds: [.album], limit: 12))
         XCTAssertEqual(try tool.parse(["playlists"]), .playlists)
@@ -129,6 +154,7 @@ final class MusicToolTests: XCTestCase {
         for arguments in [
             [], ["search"], ["search", " "], ["search", "a", "--kind", "podcast"], ["search", "a", "--limit", "0"],
             ["search", "a", "--limit", "26"], ["search", "a", "--limit", "many"], ["play", "artist", "262836961"],
+            ["search", "a", "--kind", "video"], ["play", "video", "1440833098"],
             ["play", "song"], ["play", "station", "1"], ["pause", "--limit", "3"], ["playlist"], ["stop"],
             // Nothing here adds to the library or changes a playlist.
             ["add", "song", "1440833098"], ["playlist", "p.abc123", "add", "1440833098"],
@@ -146,6 +172,19 @@ final class MusicToolTests: XCTestCase {
         let music = Music()
         let permission = Permission(.undetermined)
         let reply = await tool(music, permission, state: .background).run(["now"])
+        XCTAssertEqual(reply, MusicTool.offScreen)
+        XCTAssertEqual(permission.prompts, 0)
+        XCTAssertEqual(music.asked, [])
+    }
+
+    /// Topo leaves the screen after the call began and before its prompt could go up.
+    func testAPromptIsNotRaisedOnceTopoHasLeftTheScreen() async {
+        let music = Music()
+        let permission = Permission(.undetermined)
+        let standing = Standing()
+        permission.onAccess = { @MainActor in standing.value = .background }
+        let tool = MusicTool(service: music, authorizer: permission, broker: PermissionBroker(), state: { standing.value })
+        let reply = await tool.run(["now"])
         XCTAssertEqual(reply, MusicTool.offScreen)
         XCTAssertEqual(permission.prompts, 0)
         XCTAssertEqual(music.asked, [])
@@ -221,13 +260,18 @@ final class MusicToolTests: XCTestCase {
         XCTAssertEqual(lists.text, "p.abc123 | Sunday morning\n")
         let one = await tool.run(["playlist", "p.abc123"])
         XCTAssertEqual(one.text, "playlist: Sunday morning\nsong | 1440833098 | Example Song | An Artist | An Album | 3:42\n")
+        // A music video is not said to be a song: `play song` would not find it.
+        music.tracks["p.abc123"] = [MusicRecord(kind: .video, id: "1445834567", title: "Example Video", by: "An Artist")]
+        let video = await tool.run(["playlist", "p.abc123"])
+        XCTAssertEqual(video.text, "playlist: Sunday morning\nvideo | 1445834567 | Example Video | An Artist\n")
         music.tracks = [:]
         let empty = await tool.run(["playlist", "p.abc123"])
         XCTAssertEqual(empty.text, "playlist: Sunday morning\nnothing is on it\n")
         let missing = await tool.run(["playlist", "p.gone"])
         XCTAssertEqual(missing.status, ToolReply.failed)
         XCTAssertEqual(missing.text, "topo: no playlist in the person's library with the id p.gone\n")
-        XCTAssertEqual(music.asked, ["playlists 100", "playlist p.abc123 100", "playlist p.abc123 100", "playlist p.gone 100"])
+        XCTAssertEqual(music.asked, ["playlists 100", "playlist p.abc123 100", "playlist p.abc123 100", "playlist p.abc123 100",
+                                     "playlist p.gone 100"])
     }
 
     func testWhatWasPlayedLatelyAndWhatIsOn() async {
@@ -284,6 +328,49 @@ final class MusicToolTests: XCTestCase {
         XCTAssertFalse(AppleMusicService.inCatalogue("i.KoJeOLDFXwPrdZ"))
         XCTAssertFalse(AppleMusicService.inCatalogue("p.abc123"))
         XCTAssertFalse(AppleMusicService.inCatalogue(""))
+    }
+
+    /// Mutant: the guard in `find` removed, which asks the catalogue for a library's id.
+    func testTheLibraryIsAskedFirstAndTheCatalogueOnlyForItsOwnIds() async throws {
+        func asked(_ id: String, mine: String? = nil) async throws -> (found: String?, asked: [String]) {
+            var asked: [String] = []
+            let found = try await AppleMusicService.find(id) { id in
+                asked.append("library \(id.rawValue)")
+                return mine
+            } catalogue: { id in
+                asked.append("catalogue \(id.rawValue)")
+                return "theirs"
+            }
+            return (found, asked)
+        }
+        let mine = try await asked("1440833098", mine: "mine")
+        XCTAssertEqual(mine.found, "mine")
+        XCTAssertEqual(mine.asked, ["library 1440833098"])
+        let theirs = try await asked("1440833098")
+        XCTAssertEqual(theirs.found, "theirs")
+        XCTAssertEqual(theirs.asked, ["library 1440833098", "catalogue 1440833098"])
+        let gone = try await asked("i.KoJeOLDFXwPrdZ")
+        XCTAssertNil(gone.found)
+        XCTAssertEqual(gone.asked, ["library i.KoJeOLDFXwPrdZ"])
+    }
+
+    func testAnAlbumOrAPlaylistPlaysInOrder() {
+        let shuffled = Order(.songs, .one)
+        AppleMusicService.inOrder(shuffled)
+        XCTAssertEqual(shuffled.shuffleMode, .off)
+        XCTAssertEqual(shuffled.repeatMode, MusicPlayer.RepeatMode.none)
+        // Repeating all of it keeps the order, so it is left as the person has it.
+        let again = Order(.songs, .all)
+        AppleMusicService.inOrder(again)
+        XCTAssertEqual(again.shuffleMode, .off)
+        XCTAssertEqual(again.repeatMode, .all)
+    }
+
+    func testMusicKitsErrorIsSaidAsAppleMusics() throws {
+        let error = CocoaError(.featureUnsupported)
+        let said = try XCTUnwrap(AppleMusicService.said(error) as? ToolFailure)
+        XCTAssertEqual(said.text, "Apple Music did not do that: \(error.localizedDescription)")
+        XCTAssertTrue(AppleMusicService.said(CancellationError()) is CancellationError)
     }
 
     func testLengths() {

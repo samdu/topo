@@ -3,11 +3,18 @@ import MusicKit
 import TopoTools
 import UIKit
 
-enum MusicKind: String, Sendable, Equatable, CaseIterable {
+enum MusicKind: String, Sendable, Equatable {
     case song, album, artist, playlist
+    /// A music video on a playlist: listed as what it is, and neither searched for nor played by its id.
+    case video
+
+    /// What a search looks for, and `--kind` names.
+    static let searched: [MusicKind] = [.song, .album, .artist, .playlist]
+    /// What `play` takes.
+    static let played: [MusicKind] = [.song, .album, .playlist]
 }
 
-/// A song, an album, an artist or a playlist, from Apple Music's catalogue or the person's library.
+/// A song, an album, an artist, a playlist or a playlist's music video, from Apple Music's catalogue or the person's library.
 struct MusicRecord: Sendable, Equatable {
     var kind: MusicKind
     var id: String
@@ -55,8 +62,11 @@ struct MusicTool: Tool {
     let service: any MusicService
     let authorizer: any Authorizer
     let broker: PermissionBroker
-    /// Where Topo stands: the system's prompt is shown only with Topo on the screen.
+    /// Where Topo stands, read as the prompt would go up (`OnScreen`): the system's prompt is shown
+    /// only with Topo on the screen.
     var state: @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState }
+    /// What the last prompt came to, kept for every call that waited on it.
+    let asked = OnScreen.Asked()
 
     /// What a search answers of each kind unless `--limit` says, and the most it may.
     static let found = 5
@@ -71,12 +81,15 @@ struct MusicTool: Tool {
     topo music search TERM [--kind song|album|artist|playlist] [--limit N]
                                         Apple Music's catalogue; one a line: kind, id, title, artist, album, length
     topo music playlists                the playlists in the person's library, id first
-    topo music playlist ID              what is on one of them, in order
+    topo music playlist ID              what is on one of them, in order; a music video is listed as
+                                        video, which play does not take
     topo music recent                   the songs played lately, newest first
     topo music now                      what the Music app has on, and whether it is playing
     topo music play                     carry on with what is paused
     topo music play song|album|playlist ID
-                                        play that now in the Music app, in place of what was queued there
+                                        play that now in the Music app, in place of what was queued there;
+                                        an album or a playlist plays in order, which turns off the Music
+                                        app's shuffle, and its repeat of one song
     topo music pause | next | previous
 
     Topo's own voice and microphone take the sound from the Music app: with Topo on the screen, a reply read
@@ -102,11 +115,8 @@ struct MusicTool: Tool {
         "topo: the prompt for Apple Music was not answered, so Topo has been allowed nothing yet. Ask the person to open Topo, then call again.\n")
 
     func run(_ arguments: [String]) async -> ToolReply {
-        if (try? parse(arguments)) != nil, PermissionBroker.unasked == nil,
-           await authorizer.access() == .undetermined, await state() == .background {
-            return Self.offScreen
-        }
-        let reply = await PhoneTool.run(authorizer, broker: broker, usage: usage, parse: { try parse(arguments) }) { call in
+        let asking = OnScreen(asking: authorizer, state: state, asked: asked)
+        let reply = await PhoneTool.run(asking, broker: broker, usage: usage, parse: { try parse(arguments) }) { call in
             switch call {
             case let .search(term, kinds, limit):
                 let lines = try await service.search(term, kinds: kinds, limit: limit).map(Self.line)
@@ -141,8 +151,16 @@ struct MusicTool: Tool {
                 return .ok("asked the Music app to \(act == .resume ? "play" : act.rawValue); it has: \(Self.said(now))\n")
             }
         }
-        if reply.status == ToolReply.denied, await authorizer.access() == .undetermined { return Self.unsettled }
-        return reply
+        // A no over a standing still undetermined is said as what the prompt came to; a widget's tap
+        // is answered as the broker does, which is what brings Topo forward to ask.
+        let outcome = asked.last
+        guard reply.status == ToolReply.denied, PermissionBroker.unasked == nil,
+              await authorizer.access() == .undetermined else { return reply }
+        switch outcome {
+        case .declined: return Self.offScreen
+        case .granted, .refused: return reply
+        case .failed, .unanswered, nil: return Self.unsettled
+        }
     }
 
     static func line(_ record: MusicRecord) -> String {
@@ -169,9 +187,9 @@ struct MusicTool: Tool {
         if words.first != "search" { try parsed.only([], for: words.first ?? "music") }
         switch (words.first, words.count) {
         case ("search", 2) where !words[1].trimmingCharacters(in: .whitespaces).isEmpty:
-            var kinds = MusicKind.allCases
+            var kinds = MusicKind.searched
             if let kind = parsed.options["kind"] {
-                guard let named = MusicKind(rawValue: kind) else {
+                guard let named = MusicKind(rawValue: kind), MusicKind.searched.contains(named) else {
                     throw ToolFailure("--kind \(kind) is not one of song, album, artist, playlist", status: ToolReply.usage)
                 }
                 kinds = [named]
@@ -190,7 +208,7 @@ struct MusicTool: Tool {
         case ("now", 1): return .now
         case ("play", 1): return .transport(.resume)
         case ("play", 3):
-            guard let kind = MusicKind(rawValue: words[1]), kind != .artist else {
+            guard let kind = MusicKind(rawValue: words[1]), MusicKind.played.contains(kind) else {
                 throw ToolFailure("play takes a song, an album or a playlist, not \(words[1])", status: ToolReply.usage)
             }
             return .play(kind, id: words[2])
@@ -203,12 +221,16 @@ struct MusicTool: Tool {
     }
 }
 
-struct MusicAuthorizer: Authorizer {
+struct MusicAuthorizer: ThrowingPrompt {
     /// What Settings calls the switch.
     let name = "Media & Apple Music"
 
-    func access() async -> Access {
-        switch MusicAuthorization.currentStatus {
+    func access() async -> Access { Self.access(MusicAuthorization.currentStatus) }
+    func request() async -> Bool { await prompt() == .granted }
+    func prompt() async -> Access { Self.access(await MusicAuthorization.request()) }
+
+    private static func access(_ status: MusicAuthorization.Status) -> Access {
+        switch status {
         case .authorized: .granted
         case .notDetermined: .undetermined
         case .restricted: .restricted
@@ -216,11 +238,16 @@ struct MusicAuthorizer: Authorizer {
         @unknown default: .denied
         }
     }
-
-    func request() async -> Bool {
-        await MusicAuthorization.request() == .authorized
-    }
 }
+
+/// The two things about the player that put a queue out of order, so the suites can stand in for
+/// the Music app's.
+protocol PlayOrder: AnyObject {
+    var shuffleMode: MusicPlayer.ShuffleMode? { get set }
+    var repeatMode: MusicPlayer.RepeatMode? { get set }
+}
+
+extension MusicPlayer.State: PlayOrder {}
 
 /// MusicKit. Its requests are async and answer off the caller's thread. The player is the Music
 /// app's own (`SystemMusicPlayer`), so what Topo starts carries on with Topo suspended and shows
@@ -234,6 +261,7 @@ struct AppleMusicService: MusicService {
             case .album: types.append(Album.self)
             case .artist: types.append(Artist.self)
             case .playlist: types.append(Playlist.self)
+            case .video: break
             }
         }
         var request = MusicCatalogSearchRequest(term: term, types: types)
@@ -266,12 +294,13 @@ struct AppleMusicService: MusicService {
 
     func playlist(id: String, limit: Int) async throws -> (playlist: MusicRecord, tracks: [MusicRecord])? {
         do {
-            guard let playlist = try await Self.libraryPlaylist(id) else { return nil }
+            guard let playlist = try await Self.libraryPlaylist(MusicItemID(id)) else { return nil }
             let detailed = try await playlist.with([.tracks])
             var tracks: [MusicRecord] = []
             if let all = detailed.tracks {
                 for track in all.prefix(limit) {
-                    tracks.append(MusicRecord(kind: .song, id: track.id.rawValue, title: track.title, by: track.artistName,
+                    let kind: MusicKind = if case .musicVideo = track { .video } else { .song }
+                    tracks.append(MusicRecord(kind: kind, id: track.id.rawValue, title: track.title, by: track.artistName,
                                               on: track.albumTitle, seconds: track.duration))
                 }
             }
@@ -319,13 +348,15 @@ struct AppleMusicService: MusicService {
                 record = Self.record(song)
             case .album:
                 guard let album = try await Self.album(id) else { return nil }
+                Self.inOrder(player.state)
                 player.queue = MusicPlayer.Queue(for: [album], startingAt: nil)
                 record = Self.record(album)
             case .playlist:
                 guard let playlist = try await Self.playlist(id) else { return nil }
+                Self.inOrder(player.state)
                 player.queue = MusicPlayer.Queue(for: [playlist], startingAt: nil)
                 record = Self.record(playlist)
-            case .artist:
+            case .artist, .video:
                 return nil
             }
             try await player.play()
@@ -349,39 +380,57 @@ struct AppleMusicService: MusicService {
         }
     }
 
-    // An item by its id: the library's first, since a library id (`i.…`, `l.…`, `p.…`) is not a
-    // catalogue id and the catalogue refuses one rather than not finding it; then the catalogue's,
-    // whose ids are numbers, or `pl.…` for a playlist.
+    /// The Music app's player keeps the shuffle and repeat the person last left it in, so an album
+    /// or a playlist would come out of order, or never past its first song. Repeating all of it
+    /// keeps the order and is left as it stands.
+    static func inOrder(_ state: some PlayOrder) {
+        state.shuffleMode = .off
+        if state.repeatMode == .one { state.repeatMode = MusicPlayer.RepeatMode.none }
+    }
+
+    /// An item by its id: the library's first, since a library id (`i.…`, `l.…`, `p.…`) is not a
+    /// catalogue id and the catalogue refuses one rather than not finding it; then the catalogue's,
+    /// whose ids are numbers, or `pl.…` for a playlist.
+    static func find<Item>(_ id: String, library: (MusicItemID) async throws -> Item?,
+                           catalogue: (MusicItemID) async throws -> Item?) async throws -> Item? {
+        if let item = try await library(MusicItemID(id)) { return item }
+        guard inCatalogue(id) else { return nil }
+        return try await catalogue(MusicItemID(id))
+    }
 
     private static func song(_ id: String) async throws -> Song? {
-        var mine = MusicLibraryRequest<Song>()
-        mine.filter(matching: \.id, equalTo: MusicItemID(id))
-        mine.limit = 1
-        if let song = try await mine.response().items.first { return song }
-        guard inCatalogue(id) else { return nil }
-        return try await MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(id)).response().items.first
+        try await find(id) { id in
+            var mine = MusicLibraryRequest<Song>()
+            mine.filter(matching: \.id, equalTo: id)
+            mine.limit = 1
+            return try await mine.response().items.first
+        } catalogue: { id in
+            try await MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: id).response().items.first
+        }
     }
 
     private static func album(_ id: String) async throws -> Album? {
-        var mine = MusicLibraryRequest<Album>()
-        mine.filter(matching: \.id, equalTo: MusicItemID(id))
-        mine.limit = 1
-        if let album = try await mine.response().items.first { return album }
-        guard inCatalogue(id) else { return nil }
-        return try await MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: MusicItemID(id)).response().items.first
+        try await find(id) { id in
+            var mine = MusicLibraryRequest<Album>()
+            mine.filter(matching: \.id, equalTo: id)
+            mine.limit = 1
+            return try await mine.response().items.first
+        } catalogue: { id in
+            try await MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: id).response().items.first
+        }
     }
 
-    private static func libraryPlaylist(_ id: String) async throws -> Playlist? {
+    private static func libraryPlaylist(_ id: MusicItemID) async throws -> Playlist? {
         var mine = MusicLibraryRequest<Playlist>()
-        mine.filter(matching: \.id, equalTo: MusicItemID(id))
+        mine.filter(matching: \.id, equalTo: id)
         mine.limit = 1
         return try await mine.response().items.first
     }
 
     private static func playlist(_ id: String) async throws -> Playlist? {
-        if let playlist = try await libraryPlaylist(id) { return playlist }
-        guard inCatalogue(id) else { return nil }
-        return try await MusicCatalogResourceRequest<Playlist>(matching: \.id, equalTo: MusicItemID(id)).response().items.first
+        try await find(id, library: libraryPlaylist) { id in
+            try await MusicCatalogResourceRequest<Playlist>(matching: \.id, equalTo: id).response().items.first
+        }
     }
 
     static func inCatalogue(_ id: String) -> Bool {
@@ -402,7 +451,7 @@ struct AppleMusicService: MusicService {
 
     /// MusicKit's error as a sentence that says whose it is: no developer token for the app, no
     /// subscription, nobody signed in to Apple Music.
-    private static func said(_ error: any Error) -> any Error {
+    static func said(_ error: any Error) -> any Error {
         if error is ToolFailure || error is CancellationError { return error }
         return ToolFailure("Apple Music did not do that: \(error.localizedDescription)")
     }

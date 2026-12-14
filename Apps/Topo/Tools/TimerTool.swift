@@ -85,13 +85,6 @@ protocol AlarmScheduler: Sendable {
     func cancel(id: UUID) async throws
 }
 
-/// A permission whose prompt says why it failed, where the system's request throws: AlarmKit's.
-protocol ThrowingPrompt: Authorizer {
-    /// Raises the prompt and answers the standing the system's request returned, which can be
-    /// ahead of what `access()` reads. Throws what the request throws.
-    func prompt() async throws -> Access
-}
-
 /// AlarmKit's refusal of one alarm more than it holds, said so the mind can ask which to drop.
 struct AlarmLimit: Error {
     let reason = "the phone already holds as many of Topo's alarms as AlarmKit allows"
@@ -240,7 +233,7 @@ struct TimerTool: Tool {
     /// The copy itself, which the suites hold up.
     var copy: @Sendable (TimerSounds, String, UUID) async throws -> String = { try await $0.copy($1, for: $2) }
     /// What the last prompt `OnScreen` was asked for came to, kept for every call that waited on it.
-    let asked = Asked()
+    let asked = OnScreen.Asked()
 
     static let labelLimit = 40
     static let buttonLimit = 20
@@ -477,7 +470,7 @@ struct TimerTool: Tool {
     }
 
     func run(_ arguments: [String]) async -> ToolReply {
-        let asking = OnScreen(alarms: scheduler.authorizer, state: state, asked: asked)
+        let asking = OnScreen(asking: scheduler.authorizer, state: state, asked: asked)
         let inFront = await state() != .background
         // Only a start needs the permission.
         let reply = await PhoneTool.run({ (call: Call) -> (any Authorizer)? in
@@ -505,75 +498,6 @@ struct TimerTool: Tool {
             }
         }
         return reply
-    }
-
-    /// What a prompt came to.
-    enum Outcome: Sendable, Equatable {
-        /// Not raised: Topo was in the background.
-        case declined
-        /// Raised, and AlarmKit's request threw this.
-        case failed(String)
-        /// Raised, and the request returned granted.
-        case granted
-        /// Raised, and the request returned a refusal: the person's no, said as one (status 5).
-        case refused
-        /// Raised, and the request returned the standing still undetermined.
-        case unanswered
-    }
-
-    /// The last prompt's outcome, written before its answer reaches the broker, so a call that
-    /// joined that prompt reads it after.
-    final class Asked: Sendable {
-        private let value = OSAllocatedUnfairLock<Outcome?>(initialState: nil)
-        var last: Outcome? { value.withLock { $0 } }
-        func record(_ outcome: Outcome) { value.withLock { $0 = outcome } }
-    }
-
-    /// AlarmKit's permission, asked only with Topo off the background: the system's prompt needs
-    /// Topo in front. Where it is in the background as the prompt would go up, nothing is asked:
-    /// the answer is yes if another call's prompt was granted since the broker read the standing,
-    /// and otherwise no, which `run` says as `offScreen`, or as `leftBeforeThePrompt` for a call
-    /// begun with Topo out of the background, because the standing is still undetermined. A call
-    /// that finds a prompt already up waits on it and never reaches `request`.
-    ///
-    /// Each prompt records what it came to (`Asked`), from what AlarmKit's request returned rather
-    /// than what its standing reads after, so `run` says the cause: a request AlarmKit threw on by
-    /// its error, a refusal as the refusal it is however the standing lags, and a request that
-    /// returned the standing undetermined as a prompt that kept no answer.
-    struct OnScreen: Authorizer {
-        let alarms: any Authorizer
-        let state: @MainActor () -> UIApplication.State
-        let asked: Asked
-        var name: String { alarms.name }
-        func access() async -> Access { await alarms.access() }
-        func request() async -> Bool {
-            guard await state() != .background else {
-                if await alarms.access() == .granted { return true }
-                asked.record(.declined)
-                return false
-            }
-            guard let throwing = alarms as? any ThrowingPrompt else {
-                let granted = await alarms.request()
-                asked.record(granted ? .granted : .refused)
-                return granted
-            }
-            do {
-                switch try await throwing.prompt() {
-                case .granted:
-                    asked.record(.granted)
-                    return true
-                case .denied, .restricted:
-                    asked.record(.refused)
-                    return false
-                case .undetermined:
-                    asked.record(.unanswered)
-                    return false
-                }
-            } catch {
-                asked.record(.failed(error.localizedDescription))
-                return false
-            }
-        }
     }
 
     static let offScreen = ToolReply(status: ToolReply.failed, text:
