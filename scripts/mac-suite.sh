@@ -131,7 +131,11 @@ PACKAGE_PINS=Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.res
 # names a trait the old version did not declare, refuses the resolution, on every retry. So the
 # state is kept for the pins it was resolved from, a copy of which is in it, and made afresh for
 # any other: `fresh_packages`, before the first resolution of each suite.
-PACKAGES=(-clonedSourcePackagesDirPath build/packages)
+# Credentials for a package's binary download are looked for in ~/.netrc and never the login
+# keychain, which is SwiftPM's own choice: every package here is public, and a keychain that holds
+# a github.com password puts up a prompt for xcodebuild that nobody is there to answer, so the
+# resolution waits on it for good at "Resolve Package Graph" (#929).
+PACKAGES=(-packageAuthorizationProvider netrc -clonedSourcePackagesDirPath build/packages)
 # kept_for_pins <dir>: keeps <dir> only if the copy of the pins in it names the pins the checkout
 # does, and otherwise removes it, then makes it and puts the pins in it. The pins are compared
 # as JSON without their originHash field, which a resolution rewrites for the path it ran at, so a

@@ -259,6 +259,9 @@ is "green: four test actions, each without xcodebuild's diagnostics" \
 # trait set of the last resolution into the next.
 is "green: every build and test of the project resolves its packages into build/packages" \
   "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj ' "$CALLS"):$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-clonedSourcePackagesDirPath build/packages( |$)' "$CALLS")" "11:11"
+# None looks in the login keychain for a package's credentials: its prompt has nobody to answer it.
+is "green: every build and test of the project keeps its package credentials out of the keychain" \
+  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-packageAuthorizationProvider netrc ' "$CALLS")" 11
 is "green: others compiles the simulator's sign-in, which only runs by hand" \
   "$(calls 'xcodebuild build-for-testing -project Topo.xcodeproj -scheme TopoSimulatorSignIn')" 1
 is "green: generation left the committed project as it was, and nothing gated it" "$(git -C "$tree" status --porcelain -- Topo.xcodeproj)" ""
@@ -325,7 +328,7 @@ is "pins that are not JSON: made afresh" "$(calls 'device-build over what was th
 rm -f "$pins"
 suite device-no-pins others
 is "no pins in the tree: made afresh every time" "$(calls 'device-build over what was there')" 0
-is "no pins in the tree: the build still runs" "$(calls 'xcodebuild build -project Topo.xcodeproj -scheme Topo -clonedSourcePackagesDirPath build/packages -configuration Release')" 2
+is "no pins in the tree: the build still runs" "$(calls 'xcodebuild build -project Topo.xcodeproj -scheme Topo -packageAuthorizationProvider netrc -clonedSourcePackagesDirPath build/packages -configuration Release')" 2
 pin one > "$pins"
 # Topo Test is built after the released Topo, which is checked before its product is built over,
 # and is checked as itself; a build of it that fails, the suite's failure.

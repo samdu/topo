@@ -69,7 +69,7 @@ if [ "$build" = yes ]; then
   scripts/check-app-ids.sh --identity "$identity"
   echo "==> building Release"
   mkdir -p build
-  "${scrubbed[@]}" xcodebuild -project Topo.xcodeproj -scheme Topo -configuration Release \
+  "${scrubbed[@]}" xcodebuild -packageAuthorizationProvider netrc -project Topo.xcodeproj -scheme Topo -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath build/dd -xcconfig "$identity" build \
     -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
     ${TOPO_DEVELOPMENT_TEAM:+DEVELOPMENT_TEAM=$TOPO_DEVELOPMENT_TEAM} \

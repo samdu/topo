@@ -244,6 +244,7 @@ rm -rf "$archive"
 "${scrubbed[@]}" xcodebuild archive \
   -project "$project" \
   -scheme "$scheme" \
+  -packageAuthorizationProvider netrc \
   -clonedSourcePackagesDirPath "$packages" \
   -destination 'generic/platform=iOS' \
   -archivePath "$archive" \
