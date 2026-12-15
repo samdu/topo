@@ -429,8 +429,7 @@ enum RawLine {
             connection.cancel()
         }
         defer { deadline.cancel(); connection.cancel() }
-        connection.start(queue: DispatchQueue(label: "test.raw"))
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: DispatchQueue(label: "test.raw"))
         if let line { try await connection.send(Data(line.utf8)) }
         let answer = try? await connection.readLine(maximum: 256)
         return answer.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -442,8 +441,7 @@ enum RawBytes {
     static func send(_ port: UInt16, _ bytes: Data) async throws {
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
         defer { connection.cancel() }
-        connection.start(queue: DispatchQueue(label: "test.bytes"))
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: DispatchQueue(label: "test.bytes"))
         try await connection.send(bytes)
         _ = try? await RawLine.within(1) { try await connection.readLine(maximum: 4096) }
     }

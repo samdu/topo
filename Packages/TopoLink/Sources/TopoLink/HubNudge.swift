@@ -274,10 +274,10 @@ public enum HubNudge {
             if stage.isConnecting { connection.cancel() }
         }
         defer { connecting.cancel() }
-        connection.start(queue: DispatchQueue(label: label))
+        let ready = connection.startReady(queue: DispatchQueue(label: label))
         do {
             try await withTaskCancellationHandler {
-                try await connection.waitUntilReady()
+                try await ready.value()
             } onCancel: {
                 connection.cancel()
             }

@@ -133,9 +133,8 @@ import TopoCore
         let port = try await server.start()
         defer { Task { await server.stop() } }
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        connection.start(queue: .global())
         defer { connection.cancel() }
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: .global())
         let began = Date()
         let line = try? await connection.readLine(maximum: 16)
         let took = Date().timeIntervalSince(began)
