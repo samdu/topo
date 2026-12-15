@@ -730,6 +730,7 @@ final class VoiceInput {
         Perf.mark("voice.heard")
         #if DEBUG
         capture.heard = heard
+        capture.bare = (try? await ear.glance(samples)) ?? ""
         #endif
         guard generation == mine else { ending = false; return "" }
         generation += 1
@@ -885,7 +886,8 @@ extension VoiceInput {
     /// session ended; `sunk` and `sinkRMS` are what reached the sample sink at the ear's rate
     /// at the ear's rate; `heard` is what the session heard; `ended` is how the session ended,
     /// and `recogniserError` is what the release's decode threw, when it threw; `caption` is
-    /// what the glances had left at the release, and `envelope` the sunk samples' RMS in each
+    /// what the glances had left at the release, `bare` the whole utterance decoded again
+    /// without the rescore, and `envelope` the sunk samples' RMS in each
     /// quarter second, so a transcript short of what was played shows whether the audio or the
     /// recogniser fell short.
     struct Capture: Codable, Equatable {
@@ -899,6 +901,7 @@ extension VoiceInput {
         var ended = ""
         var recogniserError: String?
         var caption = ""
+        var bare = ""
         var envelope: [Double] = []
 
         mutating func delivered(_ tap: Capture) {
