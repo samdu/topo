@@ -45,8 +45,12 @@ struct WidgetContext: Sendable {
     var failed: Set<String> = []
     /// The drawn document's `relevance`, handed to WidgetKit for the Smart Stack's order.
     var relevance: Double?
-    /// The moment the entry stands for, where a progress bar's caret is drawn in its window.
+    /// The moment the entry stands for: where a progress bar's caret is drawn in its window, and
+    /// what a text's `minutes` are counted from.
     var now = Date()
+    /// No entry comes after this one (the watch's Smart Stack card), so `minutes` would stand still:
+    /// to a time still ahead it is drawn `relative`, which the system ticks.
+    var standsAlone = false
 }
 
 /// The one switch from a node to what draws it, the same on the home screen, on the lock screen
@@ -69,6 +73,7 @@ struct WidgetNodeView: View {
         case .gauge(let gauge): gaugeView(gauge)
         case .progress(let progress):
             progressView(progress)
+        case .shape(let shape): shapeView(shape)
         // Not a picture's priority: a row that holds one would take the room first, and the chart
         // would be drawn flat.
         case .chart(let chart): WidgetChartView(chart: chart)
@@ -127,7 +132,9 @@ struct WidgetNodeView: View {
 
     private func words(_ text: WidgetNode.Text) -> Text {
         guard let date = text.date else { return Text(verbatim: text.text) }
-        let drawn = Text(date, style: Self.dateStyles[text.dateStyle] ?? .relative)
+        let drawn = text.dateStyle == .minutes && !(context.standsAlone && date > context.now)
+            ? Text(verbatim: text.minutes(to: date, at: context.now))
+            : Text(date, style: Self.dateStyles[text.dateStyle] ?? .relative)
         return text.text.isEmpty ? drawn : Text(verbatim: text.text + " ") + drawn
     }
 
@@ -143,6 +150,7 @@ struct WidgetNodeView: View {
     static let designs: [WidgetNode.Text.Design: Font.Design] = [
         .default: .default, .rounded: .rounded, .monospaced: .monospaced, .serif: .serif,
     ]
+    /// The styles the system draws and ticks; `minutes` is drawn from the entry's moment.
     static let dateStyles: [WidgetNode.Text.DateStyle: Text.DateStyle] = [
         .relative: .relative, .timer: .timer, .time: .time, .date: .date,
     ]
@@ -187,15 +195,13 @@ struct WidgetNodeView: View {
     /// The caret's height in points: a mark over the bar, not a second bar.
     static let caretSize: CGFloat = 6
 
-    /// A capacity gauge rather than a `ProgressView`, which draws as UIKit's own bar and which no
+    /// The bar (`barView`), which is no `ProgressView`: that draws as UIKit's own bar, which no
     /// renderer but the system's can draw. With a mark, a caret over the bar at how far the entry's
     /// moment is through the mark's window, in the bar's own width; the provider makes an entry
     /// every few minutes while a window runs, so it moves with no reload.
     @ViewBuilder
     private func progressView(_ progress: WidgetNode.Progress) -> some View {
-        let bar = Gauge(value: progress.value) { EmptyView() }
-            .gaugeStyle(.linearCapacity)
-            .tint(progress.colour?.color ?? Theme.highlight)
+        let bar = barView(progress)
         if let mark = progress.mark {
             let fraction = mark.fraction(at: context.now)
             VStack(spacing: 0) {
@@ -212,6 +218,48 @@ struct WidgetNodeView: View {
         } else {
             bar
         }
+    }
+
+    /// A bar's thickness when its document gives a track and no thickness: what the system's gauge
+    /// draws, so a track alone changes the colour and nothing else.
+    static let barThickness: CGFloat = 16
+
+    /// The bar itself: the system's gauge, or shapes when the document gives a thickness or a
+    /// track, since the gauge fixes both. The filled part is cut by the track's own ends, so a
+    /// value near nothing is drawn as little as it is.
+    @ViewBuilder
+    private func barView(_ progress: WidgetNode.Progress) -> some View {
+        let colour = progress.colour?.color ?? Theme.highlight
+        if progress.thickness == nil, progress.track == nil {
+            Gauge(value: progress.value) { EmptyView() }
+                .gaugeStyle(.linearCapacity)
+                .tint(colour)
+        } else {
+            GeometryReader { space in
+                Capsule().fill(progress.track?.color ?? Theme.border)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(colour).frame(width: space.size.width * progress.value)
+                    }
+                    .clipShape(Capsule())
+            }
+            .frame(height: progress.thickness.map { CGFloat($0) } ?? Self.barThickness)
+            .accessibilityElement()
+            .accessibilityValue(Text(progress.value, format: .percent.precision(.fractionLength(0))))
+        }
+    }
+
+    /// Its sides are fixed rather than the most it takes: a shape that could give way is the first
+    /// thing a crowded stack squeezes, to nothing.
+    private func shapeView(_ shape: WidgetNode.Shape) -> some View {
+        let width = shape.width.map { CGFloat($0) }, height = shape.height.map { CGFloat($0) }
+        return Group {
+            switch shape.form {
+            case .capsule: Capsule().fill(shape.colour?.color ?? Theme.highlight)
+            case .rectangle: RoundedRectangle(cornerRadius: shape.corner).fill(shape.colour?.color ?? Theme.highlight)
+            }
+        }
+        .frame(width: width, height: height)
+        .accessibilityHidden(true)
     }
 
     static func number(_ value: Double) -> String {

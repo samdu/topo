@@ -266,9 +266,19 @@ struct WidgetSlotEdits: Sendable {
     Families: \(WidgetFamilyName.allCases.filter { $0 != .accessoryCorner }.map(\.rawValue).joined(separator: ", ")).
     A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
     Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them.
-    Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, chart, topo, spacer, divider, button, toggle, link.
+    Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, chart, topo, spacer, divider, button, toggle, link.
     A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
-    that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say.
+    that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say. Its
+    "thickness" (1 to 32 points) and "track" (the colour of the part not filled) style the bar; make the track
+    see-through (#RRGGBBAA), since a tinted Home Screen draws every colour as one and tells them apart by opacity.
+    A shape is {"kind": "shape", "shape": "capsule"|"rectangle", "colour": …, "width": …, "height": …, "corner": …}
+    (0.5 to 400 points a side, a rectangle's corner 0 to 32), a highlight rectangle unless it says. A side given
+    is fixed, so one larger than the family pushes what is beside it off the widget (a small one has about 138
+    points across); one left out takes all the room there is, Topo's and an image's included.
+    A text's "date" (ISO 8601) is drawn by its "dateStyle": relative, timer, time, date or minutes. minutes is
+    the whole minutes until it, rounded down, a bare number counting down by itself with no set, then 0, or
+    the text's "past" ("gone", say) once it has come. A number a text: three departures are three texts. The watch's Smart
+    Stack card cannot count, and draws a time ahead as relative.
     A chart draws lines: "series": up to \(WidgetDocument.seriesLimit) of {"points": [[x, y], …], "colour", "width", "dashed": true}, with
     "band": {"points": [[x, low, high], …], "colour"} shaded behind them, "markers": up to \(WidgetDocument.markLimit) of
     {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}]}.
@@ -315,12 +325,14 @@ struct WidgetSlotEdits: Sendable {
             ]},
             {"kind": "divider"},
             {"kind": "hstack", "spacing": 8, "children": [
+              {"kind": "shape", "shape": "capsule", "colour": "highlight", "width": 4, "height": 24},
               {"kind": "zstack", "children": [
                 {"kind": "glyph", "symbol": "circle.fill", "colour": "surface", "size": 24},
                 {"kind": "glyph", "symbol": "sun.max.fill", "colour": "highlight", "size": 18}
               ]},
               {"kind": "gauge", "value": 18, "min": 0, "max": 30, "label": "°C", "style": "circularCapacity"},
-              {"kind": "progress", "value": 0.4, "colour": "signal", "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
+              {"kind": "progress", "value": 0.4, "colour": "signal", "thickness": 5, "track": "border",
+               "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
             ]},
             {"kind": "hstack", "spacing": 8, "children": [
               {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}],

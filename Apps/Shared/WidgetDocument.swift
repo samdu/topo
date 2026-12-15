@@ -579,6 +579,7 @@ indirect enum WidgetNode: Equatable, Sendable {
     case image(Image)
     case gauge(Gauge)
     case progress(Progress)
+    case shape(Shape)
     case chart(Chart)
     case topo(Pose)
     case spacer(min: Double)
@@ -610,7 +611,8 @@ indirect enum WidgetNode: Equatable, Sendable {
             case ultraLight, thin, light, regular, medium, semibold, bold, heavy, black
         }
         enum Design: String, CaseIterable, Sendable { case `default`, rounded, monospaced, serif }
-        enum DateStyle: String, CaseIterable, Sendable { case relative, timer, time, date }
+        /// `minutes` is the app's own, drawn afresh by the provider's entries; the system ticks the rest.
+        enum DateStyle: String, CaseIterable, Sendable { case relative, timer, time, date, minutes }
 
         var text = ""
         var style: Style = .body
@@ -620,6 +622,32 @@ indirect enum WidgetNode: Equatable, Sendable {
         var lines: Int?
         var date: Date?
         var dateStyle: DateStyle = .relative
+        /// What `minutes` draws once the date has come, in place of 0.
+        var past: String?
+
+        /// What `minutes` draws at `now`: the whole minutes left to `date`, rounded down, at most
+        /// `furthest`'s, and once it has come `past`, or 0. Not the system's own timer format, which at a minute's
+        /// precision draws "7 minutes" rather than a number and has no words for a time gone.
+        func minutes(to date: Date, at now: Date) -> String {
+            let left = date.timeIntervalSince(now)
+            return left > 0 ? String(Int(min(left, Self.furthest) / 60)) : past ?? "0"
+        }
+
+        /// How long after a whole minute is left the next number is drawn: at the moment itself that
+        /// minute is still whole, and an entry stands until the one after it. The date's own moment
+        /// waits as long, so times whole minutes apart turn together, in one entry.
+        static let instant: TimeInterval = 0.001
+        /// The furthest a time is counted to, about thirty years: a `Date` past some thousands of
+        /// centuries no longer tells its own minutes apart.
+        static let furthest: TimeInterval = 1e9
+
+        /// The moment after `now` from which `minutes` draws something else, or nil once `date` has
+        /// come or while it is past `furthest`.
+        static func nextMinute(to date: Date, after now: Date) -> Date? {
+            let left = date.timeIntervalSince(now)
+            guard left > 0, left < furthest else { return nil }
+            return date - (left / 60).rounded(.down) * 60 + instant
+        }
     }
 
     struct Glyph: Equatable, Sendable {
@@ -651,6 +679,10 @@ indirect enum WidgetNode: Equatable, Sendable {
         /// A window of time the bar's caret marks how far through, drawn where the entry's moment
         /// falls in it: a usage bar's period, say, beside how much of it is spent.
         var mark: Mark?
+        /// The bar's thickness in points, and the colour of the part not filled. With either, the
+        /// bar is drawn in shapes, since the system's gauge takes neither.
+        var thickness: Double?
+        var track: WidgetColour?
 
         struct Mark: Equatable, Sendable {
             var from: Date
@@ -718,6 +750,18 @@ indirect enum WidgetNode: Equatable, Sendable {
         var y = Axis(min: 0, max: 1)
     }
 
+    /// A filled shape: a rule, a swatch, a bar, or with both sides given a badge's ground. A side
+    /// given is fixed, and one not given takes the room there is.
+    struct Shape: Equatable, Sendable {
+        enum Form: String, CaseIterable, Sendable { case capsule, rectangle }
+        var form: Form = .rectangle
+        var colour: WidgetColour?
+        var width: Double?
+        var height: Double?
+        /// A rectangle's alone: a capsule's ends are round already.
+        var corner: Double = 0
+    }
+
     /// Topo himself, in one of the poses the engine draws for work, and idle.
     enum Pose: String, CaseIterable, Sendable {
         case idle, thinking, searching, building, writing, calendar
@@ -731,6 +775,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         case .image: "image"
         case .gauge: "gauge"
         case .progress: "progress"
+        case .shape: "shape"
         case .chart: "chart"
         case .topo: "topo"
         case .spacer: "spacer"
@@ -781,6 +826,7 @@ indirect enum WidgetNode: Equatable, Sendable {
             return .stack(stack)
         case .text(var text):
             text.text = String(text.text.prefix(limit))
+            text.past = text.past.map { String($0.prefix(limit)) }
             return .text(text)
         case .control(var control):
             control.label = control.label.map { $0.cuttingTexts(to: limit) }
@@ -842,6 +888,7 @@ extension WidgetNode {
             if let date = text.date {
                 object["date"] = WidgetReader.dates.string(from: date)
                 object["dateStyle"] = text.dateStyle.rawValue
+                if let past = text.past { object["past"] = past }
             }
         case .glyph(let glyph):
             object["symbol"] = glyph.symbol
@@ -867,6 +914,14 @@ extension WidgetNode {
                 object["mark"] = ["from": WidgetReader.fractionalDates.string(from: mark.from),
                                   "to": WidgetReader.fractionalDates.string(from: mark.to)]
             }
+            if let thickness = progress.thickness { object["thickness"] = thickness }
+            if let track = progress.track { object["track"] = track.json }
+        case .shape(let shape):
+            object["shape"] = shape.form.rawValue
+            if let colour = shape.colour { object["colour"] = colour.json }
+            if let width = shape.width { object["width"] = width }
+            if let height = shape.height { object["height"] = height }
+            if shape.form == .rectangle { object["corner"] = shape.corner }
         case .chart(let chart):
             object.merge(chart.json) { $1 }
         case .topo(let pose):
@@ -1016,7 +1071,7 @@ final class WidgetReader {
         let lockScreen = WidgetFamilyName.allCases.filter { $0.isAccessory && $0 != .accessoryCorner }
         if source == .mind, let fallback = document.families[.default], let missing = lockScreen.first(where: { document.families[$0] == nil }) {
             var longest = 0
-            fallback.walk { if case .text(let text) = $0 { longest = max(longest, text.text.count) } }
+            fallback.walk { if case .text(let text) = $0 { longest = max(longest, text.text.count, text.past?.count ?? 0) } }
             if longest > WidgetDocument.accessoryTextLimit {
                 note("families.default", "has a text of \(longest) characters, and draws on \(missing.rawValue), a lock-screen family, cut to \(WidgetDocument.accessoryTextLimit)")
             }
@@ -1103,7 +1158,7 @@ final class WidgetReader {
 
     // MARK: A node
 
-    private static let kinds = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "chart",
+    private static let kinds = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart",
                                 "topo", "spacer", "divider", "button", "toggle", "link"]
 
     /// One node at `path`, or nil when it is dropped: a kind nothing reads, a control past the
@@ -1138,6 +1193,7 @@ final class WidgetReader {
         case "image": made = image(fields)
         case "gauge": made = .gauge(gauge(fields))
         case "progress": made = .progress(progress(fields))
+        case "shape": made = .shape(shape(fields))
         case "chart": made = chart(fields)
         case "topo": made = .topo(fields.named("pose", WidgetNode.Pose.self) ?? .idle)
         case "spacer": made = .spacer(min: fields.number("min", in: 0...64, "a length in points between 0 and 64") ?? 0)
@@ -1176,15 +1232,7 @@ final class WidgetReader {
 
     private func text(_ fields: Fields) -> WidgetNode.Text {
         var text = WidgetNode.Text()
-        if let words = fields.string("text") {
-            let limit = family.textLimit
-            if words.count > limit {
-                fields.note("text", "is \(words.count) characters, and a \(family.isAccessory ? "lock-screen" : "home-screen") text holds \(limit), so it was cut")
-                text.text = String(words.prefix(limit))
-            } else {
-                text.text = words
-            }
-        }
+        text.text = words(fields, "text") ?? ""
         text.style = fields.named("style", WidgetNode.Text.Style.self) ?? .body
         text.weight = fields.named("weight", WidgetNode.Text.Weight.self)
         text.design = fields.named("design", WidgetNode.Text.Design.self) ?? .default
@@ -1194,7 +1242,25 @@ final class WidgetReader {
             if let date = date(raw) { text.date = date } else { fields.note("date", Self.notADate) }
         }
         text.dateStyle = fields.named("dateStyle", WidgetNode.Text.DateStyle.self) ?? .relative
+        let past = words(fields, "past")
+        if activity, text.dateStyle == .minutes {
+            fields.note("dateStyle", "is minutes, which an activity has no timeline to count down by, so it is drawn relative, with no past; timer counts by itself")
+            text.dateStyle = .relative
+        } else if text.date != nil, text.dateStyle == .minutes {
+            text.past = past
+        } else if past != nil {
+            fields.note("past", "is what a date drawn as minutes says once it has come, and this text draws none, so it was not read")
+        }
         return text
+    }
+
+    /// A text's words, cut to the family's length with a note.
+    private func words(_ fields: Fields, _ key: String) -> String? {
+        guard let words = fields.string(key) else { return nil }
+        let limit = family.textLimit
+        guard words.count > limit else { return words }
+        fields.note(key, "is \(words.count) characters, and a \(family.isAccessory ? "lock-screen" : "home-screen") text holds \(limit), so it was cut")
+        return String(words.prefix(limit))
     }
 
     private func glyph(_ fields: Fields) -> WidgetNode? {
@@ -1271,7 +1337,20 @@ final class WidgetReader {
                 fields.note("mark", "is not {\"from\": ISO 8601, \"to\": ISO 8601} with the end after the start, so no caret is drawn")
             }
         }
+        progress.thickness = fields.number("thickness", in: 1...32, "a thickness in points between 1 and 32")
+        progress.track = fields.colour("track")
         return progress
+    }
+
+    private func shape(_ fields: Fields) -> WidgetNode.Shape {
+        var shape = WidgetNode.Shape(form: fields.named("shape", WidgetNode.Shape.Form.self) ?? .rectangle, colour: fields.colour("colour"))
+        shape.width = fields.number("width", in: 0.5...400, "a length in points between 0.5 and 400")
+        shape.height = fields.number("height", in: 0.5...400, "a length in points between 0.5 and 400")
+        if let corner = fields.number("corner", in: 0...32, "a length in points between 0 and 32") {
+            if shape.form == .rectangle { shape.corner = corner }
+            else { fields.note("corner", "is a rectangle's, and a capsule's ends are round already, so it was not read") }
+        }
+        return shape
     }
 
     // MARK: A chart
