@@ -70,29 +70,63 @@ enum TimerPresses {
     private static var stopping: [UUID: ContinuousClock.Instant] = [:]
     static let echoWindow: Duration = .seconds(10)
 
-    /// When the app last started an alarm's next countdown for the watch card's Again (`again`),
-    /// and whether that press's turn is kept yet, by the app or by the second button's intent.
-    private static var agains: [UUID: (at: ContinuousClock.Instant, told: Bool)] = [:]
+    /// A press of the watch card's Again (`again`): when it began, or once AlarmKit's countdown has
+    /// answered, when that was; how long after that the second button's intent is taken for it;
+    /// whether its turn is kept yet, by the app or by the intent; and whether its call still runs.
+    private struct Made {
+        var at: ContinuousClock.Instant
+        var window: Duration
+        var told = false
+        var calling = true
+    }
+
+    private static var agains: [UUID: Made] = [:]
 
     /// The watch card's Again on a sounding timer (`TimerAction.again`): AlarmKit's next countdown,
     /// as the alert's second button starts it, and, where that button also tells Topo (`--again`
     /// with `--tell`), its turn, once. Whether `countdown(id:)` sets off the second button's intent
-    /// as the system's own press does is AlarmKit's to say and it does not, so the turn is kept by
-    /// whichever comes first: the intent, arriving during the countdown call or within
-    /// `echoWindow` after it, or the app's own press here once the call returns; the other is an
-    /// echo and sends nothing. A countdown AlarmKit refuses tells nothing.
+    /// as the system's own press does is AlarmKit's to say and it does not, so an intent arriving
+    /// during the countdown call keeps the turn and the app keeps none; otherwise the app keeps it
+    /// once the call returns, and an intent arriving after is an echo while the window lasts: the
+    /// shorter of `echoWindow` and half the next countdown, which the person's own press of the
+    /// alert's second button, once the alarm sounds again, always comes after. A press while the
+    /// last one's call still runs is that press; one on an alarm not sounding (a card drawn before
+    /// it stopped) does nothing, as `topo timer again` refuses it; a countdown AlarmKit refuses
+    /// tells nothing.
     static func again(_ id: UUID, records: TimerRecords = .shared, scheduler: any AlarmScheduler = TimerRecords.scheduler,
-                      tell: @MainActor (UUID) async -> Void = { _ = await TimerPresses.press($0, .second, restarts: true, own: true) }) async throws {
-        agains[id] = (.now, false)
+                      tell: (@MainActor (UUID) async -> Void)? = nil) async throws {
+        if agains[id]?.calling == true { return }
+        agains[id] = Made(at: .now, window: echoWindow)
+        let sounding: Bool
         do {
-            try await scheduler.again(id: id)
+            sounding = try await scheduler.alarms().first(where: { $0.id == id })?.state == .sounding
+            if sounding { try await scheduler.again(id: id) }
         } catch {
             agains[id] = nil
             throw error
         }
-        guard records.read(id)?.tell != nil, agains[id]?.told == false else { return }
+        guard sounding else {
+            agains[id] = nil
+            return
+        }
+        let record = records.read(id)
+        let next = record?.again.map { Duration.seconds($0) / 2 } ?? echoWindow
+        agains[id]?.at = .now
+        agains[id]?.window = min(echoWindow, next)
+        agains[id]?.calling = false
+        guard record?.tell != nil, agains[id]?.told == false else { return }
         agains[id]?.told = true
-        await tell(id)
+        await (tell ?? ownPress(records: records, scheduler: scheduler))(id)
+    }
+
+    /// The app's own press for Again's turn, which `again` makes when the second button's intent
+    /// has not.
+    static func ownPress(records: TimerRecords = .shared, scheduler: any AlarmScheduler = TimerRecords.scheduler,
+                         store: ShareStore? = ShareStore.shared(),
+                         drain: (@MainActor () async -> Void)? = ShortcutIntents.drain,
+                         landed: (@MainActor (String) -> Bool)? = ShortcutIntents.landed) -> @MainActor (UUID) async -> Void {
+        { _ = await press($0, .second, restarts: true, own: true, records: records, scheduler: scheduler, store: store,
+                          drain: drain, landed: landed) }
     }
 
     /// `own` is the app's press for the watch card's Again (`again`), which keeps the turn the second
@@ -111,7 +145,7 @@ enum TimerPresses {
             stopping[id] = nil
             return .echo
         }
-        if button == .second, restarts, !own, let made = agains[id], ContinuousClock.now - made.at < echoWindow {
+        if button == .second, restarts, !own, let made = agains[id], made.calling || ContinuousClock.now - made.at < made.window {
             if made.told {
                 agains[id] = nil
                 return .echo

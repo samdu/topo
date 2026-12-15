@@ -8,6 +8,7 @@ import XCTest
 /// The activities on the watch (#956): a `topo activity`'s small region, read with the lock screen's
 /// budget and drawn from what the activity has; and a timer's watch card, whose Again starts the next
 /// countdown and keeps a `--tell` turn once whichever way it arrives.
+@MainActor
 final class WatchActivityTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_793_580_000)
 
@@ -57,9 +58,10 @@ final class WatchActivityTests: XCTestCase {
     }
 
     /// The small tracker is the lock screen's card without the note: something drawn, and shorter.
-    @MainActor
     func testTheSmallTrackerDrawsTheCardWithoutItsNote() throws {
-        let tracker = try XCTUnwrap(read(#"{"tracker": \#(TrackerFixtures.wiki)}"#).document.tracker)
+        // The wiki's example focused on its first step, whose note is "26.1 → 26.2 available".
+        let focused = TrackerFixtures.wiki.replacingOccurrences(of: #""current": 1"#, with: #""current": 0"#)
+        let tracker = try XCTUnwrap(read(#"{"tracker": \#(focused)}"#).document.tracker)
         let card = TrackerCard(tracker)
         XCTAssertFalse(card.note.isEmpty, "the fixture's focused step has no note to leave out")
         let state = ActivityState(card: card)
@@ -100,6 +102,10 @@ final class WatchActivityTests: XCTestCase {
 private final class CardAlarms: AlarmScheduler, @unchecked Sendable {
     private(set) var agains = 0
     var refuses = false
+    /// What each alarm is, as AlarmKit lists it; one not named is sounding.
+    var states: [UUID: TimerStatus.State] = [:]
+    private var seen: Set<UUID> = []
+    func sounds(_ id: UUID) { seen.insert(id) }
     var duringAgain: (@MainActor () async -> Void)?
 
     private struct Granted: Authorizer {
@@ -110,12 +116,13 @@ private final class CardAlarms: AlarmScheduler, @unchecked Sendable {
 
     var authorizer: any Authorizer { Granted() }
     func schedule(id: UUID, plan: TimerPlan) async throws {}
-    func alarms() async throws -> [TimerStatus] { [] }
+    func alarms() async throws -> [TimerStatus] { seen.map { TimerStatus(id: $0, state: states[$0] ?? .sounding) } }
     func pause(id: UUID) async throws {}
     func resume(id: UUID) async throws {}
     func again(id: UUID) async throws {
         if refuses { throw CocoaError(.featureUnsupported) }
         agains += 1
+        states[id] = .counting
         await duringAgain?()
     }
     func stop(id: UUID) async throws {}
@@ -125,7 +132,6 @@ private final class CardAlarms: AlarmScheduler, @unchecked Sendable {
 /// What a test's closures saw, kept on the main actor.
 @MainActor
 private final class Seen {
-    var owned = 0
     var during: TimerPresses.Outcome?
 }
 
@@ -150,26 +156,27 @@ final class WatchAgainTests: XCTestCase {
     }
 
     /// The app's own press, as `again` makes it, under another nonce.
-    private func own(_ id: UUID, _ alarms: CardAlarms) -> @MainActor (UUID) async -> Void {
-        { [records, store] in
-            _ = await TimerPresses.press($0, .second, restarts: true, own: true, records: records, scheduler: alarms, store: store,
-                                         drain: nil, landed: nil)
-        }
+    private func own(_ alarms: CardAlarms) -> @MainActor (UUID) async -> Void {
+        TimerPresses.ownPress(records: records, scheduler: alarms, store: store, drain: nil, landed: nil)
     }
 
-    private func told(_ id: UUID, words: String? = "the other side") throws {
+    private func told(_ id: UUID, words: String? = "the other side", again: TimeInterval = 180, _ alarms: CardAlarms) throws {
         try store.open(files: false)
         let login = try XCTUnwrap(store.door()?.login)
-        try records.write(.init(label: "Stretch", span: 180, again: 180, tell: words, second: "Again", login: login), for: id)
+        try records.write(.init(label: "Stretch", span: 180, again: again, tell: words, second: "Again", login: login), for: id)
+        alarms.sounds(id)
     }
 
     func testAgainStartsTheCountdownAndKeepsItsTurnOnce() async throws {
         let id = UUID()
-        try told(id)
         let alarms = CardAlarms()
-        try await TimerPresses.again(id, records: records, scheduler: alarms, tell: own(id, alarms))
+        try told(id, alarms)
+        try await TimerPresses.again(id, records: records, scheduler: alarms, tell: own(alarms))
         XCTAssertEqual(alarms.agains, 1)
-        XCTAssertEqual(store.shares().count, 1)
+        let shares = store.shares()
+        XCTAssertEqual(shares.count, 1)
+        let text = shares.first.flatMap { ShareInbox.text($0, path: nil) }
+        XCTAssertTrue(text?.hasSuffix("\nthe other side") == true, text ?? "nil")
         // AlarmKit's intent for the same press, arriving after: an echo.
         let late = await intent(id, alarms)
         XCTAssertEqual(late, .echo)
@@ -178,46 +185,81 @@ final class WatchAgainTests: XCTestCase {
 
     func testAnIntentDuringTheCountdownKeepsTheTurnAndTheAppKeepsNone() async throws {
         let id = UUID()
-        try told(id)
         let alarms = CardAlarms()
+        try told(id, alarms)
         let seen = Seen()
         alarms.duringAgain = { [unowned self] in seen.during = await self.intent(id, alarms) }
-        try await TimerPresses.again(id, records: records, scheduler: alarms, tell: { _ in seen.owned += 1 })
+        try await TimerPresses.again(id, records: records, scheduler: alarms, tell: own(alarms))
         XCTAssertEqual(alarms.agains, 1)
         if case .kept? = seen.during {} else { XCTFail("the intent kept no turn: \(String(describing: seen.during))") }
-        XCTAssertEqual(seen.owned, 0, "the app kept a second turn")
+        XCTAssertEqual(store.shares().count, 1, "the app kept a second turn")
+    }
+
+    /// A second press while the first's call runs (a double tap landing twice) is the same press.
+    func testAPressDuringTheLastOnesCallIsThatPress() async throws {
+        let id = UUID()
+        let alarms = CardAlarms()
+        try told(id, alarms)
+        alarms.duringAgain = { [unowned self, records] in
+            try? await TimerPresses.again(id, records: records, scheduler: alarms, tell: self.own(alarms))
+        }
+        try await TimerPresses.again(id, records: records, scheduler: alarms, tell: own(alarms))
+        XCTAssertEqual(alarms.agains, 1)
         XCTAssertEqual(store.shares().count, 1)
+    }
+
+    /// The echo window ends before the next countdown can sound, so the person's own press of the
+    /// alert's Again then, however short the span, is their turn.
+    func testTheNextSoundingsOwnPressIsATurn() async throws {
+        let id = UUID()
+        let alarms = CardAlarms()
+        try told(id, again: 1, alarms)
+        try await TimerPresses.again(id, records: records, scheduler: alarms, tell: own(alarms))
+        XCTAssertEqual(store.shares().count, 1)
+        try await Task.sleep(for: .milliseconds(700))
+        if case .kept = await intent(id, alarms) {} else { XCTFail("the person's press after the next sounding was taken for an echo") }
+        XCTAssertEqual(store.shares().count, 2)
+    }
+
+    func testAgainOnAnAlarmNotSoundingDoesNothing() async throws {
+        let id = UUID()
+        let alarms = CardAlarms()
+        try told(id, alarms)
+        alarms.states[id] = .counting
+        try await TimerPresses.again(id, records: records, scheduler: alarms, tell: own(alarms))
+        XCTAssertEqual(alarms.agains, 0)
+        XCTAssertTrue(store.shares().isEmpty)
+        // And leaves the person's own press of the alert, when it sounds, theirs.
+        alarms.states[id] = .sounding
+        if case .kept = await intent(id, alarms) {} else { XCTFail("the person's own press was taken for an echo") }
     }
 
     func testAnAgainWithNoWordsOrRefusedTellsNothing() async throws {
         let quiet = UUID()
-        try told(quiet, words: nil)
         let alarms = CardAlarms()
-        let seen = Seen()
-        try await TimerPresses.again(quiet, records: records, scheduler: alarms, tell: { _ in seen.owned += 1 })
+        try told(quiet, words: nil, alarms)
+        try await TimerPresses.again(quiet, records: records, scheduler: alarms, tell: own(alarms))
         XCTAssertEqual(alarms.agains, 1)
-        XCTAssertEqual(seen.owned, 0)
+        XCTAssertTrue(store.shares().isEmpty)
 
         let refused = UUID()
-        try records.write(.init(label: "Stretch", span: 180, again: 180, tell: "next", second: "Again", login: "l"), for: refused)
+        try told(refused, alarms)
         alarms.refuses = true
         do {
-            try await TimerPresses.again(refused, records: records, scheduler: alarms, tell: { _ in seen.owned += 1 })
+            try await TimerPresses.again(refused, records: records, scheduler: alarms, tell: own(alarms))
             XCTFail("a refused countdown was taken")
         } catch {}
-        XCTAssertEqual(seen.owned, 0)
+        XCTAssertTrue(store.shares().isEmpty)
         // With nothing made by the app, a press of the alert's own Again is the person's turn.
         alarms.refuses = false
-        try records.write(.init(label: "Stretch", span: 180, again: 180, tell: "next", second: "Again",
-                                login: try XCTUnwrap(store.door()?.login)), for: refused)
         if case .kept = await intent(refused, alarms) {} else { XCTFail("the person's own press was taken for an echo") }
     }
 
     /// The widget's button reaches the same path.
     func testTheControlRunsAgain() async throws {
         let id = UUID()
-        try told(id, words: nil)
         let alarms = CardAlarms()
+        try told(id, words: nil, alarms)
         await TimerControls.act(id, .again, scheduler: alarms, records: records)
         XCTAssertEqual(alarms.agains, 1)
     }

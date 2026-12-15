@@ -39,11 +39,12 @@ struct TrackerView: View {
         }
     }
 
-    /// What the done steps, the ring and the tick are drawn in. On the lock screen a tint is the
-    /// background behind them, so they take the text's colour there rather than vanish into it.
+    /// What the done steps, the ring and the tick are drawn in. On the lock screen and the watch's
+    /// card a tint is the background behind them, so they take the text's colour there rather than
+    /// vanish into it.
     private var accent: Color {
         guard let tint else { return Theme.primary }
-        return form == .lockScreen ? Theme.text : tint
+        return form == .lockScreen || form == .small ? Theme.text : tint
     }
 
     private var full: some View {
