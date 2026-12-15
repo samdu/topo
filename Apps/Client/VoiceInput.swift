@@ -701,6 +701,9 @@ final class VoiceInput {
         capture.ended = "release"
         #endif
         let samples = sink.take()
+        #if DEBUG
+        capture.caption = text
+        #endif
         Perf.mark("voice.released")
         // The utterance is taken and nothing more reaches the sink: the tap is off, or the kept
         // input's gate shut. The speaker's bed may begin under the decode from here.
@@ -708,6 +711,7 @@ final class VoiceInput {
         #if DEBUG
         capture.sunk = samples.count
         capture.sinkRMS = TapMeter.rms(samples)
+        capture.envelope = TapMeter.envelope(samples)
         #endif
         if samples.isEmpty {
             heard = ""
@@ -880,7 +884,10 @@ extension VoiceInput {
     /// engine started, not that a tap was installed, and are taken at the teardown however the
     /// session ended; `sunk` and `sinkRMS` are what reached the sample sink at the ear's rate
     /// at the ear's rate; `heard` is what the session heard; `ended` is how the session ended,
-    /// and `recogniserError` is what the release's decode threw, when it threw.
+    /// and `recogniserError` is what the release's decode threw, when it threw; `caption` is
+    /// what the glances had left at the release, and `envelope` the sunk samples' RMS in each
+    /// quarter second, so a transcript short of what was played shows whether the audio or the
+    /// recogniser fell short.
     struct Capture: Codable, Equatable {
         var buffers = 0
         var frames = 0
@@ -891,6 +898,8 @@ extension VoiceInput {
         var heard = ""
         var ended = ""
         var recogniserError: String?
+        var caption = ""
+        var envelope: [Double] = []
 
         mutating func delivered(_ tap: Capture) {
             buffers = tap.buffers
@@ -948,6 +957,14 @@ final class TapMeter: @unchecked Sendable {
         lock.withLock {
             capture = VoiceInput.Capture()
             squares = 0
+        }
+    }
+
+    /// The RMS of each quarter second of samples at the ear's rate, to three places.
+    static func envelope(_ samples: [Float]) -> [Double] {
+        let step = Ear.rate / 4
+        return stride(from: 0, to: samples.count, by: step).map {
+            (rms(Array(samples[$0..<min($0 + step, samples.count)])) * 1000).rounded() / 1000
         }
     }
 
