@@ -13,11 +13,13 @@ struct SpokenTurnTests {
     }
 
     /// The line says each thing the mind is told: read aloud, a few short sentences, a tool call's
-    /// seconds of silence, code blocks and tables written as usual and not introduced, since the
-    /// voice announces them itself, and multi-step work delegated.
+    /// seconds of silence, code blocks and tables written as usual and not introduced, what the
+    /// voice says for each (`Speakable`'s words) and how its numbering runs, a block referred to
+    /// by that name, and multi-step work delegated.
     @Test func theLineSaysEachThingTheMindIsTold() {
         let line = SpokenTurn.line.lowercased()
-        for said in ["read aloud", "few short sentences", "tool call", "seconds", "code blocks", "tables", "do not introduce them", "announces", "delegate multi-step work"] {
+        for said in ["read aloud", "few short sentences", "tool call", "seconds", "code blocks", "tables", "do not introduce them", "\"see code block n\"", "numbered from 1 in the order written in this reply",
+                     "captions", "\"a table with n rows\"", "\"code block 1\"", "delegate multi-step work"] {
             #expect(line.contains(said), "the line does not say \(said)")
         }
         #expect(SpokenTurn.line.hasPrefix("[") && SpokenTurn.line.hasSuffix("]"))

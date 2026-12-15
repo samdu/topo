@@ -1,3 +1,4 @@
+import TopoTurn
 import XCTest
 
 @testable import Topo
@@ -122,6 +123,25 @@ final class SpeakableTests: XCTestCase {
              "First:\nSee code block 1.\nthen:\nSee code block 2.\nand\nSee code block 3."),
             ("> ```\n> quoted\n> ```\n\n```\nafter\n```", "See code block 1.\nSee code block 2."),
         ])
+    }
+
+    /// The spoken-turn line tells the mind what the listener hears in a block's place, so its
+    /// words are the voice's own: "See code block N" with N the block's number from 1 in the
+    /// order the reply writes them, which is the caption's, and "A table with N rows".
+    func testTheSpokenLineSaysWhatTheVoiceSaysForABlock() {
+        let reply = "One:\n\n```\na\n```\n\n| a |\n|---|\n| 1 |\n| 2 |\n\nTwo:\n\n```\nb\n```"
+        let lines = Speakable.lines(from: reply)
+        XCTAssertEqual(lines.compactMap(\.codeBlock), [1, 2])
+        XCTAssertEqual(Markdown.blocks(reply).compactMap(\.codeNumber), [1, 2], "the captions the transcript draws")
+        let block = lines.first { $0.codeBlock == 2 }?.text
+        XCTAssertEqual(block, "See code block 2.")
+        let table = lines.first { $0.text.hasPrefix("A table") }?.text
+        XCTAssertEqual(table, "A table with 2 rows.")
+        for said in [block, table].compactMap({ $0 }) {
+            let named = String(said.dropLast()).replacingOccurrences(of: "2", with: "N")
+            XCTAssertTrue(SpokenTurn.line.contains("\"" + named + "\""), "the line does not say \(named)")
+        }
+        XCTAssertTrue(SpokenTurn.line.contains("numbered from 1 in the order written in this reply"))
     }
 
     /// Which line stands for which block is carried with the line, not read back from its words:
