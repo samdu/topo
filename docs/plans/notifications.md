@@ -82,10 +82,12 @@ Each entry is pinned to the test that catches it, in the slice named.
 9. **Words in a log.** A tap line or mark carries the notice id, the button id, the kind and the status. It never carries a title, the detail, a URL, a header or a body. Pins: `NoticeActionsTests.tapLineCarriesNoWords` and `HubNoticeTests.markCarriesNoWords` (slices 4, 5).
 10. **A `turn` button that becomes two turns or none.**
     - It is kept as a timer's press is: a `Share` under a nonce minted once for the tap and journalled with the owed answer, drained through the store.
-    - The share is kept before the answer is marked done. A retry may keep it again under the same nonce, including after the first was drained, and the drain's `Harness.willSend(_:nonce:)` puts nothing on the line for a nonce already on the line or in the log. So a process ended between the keep and the mark makes one turn, and the retry marks it done.
+    - The share is kept before the answer is marked done. Keeping is made idempotent in `ShareStore`. A keep first asks the store, under its lock and before any capacity or other check, whether a share of that nonce is there. If it is, the keep succeeds and writes nothing. `ShareStore.keep` today would instead move a second staging folder onto the first and throw.
+    - A share already drained is no longer in the store, so a retry keeps it again under the same nonce. The drain's `Harness.willSend(_:nonce:)` then puts nothing on the line, since the nonce is already on the line or in the log.
+    - So a process ended between the keep and the mark makes one turn, and the retry marks it done as kept.
     - The share is of a new kind, `.notice`, with the notice and the button in `from` and the mind's words for the button in `text`, kept at the send under the door's login as a timer's are. Its marking line is `notice <id>: <button title>`, ahead of the words.
-    - A keep the store refuses (`tooMany`, signed out) marks the answer done with a failed status and puts nothing on the line, which the mind reads as a failure.
-    - Pins: `NoticeActionsTests.turnTapIsOneTurn` (a redelivery and a second drain), `turnKeptThenKilledBeforeDone` (the restart at the boundary, with the share both still kept and already drained) and `turnRefusedByStoreSaysSo` (slice 6).
+    - A keep the store refuses (`tooMany`, signed out) marks the answer done with a failed status. That happens only when no share of the nonce stands, which is checked before the refusal, so a failed status never goes with a turn that is sent.
+    - Pins: `NoticeActionsTests.turnTapIsOneTurn` (a redelivery and a second drain), `turnKeptThenKilledBeforeDone`. That test covers the restart at the boundary in three cases: the share still kept, already drained, and kept in a full queue. Each case asserts both the answer's status and that exactly one turn reaches the line. and `turnRefusedByStoreSaysSo` (slice 6).
 11. **A button drawn that the notice does not hold.** The content extension and the watch controller draw buttons only from a payload `NoticeButtons` reads whole, and draw none from one it refuses or finds cut. The watch controller draws no foreground button. Pins: `NoticeButtonsTests.cutPayloadDrawsNoButtons` and `NoticeButtonsTests.watchDrawsNoForegroundButton` (slice 1).
 
 ## The forms
@@ -129,7 +131,7 @@ topo notify cancel ID            withdraws it, pending or shown
 - **`topo decide`**, the issue comment's name for this, is not a second tool. A decision is `topo notify` with `--action`, and help says so.
 - **The hub's forms** are the same, less `--at` and `--in`, which the hub has never had (`docs/hub.md`), and less `turn`, `url` and `open` (*Both sides*).
 - **A notice the hub sends by remote call** (`topo --device iphone notify`) is held to the hub's forms: no `turn`, `url` or `open`, as Review Focus 8 judges it.
-- **A call that needs Topo in front** (`WidgetAction.needsFront`, today `files pick`) is refused as a `run` at the send: a notice's tap runs in the background, and the unlock does not bring Topo forward.
+- **A call that needs Topo in front** (`WidgetAction.needsFront`, today `files pick`) is refused as a `run` at the send: a notice's tap runs in the background, and the unlock does not bring Topo forward. Pin: `NotifyToolTests.needsFrontRefusedAtSend`, on the phone's own send and on a remote call's (slice 4).
 
 ## The category and its buttons
 
