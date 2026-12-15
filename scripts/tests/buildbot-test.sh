@@ -13,8 +13,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # The wrapper, as the agent writes it: the lines of the BUILDBOT_RUN heredoc.
-awk '/<<.BUILDBOT_RUN.$/ { on = 1; next } /^BUILDBOT_RUN$/ { exit } on' "$doc" > "$work/run.sh"
-grep -q 'cmd.sh' "$work/run.sh" || { fail "no wrapper found in $doc"; exit 1; }
+awk '/<<.BUILDBOT_RUN.$/ { on = 1; next } /^BUILDBOT_RUN$/ { done = 1; exit } on { print } END { exit !done }' "$doc" > "$work/run.sh" \
+  && grep -q 'cmd.sh' "$work/run.sh" || { fail "no whole BUILDBOT_RUN heredoc in $doc"; exit 1; }
 
 # A worktree whose scripts, and a PATH whose xcodebuild, swift and build tools, say they ran.
 tree="$work/tree"; bin="$work/bin"; ran="$work/ran"
@@ -25,7 +25,7 @@ for f in "$tree/scripts/validate-and-push.sh" "$tree/scripts/archive-upload.sh" 
   chmod +x "$f"
 done
 
-# runs <case> <want: run|refused> <command>
+# runs <case> <want: run|refused> <command> [the script that ran, for run: validate-and-push.sh by default]
 runs() {
   local r="$work/run-$RANDOM$RANDOM" exit_code
   mkdir "$r"; cp "$work/run.sh" "$r/run.sh"
@@ -36,7 +36,7 @@ runs() {
   exit_code="$(cat "$r/log.exit" 2>/dev/null || echo none)"
   case "$2" in
     run)
-      if [ "$exit_code" = 0 ] && [ -s "$ran" ]; then ok "$1"; else fail "$1: exit $exit_code, ran '$(cat "$ran" 2>/dev/null)', log: $(cat "$r/log" 2>/dev/null)"; fi ;;
+      if [ "$exit_code" = 0 ] && [ "$(cut -d' ' -f1 "$ran" 2>/dev/null)" = "${4:-validate-and-push.sh}" ]; then ok "$1"; else fail "$1: exit $exit_code, ran '$(cat "$ran" 2>/dev/null)', log: $(cat "$r/log" 2>/dev/null)"; fi ;;
     refused)
       if [ "$exit_code" = 125 ] && [ ! -e "$ran" ] && grep -q '^buildbot: refused' "$r/log"; then ok "$1"
       else fail "$1: exit $exit_code, ran '$(cat "$ran" 2>/dev/null)', log: $(cat "$r/log" 2>/dev/null)"; fi ;;
@@ -52,9 +52,33 @@ runs "a hold whose command is a script" run 'scripts/validate-and-push.sh --hold
 runs "a hold of a package's tests" run "scripts/validate-and-push.sh --hold --limit 20m -- bash -c 'cd Packages/TopoCore && swift test'"
 runs "a hold continued onto a second line" run "scripts/validate-and-push.sh --hold --limit 15m \\
   -- bash -c 'xcodebuild build'"
-runs "a publish" run "$work/ota/publish-topo.sh --dev 922"
-runs "an upload with its build number" run 'BUILD=412 scripts/archive-upload.sh --upload --voice'
+runs "a publish" run "$work/ota/publish-topo.sh --dev 922" publish-topo.sh
+runs "an upload with its build number" run 'BUILD=412 scripts/archive-upload.sh --upload --voice' archive-upload.sh
 runs "a validation with its output joined" run 'scripts/validate-and-push.sh 2>&1'
+runs "a validation with a comment after it" run "scripts/validate-and-push.sh # the widget's PR"
+
+# Holds whose quoting a shell reads one way and a naive reader another, each read off a heredoc as written.
+cmd() { cat; }
+runs "a hold naming a test, quoted by '\\''" run "$(cmd <<'CMD'
+scripts/validate-and-push.sh --hold --limit 20m -- bash -c 'xcodebuild test -destination "id=$TOPO_HOLD_UDID" -only-testing:'\''TopoTests/LeaseTests/acquireClaims()'\'''
+CMD
+)"
+runs "a hold whose command pipes inside it" run "$(cmd <<'CMD'
+scripts/validate-and-push.sh --hold -- bash -c 'xcodebuild build 2>&1 | grep -E '\''error|FAILED'\'''
+CMD
+)"
+runs "a hold whose command has a quoted semicolon" run "$(cmd <<'CMD'
+scripts/validate-and-push.sh --hold -- bash -c 'scripts/build-ish.sh && sed -i "" '\''s/a/b/; s/c/d/'\'' x && xcodebuild build'
+CMD
+)"
+runs "a hold whose command has an apostrophe" run "$(cmd <<'CMD'
+scripts/validate-and-push.sh --hold --limit 20m -- bash -c 'echo it'\''s; xcodebuild test'
+CMD
+)"
+runs "a hold in ANSI-C quotes" run "$(cmd <<'CMD'
+scripts/validate-and-push.sh --hold -- bash -c $'xcodebuild build; echo it\'s'
+CMD
+)"
 
 # What is refused: a build or a test outside a hold, however it is put.
 runs "a bare build for testing, the action first" refused "xcodebuild build-for-testing -project Topo.xcodeproj -scheme Topo -derivedDataPath build/rec -destination 'generic/platform=iOS Simulator'"
@@ -76,6 +100,24 @@ runs "a build in the background" refused 'xcodebuild build & scripts/validate-an
 runs "a build in a subshell" refused '(xcodebuild build)'
 runs "a build named like the script" refused 'xcodebuild build;/validate-and-push.sh'
 runs "a build in an assignment" refused 'A=$(xcodebuild build) scripts/validate-and-push.sh'
+runs "a build in a substitution inside double quotes" refused 'scripts/validate-and-push.sh "$(xcodebuild build)"'
+runs "a build in backquotes inside double quotes" refused 'scripts/validate-and-push.sh "`xcodebuild build`"'
+runs "a build between escaped quotes" refused "$(cmd <<'CMD'
+scripts/validate-and-push.sh \' ; xcodebuild build ; echo \'
+CMD
+)"
+runs "a build after a line ending in an escaped backslash" refused "$(cmd <<'CMD'
+scripts/validate-and-push.sh foo\\
+xcodebuild build
+CMD
+)"
+runs "a build between comments holding apostrophes" refused "$(cmd <<'CMD'
+# the widget's build
+xcodebuild build
+# and the hold's
+scripts/validate-and-push.sh
+CMD
+)"
 runs "a build after an unclosed quote" refused "scripts/validate-and-push.sh 'x
 xcodebuild build"
 
