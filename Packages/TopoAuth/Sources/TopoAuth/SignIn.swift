@@ -138,7 +138,7 @@ public final class SignIn {
     /// Asks `auth status` again, at a guest's boot: a login whose credential has gone puts the
     /// screen back on the sign-in. A status it does not accept ends the login only when the
     /// credential is found gone too (`ClaudeLogin.credential`): Claude Code says signed out alike
-    /// for a credential it could not read (before the first unlock, or half written), and that
+    /// for a credential it could not open (before the first unlock), and that
     /// keeps the login as it stood, to be asked again at the next boot. Either way the outcome is
     /// told to `refused`. A status that could not be read changes nothing, nor one read across a
     /// sign-in or a sign-out that began since, nor one read while a sign-out's logout has yet to

@@ -336,6 +336,41 @@ final class GuestLoginTests: XCTestCase {
         func add(_ url: URL) { lock.withLock { all.append(url) } }
         var urls: [URL] { lock.withLock { all } }
     }
+
+    /// The credential looked for from the host without reading it: no folder or no file is gone, as
+    /// is a link or a file that opens, an emptied credential's included (what Claude Code leaves
+    /// after a refused refresh), so `auth status`'s signed out stands; a file there that cannot be
+    /// opened rests, which is a credential protected until the first unlock, and what it holds is
+    /// never in the cause.
+    func testTheCredentialRestsOnlyWhenItIsThereAndCannotBeOpened() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("credential-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.appendingPathComponent(".claude/.credentials.json").path)
+            try? FileManager.default.removeItem(at: home)
+        }
+        let claude = home.appendingPathComponent(".claude", isDirectory: true)
+        let file = claude.appendingPathComponent(".credentials.json")
+        XCTAssertEqual(GuestLogin.credential(at: file), .gone("no .claude folder"))
+        try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
+        XCTAssertEqual(GuestLogin.credential(at: file), .gone("no credentials file"))
+        let emptied = #"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}"#
+        try Data(emptied.utf8).write(to: file)
+        XCTAssertEqual(GuestLogin.credential(at: file), .gone("the credentials file opens, so Claude Code can read it"))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        guard case .rests(let why) = GuestLogin.credential(at: file) else {
+            return XCTFail("\(GuestLogin.credential(at: file))")
+        }
+        XCTAssertTrue(why.hasPrefix("the credentials file is there and cannot be opened"), why)
+        XCTAssertFalse(why.contains("claudeAiOauth"), why)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "/dev/zero")
+        XCTAssertEqual(GuestLogin.credential(at: file), .gone("the credentials file is not a file"))
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.removeItem(at: claude)
+        try FileManager.default.createSymbolicLink(atPath: claude.path, withDestinationPath: "/tmp")
+        XCTAssertEqual(GuestLogin.credential(at: file), .gone(".claude is not a folder"))
+    }
 }
 
 /// A file manager whose moves fail, as one before the first unlock might: every move, or only
@@ -355,43 +390,5 @@ private final class RefusingMoves: FileManager, @unchecked Sendable {
         throw CocoaError(.fileWriteNoPermission)
     }
 
-    /// The credential looked for from the host: none is gone; one the host cannot read rests; one
-    /// that reads as no JSON is read exactly once more, and is gone only when that read is no
-    /// JSON either. What is read is never in the cause.
-    func testTheCredentialIsLookedForByItsShapeAndAHalfWrittenOneReadTwice() async {
-        let secret = Data(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-secret"}}"#.utf8)
-        func look(_ answers: [Result<Data, Error>]) async -> (CredentialCheck, reads: Int, pauses: Int) {
-            var reads = 0, pauses = 0
-            let check = await GuestLogin.credential(read: {
-                defer { reads += 1 }
-                return try answers[min(reads, answers.count - 1)].get()
-            }, pause: { pauses += 1 })
-            return (check, reads, pauses)
-        }
-        let absent = await look([.failure(CocoaError(.fileReadNoSuchFile))])
-        XCTAssertEqual(absent.0, .gone("no credentials file"))
-        XCTAssertEqual(absent.reads, 1)
-        let locked = await look([.failure(CocoaError(.fileReadNoPermission))])
-        guard case .rests(let why) = locked.0 else { return XCTFail("\(locked.0)") }
-        XCTAssertTrue(why.hasPrefix("the credentials file is there but not readable"), why)
-        XCTAssertEqual(locked.reads, 1)
-        let whole = await look([.success(secret)])
-        XCTAssertEqual(whole.0, .rests("the credentials file is there and reads"))
-        XCTAssertEqual(whole.reads, 1)
-        XCTAssertEqual(whole.pauses, 0)
-        let halfWritten = await look([.success(secret.prefix(20)), .success(secret)])
-        XCTAssertEqual(halfWritten.0, .rests("the credentials file is there and reads"))
-        XCTAssertEqual(halfWritten.reads, 2)
-        XCTAssertEqual(halfWritten.pauses, 1)
-        let broken = await look([.success(Data("not json".utf8))])
-        XCTAssertEqual(broken.0, .gone("the credentials file read as no credential twice"))
-        XCTAssertEqual(broken.reads, 2, "a file that read as no JSON was not read exactly once more")
-        XCTAssertEqual(broken.pauses, 1)
-        for check in [absent.0, locked.0, whole.0, halfWritten.0, broken.0] {
-            switch check {
-            case .gone(let why), .rests(let why): XCTAssertFalse(why.contains("sk-ant"), why)
-            }
-        }
-    }
 
 }
