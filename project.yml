@@ -135,6 +135,8 @@ targets:
       - target: TopoShare
       # The Background Assets downloader that fetches the voice's asset pack, embedded in the app.
       - target: TopoAssets
+      # The notices' buttons, set per notification on a press (`topo.notice`), embedded in the app.
+      - target: TopoNotice
       # The watch app rides inside the phone's (`Topo.app/Watch/`), so every build of the phone
       # app carries it and installing Topo on the phone offers it in the Watch app.
       - target: TopoWatch
@@ -389,6 +391,35 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.share
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+  # A notice's buttons on the phone (docs/plans/notifications.md): a notification content
+  # extension for the one category, `topo.notice`, which sets each notification's buttons from its
+  # own payload and does nothing else. It implements no action handler, so a tap reaches the app;
+  # it holds no app group and reaches no network. The system shows the notification's own title
+  # and body above it, so its view is next to nothing.
+  TopoNotice:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Apps/Notice
+      - Apps/Shared/NoticeButtons.swift
+    info:
+      path: Apps/Notice/Info.plist
+      properties:
+        CFBundleDisplayName: Topo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NoticeViewController
+          NSExtensionAttributes:
+            UNNotificationExtensionCategory: topo.notice
+            UNNotificationExtensionInitialContentSizeRatio: 0.01
+            UNNotificationExtensionDefaultContentHidden: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.notice
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   TopoWatch:

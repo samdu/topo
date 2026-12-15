@@ -23,7 +23,9 @@ import Foundation
 /// - `_outcomes.json`, the last run of each control of each slot, its revision and status, which
 ///   the failure mark is drawn from, so no number of other taps evicts a control's failure;
 /// - `_taps.jsonl`, the last actions taken: time, slot, control, revision, kind and status, and
-///   never an argument or a word a tool said.
+///   never an argument or a word a tool said;
+/// - `_notice-taps.jsonl`, the last presses of a notice's buttons and its dismissals: time, notice,
+///   button, kind and status, and never a title or a body (`NoticeTaps`).
 ///
 /// Every write is one atomic replace under an `NSFileCoordinator` write, and every read is under a
 /// coordinated read, so the extension never reads half a document. The files are
@@ -63,6 +65,7 @@ struct SurfaceStore: Sendable {
     func image(slot: String, name: String) -> URL { images(slot: slot).appendingPathComponent("\(name).png") }
     var pendingURL: URL { folder.appendingPathComponent("_pending.jsonl") }
     var tapsURL: URL { folder.appendingPathComponent("_taps.jsonl") }
+    var noticeTapsURL: URL { folder.appendingPathComponent("_notice-taps.jsonl") }
     var revisionsURL: URL { folder.appendingPathComponent("_revisions.json") }
     var outcomesURL: URL { folder.appendingPathComponent("_outcomes.json") }
 
@@ -423,9 +426,7 @@ struct SurfaceStore: Sendable {
     }
 
     func appendTap(_ tap: Tap) throws {
-        try coordinatedWrite(tapsURL) { data in
-            Self.encode(Array((Self.decode(Tap.self, data) + [tap]).suffix(Self.tapsKept)))
-        }
+        try appendKept(tap, to: tapsURL)
         // A stale tap is logged but says nothing of the control's last run, and a tap drawn from
         // an older revision never replaces the outcome of a newer one.
         guard ["run", "request"].contains(tap.kind), tap.status != "stale" else { return }
@@ -444,6 +445,31 @@ struct SurfaceStore: Sendable {
     }
 
     func taps() -> [Tap] { lines(tapsURL) }
+
+    /// One press of a notice's button, or its dismissal: never a title, a body or what a button
+    /// does. It names no slot and moves no control's outcome.
+    struct NoticeTap: Codable, Equatable, Sendable {
+        var time: Date
+        var notice: String
+        /// The button pressed; nil for a dismissal.
+        var button: String?
+        /// `answer` for a button, `dismiss` for a swipe away.
+        var kind: String
+        var status: String
+    }
+
+    func appendNoticeTap(_ tap: NoticeTap) throws {
+        try appendKept(tap, to: noticeTapsURL)
+    }
+
+    func noticeTaps() -> [NoticeTap] { lines(noticeTapsURL) }
+
+    /// Appends to a ring of the last `tapsKept` lines.
+    private func appendKept<T: Codable>(_ value: T, to url: URL) throws {
+        try coordinatedWrite(url) { data in
+            Self.encode(Array((Self.decode(T.self, data) + [value]).suffix(Self.tapsKept)))
+        }
+    }
 
     /// The controls of `slot` whose last tap at `revision` failed: a run that answered anything
     /// but 0.

@@ -1,5 +1,6 @@
 import SwiftUI
 import TopoCore
+import UserNotifications
 import WatchKit
 
 @main
@@ -27,6 +28,8 @@ struct TopoWatchApp: App {
         .onChange(of: phase) { _, phase in
             if phase == .active { Task { await cues.drain() } }
         }
+        // A notice's long look, its buttons set from its own payload (`NoticeController`).
+        WKNotificationScene(controller: NoticeController.self, category: NoticeButtons.category)
     }
 }
 
@@ -35,6 +38,8 @@ struct TopoWatchApp: App {
 final class TopoWatchDelegate: NSObject, WKApplicationDelegate {
     func applicationDidFinishLaunching() {
         WKApplication.shared().registerForRemoteNotifications()
+        // The notices' one category, which asks for nothing: the buttons are each notification's.
+        UNUserNotificationCenter.current().setNotificationCategories([NoticeButtons.registeredCategory()])
         Task { @MainActor in
             WatchSurfaceSync.shared.scheduleRefresh()
             try? await SurfacePush.ensureSubscription()
