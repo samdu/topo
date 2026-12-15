@@ -51,11 +51,11 @@ Each entry is pinned to the test that catches it, in the slice named.
     - Pin: `NoticeActionsTests.landedButLostCreateStillActs` on `HoldingDatabase.holdNextSave(landing: true)` (slice 4).
 3. **A button's action done twice.**
     - The doer marks the record done, by compare-and-set, before it acts. A redelivered response, a second push or the hub's sweep therefore acts at most once.
-    - Pins: `NoticeActionsTests.redeliveredResponseActsOnce` and `HubNoticeTests.pushAndSweepActOnce` (slices 5, 6).
+    - Pins: `NoticeActionsTests.redeliveredResponseActsOnce` and `HubNoticeTests.pushAndSweepActOnce` (slices 6, 7).
 4. **An action done late.**
     - The doer acts only within 10 minutes of the tap, by the tap's time on the record. Past that, it marks the answer `late` and does nothing.
     - The phone's owed retry and the hub's sweep are both held to this.
-    - Pins: `NoticeActionsTests.lateAnswerNotActed` and `HubNoticeTests.sweepPastTenMinutesNotActed` (slices 5, 6).
+    - Pins: `NoticeActionsTests.lateAnswerNotActed` and `HubNoticeTests.sweepPastTenMinutesNotActed` (slices 6, 7).
 5. **A tap after the expiry.**
     - The notice carries its expiry: in the app group for a phone notice, and in the push for a hub notice.
     - A tap after it creates the answer as the default, `expired`, never as the tap's button.
@@ -63,9 +63,9 @@ Each entry is pinned to the test that catches it, in the slice named.
     - Pin: `NoticeActionsTests.tapAfterExpiryAnswersDefault` (slice 4).
 6. **A sensitive button pressed on a locked phone without the unlock.**
     - The action carries `.authenticationRequired` when `WidgetAction.unlockReason` names its `do`, when it says `"unlock": true`, or under `--unlock`.
-    - The handler judges the rule again from the notice. It reads "unlocked" as the phone's protected data being available at the handler's start (`UIApplication.isProtectedDataAvailable`), and does nothing for a response without it.
+    - The handler judges the rule again from the notice. It reads "unlocked" as the phone's protected data being available at the handler's start: `isProtectedDataAvailable` "is [false] if data protection is enabled and the device is currently locked" ([isProtectedDataAvailable](https://developer.apple.com/documentation/uikit/uiapplication/isprotecteddataavailable)). It does nothing for a response without it. So a sensitive button tapped on the watch while the phone is locked in a pocket does nothing and says so on its tap line.
     - A `home` target is refused on a tap that is not unlocked, as `WidgetActions.table` refuses it.
-    - Pins: `NoticeActionsTests.sensitiveWithoutUnlockDoesNothing` and `NotifyToolTests.actionCarriesUnlock` (slices 4, 5).
+    - Pins: `NoticeActionsTests.sensitiveWithoutUnlockDoesNothing` and `NotifyToolTests.actionCarriesUnlock` (slices 4, 6).
 7. **A notice outliving its login.**
     - Notices, owed answers and `turn` presses are kept under the door's login (`ShareStore`, as `TimerPresses` keeps a press), not under the in-memory epoch.
     - Sign-out removes them and their notifications (`LoginLife.onEnd`).
@@ -74,9 +74,10 @@ Each entry is pinned to the test that catches it, in the slice named.
 8. **A hub notice reaching what the hub may not.**
     - A hub notice's `run` is judged against `RemoteCallRunner.allowed` at the send and again at the doing.
     - A notice the hub sends through `topo --device iphone notify` is judged on the phone with the same rules as a hub notice, since the call says it came from the hub.
-    - Pins: `HubNoticeTests.runOutsideAllowedRefused` and `NotifyToolTests.remoteCallNoticeJudgedAsHubs` (slices 5, 6).
-9. **Words in a log.** A tap line or mark carries the notice id, the button id, the kind and the status. It never carries a title, the detail, a URL, a header or a body. Pins: `NoticeActionsTests.tapLineCarriesNoWords` and `HubNoticeTests.markCarriesNoWords` (slices 4, 6).
-10. **A button drawn that the notice does not hold.** The content extension and the watch controller draw buttons only from a payload `NoticeButtons` reads whole, and draw none from one it refuses or finds cut. Pin: `NoticeButtonsTests.cutPayloadDrawsNoButtons` (slice 1).
+    - Pins: `HubNoticeTests.runOutsideAllowedRefused` and `NotifyToolTests.remoteCallNoticeJudgedAsHubs` (slices 7, 6).
+9. **Words in a log.** A tap line or mark carries the notice id, the button id, the kind and the status. It never carries a title, the detail, a URL, a header or a body. Pins: `NoticeActionsTests.tapLineCarriesNoWords` and `HubNoticeTests.markCarriesNoWords` (slices 4, 5).
+10. **A `turn` button that becomes two turns or none.** It is kept as a timer's press is, under a nonce minted once for the tap and journalled with the owed answer, and drained through the store. So a redelivered response, an owed retry or a drain run twice puts one turn on the line. Pin: `NoticeActionsTests.turnTapIsOneTurn`, with a redelivery and a second drain (slice 6).
+11. **A button drawn that the notice does not hold.** The content extension and the watch controller draw buttons only from a payload `NoticeButtons` reads whole, and draw none from one it refuses or finds cut. The watch controller draws no foreground button. Pins: `NoticeButtonsTests.cutPayloadDrawsNoButtons` and `NoticeButtonsTests.watchDrawsNoForegroundButton` (slice 1).
 
 ## The forms
 
@@ -109,7 +110,8 @@ topo notify cancel ID            withdraws it, pending or shown
     ```
 
     - `do` is a widget's action, read by the widget's reader (`WidgetAction`) and judged at the send as `topo widget set` judges one.
-    - Only `run`, `request` and `turn` are taken. That reader falls back to `open` for what it cannot read, so a button the reader would make `open`, and a `url` or `open` button, is refused at the send with the reader's note (*What cannot be done*).
+    - `run`, `request`, `turn`, `url` and `open` are taken. That reader falls back to `open` for what it cannot read, so a button that was not written as `open` but reads as one is refused at the send with the reader's note.
+    - `url` and `open` are foreground buttons, which the phone draws and the watch does not (*The category and its buttons*).
     - A button without `do` is an answer. Every button records its id as the answer, whatever else it does.
     - A `turn` is a turn only because the document names one. It is a phone notice's alone.
 - **`--expires SPAN --default ID`:** an unanswered notice is answered `ID`, marked `expired` (*Lifetime*).
@@ -125,7 +127,7 @@ topo notify cancel ID            withdraws it, pending or shown
 **On the phone**, a new notification content extension, `TopoNotice`, lists `topo.notice` in `UNNotificationExtensionCategory`.
 
 - It reads the buttons with `NoticeButtons` and sets them with `NSExtensionContext.notificationActions` (iOS 12; [notificationActions](https://developer.apple.com/documentation/foundation/nsextensioncontext/notificationactions), a page with no discussion).
-- It reads them from the notification's `userInfo` for a hub notice, and from the app group for a phone notice.
+- It reads them from the notification's `userInfo`, for both kinds: their ids, titles and flags, and no `do`. A phone notice's `do` stays in the app group. The watch cannot reach that group, and a forwarded notification brings its `userInfo` with it.
 - The system shows actions in the full interface a press opens ([Customizing the appearance of notifications](https://developer.apple.com/documentation/usernotificationsui/customizing-the-appearance-of-notifications)), which is where the extension runs.
 - It implements no `didReceive(_:completionHandler:)`, so "the system delivers the selected action to your app for handling" ([UNNotificationContentExtension](https://developer.apple.com/documentation/usernotificationsui/unnotificationcontentextension)).
 
@@ -135,7 +137,12 @@ topo notify cancel ID            withdraws it, pending or shown
 - The watch guide describes the same property more narrowly, to "dynamically disable any of these actions" ([Adding actions to notifications on watchOS](https://developer.apple.com/documentation/watchos-apps/adding-actions-to-notifications-on-watchos)). Whether a watch can add actions it was never registered with is the first thing slice 2's device round asks.
 - The watch's other documented route is a dynamic interactive interface: buttons in the content area that call the controller ([Customizing your long-look interface](https://developer.apple.com/documentation/watchos-apps/customizing-your-long-look-interface)). That route runs code on the watch, so a tap there would be handled on the watch, and it is not taken.
 
-**Every button is a background action.** On a notification the phone posted and the system forwarded, a background action runs "in the background on their iPhone", while a foreground one runs "on the device where the user selected the action". A foreground button tapped on the watch would therefore run on a watch that cannot open Topo's URL or send its turn. So no notice button is foreground, which is why `url` and `open` are refused at the send. Each action's options come from the button: `.authenticationRequired` as *Authentication* says, and `.destructive` from the document.
+**The watch draws background buttons only.** On a notification the phone posted and the system forwarded, a background action runs "in the background on their iPhone", while a foreground one runs "on the device where the user selected the action". A foreground button tapped on the watch would run on a watch that cannot open Topo, a page or a Shortcut.
+
+- `run`, `request`, `turn` and an answer are background actions everywhere. A `turn` is kept in the background as a timer's press is.
+- `url` and `open` are `.foreground`. The phone's extension draws them, and the phone opens them once Topo is in front. The watch's controller leaves them out.
+
+Each action's options come from the button: `.authenticationRequired` as *Authentication* says, and `.destructive` from the document.
 
 **What slice 2's device round settles:**
 
@@ -144,7 +151,7 @@ topo notify cancel ID            withdraws it, pending or shown
 3. Does a tap on such an action on the watch reach the phone's delegate with its identifier?
 4. Does a double tap press an action set this way?
 5. Is the hub's iCloud alert shown on the watch as forwarded from the phone, or delivered to the watch app directly? If directly, its background action is handled on the watch.
-6. Does a hub notice at the push budget arrive with its buttons and crumb whole?
+6. Does a hub notice at the push budget arrive whole, on the phone and on the watch? Does a phone notice's `userInfo` reach the watch's controller when it is forwarded?
 7. What does `.authenticationRequired` ask of a watch on the wrist, and of the phone locked in a pocket, when tapped on the watch?
 
 **The fallback**, if questions 1–3 fail: a category per notice, `topo.notice.<id>`, with its actions registered on the phone before the notification is posted. This is Apple's documented route ("Create the category and actions on the notification's target").
@@ -160,7 +167,7 @@ If question 5 finds the watch handles a hub notice's tap itself, `TopoWatch` get
 | | Sent by the phone's mind | Sent by the hub |
 |---|---|---|
 | Carried by | a local notification the phone posts | a `Notice` record whose subscription push is an alert iCloud draws |
-| Buttons from | the notice in the app group | the push's `desiredKeys` |
+| Buttons from | the notification's `userInfo`; its `do` in the app group | the push's `desiredKeys` |
 | Target | the phone | the phone (it saves the subscription; slice 2 asks about the watch) |
 | A tap | creates the answer, then does the button's `do` | creates the answer and nothing more |
 | `do` done by | the phone | the hub, on the answer's push or its sweep |
@@ -183,14 +190,14 @@ If question 5 finds the watch handles a hub notice's tap itself, `TopoWatch` get
 **The hub does a hub notice's buttons.** The tapped device only creates the answer: it holds none of the hub's secrets and may be away from the home network. The hub reads open answers in two ways:
 
 - on the answer's push, a subscription the hub saves as it does `HubPush`, which works only while its mind is on;
-- with a sweep every 30 s of answers not yet done, while the hub runs at all, so an answer is done even when the push is late or never comes.
+- with a sweep every 30 s of answers not yet done to notices this hub sent (the record names the sender), while the hub runs at all, so an answer is done even when the push is late or never comes.
 
 It marks the record done and does the `do` on the Mac within the 10-minute window (Review Focus 4):
 
 - **`run`** is the hub's own `topo` call. A phone's tool goes through `topo --device` as now, judged against `RemoteCallRunner.allowed`.
 - **`request`** follows `ControlRequest`'s rules, sent from the Mac, which is on the home network.
     - It carries no credential header in this plan. The widget grammar names a phone keychain secret (`${secret:NAME}`), and the hub has no such store.
-    - A credential on the hub's requests is a follow-up: a reference grammar for the hub's 1Password and a reader change, about 6 h.
+    - A credential on the hub's requests is follow-up A: a reference grammar for the hub's 1Password and a reader change, about 6 h.
 
 **A reply to an agent** comes back one of two ways:
 
@@ -258,7 +265,7 @@ The crumb comes first in the body, then the detail after a blank line.
 - **`turn`.** The hub's only way to make a turn is `HubMind.hear`. That puts the inbox's heading on it, which says the words are signals "not typed by the person" to be answered `NOTHING TO REPORT`. It also refuses while the mind is off, with nothing owing the turn afterwards.
     - A hub `turn` button would therefore be the inbox's defect.
     - The mind reads `answers` instead.
-    - A turn of its own on the hub is a follow-up of about 6 h: a heading for answers, and a store owing them past a refusal.
+    - A turn of its own on the hub is follow-up B, about 6 h: a heading for answers, and a store owing them past a refusal.
 
 **What the hub does not do:**
 
@@ -290,10 +297,11 @@ Its fake, now private to `PhoneToolsTests.swift`, moves to a file of its own in 
 
 **A production schema deploy** of the `Notice` and `NoticeAnswer` record types, before a released hub sends one. It is the owner's and permanent (`docs/testflight.md`).
 
-**Two device rounds** on an iPhone and a paired Apple Watch:
+**Three device rounds** on an iPhone and a paired Apple Watch:
 
 - slice 2's round, which settles the seven questions and the route;
-- slice 6's round, the PM's question end to end.
+- slice 5's round, the PM's question end to end;
+- slice 7's round, the hub's `request` and the measured background allowance.
 
 Double tap needs an Apple Watch Series 9 or Ultra 2 ([UNNotificationAction](https://developer.apple.com/documentation/usernotifications/unnotificationaction)).
 
@@ -308,16 +316,17 @@ Hours are an engineer's, and exclude the suites' wall time.
     - `TopoNotice`: its target in `project.yml` and the App ID.
     - The watch's scene and controller.
     - `topo notify --action` posting an answer-only phone notice whose tap writes a tap line and nothing more.
-    - Review Focus 10.
+    - Review Focus 11.
 2. **The hub's alert** (about 8 h).
     - The `Notice` record and its subscription, saved by the phone.
     - The push encoding within its budget.
     - The hub's `topo notify --action` sending one.
     - The detail put in the app group when the phone reads the record.
     - The tap still writes only a tap line, on both kinds of notice.
-    - Device boxes: the seven questions of *The category and its buttons*, each worded for the person holding the phone and the watch, plus a maximal hub notice arriving whole. The verdict goes to the PM before slice 4 starts, and the plan is amended if the fallback is taken.
+    - Device boxes: the seven questions of *The category and its buttons*, each worded for the person holding the phone and the watch.
+    - The verdict goes to the PM before slice 4 starts, and the plan is amended if the fallback is taken.
 3. **The answer record** (about 6 h).
-    - `NoticeAnswer` in TopoCore: its outcomes (`answered`, `withdrawn`, `expired`, `late`), the nonce, done by compare-and-set, the status.
+    - `NoticeAnswer` in TopoCore: its outcomes (`answered`, `withdrawn`, `expired`, `late`), the sender, the nonce, done by compare-and-set, the status.
     - The hub's subscription on it.
     - Review Focus 1. Built beside slices 1 and 2.
 4. **The phone's answers** (about 12 h).
@@ -326,33 +335,34 @@ Hours are an engineer's, and exclude the suites' wall time.
     - `answer`, `answers`, `wait`, `cancel`, and the removal of answered notices.
     - The springboard UI case, if it holds.
     - Review Focus 2, 5, 6, 7, 9.
-5. **The phone's buttons that do** (about 8 h).
-    - `run`, `request` and `turn` in step 5, under the 25 s bound.
+5. **The hub's answers** (about 8 h).
+    - The hub's forms; `answer`, `answers`, `wait` and `cancel` on the hub.
+    - The answer's push and the sweep, the expiry's default written by the sweep.
+    - Review Focus 9 (hub).
+    - Device box: the PM's question from the hub, with the phone locked in a pocket, answered OK on the watch and returned by `wait` on the hub. This is #967's *Done when*.
+6. **The phone's buttons that do** (about 8 h).
+    - `run`, `request`, `turn`, `url` and `open` in step 5, under the 25 s bound.
     - A notice sent by remote call, judged as a hub notice.
-    - Review Focus 3 and 4 (phone), 8 (remote call).
-6. **The hub's half** (about 12 h).
-    - The rest of the hub's forms, and `wait` on the hub.
-    - The answer's push and the sweep.
-    - The hub doing a hub notice's `run` and `request`: a macOS build of `ControlRequest.perform`, which is iOS-only today.
-    - The expiry's default written by the sweep.
-    - Review Focus 3, 4, 8, 9 (hub).
+    - Review Focus 3 and 4 (phone), 6, 8 (remote call), 10.
+7. **The hub's buttons that do** (about 10 h).
+    - The hub doing a hub notice's `run` and `request`, through a macOS build of `ControlRequest.perform`, which is iOS-only today.
+    - Review Focus 3, 4 and 8 (hub).
     - Device boxes:
-        - The PM's question from the hub, with the phone locked in a pocket, answered OK on the watch and returned by `wait` on the hub.
         - A `request` button the hub sends to a host on the home network while the phone is away from it.
         - A sensitive phone-notice button pressed on the lock screen asks for Face ID first.
         - The measured background allowance, recorded in the PR.
 
-**About 56 engineer-hours over six PRs.** Adding a Codex round each (a second on the three largest, about 2 h of an engineer's time apiece) and the two device rounds (about 3 h each for the build, the issue and the follow-up) brings it to about 80 hours.
+**About 62 engineer-hours over seven PRs.** Adding a Codex round each (a second on the three largest, about 2 h of an engineer's time apiece) and the three device rounds (about 3 h each for the build, the issue and the follow-up) brings it to about 90 hours. Follow-ups A and B, if wanted, add about 12 h.
 
 **If slice 2 takes the fallback:**
 
-- slice 6 gains the phone posting the hub's record, about the same size as the push encoding it replaces;
+- slice 5 gains the phone posting the hub's record, about the same size as the push encoding it replaces;
 - slice 1's watch scene is dropped, about 3 h less.
 
 ## What cannot be done
 
 - **Buttons on the banner.** iOS shows actions in the full interface a press opens. A banner shows the crumb.
-- **A button that opens something.** Tapped on the watch, a foreground action runs on the watch (Apple's rule, above), where Topo cannot open a URL, a Shortcut or itself. The notification's own tap opens Topo.
+- **A button that opens something, on the watch.** A foreground action tapped on the watch runs on the watch (Apple's rule, above), where Topo cannot open a URL, a Shortcut or itself, so the watch leaves `url` and `open` out. The phone draws them.
 - **A hub notice's detail on a phone the push did not wake, or on the watch.** The push carries the title, a 100-character crumb and the buttons, and no more.
 - **An expiry that clears the screen on time.** The answer expires on time. The notification goes when a device next runs.
 - **A `run` longer than the background allowance,** which Apple does not state. A long job belongs to a `turn` button or the mind.
