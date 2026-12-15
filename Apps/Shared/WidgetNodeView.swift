@@ -366,10 +366,6 @@ struct WidgetChartView: View {
     static let markerArea: CGFloat = 36
     static let markerText = Font.system(size: 10, weight: .semibold)
     static let axisText = Font.system(size: 9)
-    /// The least height a plot is drawn at, so rows of fixed height beside it cannot press it flat:
-    /// room for a marker's words above its dot and another's below. A column too full for it is
-    /// pushed past the widget's edge, as a fixed side is.
-    static let plotFloor: CGFloat = 48
 
     private var plot: some View {
         Chart {
@@ -420,7 +416,7 @@ struct WidgetChartView: View {
                 if !chart.y.labels.isEmpty {
                     ZStack { ForEach(Array(chart.y.labels.enumerated()), id: \.offset) { label($0.element) } }.hidden()
                 }
-                plot.frame(minHeight: Self.plotFloor)
+                plot
             }
             if let first = chart.x.labels.first { label(first).hidden() }
         }
