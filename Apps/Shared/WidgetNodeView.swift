@@ -367,7 +367,7 @@ struct WidgetChartView: View {
     static let markerText = Font.system(size: 10, weight: .semibold)
     static let axisText = Font.system(size: 9)
 
-    private func plot(yLabelWidth: CGFloat) -> some View {
+    private var plot: some View {
         Chart {
             if let band = chart.band {
                 ForEach(band.spans, id: \.x) { span in
@@ -402,7 +402,7 @@ struct WidgetChartView: View {
         .chartOverlay { proxy in
             GeometryReader { geometry in
                 if let anchor = proxy.plotFrame {
-                    labels(in: geometry[anchor], yLabelWidth: yLabelWidth)
+                    labels(in: geometry[anchor])
                 }
             }
         }
@@ -413,18 +413,14 @@ struct WidgetChartView: View {
     /// each held by the labels themselves, hidden. A label wider than its room is cut short, so
     /// words never take the plot's room or reach past the chart.
     var body: some View {
-        GeometryReader { space in
-            let yLabelWidth = space.size.width * Self.yLabelShare
-            VStack(spacing: Self.labelGap) {
-                HStack(spacing: Self.labelGap) {
-                    if !chart.y.labels.isEmpty {
-                        ZStack { ForEach(Array(chart.y.labels.enumerated()), id: \.offset) { label($0.element) } }
-                            .frame(maxWidth: yLabelWidth).hidden()
-                    }
-                    plot(yLabelWidth: yLabelWidth)
+        VStack(spacing: Self.labelGap) {
+            LabelledRow {
+                if !chart.y.labels.isEmpty {
+                    ZStack { ForEach(Array(chart.y.labels.enumerated()), id: \.offset) { label($0.element) } }.hidden()
                 }
-                if let first = chart.x.labels.first { label(first).hidden() }
+                plot
             }
+            if let first = chart.x.labels.first { label(first).hidden() }
         }
     }
 
@@ -436,8 +432,8 @@ struct WidgetChartView: View {
     /// height as its number is of the axis: an end's label is flush with that end, a middle one
     /// centred on it. An x label is at most the plot's width and a y label its column's, so none
     /// is drawn past the plot's ends.
-    private func labels(in plot: CGRect, yLabelWidth: CGFloat) -> some View {
-        let x = chart.x, y = chart.y
+    private func labels(in plot: CGRect) -> some View {
+        let x = chart.x, y = chart.y, yLabelWidth = LabelledRow.column(beside: plot.width)
         let spots = x.labels.map { label -> Pinned.Spot in
             let along = (label.at - x.min) / (x.max - x.min)
             return .init(point: CGPoint(x: plot.minX + plot.width * along, y: plot.maxY + Self.labelGap),
@@ -459,6 +455,34 @@ struct WidgetChartView: View {
     /// A dashed line is dots, so it reads as one beside a thinner solid line in a single ink.
     private static func stroke(_ series: WidgetNode.Chart.Series) -> StrokeStyle {
         StrokeStyle(lineWidth: series.width, lineCap: .round, lineJoin: .round, dash: series.dashed ? [0.1, series.width * 2] : [])
+    }
+}
+
+/// A chart's y labels' column and its plot, side by side: the column as wide as its widest label,
+/// up to `WidgetChartView.yLabelShare` of the row, and the plot the rest. A plot alone has the row.
+private struct LabelledRow: Layout {
+    static let share = WidgetChartView.yLabelShare, gap = WidgetChartView.labelGap
+
+    /// The most a column takes beside a plot this wide: the share of the row the two make.
+    static func column(beside plot: CGFloat) -> CGFloat { max(0, (plot + gap) * share / (1 - share)) }
+
+    private func column(_ subviews: Subviews, in width: CGFloat, height: CGFloat?) -> CGFloat {
+        guard subviews.count > 1 else { return 0 }
+        return min(subviews[0].sizeThatFits(ProposedViewSize(width: nil, height: height)).width, max(0, width * Self.share))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let column = column(subviews, in: bounds.width, height: bounds.height)
+        if subviews.count > 1 {
+            subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: column, height: bounds.height))
+        }
+        let left = subviews.count > 1 ? column + Self.gap : 0
+        subviews.last?.place(at: CGPoint(x: bounds.minX + left, y: bounds.minY),
+                             proposal: ProposedViewSize(width: max(0, bounds.width - left), height: bounds.height))
     }
 }
 

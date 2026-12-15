@@ -358,6 +358,7 @@ final class WidgetSnapshotTests: XCTestCase {
         let top = try labelled(y: [.init(at: 10, text: "88")])
         XCTAssertEqual(top.labels.minY, 0, accuracy: 3)
         XCTAssertLessThan(top.labels.maxX, top.line.minX, "the y labels are not before the plot")
+        XCTAssertGreaterThan(top.line.width, 138 - 25, "short y labels took more than their own width")
         XCTAssertEqual(top.line.midY, 69, accuracy: 1.5)
         let level = try labelled(y: [.init(at: 5, text: "50")])
         XCTAssertEqual(level.labels.midY, level.line.midY, accuracy: 1.5)

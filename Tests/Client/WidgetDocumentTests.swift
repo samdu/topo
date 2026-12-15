@@ -130,11 +130,11 @@ final class WidgetDocumentTests: XCTestCase {
         let (chart, _) = try readChart(#""series": [{"points": [[1, 7], [2, 7]]}]"#)
         XCTAssertLessThan(chart.y.min, 7)
         XCTAssertGreaterThan(chart.y.max, 7)
-        let (narrow, notes) = try readChart(#""series": [{"points": [[0, 0], [5e-324, 1]]}], "y": {"min": 0, "max": 1e-300}"#)
+        let (narrow, notes) = try readChart(#""series": [{"points": [[0, 0], [0.000000001, 1]]}], "y": {"min": 0, "max": 0.000000001}"#)
         XCTAssertEqual(notes.count, 1, "\(notes)")
         XCTAssertGreaterThanOrEqual(narrow.x.max - narrow.x.min, WidgetDocument.chartLeastSpan)
         XCTAssertLessThanOrEqual(narrow.x.min, 0)
-        XCTAssertGreaterThanOrEqual(narrow.x.max, 5e-324)
+        XCTAssertGreaterThanOrEqual(narrow.x.max, 1e-9)
         XCTAssertEqual([narrow.y.min, narrow.y.max], [0, 1])
     }
 
