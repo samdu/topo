@@ -49,7 +49,8 @@ import TopoCore
     /// A connection's outcome is heard however busy its queue is when it comes and however late it
     /// is awaited: a loaded host can hold the connection's queue past its handshake, and a change
     /// already queued when the handler is set reaches nobody.
-    /// Mutant: the handler set after `start`, with or without a read of `state` after it.
+    /// Mutant: the handler set when the outcome is awaited, with or without a read of `state` after
+    /// it; both run to the bound in this shape.
     @Test func aConnectionWhoseQueueIsBusyAsItBecomesReadyIsReady() async throws {
         let server = try LeaseProbeServer(advertising: nil) { _, _ in true }
         let port = try await server.start()
