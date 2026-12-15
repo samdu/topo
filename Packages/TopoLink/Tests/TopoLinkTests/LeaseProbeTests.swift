@@ -46,6 +46,23 @@ import TopoCore
         #expect(took >= 0.4 && took < 2)
     }
 
+    /// A connection that is ready before anything waits on it is ready to the wait: the wait sets
+    /// the state handler after `start`, and a loaded host can run the whole handshake between the
+    /// two, which a handler that only hears changes never learns of.
+    /// Mutant: the wait answered by the handler alone, which leaves it to the caller's bound.
+    @Test func aConnectionReadyBeforeTheWaitIsReady() async throws {
+        let server = try LeaseProbeServer(advertising: nil) { _, _ in true }
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        connection.start(queue: DispatchQueue(label: "test.ready-first"))
+        defer { connection.cancel() }
+        let deadline = Date() + 60
+        while connection.state != .ready, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(connection.state == .ready)
+        #expect(await LeaseProbeServer.within(10) { try await connection.waitUntilReady() } != nil)
+    }
+
     /// A request that arrives one byte at a time is still one request.
     @Test func serverReadsAFragmentedRequest() async throws {
         let server = try LeaseProbeServer(advertising: nil) { device, epoch in device == DeviceID("hub") && epoch == 3 }
