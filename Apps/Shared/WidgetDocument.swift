@@ -114,7 +114,8 @@ struct WidgetDocument: Equatable, Sendable {
     /// back the same: a billion, which seconds since 1970 are past.
     static let chartBound = 1e9
     static let markTextLimit = 16
-    /// The narrowest range a chart's axis keeps; one narrower is widened to 1 about its middle.
+    /// The narrowest range a chart's axis keeps; one narrower is widened to 1 about its middle,
+    /// or at the bound to the 1 that ends there.
     static let chartLeastSpan = 1e-6
 
     /// A slot's name and a control's id: `[a-z0-9-]{1,32}`.
@@ -1423,7 +1424,7 @@ final class WidgetReader {
     private func points(_ fields: Fields, count: Int, _ what: String, where holds: ([Double]) -> Bool = { _ in true }) -> [[Double]] {
         guard let list = fields.list("points") else { return [] }
         if list.count > WidgetDocument.pointLimit {
-            fields.note("points", "has \(list.count), over the \(WidgetDocument.pointLimit) a line holds; the rest were dropped")
+            fields.note("points", "has \(list.count), over the \(WidgetDocument.pointLimit) a line or a band holds; the rest were dropped")
         }
         var seen: Set<Double> = []
         var refused: [Int] = []
@@ -1472,11 +1473,12 @@ final class WidgetReader {
             }
         }
         // One value has no range, and one narrower than a millionth is too narrow to hand a chart's
-        // scale: either is drawn in the middle of a range of 1, inside the bound a kept range is
-        // read back within.
+        // scale: either is drawn in a range of 1, centred on it, or at the bound a kept range is
+        // read back within, the range of 1 that ends there.
         if axis.max - axis.min < WidgetDocument.chartLeastSpan {
             let bound = WidgetDocument.chartBound, middle = axis.min / 2 + axis.max / 2
-            (axis.min, axis.max) = (max(min(middle - 0.5, axis.min), -bound), min(max(middle + 0.5, axis.max), bound))
+            (axis.min, axis.max) = middle + 0.5 > bound ? (bound - 1, bound)
+                : middle - 0.5 < -bound ? (-bound, -bound + 1) : (middle - 0.5, middle + 0.5)
         }
         if let item {
             for label in objects(item, "labels", limit: WidgetDocument.markLimit) {

@@ -128,13 +128,11 @@ final class WidgetDocumentTests: XCTestCase {
     /// one narrower than `chartLeastSpan` is widened about its middle.
     func testAFlatLineHasARange() throws {
         let (chart, _) = try readChart(#""series": [{"points": [[1, 7], [2, 7]]}]"#)
-        XCTAssertLessThan(chart.y.min, 7)
-        XCTAssertGreaterThan(chart.y.max, 7)
+        XCTAssertEqual([chart.y.min, chart.y.max], [6.5, 7.5])
         let (narrow, notes) = try readChart(#""series": [{"points": [[0, 0], [0.000000001, 1]]}], "y": {"min": 0, "max": 0.000000001}"#)
         XCTAssertEqual(notes.count, 1, "\(notes)")
-        XCTAssertGreaterThanOrEqual(narrow.x.max - narrow.x.min, WidgetDocument.chartLeastSpan)
-        XCTAssertLessThanOrEqual(narrow.x.min, 0)
-        XCTAssertGreaterThanOrEqual(narrow.x.max, 1e-9)
+        XCTAssertEqual(narrow.x.max - narrow.x.min, 1, accuracy: 1e-12)
+        XCTAssertEqual(narrow.x.min + narrow.x.max, 1e-9, accuracy: 1e-12, "the range is not centred on the points")
         XCTAssertEqual([narrow.y.min, narrow.y.max], [0, 1])
     }
 
@@ -146,6 +144,9 @@ final class WidgetDocumentTests: XCTestCase {
             (#""series": [{"points": [[6, 50], [12, 64], [18, 58]]}, {"points": [[1, 2]]}]"#, "series[1].points has fewer than the two points"),
             (#""series": [{"points": [[6, 50], [12, 64], [18, 58]]}, 4]"#, "series[1] is not an object"),
             (#"\#(Self.line), "band": {"points": [[6, 60, 50], [7, 51, 52]]}"#, "band.points has 1 that is not [x, low, high]"),
+            (#"\#(Self.line), "band": {"points": [[8, 52, 56], [6, 60, 50], [16, 52, 56]]}"#, "band.points has 1 that is not [x, low, high]"),
+            (#"\#(Self.line), "markers": [{"x": 8, "y": 52}, {"x": 6}, {"x": 16, "y": 60}]"#, "markers[1] has an x or a y that is not a number"),
+            (#"\#(Self.line), "x": {"labels": [{"at": 8, "text": "8"}, {"at": 30, "text": "30"}, {"at": 16, "text": "16"}]}"#, "x.labels[1] is not"),
             (#"\#(Self.line), "band": 3"#, "band is not an object of points"),
             (#"\#(Self.line), "markers": [{"x": 6}]"#, "markers[0] has an x or a y that is not a number"),
             (#"\#(Self.line), "x": {"labels": [{"at": 30, "text": "30"}]}"#, "x.labels[0] is not"),
@@ -158,8 +159,10 @@ final class WidgetDocumentTests: XCTestCase {
             XCTAssertTrue(notes.contains { $0.contains(why) }, "\(fields): \(notes)")
             XCTAssertEqual(chart.series, [.init(points: [.init(x: 6, y: 50), .init(x: 12, y: 64), .init(x: 18, y: 58)])], fields)
             XCTAssertEqual([chart.x.min, chart.x.max, chart.y.min, chart.y.max], [6, 18, 50, 64], fields)
-            XCTAssertNil(chart.band, fields)
-            XCTAssertEqual(chart.markers, [], fields)
+            // The good neighbours of a bad band point, marker or label stand.
+            XCTAssertEqual(chart.band?.spans.map(\.x) ?? [], fields.contains("[8, 52, 56]") ? [8, 16] : [], fields)
+            XCTAssertEqual(chart.markers.map(\.at.x), fields.contains(#"{"x": 8, "y": 52}"#) ? [8, 16] : [], fields)
+            XCTAssertEqual(chart.x.labels.map(\.at), fields.contains(#""at": 8"#) ? [8, 16] : [], fields)
         }
     }
 
@@ -172,6 +175,19 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(first.markers.first?.text?.count, WidgetDocument.markTextLimit)
         XCTAssertEqual(notes.count, 2, "\(notes)")
         XCTAssertEqual(try readChart(#""series": [\#(many)]"#).0.series.count, WidgetDocument.seriesLimit)
+
+        let spans = (0..<120).map { "[\($0), 0, 2]" }.joined(separator: ", ")
+        let markers = (0..<9).map { #"{"x": \#($0), "y": 1}"# }.joined(separator: ", ")
+        let labels = (0..<9).map { #"{"at": \#($0), "text": "\#(long)"}"# }.joined(separator: ", ")
+        let (more, moreNotes) = try readChart(#""band": {"points": [\#(spans)]}, "markers": [\#(markers)], "x": {"labels": [\#(labels)]}"#)
+        XCTAssertEqual(more.band?.spans.count, WidgetDocument.pointLimit)
+        XCTAssertEqual(more.markers.map(\.at.x), (0..<WidgetDocument.markLimit).map(Double.init))
+        XCTAssertEqual(more.x.labels.map(\.at), (0..<WidgetDocument.markLimit).map(Double.init))
+        XCTAssertTrue(more.x.labels.allSatisfy { $0.text.count == WidgetDocument.markTextLimit }, "\(more.x.labels)")
+        for why in ["band.points has 120, over the 100", "markers has 9, and a chart takes 8", "x.labels has 9, and a chart takes 8"] {
+            XCTAssertTrue(moreNotes.contains { $0.contains(why) }, "\(why): \(moreNotes)")
+        }
+        XCTAssertEqual(moreNotes.count, 3 + WidgetDocument.markLimit, "a note for each cut label's text: \(moreNotes)")
     }
 
     /// A chart with nothing to draw is dropped, and its neighbours stand.
@@ -187,8 +203,7 @@ final class WidgetDocumentTests: XCTestCase {
         for edge in [WidgetDocument.chartBound, -WidgetDocument.chartBound] {
             let (flat, notes) = try readChart(#""series": [{"points": [[0, \#(edge)], [1, \#(edge)]]}]"#)
             XCTAssertEqual(notes, [])
-            XCTAssertLessThan(flat.y.min, flat.y.max)
-            XCTAssertLessThanOrEqual(max(abs(flat.y.min), abs(flat.y.max)), WidgetDocument.chartBound)
+            XCTAssertEqual([flat.y.min, flat.y.max], edge > 0 ? [edge - 1, edge] : [edge, edge + 1], "a line at the bound is not in the range of 1 that ends there")
         }
         let reading = read(#"{"kind": "chart", "series": [{"points": [[1797292638, 5], [1797296238, 6], [2, 7], [3, 8]]}], "markers": [{"x": 1797292638, "y": 5}]}"#)
         XCTAssertTrue(reading.notes.contains { $0.contains("has 2 that are not [x, y], of numbers within a billion of 0") }, "\(reading.notes)")
