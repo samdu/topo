@@ -69,6 +69,8 @@ expected=(
   'Topo.xcodeproj/xcshareddata/xcschemes/* others'
   'Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved read'
   'Womble/* others'
+  '.claude/agents/buildbot.md scripts'
+  'scripts/tests/buildbot-test.sh scripts'
   'docs/* none'
   '*.md none'
   '.claude/hooks/review-dispatch.py scripts'
