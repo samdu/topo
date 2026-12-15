@@ -19,9 +19,9 @@ awk '/<<.BUILDBOT_RUN.$/ { on = 1; next } /^BUILDBOT_RUN$/ { done = 1; exit } on
 # A worktree whose scripts, and a PATH whose xcodebuild, swift and build tools, say they ran: each
 # writes its name, every argument it was given in brackets, and the two variables a command here sets.
 tree="$work/tree"; bin="$work/bin"; ran="$work/ran"
-mkdir -p "$tree/scripts" "$bin" "$work/ota"
+mkdir -p "$tree/scripts" "$bin" "$work/ota" "$work/my tree/scripts" "$work/my tree/(b)/scripts"
 for f in "$tree/scripts/validate-and-push.sh" "$tree/scripts/archive-upload.sh" "$tree/scripts/build-ish.sh" \
-         "$tree/scripts/fetch-phonon.sh" "$work/ota/publish-topo.sh" "$bin/xcodebuild" "$bin/swift"; do
+         "$tree/scripts/fetch-phonon.sh" "$work/ota/publish-topo.sh" "$work/my tree/scripts/validate-and-push.sh" "$work/my tree/(b)/scripts/validate-and-push.sh" "$bin/xcodebuild" "$bin/swift"; do
   printf '#!/bin/sh\n{ printf %%s "%s"; printf " [%%s]" "$@"; echo " env [${TOPO_VALIDATE_SLOTS-}] [${BUILD-}]"; } >> "%s"\n' "$(basename "$f")" "$ran" > "$f"
   chmod +x "$f"
 done
@@ -33,14 +33,14 @@ runs() {
   local r="$work/run-$RANDOM$RANDOM" exit_code want=""
   if [ "$2" = run ]; then
     rm -f "$ran"; printf '%s\n' "$3" > "$work/direct.sh"
-    (cd "$tree" && PATH="$bin:$PATH" bash "$work/direct.sh" < /dev/null > /dev/null 2>&1)
+    (cd "$tree" && PATH="$bin:$PATH" PUBLISH_DIR="$work/ota" bash "$work/direct.sh" < /dev/null > /dev/null 2>&1)
     want="$(cat "$ran" 2>/dev/null)"
   fi
   mkdir "$r"; cp "$work/run.sh" "$r/run.sh"
   printf '%s\n' "$tree" > "$r/worktree"
   printf '%s\n' "$3" > "$r/cmd.sh"
   rm -f "$ran"
-  PATH="$bin:$PATH" bash "$r/run.sh" > /dev/null 2>&1
+  PATH="$bin:$PATH" PUBLISH_DIR="$work/ota" bash "$r/run.sh" > /dev/null 2>&1
   exit_code="$(cat "$r/log.exit" 2>/dev/null || echo none)"
   case "$2" in
     run)
@@ -67,6 +67,10 @@ runs "a validation with its output joined" run 'scripts/validate-and-push.sh 2>&
 runs "a validation with a comment after it" run "scripts/validate-and-push.sh # the widget's PR"
 runs "a hold whose script is named in quotes" run '"scripts/validate-and-push.sh" --hold -- xcodebuild build'
 runs "a publish named by a quoted absolute path" run "'$work/ota/publish-topo.sh' --dev 922" publish-topo.sh
+runs "a validation named by a quoted path with a space" run "'$work/my tree/scripts/validate-and-push.sh' --hold -- xcodebuild build"
+runs "a validation named in ANSI-C quotes" run "\$'scripts/validate-and-push.sh' --no-push"
+runs "a validation named by a quoted path holding a parenthesis" run "'$work/my tree/(b)/scripts/validate-and-push.sh' --no-push"
+runs "a publish named by a quoted path through a variable" run '"$PUBLISH_DIR/publish-topo.sh" --dev 922' publish-topo.sh
 
 # Holds whose quoting a shell reads one way and a naive reader another, each read off a heredoc as written.
 cmd() { cat; }
@@ -138,6 +142,7 @@ scripts/validate-and-push.sh "it's `xcodebuild build` Sam's"
 CMD
 )"
 runs "a build named in quotes" refused '"xcodebuild" build'
+runs "a quoted assignment, which bash runs as a command" refused "'BUILD=1' scripts/archive-upload.sh"
 runs "a build after an unclosed quote" refused "scripts/validate-and-push.sh 'x
 xcodebuild build"
 
