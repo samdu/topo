@@ -68,6 +68,8 @@ final class FakeLogin: ClaudeLogin, @unchecked Sendable {
     private var logouts = 0
     private var progressLines: [String] = []
     var prepareError: (any Error)?
+    /// What the device says of the credential's state.
+    var check = "no credentials file"
 
     var attempts: [Attempt] { lock.withLock { made } }
     var begins: Int { lock.withLock { begun } }
@@ -108,6 +110,8 @@ final class FakeLogin: ClaudeLogin, @unchecked Sendable {
         guard let answer = lock.withLock({ answer }) else { throw CocoaError(.fileReadUnknown) }
         return answer
     }
+
+    func credential() async -> String { lock.withLock { check } }
 
     func logout() async -> Bool {
         note("logout")
@@ -319,10 +323,33 @@ func settle() async {
         login.answer(claudeAI)
         await signIn.refresh()
         #expect(signIn.phase == .signedIn)
+        var told: [String] = []
+        signIn.refused = { told.append($0) }
         login.answer(ClaudeLoginStatus(loggedIn: false))
         await signIn.refresh()
         #expect(signIn.phase == .idle)
         #expect(!cache.isSignedIn)
+        #expect(told == ["login: ended: claude auth status at a guest boot said signed out; no credentials file"])
+    }
+
+    /// Every status a refresh does not accept ends the login, whatever the device finds of the
+    /// credential, and says so with the status's summary and that state.
+    @Test func aRefusedStatusEndsTheLoginAndSaysTheCredentialsState() async {
+        for (refused, state) in [(ClaudeLoginStatus(loggedIn: false), "the credentials file is there and cannot be opened (Operation not permitted)"),
+                                 (ClaudeLoginStatus(loggedIn: true, authMethod: "none"), "the credentials file is there and opens")] {
+            let login = FakeLogin()
+            let cache = cache()
+            cache.save(claudeAI)
+            let signIn = SignIn(login: login, cache: cache)
+            var told: [String] = []
+            signIn.refused = { told.append($0) }
+            login.check = state
+            login.answer(refused)
+            await signIn.refresh()
+            #expect(signIn.phase == .idle)
+            #expect(!cache.isSignedIn)
+            #expect(told == ["login: ended: claude auth status at a guest boot said \(refused.summary); \(state)"])
+        }
     }
 
     /// A login's beginning is heard before the cache says signed in, at a sign-in and at a refresh
