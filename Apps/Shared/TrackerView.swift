@@ -2,12 +2,14 @@
 import SwiftUI
 
 /// The pizza tracker: a progress tracker's card drawn for a Live Activity's regions, the same on
-/// the lock screen, in the Dynamic Island and in the app's own host, where the snapshot suite
-/// draws it. Every value it draws was judged where it was read (`ProgressTracker.read`,
+/// the lock screen, in the Dynamic Island, in the watch's Smart Stack and in the app's own host,
+/// where the snapshot suite draws it. Every value it draws was judged where it was read (`ProgressTracker.read`,
 /// `TrackerCard`); here they are only drawn. Nothing animates with time: the running segment is a
 /// static style, so a picture of it is the same at every phase.
 struct TrackerView: View {
-    enum Form { case lockScreen, expanded, compactLeading, compactTrailing, minimal }
+    /// `small` is ActivityKit's small family, the watch's Smart Stack: the lock screen's card
+    /// without the note.
+    enum Form { case lockScreen, expanded, compactLeading, compactTrailing, minimal, small }
 
     let card: TrackerCard
     let form: Form
@@ -30,7 +32,7 @@ struct TrackerView: View {
 
     var body: some View {
         switch form {
-        case .lockScreen, .expanded: full
+        case .lockScreen, .expanded, .small: full
         case .compactLeading: ring.frame(width: Self.ringSize, height: Self.ringSize)
         case .compactTrailing: count
         case .minimal: ring.frame(width: Self.ringSize, height: Self.ringSize)
@@ -66,7 +68,7 @@ struct TrackerView: View {
                 Spacer(minLength: 8)
                 estimate
             }
-            if !card.note.isEmpty {
+            if form != .small, !card.note.isEmpty {
                 Text(verbatim: card.note)
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
@@ -183,9 +185,9 @@ struct TrackerView: View {
     }
 }
 
-/// One region of a Topo activity, drawn from its state: the region's own tree where the layout has
-/// one, else the tracker design where there is a card, else the mark. What the extension and the
-/// app's host both draw.
+/// One region of a Topo activity, drawn from its state (`source`): the region's own tree where the
+/// layout has one, else the tracker design where there is a card, else the mark. What the extension
+/// and the app's host both draw.
 struct ActivityRegionView: View {
     let region: ActivityRegion
     let slot: String
@@ -208,8 +210,27 @@ struct ActivityRegionView: View {
         switch region {
         case .islandCompactLeading, .islandCompactTrailing: compactBound
         case .islandMinimal: minimalBound
-        case .lockScreen, .islandExpanded: nil
+        case .lockScreen, .islandExpanded, .small: nil
         }
+    }
+
+    /// What a region draws. Every region draws its own tree, else the tracker, else the mark; the
+    /// small family (the watch's Smart Stack, where ActivityKit otherwise draws the island's compact
+    /// pair) falls back from the tracker to that pair, then to the lock screen's tree, then the mark.
+    enum Source: Equatable {
+        case tree(ActivityRegion)
+        case tracker
+        case compactPair
+        case mark
+    }
+
+    static func source(_ region: ActivityRegion, layout: ActivityLayout, card: TrackerCard?) -> Source {
+        if layout.regions[region] != nil { return .tree(region) }
+        if card != nil { return .tracker }
+        guard region == .small else { return .mark }
+        if layout.regions[.islandCompactLeading] != nil || layout.regions[.islandCompactTrailing] != nil { return .compactPair }
+        if layout.regions[.lockScreen] != nil { return .tree(.lockScreen) }
+        return .mark
     }
 
     var body: some View {
@@ -228,13 +249,20 @@ struct ActivityRegionView: View {
     @ViewBuilder
     private var content: some View {
         let layout = state.layout.map(ActivityLayout.read) ?? ActivityLayout()
-        if let node = layout.regions[region] {
-            WidgetNodeView(node: node, context: WidgetContext(slot: slot, revision: 0, family: .accessoryRectangular))
-        } else if let card = state.card {
-            TrackerView(card: card, form: Self.form(region), stale: stale, tint: layout.tint?.color)
-        } else {
+        switch Self.source(region, layout: layout, card: state.card) {
+        case .tree(let source):
+            if let node = layout.regions[source] { tree(node) }
+        case .tracker:
+            if let card = state.card { TrackerView(card: card, form: Self.form(region), stale: stale, tint: layout.tint?.color) }
+        case .compactPair:
+            HStack(spacing: 8) {
+                if let node = layout.regions[.islandCompactLeading] { tree(node) }
+                Spacer(minLength: 0)
+                if let node = layout.regions[.islandCompactTrailing] { tree(node) }
+            }
+        case .mark:
             switch region {
-            case .lockScreen, .islandExpanded:
+            case .lockScreen, .islandExpanded, .small:
                 HStack(spacing: 8) {
                     OctopusMark().frame(width: 24, height: 24)
                     Text(verbatim: "Topo").font(.headline).foregroundStyle(Theme.text)
@@ -243,6 +271,10 @@ struct ActivityRegionView: View {
                 OctopusMark().frame(width: TrackerView.ringSize, height: TrackerView.ringSize)
             }
         }
+    }
+
+    private func tree(_ node: WidgetNode) -> some View {
+        WidgetNodeView(node: node, context: WidgetContext(slot: slot, revision: 0, family: .accessoryRectangular))
     }
 
     /// Offers its content no more than `bound` and takes the content's own size, no larger than
@@ -273,6 +305,7 @@ struct ActivityRegionView: View {
         case .islandCompactLeading: .compactLeading
         case .islandCompactTrailing: .compactTrailing
         case .islandMinimal: .minimal
+        case .small: .small
         }
     }
 }

@@ -153,7 +153,7 @@ struct AlarmAuthorizer: ThrowingPrompt {
     }
 }
 
-/// The widget's Pause, Resume and Cancel, run in the app (`TimerControlIntent`). A press acts on
+/// The widget's Pause, Resume, Cancel and Again, run in the app (`TimerControlIntent`). A press acts on
 /// AlarmKit's alarm as `topo timer` would; one AlarmKit refuses changes nothing, and the countdown
 /// stays as AlarmKit draws it, which is what the person sees.
 @MainActor
@@ -164,6 +164,7 @@ enum TimerControls {
             switch action {
             case .pause: try await scheduler.pause(id: id)
             case .resume: try await scheduler.resume(id: id)
+            case .again: try await TimerPresses.again(id, records: records, scheduler: scheduler)
             case .cancel:
                 try await scheduler.cancel(id: id)
                 if let sound = records.read(id)?.sound { TimerSounds().remove(sound) }

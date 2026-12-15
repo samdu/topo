@@ -4,11 +4,11 @@ import Foundation
 import ActivityKit
 #endif
 
-/// A Live Activity the mind puts on the lock screen and in the Dynamic Island with `topo activity`
-/// (docs/widgets.md, *Live Activities*). One document, two things it can carry: a progress tracker
-/// (`tracker`, the decisions pane's JSON, or `poll`, where the app fetches it from), drawn by the
-/// tracker design in every region; and `families`, a node tree per region in `topo widget`'s
-/// grammar, drawn in place of the design where one is given. Everything in it shows on a locked
+/// A Live Activity the mind puts on the lock screen, in the Dynamic Island and in the watch's Smart
+/// Stack with `topo activity` (docs/widgets.md, *Live Activities*). One document, two things it can
+/// carry: a progress tracker (`tracker`, the decisions pane's JSON, or `poll`, where the app
+/// fetches it from), drawn by the tracker design in every region; and `families`, a node tree per
+/// region in `topo widget`'s grammar, drawn in place of the design where one is given. Everything in it shows on a locked
 /// phone, so every region is read with the lock screen's text budget, and an activity draws no
 /// control and no image.
 ///
@@ -141,10 +141,12 @@ struct ActivityDocument: Equatable, Sendable {
     }
 }
 
-/// Where an activity is drawn: the lock screen (and the banner over another app), and the Dynamic
-/// Island's four forms. A region without its own tree draws the tracker design, or the mark.
+/// Where an activity is drawn: the lock screen (and the banner over another app), the Dynamic
+/// Island's four forms, and `small`, ActivityKit's small family: the watch's Smart Stack, and
+/// CarPlay. A region without its own tree draws the tracker design, or the mark; `small` without
+/// one draws the tracker, else the island's compact pair, else the lock screen's tree.
 enum ActivityRegion: String, CaseIterable, Sendable {
-    case lockScreen, islandExpanded, islandCompactLeading, islandCompactTrailing, islandMinimal
+    case lockScreen, islandExpanded, islandCompactLeading, islandCompactTrailing, islandMinimal, small
 }
 
 /// The regions and the tint the mind gave, as the activity's state carries them: JSON the extension
