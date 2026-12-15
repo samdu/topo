@@ -349,11 +349,18 @@ final class WatchSurfaceCacheTests: XCTestCase {
         XCTAssertEqual(store.read(slot: "weather"), before, "a failed fetch was taken for a missing record")
         XCTAssertTrue(cache.said.contains("weather not read by name (unavailable"), cache.said)
 
-        // Unconfirmed, it is asked about again: the next read starts from the beginning, and once
-        // the fetch by name answers, the slot goes.
+        // Unconfirmed, it is asked about again: the next read starts from the beginning. A read
+        // from the start that lists no slot at all confirms no removal, so the answer by name
+        // that no record is there takes the slot only beside a read that lists another.
         await zone.fail(feed: false, fetch: false)
         await cache.fetch()
-        XCTAssertEqual(store.slots(), [], "a slot left unconfirmed was never asked about again")
+        XCTAssertEqual(store.read(slot: "weather"), before, "a read from the start that listed nothing took the slot")
+        XCTAssertTrue(cache.said.contains("the feed from the start listed no slot"), cache.said)
+        try await phoneSets("lamp", Self.document("on"), revision: 1)
+        await database.expireChangeTokens()
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), ["lamp"], "a slot left unconfirmed was never asked about again")
+        XCTAssertTrue(cache.said.contains("weather removed: not in the feed from the start and no record by name"), cache.said)
     }
 
     /// A record whose document this device's reader refuses is said as refused, not as held.

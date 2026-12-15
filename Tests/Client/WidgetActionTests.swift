@@ -633,7 +633,7 @@ final class WidgetActionTests: XCTestCase {
         let second = Task { @MainActor in await actions.run(slot: "demo", control: "go", revision: revision, turningOn: nil) }
         try await Task.sleep(for: .milliseconds(150))
         login.end()
-        reloader.forget(store)
+        reloader.forget(store, because: .signOut)
         await first.value
         await second.value
         try await Task.sleep(for: .milliseconds(800))

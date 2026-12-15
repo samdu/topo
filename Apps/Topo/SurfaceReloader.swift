@@ -1,4 +1,5 @@
 import Foundation
+import TopoCore
 import WidgetKit
 
 /// Every reload of the widgets' timelines and the controls' values goes through here, so a burst of writes — the mind
@@ -67,10 +68,28 @@ final class SurfaceReloader {
         reloadEveryControl()
     }
 
-    /// A sign-out: every surface gone from the app group, and every timeline and control read
-    /// again now, so each placed widget and control draws the signed-out state.
-    func forget(_ store: SurfaceStore?) {
-        try? store?.removeEverything()
+    /// A login's end: every surface gone from the app group, and every timeline and control read
+    /// again now, so each placed widget and control draws the signed-out state. Said in the
+    /// `cloud` log with the way the login ended, since nothing else says the copy was emptied.
+    func forget(_ store: SurfaceStore?, because ending: LoginEnding) {
+        let count = store?.slots().count ?? 0
+        let removed: Bool
+        do {
+            try store?.removeEverything()
+            removed = true
+        } catch {
+            removed = false
+            TopoLog(.cloud).notice("surfaces: every slot of this copy (\(count)) not removed at \(ending.rawValue) (\(CloudLog.code(error)))")
+        }
+        if removed { TopoLog(.cloud).notice("surfaces: every slot of this copy (\(count)) removed: \(ending.rawValue)") }
         reloadAll()
+    }
+
+    /// How a login ended, as the line that empties the copy says it.
+    enum LoginEnding: String {
+        case signOut = "the person signed out"
+        case takeover = "another device took over"
+        case viewerArrival = "this device came up a viewer"
+        case loginGone = "the login was found gone"
     }
 }
