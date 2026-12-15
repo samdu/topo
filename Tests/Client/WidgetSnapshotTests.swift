@@ -245,13 +245,22 @@ final class WidgetSnapshotTests: XCTestCase {
     /// Where one ink lies in a chart drawn alone over the 138 points inside a small widget's
     /// padding, in points from its top left: its bounds and the square points it covers.
     private func ink(_ channel: Int, in chart: WidgetNode.Chart) throws -> (box: CGRect, area: Double) {
+        try ink(in: chart) { red, green, blue in
+            [red, green, blue].enumerated().allSatisfy { $0.offset == channel ? $0.element > 180 : $0.element < 90 }
+        }
+    }
+
+    /// The same, for the pixels `matching` takes among those well off the ground's colour.
+    private func ink(in chart: WidgetNode.Chart, matching: (UInt8, UInt8, UInt8) -> Bool) throws -> (box: CGRect, area: Double) {
         let image = try Self.render(.chart(chart), family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false)
         let pixels = Self.pixels(image)
+        let ground = Array(pixels[0..<3])
         var (left, right, top, bottom, count) = (Int.max, Int.min, Int.max, Int.min, 0)
         for y in 0..<image.height {
             for x in 0..<image.width {
                 let at = (y * image.width + x) * 4
-                guard (0..<3).allSatisfy({ $0 == channel ? pixels[at + $0] > 180 : pixels[at + $0] < 90 }) else { continue }
+                guard (0..<3).contains(where: { abs(Int(pixels[at + $0]) - Int(ground[$0])) > 60 }),
+                      matching(pixels[at], pixels[at + 1], pixels[at + 2]) else { continue }
                 (left, right, top, bottom, count) = (min(left, x), max(right, x), min(top, y), max(bottom, y), count + 1)
             }
         }
@@ -322,20 +331,38 @@ final class WidgetSnapshotTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(edge.box.minY, -3.5)
         }
 
-        func labelled(x: [Chart.Axis.Label] = [], y: [Chart.Axis.Label] = []) throws -> [UInt8] {
-            var chart = marked(5, 5)
+    }
+
+    /// Each label is drawn at its number beside the plot, under it or before it, and an end's is
+    /// flush with that end rather than past it.
+    func testAChartsLabelsAreAtTheirNumbers() throws {
+        typealias Chart = WidgetNode.Chart
+        /// Where the labels' ink lies, and the line's, a level line through the middle of the plot.
+        func labelled(x: [Chart.Axis.Label] = [], y: [Chart.Axis.Label] = []) throws -> (labels: CGRect, line: CGRect) {
+            var chart = Chart(series: [.init(points: [.init(x: 0, y: 5), .init(x: 10, y: 5)], colour: Self.green)], x: Self.tenth, y: Self.tenth)
             chart.x.labels = x
             chart.y.labels = y
-            return Self.pixels(try Self.render(.chart(chart), family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false))
+            let words = try ink(in: chart) { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
+            return (words.box, try ink(1, in: chart).box)
         }
-        let pictures = [try labelled(), try labelled(x: [.init(at: 0, text: "00"), .init(at: 10, text: "24")]),
-                        try labelled(x: [.init(at: 0, text: "00"), .init(at: 10, text: "99")]),
-                        try labelled(y: [.init(at: 5, text: "50")]), try labelled(y: [.init(at: 5, text: "99")])]
-        for one in pictures.indices {
-            for other in pictures.indices where other > one {
-                XCTAssertGreaterThan(Self.changed(pictures[one], pictures[other]), Self.changedTolerance, "labels \(one) and \(other) draw the same")
-            }
-        }
+        let start = try labelled(x: [.init(at: 0, text: "00")])
+        XCTAssertEqual(start.labels.minX, start.line.minX, accuracy: 2)
+        XCTAssertGreaterThan(start.labels.minY, start.line.maxY + 50, "the x labels are not under the plot")
+        XCTAssertLessThanOrEqual(start.labels.maxY, 138.5)
+        let end = try labelled(x: [.init(at: 10, text: "24")])
+        XCTAssertEqual(end.labels.maxX, end.line.maxX, accuracy: 2)
+        let middle = try labelled(x: [.init(at: 5, text: "12")])
+        XCTAssertEqual(middle.labels.midX, middle.line.midX, accuracy: 1.5)
+        XCTAssertEqual(middle.labels.minY, end.labels.minY, accuracy: 0.5)
+
+        let top = try labelled(y: [.init(at: 10, text: "88")])
+        XCTAssertEqual(top.labels.minY, 0, accuracy: 3)
+        XCTAssertLessThan(top.labels.maxX, top.line.minX, "the y labels are not before the plot")
+        XCTAssertEqual(top.line.midY, 69, accuracy: 1.5)
+        let level = try labelled(y: [.init(at: 5, text: "50")])
+        XCTAssertEqual(level.labels.midY, level.line.midY, accuracy: 1.5)
+        let bottom = try labelled(y: [.init(at: 0, text: "00")])
+        XCTAssertEqual(bottom.labels.maxY, 138, accuracy: 3)
     }
 
     /// The fixtures hold every kind their family takes: all of them on the home screen.

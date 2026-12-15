@@ -319,7 +319,7 @@ struct WidgetChartView: View {
     static let markerText = Font.system(size: 10, weight: .semibold)
     static let axisText = Font.system(size: 9)
 
-    var body: some View {
+    private var plot: some View {
         Chart {
             if let band = chart.band {
                 ForEach(band.spans, id: \.x) { span in
@@ -348,32 +348,72 @@ struct WidgetChartView: View {
         }
         .chartXScale(domain: chart.x.min...chart.x.max)
         .chartYScale(domain: chart.y.min...chart.y.max)
-        .chartXAxis {
-            AxisMarks(position: .bottom, values: chart.x.labels.map(\.at)) { value in
-                // The ends' labels are held inside the chart rather than centred over its edge.
-                let at = value.as(Double.self)
-                AxisValueLabel(anchor: at == chart.x.min ? .topLeading : at == chart.x.max ? .topTrailing : .top, collisionResolution: .disabled) {
-                    label(chart.x, value.index)
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartLegend(.hidden)
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let anchor = proxy.plotFrame {
+                    labels(in: geometry[anchor])
                 }
             }
         }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: chart.y.labels.map(\.at)) { value in
-                AxisValueLabel(collisionResolution: .disabled) { label(chart.y, value.index) }
+    }
+
+    /// The chart, with the room its labels are drawn in: a column as wide as the widest y label
+    /// beside the plot, and a line of x labels under it, each held by the labels themselves, hidden.
+    var body: some View {
+        VStack(spacing: Self.labelGap) {
+            HStack(spacing: Self.labelGap) {
+                if !chart.y.labels.isEmpty {
+                    ZStack { ForEach(Array(chart.y.labels.enumerated()), id: \.offset) { label($0.element) } }.hidden()
+                }
+                plot
             }
+            if let first = chart.x.labels.first { label(first).hidden() }
         }
-        .chartLegend(.hidden)
+    }
+
+    static let labelGap: CGFloat = 2
+
+    /// Each label at its number on the plot's edge, pinned at the same fraction of its own width or
+    /// height as its number is of the axis: an end's label is flush with that end, a middle one
+    /// centred on it, so none is drawn past the plot's ends.
+    private func labels(in plot: CGRect) -> some View {
+        let x = chart.x, y = chart.y
+        let spots = x.labels.map { label -> (CGPoint, UnitPoint) in
+            let along = (label.at - x.min) / (x.max - x.min)
+            return (CGPoint(x: plot.minX + plot.width * along, y: plot.maxY + Self.labelGap), UnitPoint(x: along, y: 0))
+        } + y.labels.map { label -> (CGPoint, UnitPoint) in
+            let down = (y.max - label.at) / (y.max - y.min)
+            return (CGPoint(x: plot.minX - Self.labelGap, y: plot.minY + plot.height * down), UnitPoint(x: 1, y: down))
+        }
+        return Pinned(spots: spots) {
+            ForEach(Array((x.labels + y.labels).enumerated()), id: \.offset) { label($0.element) }
+        }
+    }
+
+    private func label(_ label: WidgetNode.Chart.Axis.Label) -> some View {
+        Text(verbatim: label.text).font(Self.axisText).foregroundStyle(Theme.textMuted).lineLimit(1).fixedSize()
     }
 
     /// A dashed line is dots, so it reads as one beside a thinner solid line in a single ink.
     private static func stroke(_ series: WidgetNode.Chart.Series) -> StrokeStyle {
         StrokeStyle(lineWidth: series.width, lineCap: .round, lineJoin: .round, dash: series.dashed ? [0.1, series.width * 2] : [])
     }
+}
 
-    @ViewBuilder
-    private func label(_ axis: WidgetNode.Chart.Axis, _ index: Int) -> some View {
-        if axis.labels.indices.contains(index) {
-            Text(verbatim: axis.labels[index].text).font(Self.axisText).foregroundStyle(Theme.textMuted)
+/// Views placed each at its point, by the anchor given with it, at their own size.
+private struct Pinned: Layout {
+    let spots: [(CGPoint, UnitPoint)]
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, (point, anchor)) in zip(subviews, spots) {
+            subview.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), anchor: anchor, proposal: .unspecified)
         }
     }
 }

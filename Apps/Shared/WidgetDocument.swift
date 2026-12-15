@@ -110,6 +110,9 @@ struct WidgetDocument: Equatable, Sendable {
     static let pointLimit = 100
     /// A chart's markers, and the labels of one of its axes.
     static let markLimit = 8
+    /// The largest number a chart draws either way, so its ranges are finite and a kept one reads
+    /// back the same: a billion, which seconds since 1970 are past.
+    static let chartBound = 1e9
     static let markTextLimit = 16
 
     /// A slot's name and a control's id: `[a-z0-9-]{1,32}`.
@@ -1304,7 +1307,7 @@ final class WidgetReader {
             let marker = (text: markText(item), side: item.named("side", WidgetNode.Chart.Marker.Side.self) ?? .above, colour: item.colour("colour"))
             item.finish()
             guard let x, let y else {
-                note(item.path, "has an x or a y that is not a number, so the marker was dropped")
+                note(item.path, "has an x or a y that is not a number within a billion of 0, so the marker was dropped")
                 continue
             }
             chart.markers.append(.init(at: .init(x: x, y: y), text: marker.text, side: marker.side, colour: marker.colour))
@@ -1332,7 +1335,7 @@ final class WidgetReader {
     }
 
     /// A number a chart draws: bounded, so a range of them is finite.
-    private func charted(_ raw: Any) -> Double? { finite(raw).flatMap { abs($0) <= 1e9 ? $0 : nil } }
+    private func charted(_ raw: Any) -> Double? { finite(raw).flatMap { abs($0) <= WidgetDocument.chartBound ? $0 : nil } }
 
     /// `points` as rows of `count` numbers in order of their x, the first of an x kept. The rows
     /// refused are one note, since a list of them can be long.
@@ -1350,7 +1353,7 @@ final class WidgetReader {
             else { refused.append(index) }
         }
         if let first = refused.first {
-            fields.note("points", "has \(refused.count) that \(refused.count == 1 ? "is" : "are") not \(what), each x once, the first at \(first), and dropped")
+            fields.note("points", "has \(refused.count) that \(refused.count == 1 ? "is" : "are") not \(what), of numbers within a billion of 0, each x once, the first at \(first), and dropped")
         }
         return rows.sorted { $0[0] < $1[0] }
     }
@@ -1372,7 +1375,8 @@ final class WidgetReader {
             else { fields.note(key, "is not an object of min, max and labels, so the axis is the points' own") }
         }
         if let item {
-            let low = item.number("min", in: -1e9...1e9, "a number"), high = item.number("max", in: -1e9...1e9, "a number")
+            let bounds = -WidgetDocument.chartBound...WidgetDocument.chartBound
+            let low = item.number("min", in: bounds, "a number"), high = item.number("max", in: bounds, "a number")
             if let low, let high, low >= high {
                 item.note("max", "is not above min, so the axis is the points' own")
             } else {
@@ -1386,8 +1390,12 @@ final class WidgetReader {
                 }
             }
         }
-        // One value has no range: it is drawn in the middle of one.
-        if axis.min >= axis.max { (axis.min, axis.max) = (axis.min - 0.5, axis.min + 0.5) }
+        // One value has no range: it is drawn in the middle of one, inside the bound a kept range
+        // is read back within.
+        if axis.min >= axis.max {
+            let bound = WidgetDocument.chartBound
+            (axis.min, axis.max) = (max(axis.min - 0.5, -bound), min(axis.min + 0.5, bound))
+        }
         if let item {
             for label in objects(item, "labels", limit: WidgetDocument.markLimit) {
                 let at = label.take("at").flatMap(charted), text = markText(label)

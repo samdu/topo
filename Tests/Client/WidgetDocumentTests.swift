@@ -169,6 +169,20 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertTrue(reading.notes.contains { $0.contains("no series and no band to draw") }, "\(reading.notes)")
     }
 
+    /// A chart's numbers are within a billion of 0, a flat line at the bound kept inside it, and
+    /// a time in seconds since 1970 is told as too large rather than as malformed.
+    func testAChartsNumbersAreWithinTheirBound() throws {
+        for edge in [WidgetDocument.chartBound, -WidgetDocument.chartBound] {
+            let (flat, notes) = try readChart(#""series": [{"points": [[0, \#(edge)], [1, \#(edge)]]}]"#)
+            XCTAssertEqual(notes, [])
+            XCTAssertLessThan(flat.y.min, flat.y.max)
+            XCTAssertLessThanOrEqual(max(abs(flat.y.min), abs(flat.y.max)), WidgetDocument.chartBound)
+        }
+        let reading = read(#"{"kind": "chart", "series": [{"points": [[1797292638, 5], [1797296238, 6], [2, 7], [3, 8]]}], "markers": [{"x": 1797292638, "y": 5}]}"#)
+        XCTAssertTrue(reading.notes.contains { $0.contains("has 2 that are not [x, y], of numbers within a billion of 0") }, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.contains("not a number within a billion of 0") }, "\(reading.notes)")
+    }
+
     // MARK: Review Focus 1
 
     /// One case per rule, each refused with a note that names the field and why.
