@@ -203,6 +203,7 @@ rm -rf "$archive" "$exported"
   -destination 'generic/platform=macOS' \
   -archivePath "$archive" \
   -derivedDataPath "$work/DerivedData-release" \
+  -packageAuthorizationProvider netrc \
   -clonedSourcePackagesDirPath "$packages" \
   CODE_SIGN_STYLE=Manual \
   DEVELOPMENT_TEAM="$team" \

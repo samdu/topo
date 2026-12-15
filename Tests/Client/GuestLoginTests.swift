@@ -336,6 +336,45 @@ final class GuestLoginTests: XCTestCase {
         func add(_ url: URL) { lock.withLock { all.append(url) } }
         var urls: [URL] { lock.withLock { all } }
     }
+
+    /// The credential's state as the log says it, read without a byte of it or a link followed:
+    /// no folder, no file, an emptied credential that opens, a file that cannot be opened (as one
+    /// before the first unlock), a link to a file or to `/dev/zero`, and a `.claude` link.
+    func testTheCredentialsStateIsSaidWithoutReadingIt() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("credential-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.appendingPathComponent(".claude/.credentials.json").path)
+            try? FileManager.default.removeItem(at: home)
+        }
+        let claude = home.appendingPathComponent(".claude", isDirectory: true)
+        let file = claude.appendingPathComponent(".credentials.json")
+        XCTAssertEqual(GuestLogin.credential(at: file), "no .claude folder")
+        try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
+        XCTAssertEqual(GuestLogin.credential(at: file), "no credentials file")
+        let emptied = #"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}"#
+        try Data(emptied.utf8).write(to: file)
+        XCTAssertEqual(GuestLogin.credential(at: file), "the credentials file is there and opens")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        let why = GuestLogin.credential(at: file)
+        XCTAssertTrue(why.hasPrefix("the credentials file is there and cannot be opened"), why)
+        XCTAssertFalse(why.contains("claudeAiOauth"), why)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try FileManager.default.removeItem(at: file)
+        // A link to a file the guest cannot open is not followed to it.
+        let elsewhere = home.appendingPathComponent("elsewhere")
+        try Data("x".utf8).write(to: elsewhere)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: elsewhere.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: elsewhere.path) }
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: elsewhere.path)
+        XCTAssertEqual(GuestLogin.credential(at: file), "the credentials file is not a file")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "/dev/zero")
+        XCTAssertEqual(GuestLogin.credential(at: file), "the credentials file is not a file")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.removeItem(at: claude)
+        try FileManager.default.createSymbolicLink(atPath: claude.path, withDestinationPath: "/tmp")
+        XCTAssertEqual(GuestLogin.credential(at: file), ".claude is not a folder")
+    }
 }
 
 /// A file manager whose moves fail, as one before the first unlock might: every move, or only
@@ -354,4 +393,6 @@ private final class RefusingMoves: FileManager, @unchecked Sendable {
         }
         throw CocoaError(.fileWriteNoPermission)
     }
+
+
 }

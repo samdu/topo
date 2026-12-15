@@ -104,7 +104,8 @@ import TopoCoreTesting
         let relay = try await Relay(to: real.port)
         defer { relay.stop() }
         let got = Frames()
-        #expect(await HubNudge.send(for: lease(port), mark: "ab12cd34", key: real.on(port: relay.port), stream: { got.add($0) }) == .read)
+        let answer = await HubNudge.send(for: lease(port), mark: "ab12cd34", key: real.on(port: relay.port), stream: { got.add($0) })
+        #expect(answer == .read)
         #expect(got.all == [.text(words)])
         #expect(nudges.count == 1)
         let wire = relay.upstream + relay.downstream
@@ -191,8 +192,9 @@ import TopoCoreTesting
         #expect(await HubNudge.send(for: lease(port), mark: "ab12cd34", keys: keys, in: db, reachable: { _, _ in false }) == .unreached("gated"))
         #expect(nudges.count == 0)
         let asked = Asked()
-        #expect(await HubNudge.send(for: lease(port), mark: "ab12cd34", keys: keys, in: db,
-                                    reachable: { host, port in asked.add("\(host):\(port)"); return true }) == .read)
+        let reached = await HubNudge.send(for: lease(port), mark: "ab12cd34", keys: keys, in: db,
+                                          reachable: { host, port in asked.add("\(host):\(port)"); return true })
+        #expect(reached == .read)
         #expect(asked.all == ["127.0.0.1:\(current.port)"])
         #expect(nudges.count == 1)
         // The hub's key replaced under the same epoch: the kept copy is refused once, dropped,
@@ -201,9 +203,11 @@ import TopoCoreTesting
         try await stale.save(to: db)
         let fresh = NudgeKeys()
         #expect(await fresh.key(for: lease(port), in: db) == .key(stale, read: true))
-        #expect(await HubNudge.send(for: lease(port), mark: "ab12cd34", keys: fresh, in: db) == .unreached("handshake"))
+        let refused = await HubNudge.send(for: lease(port), mark: "ab12cd34", keys: fresh, in: db)
+        #expect(refused == .unreached("handshake"))
         try await current.save(to: db)
-        #expect(await HubNudge.send(for: lease(port), mark: "ab12cd34", keys: fresh, in: db) == .read)
+        let again = await HubNudge.send(for: lease(port), mark: "ab12cd34", keys: fresh, in: db)
+        #expect(again == .read)
         #expect(nudges.count == 2)
     }
 
@@ -425,8 +429,7 @@ enum RawLine {
             connection.cancel()
         }
         defer { deadline.cancel(); connection.cancel() }
-        connection.start(queue: DispatchQueue(label: "test.raw"))
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: DispatchQueue(label: "test.raw"))
         if let line { try await connection.send(Data(line.utf8)) }
         let answer = try? await connection.readLine(maximum: 256)
         return answer.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -438,8 +441,7 @@ enum RawBytes {
     static func send(_ port: UInt16, _ bytes: Data) async throws {
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
         defer { connection.cancel() }
-        connection.start(queue: DispatchQueue(label: "test.bytes"))
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: DispatchQueue(label: "test.bytes"))
         try await connection.send(bytes)
         _ = try? await RawLine.within(1) { try await connection.readLine(maximum: 4096) }
     }

@@ -95,7 +95,8 @@ import TopoCore
         }
         try await waitFor { passes.waiting == LeaseProbeServer.nudgesAtOnce }
         let over = await HubNudge.send(for: lease(port: port), mark: "over", key: key, connectBound: 60)
-        #expect(over == .no)
+        let gaveUp = await server.handshakesFailed
+        #expect(over == .no, "handshakes the listener gave up on: \(gaveUp)")
         #expect(passes.count == LeaseProbeServer.nudgesAtOnce)
         passes.release()
         for task in held { #expect(await task.value == .read) }
@@ -132,9 +133,8 @@ import TopoCore
         let port = try await server.start()
         defer { Task { await server.stop() } }
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        connection.start(queue: .global())
         defer { connection.cancel() }
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: .global())
         let began = Date()
         let line = try? await connection.readLine(maximum: 16)
         let took = Date().timeIntervalSince(began)

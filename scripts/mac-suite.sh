@@ -131,7 +131,11 @@ PACKAGE_PINS=Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.res
 # names a trait the old version did not declare, refuses the resolution, on every retry. So the
 # state is kept for the pins it was resolved from, a copy of which is in it, and made afresh for
 # any other: `fresh_packages`, before the first resolution of each suite.
-PACKAGES=(-clonedSourcePackagesDirPath build/packages)
+# Credentials for a package's binary download are looked for in ~/.netrc and never the login
+# keychain, which is SwiftPM's own choice: every package here is public, and a keychain that holds
+# a github.com password puts up a prompt for xcodebuild that nobody is there to answer, so the
+# resolution waits on it for good at "Resolve Package Graph" (#929).
+PACKAGES=(-packageAuthorizationProvider netrc -clonedSourcePackagesDirPath build/packages)
 # kept_for_pins <dir>: keeps <dir> only if the copy of the pins in it names the pins the checkout
 # does, and otherwise removes it, then makes it and puts the pins in it. The pins are compared
 # as JSON without their originHash field, which a resolution rewrites for the path it ran at, so a
@@ -920,7 +924,7 @@ suite_scripts() {
     started=()
     for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload hub-dev-build hub-release hub-mind \
                 suite-gate ci-require-tests check-built-plist check-built-assets maps-opens-nothing places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
-                model-manifest review-prompt review-cap review-carry validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall \
+                model-manifest review-prompt review-cap review-carry validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall buildbot \
                 fetch-yq; do
       if [ ! -x "scripts/tests/$test-test.sh" ]; then
         say "scripts/tests/$test-test.sh"

@@ -99,7 +99,7 @@ if run good GH_TOKEN="$MARKER"; then ok "a good product passes"; else fail "a go
 is "the app's path is printed" "$(cat "$work/out")" "$app"
 call="$(grep '^xcodebuild' "$work/calls")"
 for want in "build " "-scheme TopoHub" "-configuration Release" "-destination platform=macOS,arch=arm64" "-derivedDataPath $tree/build/hub/DerivedData" \
-            "-clonedSourcePackagesDirPath $tree/build/hub/packages" "-allowProvisioningUpdates" \
+            "-clonedSourcePackagesDirPath $tree/build/hub/packages" "-packageAuthorizationProvider netrc" "-allowProvisioningUpdates" \
             "-allowProvisioningDeviceRegistration" "CODE_SIGN_STYLE=Automatic" "DEVELOPMENT_TEAM=4A5NSJ6Y3G" \
             "CODE_SIGN_ENTITLEMENTS=$tree/build/hub/TopoHub.entitlements"; do
   case "$call" in *"$want"*) ok "xcodebuild is given $want" ;; *) fail "xcodebuild was not given $want: $call" ;; esac
