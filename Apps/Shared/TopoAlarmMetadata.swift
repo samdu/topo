@@ -33,7 +33,7 @@ nonisolated enum AlarmCountdown {
 }
 
 /// What a button the widget draws on a timer's countdown does. `again` is the watch card's Again
-/// on a sounding timer, which starts the next countdown as the alert's second button does.
+/// on a sounding timer, which starts the next countdown as `topo timer again` does.
 enum TimerAction: String, Sendable {
     case pause, resume, cancel, again
 }
