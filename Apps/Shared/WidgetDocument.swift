@@ -114,6 +114,8 @@ struct WidgetDocument: Equatable, Sendable {
     /// back the same: a billion, which seconds since 1970 are past.
     static let chartBound = 1e9
     static let markTextLimit = 16
+    /// The narrowest range a chart's axis keeps; one narrower is widened to 1 about its middle.
+    static let chartLeastSpan = 1e-6
 
     /// A slot's name and a control's id: `[a-z0-9-]{1,32}`.
     static func isName(_ text: String) -> Bool {
@@ -1469,11 +1471,12 @@ final class WidgetReader {
                 }
             }
         }
-        // One value has no range: it is drawn in the middle of one, inside the bound a kept range
-        // is read back within.
-        if axis.min >= axis.max {
-            let bound = WidgetDocument.chartBound
-            (axis.min, axis.max) = (max(axis.min - 0.5, -bound), min(axis.min + 0.5, bound))
+        // One value has no range, and one narrower than a millionth is too narrow to hand a chart's
+        // scale: either is drawn in the middle of a range of 1, inside the bound a kept range is
+        // read back within.
+        if axis.max - axis.min < WidgetDocument.chartLeastSpan {
+            let bound = WidgetDocument.chartBound, middle = axis.min / 2 + axis.max / 2
+            (axis.min, axis.max) = (max(min(middle - 0.5, axis.min), -bound), min(max(middle + 0.5, axis.max), bound))
         }
         if let item {
             for label in objects(item, "labels", limit: WidgetDocument.markLimit) {

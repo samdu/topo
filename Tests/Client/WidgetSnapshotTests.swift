@@ -305,7 +305,7 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     /// A marker is a dot at its point with its words on the side asked for, held inside the
-    /// chart at its edge; and each axis's labels draw, each other words another picture.
+    /// chart at its edge.
     func testAChartDrawsItsMarkersAndLabels() throws {
         typealias Chart = WidgetNode.Chart
         func marked(_ x: Double, _ y: Double, _ text: String? = nil, _ side: Chart.Marker.Side = .above) -> Chart {
@@ -363,6 +363,13 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(level.labels.midY, level.line.midY, accuracy: 1.5)
         let bottom = try labelled(y: [.init(at: 0, text: "00")])
         XCTAssertEqual(bottom.labels.maxY, 138, accuracy: 3)
+
+        let wide = String(repeating: "W", count: WidgetDocument.markTextLimit)
+        let long = try labelled(x: [.init(at: 0, text: wide), .init(at: 10, text: wide)], y: [.init(at: 5, text: wide)])
+        XCTAssertGreaterThan(long.line.width, 138 * (1 - WidgetChartView.yLabelShare) - 6, "long y labels took the plot's room")
+        XCTAssertGreaterThanOrEqual(long.labels.minX, -0.5, "a label is drawn past the chart")
+        XCTAssertLessThanOrEqual(long.labels.maxX, 138.5, "a label is drawn past the chart")
+        XCTAssertLessThanOrEqual(long.labels.maxY, 138.5, "a label is drawn past the chart")
     }
 
     /// The fixtures hold every kind their family takes: all of them on the home screen.

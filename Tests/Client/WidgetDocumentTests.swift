@@ -117,13 +117,25 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual([chart.y.min, chart.y.max], [50, 100])
         XCTAssertEqual(notes.count, 1, "\(notes)")
         XCTAssertTrue(notes.first?.contains("y.min is 55.0, above a point at 50.0") == true, "\(notes)")
+
+        let (high, highNotes) = try readChart(#"\#(Self.line), "x": {"min": 0, "max": 12}"#)
+        XCTAssertEqual([high.x.min, high.x.max], [0, 18])
+        XCTAssertEqual(highNotes.count, 1, "\(highNotes)")
+        XCTAssertTrue(highNotes.first?.contains("x.max is 12.0, below a point at 18.0") == true, "\(highNotes)")
     }
 
-    /// A flat line has no range of its own, and neither axis is ever empty.
+    /// A flat line has no range of its own, and neither axis is ever empty or too narrow to scale:
+    /// one narrower than `chartLeastSpan` is widened about its middle.
     func testAFlatLineHasARange() throws {
         let (chart, _) = try readChart(#""series": [{"points": [[1, 7], [2, 7]]}]"#)
         XCTAssertLessThan(chart.y.min, 7)
         XCTAssertGreaterThan(chart.y.max, 7)
+        let (narrow, notes) = try readChart(#""series": [{"points": [[0, 0], [5e-324, 1]]}], "y": {"min": 0, "max": 1e-300}"#)
+        XCTAssertEqual(notes.count, 1, "\(notes)")
+        XCTAssertGreaterThanOrEqual(narrow.x.max - narrow.x.min, WidgetDocument.chartLeastSpan)
+        XCTAssertLessThanOrEqual(narrow.x.min, 0)
+        XCTAssertGreaterThanOrEqual(narrow.x.max, 5e-324)
+        XCTAssertEqual([narrow.y.min, narrow.y.max], [0, 1])
     }
 
     /// Each bad part costs itself alone: the first line stands, with its range.
