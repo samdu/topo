@@ -275,6 +275,10 @@ struct WidgetSlotEdits: Sendable {
     (0.5 to 400 points a side, a rectangle's corner 0 to 32), a highlight rectangle unless it says. A side given
     is fixed, so one larger than the family pushes what is beside it off the widget (a small one has about 138
     points across); one left out takes all the room there is, Topo's and an image's included.
+    A text's "date" (ISO 8601) is drawn by its "dateStyle": relative, timer, time, date or minutes. minutes is
+    the whole minutes until it, rounded down, a bare number counting down by itself with no set, then 0, or
+    the text's "past" ("gone", say) once it has come. A number a text: three departures are three texts. The watch's Smart
+    Stack card cannot count, and draws a time ahead as relative.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
