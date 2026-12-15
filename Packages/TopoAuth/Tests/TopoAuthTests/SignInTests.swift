@@ -68,6 +68,8 @@ final class FakeLogin: ClaudeLogin, @unchecked Sendable {
     private var logouts = 0
     private var progressLines: [String] = []
     var prepareError: (any Error)?
+    /// What the device finds of the credential; gone unless a test says it rests.
+    var check: CredentialCheck = .gone("no credentials file")
 
     var attempts: [Attempt] { lock.withLock { made } }
     var begins: Int { lock.withLock { begun } }
@@ -108,6 +110,8 @@ final class FakeLogin: ClaudeLogin, @unchecked Sendable {
         guard let answer = lock.withLock({ answer }) else { throw CocoaError(.fileReadUnknown) }
         return answer
     }
+
+    func credential() async -> CredentialCheck { lock.withLock { check } }
 
     func logout() async -> Bool {
         note("logout")
@@ -319,10 +323,38 @@ func settle() async {
         login.answer(claudeAI)
         await signIn.refresh()
         #expect(signIn.phase == .signedIn)
+        var told: [String] = []
+        signIn.refused = { told.append($0) }
         login.answer(ClaudeLoginStatus(loggedIn: false))
         await signIn.refresh()
         #expect(signIn.phase == .idle)
         #expect(!cache.isSignedIn)
+        #expect(told == ["login: ended: claude auth status at a guest boot said signed out, and no credentials file"])
+    }
+
+    /// `auth status` says signed out alike for a credential gone and one it could not read: with
+    /// the credential still resting where Claude Code keeps it, the login stands as it was, and
+    /// the refusal is told with its cause.
+    @Test func aRefusedStatusOverACredentialThatRestsKeepsTheLogin() async {
+        let login = FakeLogin()
+        let cache = cache()
+        cache.save(claudeAI)
+        let signIn = SignIn(login: login, cache: cache)
+        var told: [String] = []
+        signIn.refused = { told.append($0) }
+        login.check = .rests("the credentials file is there but not readable")
+        for refused in [ClaudeLoginStatus(loggedIn: false), ClaudeLoginStatus(loggedIn: true, authMethod: "none")] {
+            login.answer(refused)
+            await signIn.refresh()
+            #expect(signIn.phase == .signedIn, "\(refused.summary)")
+            #expect(cache.isSignedIn)
+        }
+        #expect(told == ["login: kept: claude auth status at a guest boot said signed out, but the credentials file is there but not readable; asked again at the next boot",
+                         "login: kept: claude auth status at a guest boot said none, but the credentials file is there but not readable; asked again at the next boot"])
+        // Gone at the next boot, it ends.
+        login.check = .gone("no credentials file")
+        await signIn.refresh()
+        #expect(signIn.phase == .idle)
     }
 
     /// A login's beginning is heard before the cache says signed in, at a sign-in and at a refresh

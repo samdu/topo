@@ -58,6 +58,9 @@ public final class SignIn {
     /// cache says signed in: whatever starts once the cache says so — a launch of the resident,
     /// which checks it — runs under the login this marks, never one the next render marks after it.
     public var beginning: (@MainActor () -> Void)?
+    /// Told what a refresh made of a status it did not accept, in a line for the log: the login
+    /// ended, or kept, and why.
+    public var refused: (@MainActor (String) -> Void)?
     public private(set) var sheet: Sheet?
     /// A phone signed in under the login before Claude Code's own: the sign-in screen says why it
     /// asks again, until the next sign-in.
@@ -132,11 +135,15 @@ public final class SignIn {
         }
     }
 
-    /// Asks `auth status` again, at a guest's boot: a login that has gone (a logout, an expired
-    /// refresh) puts the screen back on the sign-in. A status that could not be read changes
-    /// nothing, nor one read across a sign-in or a sign-out that began since, nor one read while a
-    /// sign-out's logout has yet to run. It never waits on the queue: a start in the queue boots
-    /// the guest, and the boot calls this.
+    /// Asks `auth status` again, at a guest's boot: a login whose credential has gone puts the
+    /// screen back on the sign-in. A status it does not accept ends the login only when the
+    /// credential is found gone too (`ClaudeLogin.credential`): Claude Code says signed out alike
+    /// for a credential it could not read (before the first unlock, or half written), and that
+    /// keeps the login as it stood, to be asked again at the next boot. Either way the outcome is
+    /// told to `refused`. A status that could not be read changes nothing, nor one read across a
+    /// sign-in or a sign-out that began since, nor one read while a sign-out's logout has yet to
+    /// run. It never waits on the queue: a start in the queue boots the guest, and the boot calls
+    /// this.
     public func refresh() async {
         let generation = generation
         guard !signOutOwed, let status = try? await login.status(),
@@ -147,8 +154,16 @@ public final class SignIn {
             cache.save(status)
             phase = .signedIn
         } else if phase == .signedIn {
-            cache.clear()
-            phase = .idle
+            let check = await login.credential()
+            guard self.generation == generation, !signOutOwed, phase == .signedIn else { return }
+            switch check {
+            case .rests(let why):
+                refused?("login: kept: claude auth status at a guest boot said \(status.summary), but \(why); asked again at the next boot")
+            case .gone(let why):
+                cache.clear()
+                phase = .idle
+                refused?("login: ended: claude auth status at a guest boot said \(status.summary), and \(why)")
+            }
         }
     }
 

@@ -58,6 +58,7 @@ struct TopoApp: App {
         let signIn = SignIn(login: GuestLogin(), signInAgain: signInAgain, accept: accept)
         _signIn = State(initialValue: signIn)
         signIn.beginning = { LoginLife.shared.began() }
+        signIn.refused = { TopoLog(.auth).notice("\($0)") }
         // What the login's requests uploaded goes with it.
         LoginLife.shared.onEnd { ThreadSampler.shared.clear() }
         GuestResident.shared.booted = { await signIn.refresh() }

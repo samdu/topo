@@ -135,6 +135,37 @@ struct GuestLogin: ClaudeLogin {
         Self.removeCredentials()
     }
 
+    func credential() async -> CredentialCheck {
+        await Self.credential(read: { try Data(contentsOf: Self.credentialsFile) },
+                              pause: { try? await Task.sleep(for: .milliseconds(500)) })
+    }
+
+    /// The credential's state from the host, by its shape alone: what `read` returns is parsed as
+    /// JSON and dropped, and no part of it is kept or said. No file is gone. A file the host cannot
+    /// read (protected until the first unlock) rests. One that reads but is not JSON may be a
+    /// write of Claude Code's in progress, so it is read once more after `pause`, and is gone only
+    /// when that read is no JSON either.
+    @MainActor static func credential(read: () throws -> Data, pause: () async -> Void) async -> CredentialCheck {
+        func once() -> CredentialCheck? {
+            let data: Data
+            do {
+                data = try read()
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                return .gone("no credentials file")
+            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+                return .gone("no credentials file")
+            } catch {
+                return .rests("the credentials file is there but not readable (\((error as NSError).domain) \((error as NSError).code))")
+            }
+            guard (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else { return nil }
+            return .rests("the credentials file is there and reads")
+        }
+        if let first = once() { return first }
+        await pause()
+        if let second = once() { return second }
+        return .gone("the credentials file read as no credential twice")
+    }
+
     /// Claude Code's credential in the guest's home, as the host sees it.
     nonisolated static var credentialsFile: URL {
         GuestResident.homeDirectory.appendingPathComponent(".claude/.credentials.json")

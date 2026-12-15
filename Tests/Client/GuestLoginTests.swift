@@ -354,4 +354,44 @@ private final class RefusingMoves: FileManager, @unchecked Sendable {
         }
         throw CocoaError(.fileWriteNoPermission)
     }
+
+    /// The credential looked for from the host: none is gone; one the host cannot read rests; one
+    /// that reads as no JSON is read exactly once more, and is gone only when that read is no
+    /// JSON either. What is read is never in the cause.
+    func testTheCredentialIsLookedForByItsShapeAndAHalfWrittenOneReadTwice() async {
+        let secret = Data(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-secret"}}"#.utf8)
+        func look(_ answers: [Result<Data, Error>]) async -> (CredentialCheck, reads: Int, pauses: Int) {
+            var reads = 0, pauses = 0
+            let check = await GuestLogin.credential(read: {
+                defer { reads += 1 }
+                return try answers[min(reads, answers.count - 1)].get()
+            }, pause: { pauses += 1 })
+            return (check, reads, pauses)
+        }
+        let absent = await look([.failure(CocoaError(.fileReadNoSuchFile))])
+        XCTAssertEqual(absent.0, .gone("no credentials file"))
+        XCTAssertEqual(absent.reads, 1)
+        let locked = await look([.failure(CocoaError(.fileReadNoPermission))])
+        guard case .rests(let why) = locked.0 else { return XCTFail("\(locked.0)") }
+        XCTAssertTrue(why.hasPrefix("the credentials file is there but not readable"), why)
+        XCTAssertEqual(locked.reads, 1)
+        let whole = await look([.success(secret)])
+        XCTAssertEqual(whole.0, .rests("the credentials file is there and reads"))
+        XCTAssertEqual(whole.reads, 1)
+        XCTAssertEqual(whole.pauses, 0)
+        let halfWritten = await look([.success(secret.prefix(20)), .success(secret)])
+        XCTAssertEqual(halfWritten.0, .rests("the credentials file is there and reads"))
+        XCTAssertEqual(halfWritten.reads, 2)
+        XCTAssertEqual(halfWritten.pauses, 1)
+        let broken = await look([.success(Data("not json".utf8))])
+        XCTAssertEqual(broken.0, .gone("the credentials file read as no credential twice"))
+        XCTAssertEqual(broken.reads, 2, "a file that read as no JSON was not read exactly once more")
+        XCTAssertEqual(broken.pauses, 1)
+        for check in [absent.0, locked.0, whole.0, halfWritten.0, broken.0] {
+            switch check {
+            case .gone(let why), .rests(let why): XCTAssertFalse(why.contains("sk-ant"), why)
+            }
+        }
+    }
+
 }
