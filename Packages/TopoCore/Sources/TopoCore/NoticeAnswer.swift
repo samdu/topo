@@ -92,8 +92,8 @@ public struct NoticeAnswer: Sendable, Equatable {
 
     /// The answer a record holds, or nil for one that does not read as an answer: of another type,
     /// under a name that is not its notice's, with an id, an outcome or a status out of shape, a
-    /// withdrawal with a button, any other outcome without one, or a marker or a status on an
-    /// answer not done.
+    /// withdrawal with a button, any other outcome without one, a marker or a status on an
+    /// answer not done, or an optional field present as anything but a string.
     public init?(record: Record) {
         guard record.type == Self.recordType,
               let notice = record.string("notice"), Self.isNoticeID(notice), record.id == Self.recordID(notice: notice),
@@ -103,6 +103,8 @@ public struct NoticeAnswer: Sendable, Equatable {
               let at = record.date("at"),
               let nonce = record.string("nonce"), !nonce.isEmpty,
               let done = record.int("done"), done == 0 || done == 1 else { return nil }
+        // An optional field is absent or a string: one of another type is out of shape, not absent.
+        for field in ["button", "status", "marker"] where record[field] != nil && record.string(field) == nil { return nil }
         let button = record.string("button")
         if let button { guard Self.isButtonID(button) else { return nil } }
         guard (outcome == .withdrawn) == (button == nil) else { return nil }
@@ -137,10 +139,10 @@ public struct NoticeAnswer: Sendable, Equatable {
         return Record(type: Self.recordType, id: Self.recordID(notice: notice), fields: fields, changeTag: changeTag)
     }
 
-    /// A notice's id: lowercase letters, digits and dashes, up to `noticeLimit`.
+    /// A notice's id: lowercase letters, digits and dashes, up to `noticeLimit`, judged as a
+    /// share's nonce is (`AttachmentLine.isNonce`).
     public static func isNoticeID(_ id: String) -> Bool {
-        (1...noticeLimit).contains(id.count)
-            && id.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
+        AttachmentLine.isNonce(Substring(id))
     }
 
     /// A button's id: a lowercase word, letters, digits, dashes and underscores, up to `buttonLimit`.
@@ -173,8 +175,9 @@ public enum NoticeAnswers {
         case badStatus
         /// The record kept moving under three writes in a row.
         case contended(RecordID)
-        /// An answer the reader would refuse, so it is not written: a notice or button id out of
-        /// shape, or an outcome without its button.
+        /// An answer that is not a fresh one the reader takes, so it is not written: a notice or
+        /// button id out of shape, an outcome without its button, a `late` outcome, a status or a
+        /// marker, or a done mark other than its outcome's.
         case malformed
     }
 
@@ -190,14 +193,14 @@ public enum NoticeAnswers {
     /// Creates `answer`'s record, create-only. The first create for a notice wins and every later
     /// one is `taken`, with the winner. A record already there with this answer's own nonce is
     /// this answer's (a retry of a create that ran out but landed) and is `won`. A create that
-    /// throws `unavailable` may still have landed, and is sent again with the same nonce.
+    /// throws `unavailable` may still have landed, and is sent again with the same nonce. An answer
+    /// that is not a fresh one (`Failure.malformed`) is refused with nothing written.
     public static func create(_ answer: NoticeAnswer, in database: any RecordDatabase) async throws -> Created {
         var fresh = answer
         fresh.changeTag = nil
-        fresh.status = nil
-        fresh.marker = nil
-        fresh.done = answer.outcome == .withdrawn || answer.outcome == .expired
-        guard fresh.outcome != .late, NoticeAnswer(record: fresh.record) != nil else { throw Failure.malformed }
+        guard fresh.outcome != .late, fresh.status == nil, fresh.marker == nil,
+              fresh.done == (fresh.outcome == .withdrawn || fresh.outcome == .expired),
+              NoticeAnswer(record: fresh.record) != nil else { throw Failure.malformed }
         do {
             let saved = try await database.save(fresh.record)
             guard let made = NoticeAnswer(record: saved) else { throw Failure.unreadable(saved.id) }

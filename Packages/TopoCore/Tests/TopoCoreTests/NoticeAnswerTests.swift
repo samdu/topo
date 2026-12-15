@@ -174,6 +174,10 @@ import TopoCoreTesting
             NoticeAnswer(notice: notice, outcome: .late, button: "ok", sender: hub, device: phone, at: tA),
             NoticeAnswer(notice: notice, outcome: .answered, button: nil, sender: hub, device: phone, at: tA),
             NoticeAnswer(notice: notice, outcome: .answered, button: "ok", sender: hub, device: DeviceID(""), at: tA),
+            { var a = NoticeAnswer.tap("ok", on: notice, sentBy: hub, from: phone, at: tA); a.status = "0"; return a }(),
+            { var a = NoticeAnswer.tap("ok", on: notice, sentBy: hub, from: phone, at: tA); a.marker = "m"; return a }(),
+            { var a = NoticeAnswer.tap("ok", on: notice, sentBy: hub, from: phone, at: tA); a.done = true; return a }(),
+            { var a = NoticeAnswer.withdrawal(of: notice, sentBy: hub, from: hub, at: tA); a.done = false; return a }(),
         ]
         for answer in bad {
             await #expect(throws: NoticeAnswers.Failure.malformed) { try await NoticeAnswers.create(answer, in: db) }
@@ -249,6 +253,10 @@ import TopoCoreTesting
             ("a status on an answer not done", with("status", .string("0"))),
             ("a marker on an answer not done", with("marker", .string("m"))),
             ("words for a status", { var r = with("status", .string("lights off")); r.fields["done"] = .int(1); return r }()),
+            ("a button that is not a string", with("button", .int(1))),
+            ("a status that is not a string", { var r = with("status", .int(0)); r.fields["done"] = .int(1); return r }()),
+            ("a marker that is not a string", { var r = with("marker", .int(1)); r.fields["done"] = .int(1); return r }()),
+            ("a withdrawal with a button that is not a string", { var r = with("outcome", .string("withdrawn")); r.fields["button"] = .int(1); r.fields["done"] = .int(1); return r }()),
         ]
         for (what, record) in refused { #expect(NoticeAnswer(record: record) == nil, "\(what) was read") }
         var withdrawn = NoticeAnswer.withdrawal(of: notice, sentBy: hub, from: hub, at: tA).record

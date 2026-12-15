@@ -341,10 +341,10 @@ final class HubModel {
     private func subscribe() async {
         guard store == .cloudKit, mindOn else { return }
         if !subscribed { subscribed = await Self.subscribe(HubPush.subscription()) }
-        if !answersAsked {
-            answersAsked = true
-            _ = await Self.subscribe(HubPush.answerSubscription())
-        }
+        // Asked again after the turn's await: the switch may have gone off while it ran.
+        guard mindOn, !answersAsked else { return }
+        answersAsked = true
+        _ = await Self.subscribe(HubPush.answerSubscription())
     }
 
     private static func subscribe(_ subscription: CKSubscription) async -> Bool {
