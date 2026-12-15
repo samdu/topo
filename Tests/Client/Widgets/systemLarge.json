@@ -10,6 +10,7 @@
   ]},
   {"kind": "divider"},
   {"kind": "hstack", "spacing": 8, "children": [
+    {"kind": "shape", "shape": "capsule", "colour": "secondary", "width": 4, "height": 20},
     {"kind": "glyph", "symbol": "cart", "colour": "highlight", "size": 20},
     {"kind": "text", "text": "Groceries after work", "style": "body", "lines": 2},
     {"kind": "spacer"},
