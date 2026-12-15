@@ -326,8 +326,10 @@ struct SurfaceConfiguration: WidgetConfigurationIntent {
 /// holds no slot (none written yet, or a copy emptied or not readable just now), and a widget
 /// placed on it draws what an unpicked one does and keeps a value the list still offers.
 struct SlotOptions: DynamicOptionsProvider {
-    func results() async throws -> ItemCollection<String> {
-        ItemCollection(items: Self.entries(SurfaceStore.shared()).map { IntentItem($0.slot, title: "\($0.title)") })
+    func results() async throws -> IntentItemCollection<String> {
+        let items = Self.entries(SurfaceStore.shared()).map { IntentItem<String>($0.slot, title: LocalizedStringResource(stringLiteral: $0.title)) }
+        return IntentItemCollection(promptLabel: nil, usesIndexedCollation: false,
+                                    sections: [IntentItemSection("Widgets", items: items)])
     }
 
     /// Each option's stored value and the title it is listed under.
