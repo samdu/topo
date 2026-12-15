@@ -59,12 +59,15 @@ Each entry is pinned to the test that catches it, in the slice named.
 5. **A tap after the expiry.**
     - The notice carries its expiry: in the app group for a phone notice, and in the push for a hub notice.
     - A tap after it creates the answer as the default, `expired`, never as the tap's button.
+    - A tap is judged by the tap's own time, journalled with the owed answer, never by the time of a retry. A tap made before the expiry whose create failed and is sent again after the expiry stays the tap's answer.
+    - A hub notice's push carries its default's position (*How a notice travels*), so a phone that never read the record can still create the default.
     - No one runs the default's `do`, since nobody pressed it.
-    - Pin: `NoticeActionsTests.tapAfterExpiryAnswersDefault` (slice 4).
+    - Pins: `NoticeActionsTests.tapAfterExpiryAnswersDefault`, `retryAfterExpiryKeepsEarlierTap` and `uncachedHubNoticeExpiresToDefault` (slice 4).
 6. **A sensitive button pressed on a locked phone without the unlock.**
     - The action carries `.authenticationRequired` when `WidgetAction.unlockReason` names its `do`, when it says `"unlock": true`, or under `--unlock`.
     - The handler judges the rule again from the notice. It reads "unlocked" as the phone's protected data being available at the handler's start: `isProtectedDataAvailable` "is [false] if data protection is enabled and the device is currently locked" ([isProtectedDataAvailable](https://developer.apple.com/documentation/uikit/uiapplication/isprotecteddataavailable)). It does nothing for a response without it. So a sensitive button tapped on the watch while the phone is locked in a pocket does nothing and says so on its tap line.
-    - A `home` target is refused on a tap that is not unlocked, as `WidgetActions.table` refuses it.
+    - A `run` on a tap that did not come unlocked runs on the table that refuses a lock's or a door's `home` target (`WidgetActions`' `table`). One that came unlocked runs on `unlockedTable`, which sets them, as `WidgetTaps` chooses for a widget.
+    - Pins add `NoticeActionsTests.unlockedLockTargetRuns` (slice 6).
     - Pins: `NoticeActionsTests.sensitiveWithoutUnlockDoesNothing` and `NotifyToolTests.actionCarriesUnlock` (slices 4, 6).
 7. **A notice outliving its login.**
     - Notices, owed answers and `turn` presses are kept under the door's login (`ShareStore`, as `TimerPresses` keeps a press), not under the in-memory epoch.
@@ -76,7 +79,11 @@ Each entry is pinned to the test that catches it, in the slice named.
     - A notice the hub sends through `topo --device iphone notify` is judged on the phone with the same rules as a hub notice, since the call says it came from the hub.
     - Pins: `HubNoticeTests.runOutsideAllowedRefused` and `NotifyToolTests.remoteCallNoticeJudgedAsHubs` (slices 7, 6).
 9. **Words in a log.** A tap line or mark carries the notice id, the button id, the kind and the status. It never carries a title, the detail, a URL, a header or a body. Pins: `NoticeActionsTests.tapLineCarriesNoWords` and `HubNoticeTests.markCarriesNoWords` (slices 4, 5).
-10. **A `turn` button that becomes two turns or none.** It is kept as a timer's press is, under a nonce minted once for the tap and journalled with the owed answer, and drained through the store. So a redelivered response, an owed retry or a drain run twice puts one turn on the line. Pin: `NoticeActionsTests.turnTapIsOneTurn`, with a redelivery and a second drain (slice 6).
+10. **A `turn` button that becomes two turns or none.**
+    - It is kept as a timer's press is: a `Share` under a nonce minted once for the tap and journalled with the owed answer, drained through the store.
+    - The share is kept before the answer is marked done, and a keep first asks the store whether a share of that nonce is already there. So a process ended between the keep and the mark keeps the turn once, and the retry marks it done.
+    - A keep the store refuses (`tooMany`, signed out) marks the answer done with a failed status and puts nothing on the line, which the mind reads as a failure.
+    - Pins: `NoticeActionsTests.turnTapIsOneTurn` (a redelivery and a second drain), `turnKeptThenKilledBeforeDone` (the restart at the boundary) and `turnRefusedByStoreSaysSo` (slice 6).
 11. **A button drawn that the notice does not hold.** The content extension and the watch controller draw buttons only from a payload `NoticeButtons` reads whole, and draw none from one it refuses or finds cut. The watch controller draws no foreground button. Pins: `NoticeButtonsTests.cutPayloadDrawsNoButtons` and `NoticeButtonsTests.watchDrawsNoForegroundButton` (slice 1).
 
 ## The forms
@@ -118,7 +125,8 @@ topo notify cancel ID            withdraws it, pending or shown
 - **`wait`** waits 60 s by default. It answers by reading the record every 2 s, and earlier when the answer's push wakes it. The phone's `topo` call is bounded at 90 s (`ToolService.defaultBound`) and the hub's at 190 s, so 60 s fits both. An asker that will wait longer calls it again.
 - **Reserved titles:** `answer`, `answers` and `wait` join `list`, `cancel`, `delivered` and `settings` as words a notification is not titled.
 - **`topo decide`**, the issue comment's name for this, is not a second tool. A decision is `topo notify` with `--action`, and help says so.
-- **The hub's forms** are the same, less `--at` and `--in`, which the hub has never had (`docs/hub.md`), and less `turn` (*Both sides*).
+- **The hub's forms** are the same, less `--at` and `--in`, which the hub has never had (`docs/hub.md`), and less `turn`, `url` and `open` (*Both sides*).
+- **A call that needs Topo in front** (`WidgetAction.needsFront`, today `files pick`) is refused as a `run` at the send: a notice's tap runs in the background, and the unlock does not bring Topo forward.
 
 ## The category and its buttons
 
@@ -179,12 +187,15 @@ If question 5 finds the watch handles a hub notice's tap itself, `TopoWatch` get
 - **The title** comes from the record's `title`, up to 100 characters.
 - **The crumb** comes from its `body`, up to 100 characters.
 - **The three desired keys:**
-    - The notice's id and its expiry.
+    - The notice's id, its expiry, and its default's position (`1` to `4`).
     - The buttons' titles: each up to 20 characters, joined by a separator a title cannot hold, under 100 characters for four.
     - Each button's flags, unlock and destructive, as one character each.
 - **Button ids** are positional in the push (`1` to `4`). The record maps them to the asker's ids, so `answer` and `wait` say `ok`.
 - **The detail:** the hub's goes on the record, not in the push. The phone puts it in the app group when it reads the record (the alert carries `content-available`, so a phone it wakes reads it, as `AlertPush` does today). The extension shows it when it is there, and otherwise the crumb.
 - **Plainly:** a hub notice opened on a phone that was not woken, or on the watch, shows the title, the crumb and the buttons, and no detail.
+- **A service extension is not taken.** A push with `shouldSendMutableContent` passes through a notification service extension, used "to modify the notification's content or download content related to the extension" before it is shown ([UNNotificationServiceExtension](https://developer.apple.com/documentation/usernotifications/unnotificationserviceextension), [shouldSendMutableContent](https://developer.apple.com/documentation/cloudkit/cksubscription/notificationinfo-swift.class/shouldsendmutablecontent)). It could fetch the record and put the whole detail in the body on a phone the push did not wake.
+    - The cost is a third extension target, an App ID, and CloudKit and the store's reads inside it, under a time limit Apple does not state. That is about 8 h, follow-up C.
+    - It changes nothing on the watch, where the detail is drawn from the body the phone was handed.
 - **Byte budget:** a maximal hub notice is about 450 bytes of fields beside the payload's own keys, under the 4 KB however wide its characters. Slice 2 sends one and a device box checks it arrives whole.
 
 **The hub does a hub notice's buttons.** The tapped device only creates the answer: it holds none of the hub's secrets and may be away from the home network. The hub reads open answers in two ways:
@@ -211,17 +222,18 @@ How an agent outside the hub's Mac runs a command there is that agent's business
 `TopoAppDelegate`'s `userNotificationCenter(_:didReceive:)` splits the identifier into notice and button. It hands them to `NoticeActions`, built as `WidgetActions` is, with the database, the tool table, the request performer, a clock, the door and `LoginLife` handed in. The handler then:
 
 1. **Reads the notice:** from the app group for a phone notice, from the push's `userInfo` for a hub notice. If there is none, if it was kept under another login, or if the phone is signed out, it writes a tap line and nothing else.
-2. **Checks the unlock** (Review Focus 6) **and the expiry** (Review Focus 5).
-3. **Journals the owed answer** under a nonce minted here: the button, the nonce, the tap's time and the login.
+2. **Checks the unlock** (Review Focus 6).
+3. **Journals the owed answer** under a nonce minted here: the button, the nonce, the tap's time and the login. The expiry is judged from this tap's time (Review Focus 5), here and at every retry.
 4. **Creates `NoticeAnswer`:** the button, the device, the tap's time, the nonce and `done: false`.
     - If a record with another nonce is already there, the tap is `taken` and the journal entry is removed.
     - If the create fails, the journal entry stays owed. It is sent again at the next launch, foreground or push, by the same steps, and acted on only within the window.
-5. **For a phone notice, marks the record done and does the `do`:**
-    - `run` goes through `ToolService.bounded` under `PermissionBroker.unasked`, as a widget's background tap does, on `WidgetActions.table`. It is bounded at 25 s until the device round measures Apple's unstated background allowance.
-    - `request` goes through `ControlRequest.perform`.
-    - `turn` is kept as a timer's press is: a `Share` under the door's login, drained in the background on a locked phone, so it is one turn and works from the watch.
+5. **For a phone notice, does the `do`:**
+    - `run`: the record is marked done, then the call goes through `ToolService.bounded` under `PermissionBroker.unasked`, as a widget's background tap does. It runs on `unlockedTable` for a tap that came unlocked and `table` otherwise (Review Focus 6). It is bounded at 25 s until the device round measures Apple's unstated background allowance.
+    - `request`: the record is marked done, then the request goes through `ControlRequest.perform`.
+    - `turn`: the `Share` is kept first, then the record is marked done (Review Focus 10). It is drained in the background on a locked phone, so it is one turn and works from the watch.
+    - `url`, `open`: foreground buttons, on the phone alone. The record is marked done and the app opens the URL, or itself, once it is in front.
     - The status (an exit, or `0` or `1`, never words) goes on the record.
-6. **Removes the journal entry** and writes a tap line (`_notices/_taps.jsonl`, the last 50).
+6. **Removes the journal entry** and writes a tap line, through the bounded ring `SurfaceStore.appendTap` keeps for widget taps, factored out of it so a notice's tap carries no widget outcome.
 
 All of this runs inside `beginBackgroundTask`, and the completion handler is called at the end. The notices, the journal and the taps sit in the app group's `Surfaces/` beside what widget taps read from the background. That folder is `completeUntilFirstUserAuthentication`, which a locked phone can read: "Users can respond to actions while the device is locked" ([Declaring your actionable notification types](https://developer.apple.com/documentation/usernotifications/declaring-your-actionable-notification-types)).
 
@@ -262,6 +274,7 @@ The crumb comes first in the body, then the detail after a blank line.
 **The hub gets every form,** each judged as a hub notice, less these:
 
 - **`--at` and `--in`.** The hub has no clock of its own for a notification, and `docs/plans/hub-parity.md` keeps scheduling on the phone.
+- **`url` and `open`.** The tapped device only creates a hub notice's answer, and the hub cannot open anything on the phone. The push has no room for a URL either.
 - **`turn`.** The hub's only way to make a turn is `HubMind.hear`. That puts the inbox's heading on it, which says the words are signals "not typed by the person" to be answered `NOTHING TO REPORT`. It also refuses while the mind is off, with nothing owing the turn afterwards.
     - A hub `turn` button would therefore be the inbox's defect.
     - The mind reads `answers` instead.
@@ -352,7 +365,7 @@ Hours are an engineer's, and exclude the suites' wall time.
         - A sensitive phone-notice button pressed on the lock screen asks for Face ID first.
         - The measured background allowance, recorded in the PR.
 
-**About 62 engineer-hours over seven PRs.** Adding a Codex round each (a second on the three largest, about 2 h of an engineer's time apiece) and the three device rounds (about 3 h each for the build, the issue and the follow-up) brings it to about 90 hours. Follow-ups A and B, if wanted, add about 12 h.
+**About 62 engineer-hours over seven PRs.** Adding a Codex round each (a second on the three largest, about 2 h of an engineer's time apiece) and the three device rounds (about 3 h each for the build, the issue and the follow-up) brings it to about 90 hours. Follow-ups A, B and C, if wanted, add about 20 h.
 
 **If slice 2 takes the fallback:**
 
