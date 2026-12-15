@@ -403,7 +403,7 @@ final class MicrophonePressTests: XCTestCase {
         record(String(format: "%@; microphone ran: %d buffers, %.2f s at %.0f Hz, tap RMS %.4f, %d samples sunk, ended by %@%@, heard \"%@\"",
                       branch.rawValue, capture.buffers, seconds, capture.rate, capture.tapRMS, capture.sunk, capture.ended,
                       capture.recogniserError.map { " (\($0))" } ?? "", capture.heard), after)
-        record("sink energy by quarter second: \(capture.envelope); caption at release: \"\(capture.caption)\"; whole utterance without the rescore: \"\(capture.bare)\"", after)
+        record("sink energy by quarter second: \(capture.envelope); caption at release: \"\(capture.caption)\"; whole utterance decoded again: \"\(capture.bare)\"", after)
         return after
     }
 

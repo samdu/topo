@@ -730,7 +730,12 @@ final class VoiceInput {
         Perf.mark("voice.heard")
         #if DEBUG
         capture.heard = heard
-        capture.bare = (try? await ear.glance(samples)) ?? ""
+        // A second decode of the same samples, only where a launch put a debug ear in
+        // (`TOPO_DEBUG_EAR`, which the microphone suite sets): a debug build used by hand
+        // decodes once.
+        if ProcessInfo.processInfo.environment[DebugRun.earVariable] != nil {
+            capture.bare = (try? await ear.glance(samples)) ?? ""
+        }
         #endif
         guard generation == mine else { ending = false; return "" }
         generation += 1
@@ -887,7 +892,7 @@ extension VoiceInput {
     /// at the ear's rate; `heard` is what the session heard; `ended` is how the session ended,
     /// and `recogniserError` is what the release's decode threw, when it threw; `caption` is
     /// what the glances had left at the release, `bare` the whole utterance decoded again
-    /// without the rescore, and `envelope` the sunk samples' RMS in each
+    /// bare, where the launch has a debug ear, and `envelope` the sunk samples' RMS in each
     /// quarter second, so a transcript short of what was played shows whether the audio or the
     /// recogniser fell short.
     struct Capture: Codable, Equatable {
