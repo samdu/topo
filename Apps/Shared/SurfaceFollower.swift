@@ -32,7 +32,8 @@ final class SurfaceCache {
     /// waits on a write of this device's own not yet saved.
     static let recheckKey = "topo.surfaces.recheck"
     /// The environment whose slots the copy holds, set when a token of another environment is
-    /// found and removed when a token is kept or that environment reads again: until then a read
+    /// found and removed when a token is kept, a read from the start lists a slot, or that
+    /// environment reads again: until then a read
     /// from the start in another environment that lists no slot still confirms their removal by
     /// name, while one in the environment named here is over its own slots.
     static let switchedKey = "topo.surfaces.switched"
@@ -213,6 +214,11 @@ final class SurfaceCache {
         // emptied at a login's end, say), so an empty answer never leaves a token behind it that
         // would keep the copy empty until a slot is next written; a person with no slot at all
         // so reads an empty feed from the start at each fetch.
+        // A read from the start here that lists a slot has heard this environment's own: the copy
+        // is no longer the other's alone, so the mark goes whether or not this read's token is kept.
+        if whole, !(changes.saved.isEmpty && changes.unreadable.isEmpty && changes.deleted.isEmpty) {
+            defaults.removeObject(forKey: Self.switchedKey)
+        }
         let emptyStart = whole && !switched
             && changes.saved.isEmpty && changes.unreadable.isEmpty && changes.deleted.isEmpty
         if emptyStart {
