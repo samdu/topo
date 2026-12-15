@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Tests the buildbot's wrapper (`run.sh`, written out of .claude/agents/buildbot.md as the agent
+# writes it): a command that is one call of validate-and-push.sh, publish-topo.sh or
+# archive-upload.sh runs, so a build or a test runs only under `validate-and-push.sh --hold`, which
+# holds buddybox's one validation slot for it; any other command, a bare xcodebuild or swift test,
+# a chain, or a second command after a hold among them, is refused with exit 125 and nothing run.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/lib.sh"
+
+doc="${DOC:-$here/../../.claude/agents/buildbot.md}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# The wrapper, as the agent writes it: the lines of the BUILDBOT_RUN heredoc.
+awk '/<<.BUILDBOT_RUN.$/ { on = 1; next } /^BUILDBOT_RUN$/ { exit } on' "$doc" > "$work/run.sh"
+grep -q 'cmd.sh' "$work/run.sh" || { fail "no wrapper found in $doc"; exit 1; }
+
+# A worktree whose scripts, and a PATH whose xcodebuild, swift and build tools, say they ran.
+tree="$work/tree"; bin="$work/bin"; ran="$work/ran"
+mkdir -p "$tree/scripts" "$bin" "$work/ota"
+for f in "$tree/scripts/validate-and-push.sh" "$tree/scripts/archive-upload.sh" "$tree/scripts/build-ish.sh" \
+         "$tree/scripts/fetch-phonon.sh" "$work/ota/publish-topo.sh" "$bin/xcodebuild" "$bin/swift"; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$(basename "$f")" "$ran" > "$f"
+  chmod +x "$f"
+done
+
+# runs <case> <want: run|refused> <command>
+runs() {
+  local r="$work/run-$RANDOM$RANDOM" exit_code
+  mkdir "$r"; cp "$work/run.sh" "$r/run.sh"
+  printf '%s\n' "$tree" > "$r/worktree"
+  printf '%s\n' "$3" > "$r/cmd.sh"
+  rm -f "$ran"
+  PATH="$bin:$PATH" bash "$r/run.sh" > /dev/null 2>&1
+  exit_code="$(cat "$r/log.exit" 2>/dev/null || echo none)"
+  case "$2" in
+    run)
+      if [ "$exit_code" = 0 ] && [ -s "$ran" ]; then ok "$1"; else fail "$1: exit $exit_code, ran '$(cat "$ran" 2>/dev/null)', log: $(cat "$r/log" 2>/dev/null)"; fi ;;
+    refused)
+      if [ "$exit_code" = 125 ] && [ ! -e "$ran" ] && grep -q '^buildbot: refused' "$r/log"; then ok "$1"
+      else fail "$1: exit $exit_code, ran '$(cat "$ran" 2>/dev/null)', log: $(cat "$r/log" 2>/dev/null)"; fi ;;
+  esac
+}
+
+# What runs: a validation, a hold of anything, a publish and an upload.
+runs "a validation" run 'scripts/validate-and-push.sh'
+runs "a validation with flags" run 'scripts/validate-and-push.sh --no-push --suites others'
+runs "a validation with an assignment before it" run 'TOPO_VALIDATE_SLOTS=2 scripts/validate-and-push.sh --suites "topo_unit others"'
+runs "a build and a test under one hold" run "scripts/validate-and-push.sh --hold --limit 15m -- bash -c 'scripts/build-ish.sh && xcodebuild build-for-testing -project Topo.xcodeproj -scheme Topo -destination \"generic/platform=iOS Simulator\" && xcodebuild test-without-building -destination \"platform=iOS Simulator,id=\$TOPO_HOLD_UDID\"'"
+runs "a hold whose command is a script" run 'scripts/validate-and-push.sh --hold --limit 15m -- bash /tmp/hold.sh'
+runs "a hold of a package's tests" run "scripts/validate-and-push.sh --hold --limit 20m -- bash -c 'cd Packages/TopoCore && swift test'"
+runs "a hold continued onto a second line" run "scripts/validate-and-push.sh --hold --limit 15m \\
+  -- bash -c 'xcodebuild build'"
+runs "a publish" run "$work/ota/publish-topo.sh --dev 922"
+runs "an upload with its build number" run 'BUILD=412 scripts/archive-upload.sh --upload --voice'
+runs "a validation with its output joined" run 'scripts/validate-and-push.sh 2>&1'
+
+# What is refused: a build or a test outside a hold, however it is put.
+runs "a bare build for testing, the action first" refused "xcodebuild build-for-testing -project Topo.xcodeproj -scheme Topo -derivedDataPath build/rec -destination 'generic/platform=iOS Simulator'"
+runs "a bare build, the action last" refused "xcodebuild -scheme Topo -destination 'generic/platform=iOS Simulator' build"
+runs "the build check as a chain" refused "scripts/build-ish.sh && scripts/fetch-phonon.sh \"\$HOME/Library/Caches/topo-validate/phonon\" && xcodebuild build-for-testing -project Topo.xcodeproj -scheme Topo"
+runs "the guest's framework alone" refused 'scripts/build-ish.sh'
+runs "two builds on two lines" refused "xcodebuild -project Topo.xcodeproj -scheme Topo build-for-testing
+echo \"buildbot: step 1a exit \$?\"
+xcodebuild -project Topo.xcodeproj -scheme TopoHub build"
+runs "a package's tests" refused 'swift test --package-path Packages/TopoCore'
+runs "a package's tests from its directory" refused 'cd Packages/TopoCore && swift test'
+runs "a package's build" refused 'swift build --package-path Packages/TopoLink'
+runs "a build chained after a hold, outside it" refused "scripts/validate-and-push.sh --hold --limit 15m -- scripts/build-ish.sh && xcodebuild build"
+runs "a build after a validation" refused 'scripts/validate-and-push.sh; xcodebuild build'
+runs "a build in a validation's arguments" refused 'scripts/validate-and-push.sh $(xcodebuild build)'
+runs "a build in backquotes" refused 'scripts/validate-and-push.sh `xcodebuild build`'
+runs "a build behind a pipe" refused 'scripts/validate-and-push.sh | xcodebuild build'
+runs "a build in the background" refused 'xcodebuild build & scripts/validate-and-push.sh'
+runs "a build in a subshell" refused '(xcodebuild build)'
+runs "a build named like the script" refused 'xcodebuild build;/validate-and-push.sh'
+runs "a build in an assignment" refused 'A=$(xcodebuild build) scripts/validate-and-push.sh'
+runs "a build after an unclosed quote" refused "scripts/validate-and-push.sh 'x
+xcodebuild build"
+
+[ "$failures" -eq 0 ] || { echo "$failures case(s) failed" >&2; exit 1; }
+echo "buildbot's wrapper: one call of validate-and-push.sh, publish-topo.sh or archive-upload.sh runs; a bare build or test, a chain or a second command is refused with 125 and nothing run"

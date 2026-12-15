@@ -298,6 +298,8 @@ jobs:
             Womble/* others
             docs/* none
             *.md none
+            .claude/agents/buildbot.md scripts
+            scripts/tests/buildbot-test.sh scripts
             .claude/hooks/review-dispatch.py scripts
             scripts/tests/review-dispatch-test.sh scripts
             .claude/hooks/ledger-recall.py scripts
