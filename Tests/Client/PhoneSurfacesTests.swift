@@ -462,7 +462,7 @@ final class PhoneSurfacesTests: XCTestCase {
         let read = await follower.fetch()
         XCTAssertTrue(read)
         XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"], "an empty read took the slots: \(follower.said)")
-        XCTAssertTrue(follower.said.contains("the feed from the start listed no slot; the 4 slots this copy holds kept"), follower.said)
+        XCTAssertTrue(follower.said.contains("the feed from the start listed no slot; the 4 slots this copy held asked for by name"), follower.said)
         XCTAssertFalse(follower.said.contains("removed"), follower.said)
         XCTAssertNil(defaults.object(forKey: SurfaceCache.feedKey), "an empty read's token was kept")
 

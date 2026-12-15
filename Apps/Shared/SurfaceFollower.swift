@@ -31,9 +31,10 @@ final class SurfaceCache {
     /// The slots whose record the feed listed and a read could not take whole, or whose record
     /// waits on a write of this device's own not yet saved.
     static let recheckKey = "topo.surfaces.recheck"
-    /// Set when a token of the other environment is found, and removed when one of this
-    /// environment's is kept: until then the copy holds the other environment's slots, so a read
-    /// from the start here that lists none still confirms their removal by name.
+    /// The environment whose slots the copy holds, set when a token of another environment is
+    /// found and removed when a token is kept or that environment reads again: until then a read
+    /// from the start in another environment that lists no slot still confirms their removal by
+    /// name, while one in the environment named here is over its own slots.
     static let switchedKey = "topo.surfaces.switched"
     /// An earlier build's list of the slots the phone followed from a hub, removed at a sign-out.
     static let followedKey = "topo.surfaces.followed"
@@ -218,7 +219,7 @@ final class SurfaceCache {
             unconfirmed = true
             let held = store.slots().count
             outcomes.append(held == 0 ? "the feed from the start listed no slot"
-                : "the feed from the start listed no slot; the \(held) slots this copy holds kept")
+                : "the feed from the start listed no slot; the \(held) slots this copy held asked for by name")
         }
         // A record the feed listed that this read could not take whole (an asset that did not
         // load) is asked for by name at each fetch until it reads or is gone. The token moves on
@@ -292,17 +293,23 @@ final class SurfaceCache {
     /// kept while this build has none to name, is removed before the group is touched: this read
     /// is from the start, and a token from before it would otherwise outlast it should this read
     /// keep none, and be offered back over a group it no longer describes.
-    /// `switched` says the copy still holds the other environment's slots (`switchedKey`).
+    /// `switched` says the copy still holds another environment's slots (`switchedKey`).
     private func keptToken() -> (token: Data?, switched: Bool) {
-        guard let kept = defaults.dictionary(forKey: Self.feedKey) else {
-            return (nil, defaults.bool(forKey: Self.switchedKey))
-        }
-        guard let environment, kept["environment"] as? String == environment.rawValue else {
+        if let kept = defaults.dictionary(forKey: Self.feedKey) {
+            if let environment, kept["environment"] as? String == environment.rawValue {
+                return (kept["token"] as? Data, false)
+            }
             defaults.removeObject(forKey: Self.feedKey)
-            if environment != nil, kept["environment"] is String { defaults.set(true, forKey: Self.switchedKey) }
-            return (nil, defaults.bool(forKey: Self.switchedKey))
+            if environment != nil, let other = kept["environment"] as? String {
+                defaults.set(other, forKey: Self.switchedKey)
+            }
         }
-        return (kept["token"] as? Data, false)
+        guard let holder = defaults.string(forKey: Self.switchedKey) else { return (nil, false) }
+        guard let environment, holder != environment.rawValue else {
+            if environment != nil { defaults.removeObject(forKey: Self.switchedKey) }
+            return (nil, false)
+        }
+        return (nil, true)
     }
 
     private func keep(token: Data) {

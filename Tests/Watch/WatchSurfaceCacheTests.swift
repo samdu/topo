@@ -164,6 +164,21 @@ final class WatchSurfaceCacheTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: WatchSurfaceCache.switchedKey))
     }
 
+    /// The first environment installed again before the other kept a token: the copy is its own,
+    /// so a read from the start there that lists no slot keeps it.
+    func testTheFirstEnvironmentBackBeforeTheOtherKeptATokenKeepsItsOwnSlots() async throws {
+        let production = Zone(InMemoryRecordDatabase())
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        await cache.fetch()
+        await production.fail(feed: true, fetch: false)
+        await cache(in: .production, over: production).fetch()
+        XCTAssertEqual(defaults.string(forKey: WatchSurfaceCache.switchedKey), "development")
+        try await database.delete([SurfaceRecord.id(slot: "weather")])
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), ["weather"], "development's own slot went at an empty read: \(cache.said)")
+        XCTAssertNil(defaults.string(forKey: WatchSurfaceCache.switchedKey))
+    }
+
     /// The other environment's install whose read keeps no token (a fetch by name that failed)
     /// still ends the first environment's token, since its read changed the group.
     func testAnInstallWhoseReadKeepsNoTokenStillEndsTheOthers() async throws {
