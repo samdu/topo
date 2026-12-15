@@ -574,6 +574,27 @@ final class PhoneSurfacesTests: XCTestCase {
         XCTAssertEqual(asked.suffix(2), [nil, nil], "a fetch after the login's end was offered the old token")
     }
 
+    /// The copy emptied at a login's end and the next read from the start answering empty: it keeps
+    /// no token, so the fetch after it reads from the start and fills the copy again.
+    func testAnEmptyReadOverAnEmptiedCopyKeepsNoToken() async throws {
+        let zone = ReadingZone(database)
+        PhoneSurfaces.install(login: login, defaults: defaults)
+        try await followsFourSlots(over: zone)
+        SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, reloadControlKind: { _ in }, reloadEveryControl: {},
+                        schedule: { _, _ in }).forget(store, because: .loginGone)
+        login.end()
+        login = LoginLife()
+
+        await zone.set(feedEmpty: true)
+        let follower = cache(over: zone)
+        await follower.fetch()
+        XCTAssertEqual(store.slots(), [])
+        XCTAssertNil(defaults.object(forKey: SurfaceCache.feedKey), "an empty read's token was kept: \(follower.said)")
+        await zone.set()
+        await cache(over: zone).fetch()
+        XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"])
+    }
+
     /// The widget's picker: the app's default first, then the slots in the group, so it always has
     /// something to list.
     func testThePickerOffersTheDefaultWhenThereAreNoSlots() throws {

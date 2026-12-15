@@ -91,7 +91,7 @@ final class SurfaceCache {
         let standing = writer?.login() ?? { true }
         guard standing() else { return false }
         defaults.removeObject(forKey: Self.unnamedTokenKey)
-        let token = keptToken()
+        let (token, switched) = keptToken()
         // Sampled before the feed is read, so a write of this device's own made or landed while
         // the read was out leaves its slot to the next fetch.
         let before = writer?.marks() ?? [:]
@@ -196,19 +196,24 @@ final class SurfaceCache {
             if take(surface, before) == .waits { waiting.insert(surface.slot) }
         }
         for slot in changes.deleted where gone(slot, before, "cleared or deleted in the feed") == .waits { waiting.insert(slot) }
-        // A read from the start that lists no slot at all, while this copy holds some, confirms
-        // no removal: a slot is cleared with a tombstone, which any read from the start lists, so
+        // A read from the start that lists no slot at all confirms no removal, unless it is the
+        // first read over a copy the other environment filled: a slot is cleared with a tombstone, which any read from the start lists, so
         // a feed that lists none is a store that holds none of the person's slots (one answering
         // for another environment, a zone reset) or an answer that came back empty. Each cached
         // slot is still asked for by name: taken when its record is there, removed when that
         // record is a tombstone, and kept when there is no record at all; and the token is held
         // back, so every fetch reads from the start until one lists a slot, when the usual
-        // confirmation decides what is still the person's.
-        let emptyStart = whole && changes.saved.isEmpty && changes.unreadable.isEmpty && changes.deleted.isEmpty
-            && !store.slots().isEmpty
+        // confirmation decides what is still the person's. That holds for an empty copy too (one
+        // emptied at a login's end, say), so an empty answer never leaves a token behind it that
+        // would keep the copy empty until a slot is next written; a person with no slot at all
+        // so reads an empty feed from the start at each fetch.
+        let emptyStart = whole && !switched
+            && changes.saved.isEmpty && changes.unreadable.isEmpty && changes.deleted.isEmpty
         if emptyStart {
             unconfirmed = true
-            outcomes.append("the feed from the start listed no slot; the \(store.slots().count) slots this copy holds kept")
+            let held = store.slots().count
+            outcomes.append(held == 0 ? "the feed from the start listed no slot"
+                : "the feed from the start listed no slot; the \(held) slots this copy holds kept")
         }
         // A record the feed listed that this read could not take whole (an asset that did not
         // load) is asked for by name at each fetch until it reads or is gone. The token moves on
@@ -238,7 +243,8 @@ final class SurfaceCache {
         recheck.formUnion(waiting)
         if whole {
             // A feed read from the start lists what exists; a cached slot it does not list is
-            // asked for by name, and goes only when the answer is that no record is there.
+            // asked for by name, and goes when that answer is a tombstone, or no record at all
+            // beside a feed that listed something.
             let listed = Set(changes.saved.map(\.slot) + changes.unreadable)
             for slot in store.slots() where !listed.contains(slot) {
                 let marks = marked(slot)
@@ -281,13 +287,15 @@ final class SurfaceCache {
     /// kept while this build has none to name, is removed before the group is touched: this read
     /// is from the start, and a token from before it would otherwise outlast it should this read
     /// keep none, and be offered back over a group it no longer describes.
-    private func keptToken() -> Data? {
-        guard let kept = defaults.dictionary(forKey: Self.feedKey) else { return nil }
+    /// `switched` says a token of the other environment was found: this copy holds that
+    /// environment's slots, so a read here that lists none confirms their removal.
+    private func keptToken() -> (token: Data?, switched: Bool) {
+        guard let kept = defaults.dictionary(forKey: Self.feedKey) else { return (nil, false) }
         guard let environment, kept["environment"] as? String == environment.rawValue else {
             defaults.removeObject(forKey: Self.feedKey)
-            return nil
+            return (nil, environment != nil && kept["environment"] is String)
         }
-        return kept["token"] as? Data
+        return (kept["token"] as? Data, false)
     }
 
     private func keep(token: Data) {

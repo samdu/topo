@@ -328,8 +328,7 @@ struct SurfaceConfiguration: WidgetConfigurationIntent {
 struct SlotOptions: DynamicOptionsProvider {
     func results() async throws -> IntentItemCollection<String> {
         let items = Self.entries(SurfaceStore.shared()).map { IntentItem<String>($0.slot, title: LocalizedStringResource(stringLiteral: $0.title)) }
-        return IntentItemCollection(promptLabel: nil, usesIndexedCollation: false,
-                                    sections: [IntentItemSection("Widgets", items: items)])
+        return IntentItemCollection(sections: [IntentItemSection(items: items)])
     }
 
     /// Each option's stored value and the title it is listed under.
