@@ -95,7 +95,8 @@ import TopoCore
         }
         try await waitFor { passes.waiting == LeaseProbeServer.nudgesAtOnce }
         let over = await HubNudge.send(for: lease(port: port), mark: "over", key: key, connectBound: 60)
-        #expect(over == .no)
+        let gaveUp = await server.handshakesFailed
+        #expect(over == .no, "handshakes the listener gave up on: \(gaveUp)")
         #expect(passes.count == LeaseProbeServer.nudgesAtOnce)
         passes.release()
         for task in held { #expect(await task.value == .read) }

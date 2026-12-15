@@ -118,8 +118,12 @@ import TopoCoreTesting
             Task { await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "toolu_a", key: real) }
         }
         for _ in 0..<300 where entered.all.count < LeaseProbeServer.stepsAtOnce { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "toolu_a", key: real) == .unreached("busy"))
-        for task in slow { #expect(await task.value == .step(StepContent(input: "i", ok: true))) }
+        let over = await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "toolu_a", key: real)
+        #expect(over == .unreached("busy"))
+        for task in slow {
+            let answer = await task.value
+            #expect(answer == .step(StepContent(input: "i", ok: true)))
+        }
     }
 
     @Test func aHubWithNoStepsAnswersNo() async throws {
