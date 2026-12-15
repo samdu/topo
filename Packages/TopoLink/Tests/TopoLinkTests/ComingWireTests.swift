@@ -130,8 +130,7 @@ import TopoCoreTesting
         // As the channel's first line, a saved line is no heads-up.
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: key.port)!, using: NudgeTLS.parameters(key))
         defer { connection.cancel() }
-        connection.start(queue: DispatchQueue(label: "test.saved"))
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: DispatchQueue(label: "test.saved"))
         try await connection.send(Data("saved phone-1a2b3c4d/7 stream\n".utf8))
         #expect(try await connection.readLine(maximum: 16).trimmingCharacters(in: .whitespacesAndNewlines) == "no")
         #expect(told.all.isEmpty)
@@ -142,8 +141,7 @@ import TopoCoreTesting
         defer { Task { await server.stop() } }
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: key.port)!, using: NudgeTLS.parameters(key))
         defer { connection.cancel() }
-        connection.start(queue: DispatchQueue(label: "test.garbage"))
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: DispatchQueue(label: "test.garbage"))
         try await connection.send(Data("coming mac-hub 3 ab12cd34\n".utf8))
         let lines = NWConnection.Lines(connection)
         #expect(try await lines.next(maximum: 16) == "ready")
@@ -181,8 +179,7 @@ import TopoCoreTesting
         defer { open.forEach { $0.cancel() } }
         for i in 0..<LeaseProbeServer.nudgesAtOnce {
             let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: secure.port)!, using: NudgeTLS.parameters(secure))
-            connection.start(queue: DispatchQueue(label: "test.place.\(i)"))
-            try await connection.waitUntilReady()
+            try await connection.startAndWaitUntilReady(queue: DispatchQueue(label: "test.place.\(i)"))
             try await connection.send(Data("coming mac-hub 3 m\(i)\n".utf8))
             #expect(try await NWConnection.Lines(connection).next(maximum: 16) == "ready")
             open.append(connection)
@@ -190,8 +187,7 @@ import TopoCoreTesting
         // One more, past the places: answered no, and the owner is asked nothing.
         let more = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: secure.port)!, using: NudgeTLS.parameters(secure))
         defer { more.cancel() }
-        more.start(queue: DispatchQueue(label: "test.place.more"))
-        try await more.waitUntilReady()
+        try await more.startAndWaitUntilReady(queue: DispatchQueue(label: "test.place.more"))
         try await more.send(Data("coming mac-hub 3 more\n".utf8))
         #expect(try await more.readLine(maximum: 16).trimmingCharacters(in: .whitespacesAndNewlines) == "no")
         #expect(told.all.count == LeaseProbeServer.nudgesAtOnce)
