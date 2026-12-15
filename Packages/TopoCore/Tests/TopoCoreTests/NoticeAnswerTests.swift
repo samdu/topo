@@ -37,7 +37,7 @@ import TopoCoreTesting
         #expect(try await NoticeAnswers.answer(to: notice, in: db.base)?.button == "ok")
     }
 
-    /// Two creates for one notice sent at once: exactly one is `won`.
+    /// Eight creates for one notice sent at once: exactly one is `won`.
     @Test(arguments: ContractStore.allCases) func racingCreatesHaveOneWinner(_ kind: ContractStore) async throws {
         let db = try ContractDB(kind)
         let answers = (0..<8).map { i in
@@ -78,14 +78,15 @@ import TopoCoreTesting
     }
 
     /// The done mark is one compare-and-set: of two doers over the same read, one is `marked` and
-    /// the other `alreadyDone`, whichever order they land in; a third, later, is `alreadyDone` too.
-    /// Mutant: a mark that saves without the read's tag, or that does not read again on a refusal.
+    /// the other `alreadyDone`, whichever order they land in; a third, later, is `alreadyDone` too,
+    /// and the winner's own retry is `marked` again.
+    /// Mutant: a mark that saves without the read's tag, or that takes any done record as its own.
     @Test(arguments: ContractStore.allCases) func theDoneMarkHasOneDoer(_ kind: ContractStore) async throws {
         let db = try ContractDB(kind)
         let tap = NoticeAnswer.tap("ok", on: notice, sentBy: hub, from: phone, at: tA)
         guard case .won(let read) = try await NoticeAnswers.create(tap, in: db.base) else { Issue.record("not won"); return }
         let results = try await withThrowingTaskGroup(of: NoticeAnswers.Marked.self) { group in
-            for _ in 0..<2 { group.addTask { try await NoticeAnswers.markDone(read, in: db.base) } }
+            for doer in ["one", "two"] { group.addTask { try await NoticeAnswers.markDone(read, by: doer, in: db.base) } }
             return try await group.reduce(into: []) { $0.append($1) }
         }
         let marked = results.filter { (m: NoticeAnswers.Marked) -> Bool in
@@ -94,11 +95,41 @@ import TopoCoreTesting
         }
         #expect(marked.count == 1)
         #expect(results.count - marked.count == 1)
-        guard case .alreadyDone(let done) = try await NoticeAnswers.markDone(read, in: db.base) else {
+        guard case .alreadyDone(let done) = try await NoticeAnswers.markDone(read, by: "three", in: db.base) else {
             Issue.record("a third mark over a stale read was not refused"); return
         }
         #expect(done.done)
         #expect(done.outcome == .answered)
+        let winner = try #require(done.marker)
+        guard case .marked = try await NoticeAnswers.markDone(read, by: winner, in: db.base) else {
+            Issue.record("the winner's retry was not its own"); return
+        }
+    }
+
+    /// A mark that ran out at its bound but landed is the doer's own on its retry under the same
+    /// marker, over the stale read or a fresh one, and `alreadyDone` to any other doer.
+    /// Mutant: a done record taken as another's whatever its marker, so the action is never done.
+    @Test func aMarkThatRanOutButLandedIsMarkedOnItsRetry() async throws {
+        let store = HoldingDatabase(InMemoryRecordDatabase())
+        guard case .won(let read) = try await NoticeAnswers.create(
+            .tap("ok", on: notice, sentBy: hub, from: phone, at: tA), in: store) else { Issue.record("not won"); return }
+        store.holdNextSave(landing: true)
+        let ranOut = await #expect(throws: RecordDatabaseError.self) {
+            try await NoticeAnswers.markDone(read, by: "doer", in: store.answering(within: 0.05))
+        }
+        #expect(ranOut?.case == .unavailable)
+        store.release()
+        guard case .marked(let mine) = try await NoticeAnswers.markDone(read, by: "doer", in: store) else {
+            Issue.record("the retry over the stale read was not marked"); return
+        }
+        #expect(mine.marker == "doer")
+        let fresh = try #require(try await NoticeAnswers.answer(to: notice, in: store))
+        guard case .marked = try await NoticeAnswers.markDone(fresh, by: "doer", in: store) else {
+            Issue.record("the retry over a fresh read was not marked"); return
+        }
+        guard case .alreadyDone = try await NoticeAnswers.markDone(fresh, by: "sweep", in: store) else {
+            Issue.record("another doer was marked"); return
+        }
     }
 
     /// A late mark is done as `late`, keeping the button tapped; it has one doer like any mark.
@@ -106,13 +137,13 @@ import TopoCoreTesting
         let db = InMemoryRecordDatabase()
         guard case .won(let read) = try await NoticeAnswers.create(
             .tap("ok", on: notice, sentBy: hub, from: phone, at: tA), in: db) else { Issue.record("not won"); return }
-        guard case .marked(let late) = try await NoticeAnswers.markDone(read, late: true, in: db) else {
+        guard case .marked(let late) = try await NoticeAnswers.markDone(read, by: "doer", late: true, in: db) else {
             Issue.record("not marked"); return
         }
         #expect(late.outcome == .late)
         #expect(late.button == "ok")
         #expect(late.done)
-        guard case .alreadyDone = try await NoticeAnswers.markDone(read, in: db) else { Issue.record("marked twice"); return }
+        guard case .alreadyDone = try await NoticeAnswers.markDone(read, by: "other", in: db) else { Issue.record("marked twice"); return }
     }
 
     /// A withdrawal and an expiry are created done: no doer takes either up.
@@ -122,8 +153,44 @@ import TopoCoreTesting
                             NoticeAnswer.expiry(of: "\(notice)-e", to: "no", sentBy: hub, from: hub, at: tA)].enumerated() {
             guard case .won(let made) = try await NoticeAnswers.create(answer, in: db) else { Issue.record("\(n) not won"); continue }
             #expect(made.done)
-            guard case .alreadyDone = try await NoticeAnswers.markDone(made, in: db) else { Issue.record("\(n) marked"); continue }
+            #expect(made.marker == nil)
+            guard case .alreadyDone = try await NoticeAnswers.markDone(made, by: "doer", in: db) else { Issue.record("\(n) marked"); continue }
         }
+        // A withdrawal sent again under its own nonce, after one that landed, is its own.
+        let withdrawal = NoticeAnswer.withdrawal(of: "\(notice)-w", sentBy: hub, from: hub, at: tA + 5)
+        var again = withdrawal
+        again.nonce = try #require(try await NoticeAnswers.answer(to: "\(notice)-w", in: db)?.nonce)
+        guard case .won = try await NoticeAnswers.create(again, in: db) else { Issue.record("a landed withdrawal was taken"); return }
+        guard case .taken = try await NoticeAnswers.create(withdrawal, in: db) else { Issue.record("a fresh nonce won"); return }
+    }
+
+    /// A create the reader would refuse, or one as `late`, writes nothing: a notice nobody could
+    /// answer afterwards is worse than a tap refused.
+    @Test func aMalformedCreateWritesNothing() async throws {
+        let db = InMemoryRecordDatabase()
+        let bad = [
+            NoticeAnswer.tap("OK", on: notice, sentBy: hub, from: phone, at: tA),
+            NoticeAnswer.tap("ok", on: "hub/1", sentBy: hub, from: phone, at: tA),
+            NoticeAnswer(notice: notice, outcome: .late, button: "ok", sender: hub, device: phone, at: tA),
+            NoticeAnswer(notice: notice, outcome: .answered, button: nil, sender: hub, device: phone, at: tA),
+            NoticeAnswer(notice: notice, outcome: .answered, button: "ok", sender: hub, device: DeviceID(""), at: tA),
+        ]
+        for answer in bad {
+            await #expect(throws: NoticeAnswers.Failure.malformed) { try await NoticeAnswers.create(answer, in: db) }
+        }
+        #expect(try await db.records(ofType: NoticeAnswer.recordType).isEmpty)
+    }
+
+    /// Every field the writer writes is read back as itself, sender and device apart.
+    @Test func theRecordReadsBackAsWritten() throws {
+        var answer = NoticeAnswer.tap("ok", on: notice, sentBy: hub, from: phone, at: tA, nonce: "n-1")
+        answer.done = true
+        answer.marker = "m-1"
+        answer.status = "0"
+        let read = try #require(NoticeAnswer(record: answer.record))
+        #expect(read == answer)
+        #expect(read.sender == hub)
+        #expect(read.device == phone)
     }
 
     /// The status is written once the answer is done, over the mark's read, and only an exit or a
@@ -133,7 +200,7 @@ import TopoCoreTesting
         guard case .won(let read) = try await NoticeAnswers.create(
             .tap("ok", on: notice, sentBy: hub, from: phone, at: tA), in: db) else { Issue.record("not won"); return }
         await #expect(throws: NoticeAnswers.Failure.badStatus) { try await NoticeAnswers.record(status: "0", on: read, in: db) }
-        guard case .marked(let done) = try await NoticeAnswers.markDone(read, in: db) else { Issue.record("not marked"); return }
+        guard case .marked(let done) = try await NoticeAnswers.markDone(read, by: "doer", in: db) else { Issue.record("not marked"); return }
         await #expect(throws: NoticeAnswers.Failure.badStatus) {
             try await NoticeAnswers.record(status: "the lights are off", on: done, in: db)
         }
@@ -180,6 +247,7 @@ import TopoCoreTesting
             ("a button in capitals", with("button", .string("OK"))),
             ("a withdrawal with a button", with("outcome", .string("withdrawn"))),
             ("a status on an answer not done", with("status", .string("0"))),
+            ("a marker on an answer not done", with("marker", .string("m"))),
             ("words for a status", { var r = with("status", .string("lights off")); r.fields["done"] = .int(1); return r }()),
         ]
         for (what, record) in refused { #expect(NoticeAnswer(record: record) == nil, "\(what) was read") }
@@ -187,15 +255,19 @@ import TopoCoreTesting
         #expect(NoticeAnswer(record: withdrawn)?.button == nil)
         withdrawn.fields["status"] = .string("-2")
         #expect(NoticeAnswer(record: withdrawn)?.status == "-2")
+        // A named status a later build writes still reads.
+        withdrawn.fields["status"] = .string("timed-out")
+        #expect(NoticeAnswer(record: withdrawn)?.status == "timed-out")
     }
 
     /// The record carries ids, times and a status alone: no field a notice's words could be in.
     @Test func theRecordCarriesNoWords() {
         var answer = NoticeAnswer.tap("ok", on: notice, sentBy: hub, from: phone, at: tA)
         answer.done = true
+        answer.marker = "m"
         answer.status = "0"
         #expect(Set(answer.record.fields.keys)
-            == ["notice", "outcome", "button", "sender", "device", "at", "nonce", "done", "status", "sequence"])
+            == ["notice", "outcome", "button", "sender", "device", "at", "nonce", "done", "marker", "status", "sequence"])
         #expect(answer.record.int("sequence") == 1)
     }
 

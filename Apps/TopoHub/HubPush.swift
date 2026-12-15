@@ -62,7 +62,7 @@ enum HubPush {
         var description: String { "the save answered with no result for \(id)" }
     }
 
-    /// What `ensureSubscription()` found and did, for the `hub` log line.
+    /// What `ensureSubscription(_:)` found and did, for the `hub` log line.
     enum Outcome: Equatable {
         /// The fetch by id found it; nothing was written.
         case found
@@ -80,14 +80,14 @@ enum HubPush {
         }
     }
 
-    /// Saves `subscription` (the turn's, by default) unless a fetch by id finds it: one fetch when
+    /// Saves `subscription` unless a fetch by id finds it: one fetch when
     /// it does. The caller only calls it against the real store.
     ///
     /// The save is judged by its own result for this id: the call throws only for the whole
     /// request, a subscription the server refused is in its per-item result, and a result with no
     /// entry for the id is a save that did not happen. The read back after a save tells a
     /// subscription the server does not answer for by id from one that is gone by the next launch.
-    static func ensureSubscription(_ subscription: CKSubscription = subscription()) async throws -> Outcome {
+    static func ensureSubscription(_ subscription: CKSubscription) async throws -> Outcome {
         let database = CKContainer(identifier: TopoCloudKit.containerIdentifier).privateCloudDatabase
         let id = subscription.subscriptionID
         if try await isThere(id, database) { return .found }

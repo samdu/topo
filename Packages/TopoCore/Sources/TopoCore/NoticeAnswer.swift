@@ -43,13 +43,18 @@ public struct NoticeAnswer: Sendable, Equatable {
     /// Whether the sender has taken the answer up. A withdrawal and an expiry are created done:
     /// there is nothing to do for either.
     public var done: Bool
+    /// Minted by the doer once for its doing and kept across its retries, written with the done
+    /// mark, so a mark that ran out but landed is known as that doer's own (`NoticeAnswers.markDone`).
+    /// Nil until a doer marks it, and on a withdrawal or an expiry, which nobody does.
+    public var marker: String?
     /// What doing the button came to, written once it is done: an exit (`0`, `1`, a `run`'s
     /// status) or one of `namedStatuses`; never words. Nil while not done, and on a done answer
     /// whose doing has not said, which a reader says as not confirmed.
     public var status: String?
     var changeTag: String?
 
-    /// The statuses that are not an exit.
+    /// The statuses that are not an exit, as written today. A reader takes any lowercase token
+    /// (`isStatus`), so a status a later build names does not take the record down on this one.
     public static let namedStatuses: Set<String> = ["needs-permission"]
     /// The longest notice id and button id a record carries.
     public static let noticeLimit = 64
@@ -74,19 +79,21 @@ public struct NoticeAnswer: Sendable, Equatable {
     }
 
     /// The asker's withdrawal.
-    public static func withdrawal(of notice: String, sentBy sender: DeviceID, from device: DeviceID, at: Date) -> NoticeAnswer {
-        NoticeAnswer(notice: notice, outcome: .withdrawn, button: nil, sender: sender, device: device, at: at)
+    public static func withdrawal(of notice: String, sentBy sender: DeviceID, from device: DeviceID, at: Date,
+                                  nonce: String = UUID().uuidString.lowercased()) -> NoticeAnswer {
+        NoticeAnswer(notice: notice, outcome: .withdrawn, button: nil, sender: sender, device: device, at: at, nonce: nonce)
     }
 
     /// The default `button`, given for a notice nobody answered by its expiry.
     public static func expiry(of notice: String, to button: String, sentBy sender: DeviceID, from device: DeviceID,
-                              at: Date) -> NoticeAnswer {
-        NoticeAnswer(notice: notice, outcome: .expired, button: button, sender: sender, device: device, at: at)
+                              at: Date, nonce: String = UUID().uuidString.lowercased()) -> NoticeAnswer {
+        NoticeAnswer(notice: notice, outcome: .expired, button: button, sender: sender, device: device, at: at, nonce: nonce)
     }
 
     /// The answer a record holds, or nil for one that does not read as an answer: of another type,
     /// under a name that is not its notice's, with an id, an outcome or a status out of shape, a
-    /// withdrawal with a button, or any other outcome without one.
+    /// withdrawal with a button, any other outcome without one, or a marker or a status on an
+    /// answer not done.
     public init?(record: Record) {
         guard record.type == Self.recordType,
               let notice = record.string("notice"), Self.isNoticeID(notice), record.id == Self.recordID(notice: notice),
@@ -101,6 +108,8 @@ public struct NoticeAnswer: Sendable, Equatable {
         guard (outcome == .withdrawn) == (button == nil) else { return nil }
         let status = record.string("status")
         if let status { guard done == 1, Self.isStatus(status) else { return nil } }
+        let marker = record.string("marker")
+        if let marker { guard done == 1, !marker.isEmpty else { return nil } }
         self.notice = notice
         self.outcome = outcome
         self.button = button
@@ -110,6 +119,7 @@ public struct NoticeAnswer: Sendable, Equatable {
         self.nonce = nonce
         self.done = done == 1
         self.status = status
+        self.marker = marker
         self.changeTag = record.changeTag
     }
 
@@ -123,6 +133,7 @@ public struct NoticeAnswer: Sendable, Equatable {
         ]
         if let button { fields["button"] = .string(button) }
         if let status { fields["status"] = .string(status) }
+        if let marker { fields["marker"] = .string(marker) }
         return Record(type: Self.recordType, id: Self.recordID(notice: notice), fields: fields, changeTag: changeTag)
     }
 
@@ -138,9 +149,11 @@ public struct NoticeAnswer: Sendable, Equatable {
             && id.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" || $0 == "_" }
     }
 
-    /// An exit, `-` and up to ten digits, or one of `namedStatuses`.
+    /// An exit, `-` and up to ten digits, or a named status: a lowercase token of letters and
+    /// dashes, up to 24 (`needs-permission`). Never words.
     public static func isStatus(_ status: String) -> Bool {
-        if namedStatuses.contains(status) { return true }
+        if (1...24).contains(status.count), status.first != "-",
+           status.unicodeScalars.allSatisfy({ ("a"..."z").contains($0) || $0 == "-" }) { return true }
         let digits = status.hasPrefix("-") ? status.dropFirst() : Substring(status)
         return (1...10).contains(digits.count) && digits.unicodeScalars.allSatisfy { ("0"..."9").contains($0) }
     }
@@ -160,6 +173,9 @@ public enum NoticeAnswers {
         case badStatus
         /// The record kept moving under three writes in a row.
         case contended(RecordID)
+        /// An answer the reader would refuse, so it is not written: a notice or button id out of
+        /// shape, or an outcome without its button.
+        case malformed
     }
 
     public enum Created: Equatable, Sendable {
@@ -179,6 +195,9 @@ public enum NoticeAnswers {
         var fresh = answer
         fresh.changeTag = nil
         fresh.status = nil
+        fresh.marker = nil
+        fresh.done = answer.outcome == .withdrawn || answer.outcome == .expired
+        guard fresh.outcome != .late, NoticeAnswer(record: fresh.record) != nil else { throw Failure.malformed }
         do {
             let saved = try await database.save(fresh.record)
             guard let made = NoticeAnswer(record: saved) else { throw Failure.unreadable(saved.id) }
@@ -202,21 +221,26 @@ public enum NoticeAnswers {
         /// This call marked it done: its caller is the one doer, and does the button's action
         /// (or, `late`, does nothing).
         case marked(NoticeAnswer)
-        /// It was done already, by another doer or a redelivery: nothing is to be done.
+        /// It was done already, by another doer (another `marker`), or it is a withdrawal or an
+        /// expiry: nothing is to be done.
         case alreadyDone(NoticeAnswer)
     }
 
-    /// Marks the answer done, over the read it was handed, before its action is done: the one
-    /// doer is the call that answers `marked`. `late` marks a tap that came to its doer past the
-    /// window as `late` rather than done as answered; it is done either way. A refused tag is read
-    /// again and judged over what is there now, at most three times.
-    public static func markDone(_ answer: NoticeAnswer, late: Bool = false,
+    /// Marks the answer done under `marker`, over the read it was handed, before its action is
+    /// done: the one doer is the call that answers `marked`. The doer mints `marker` once for its
+    /// doing and hands the same one to every retry, so a mark that ran out but landed answers
+    /// `marked` to that retry, and to no other doer. `late` marks a tap that came to its doer
+    /// past the window as `late` rather than done as answered; it is done either way. A refused
+    /// tag is judged over the record the refusal carries, at most three times.
+    public static func markDone(_ answer: NoticeAnswer, by marker: String, late: Bool = false,
                                 in database: any RecordDatabase) async throws -> Marked {
+        precondition(!marker.isEmpty, "a done mark needs a marker")
         var current = answer
         for _ in 0..<3 {
-            if current.done { return .alreadyDone(current) }
+            if current.done { return current.marker == marker ? .marked(current) : .alreadyDone(current) }
             var marking = current
             marking.done = true
+            marking.marker = marker
             if late, marking.outcome == .answered { marking.outcome = .late }
             do {
                 let saved = try await database.save(marking.record)
