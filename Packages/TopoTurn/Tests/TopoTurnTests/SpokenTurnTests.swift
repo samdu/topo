@@ -12,8 +12,8 @@ struct SpokenTurnTests {
         #expect(SpokenTurn.words("where are my keys?", spoken: false) == "where are my keys?")
     }
 
-    /// The line says each thing the mind is told: read aloud, a few short sentences, a tool call
-    /// said plainly for its seconds of silence, a code block or a table named rather than read,
+    /// The line says each thing the mind is told: read aloud, a few short sentences, a tool call's
+    /// seconds of silence, a code block or a table named rather than read,
     /// and multi-step work delegated.
     @Test func theLineSaysEachThingTheMindIsTold() {
         let line = SpokenTurn.line.lowercased()
