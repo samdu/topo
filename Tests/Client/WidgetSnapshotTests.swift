@@ -252,7 +252,11 @@ final class WidgetSnapshotTests: XCTestCase {
 
     /// The same, for the pixels `matching` takes among those well off the ground's colour.
     private func ink(in chart: WidgetNode.Chart, matching: (UInt8, UInt8, UInt8) -> Bool) throws -> (box: CGRect, area: Double) {
-        let image = try Self.render(.chart(chart), family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false)
+        try ink(in: .chart(chart), matching: matching)
+    }
+
+    private func ink(in node: WidgetNode, matching: (UInt8, UInt8, UInt8) -> Bool) throws -> (box: CGRect, area: Double) {
+        let image = try Self.render(node, family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false)
         let pixels = Self.pixels(image)
         let ground = Array(pixels[0..<3])
         var (left, right, top, bottom, count) = (Int.max, Int.min, Int.max, Int.min, 0)
@@ -302,6 +306,18 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(band.box.height, 138 * 0.6, accuracy: 2)
         XCTAssertEqual(band.box.width, 138, accuracy: 2)
         XCTAssertEqual(try ink(0, in: banded).box.height, 4, accuracy: 1, "the band covers the line")
+    }
+
+    /// A row of fixed height beside a chart does not press its plot below the floor.
+    func testAChartsPlotKeepsItsFloorBesideFixedRows() throws {
+        let band = WidgetNode.Chart(series: [.init(points: [.init(x: 0, y: 5), .init(x: 10, y: 5)], colour: Self.blue)],
+                                    band: .init(spans: [.init(x: 0, low: 0, high: 10), .init(x: 10, low: 0, high: 10)], colour: Self.red),
+                                    x: Self.tenth, y: Self.tenth)
+        let column = WidgetNode.stack(.init(axis: .vstack, children: [.chart(band), .shape(.init(colour: Self.green, height: 100))]))
+        let red = try ink(in: column) { $0 > 180 && $1 < 90 && $2 < 90 }
+        XCTAssertEqual(red.box.height, WidgetChartView.plotFloor, accuracy: 2, "the plot was pressed below its floor")
+        let alone = try ink(in: .chart(band)) { $0 > 180 && $1 < 90 && $2 < 90 }
+        XCTAssertEqual(alone.box.height, 138, accuracy: 2, "a chart with the room has all of it")
     }
 
     /// A marker is a dot at its point with its words on the side asked for, held inside the
