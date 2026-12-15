@@ -59,7 +59,7 @@ Each entry is pinned to the test that catches it, in the slice named.
 5. **A tap after the expiry.**
     - The notice carries its expiry: in the app group for a phone notice, and in the push for a hub notice.
     - A tap after it creates the answer as the default, `expired`, never as the tap's button.
-    - A tap is judged by the tap's own time, journalled with the owed answer, never by the time of a retry. A tap made before the expiry whose create failed and is sent again after the expiry stays the tap's answer.
+    - A tap is judged by the tap's own time, journalled with the owed answer, never by the time of a retry. A tap made before the expiry whose create failed and is sent again after the expiry is still sent as the tap's answer. It wins only if no expiry, withdrawal or other tap created the record first (Review Focus 1); otherwise it is `taken`.
     - A hub notice's push carries its default's position (*How a notice travels*), so a phone that never read the record can still create the default.
     - No one runs the default's `do`, since nobody pressed it.
     - Pins: `NoticeActionsTests.tapAfterExpiryAnswersDefault`, `retryAfterExpiryKeepsEarlierTap` and `uncachedHubNoticeExpiresToDefault` (slice 4).
@@ -67,7 +67,8 @@ Each entry is pinned to the test that catches it, in the slice named.
     - The action carries `.authenticationRequired` when `WidgetAction.unlockReason` names its `do`, when it says `"unlock": true`, or under `--unlock`.
     - The handler judges the rule again from the notice. It reads "unlocked" as the phone's protected data being available at the handler's start: `isProtectedDataAvailable` "is [false] if data protection is enabled and the device is currently locked" ([isProtectedDataAvailable](https://developer.apple.com/documentation/uikit/uiapplication/isprotecteddataavailable)). It does nothing for a response without it. So a sensitive button tapped on the watch while the phone is locked in a pocket does nothing and says so on its tap line.
     - A `run` on a tap that did not come unlocked runs on the table that refuses a lock's or a door's `home` target (`WidgetActions`' `table`). One that came unlocked runs on `unlockedTable`, which sets them, as `WidgetTaps` chooses for a widget.
-    - Pins add `NoticeActionsTests.unlockedLockTargetRuns` (slice 6).
+    - The unlock reading is journalled with the tap. A retry takes it from the journal and judges no unlock again, so a tap that did not come unlocked never runs on `unlockedTable` at a later foreground, and a sensitive tap that did is not dropped by a retry while the phone is locked.
+    - Pins add `NoticeActionsTests.unlockedLockTargetRuns` and `retryKeepsTapsUnlockReading` (slice 6).
     - Pins: `NoticeActionsTests.sensitiveWithoutUnlockDoesNothing` and `NotifyToolTests.actionCarriesUnlock` (slices 4, 6).
 7. **A notice outliving its login.**
     - Notices, owed answers and `turn` presses are kept under the door's login (`ShareStore`, as `TimerPresses` keeps a press), not under the in-memory epoch.
@@ -81,9 +82,10 @@ Each entry is pinned to the test that catches it, in the slice named.
 9. **Words in a log.** A tap line or mark carries the notice id, the button id, the kind and the status. It never carries a title, the detail, a URL, a header or a body. Pins: `NoticeActionsTests.tapLineCarriesNoWords` and `HubNoticeTests.markCarriesNoWords` (slices 4, 5).
 10. **A `turn` button that becomes two turns or none.**
     - It is kept as a timer's press is: a `Share` under a nonce minted once for the tap and journalled with the owed answer, drained through the store.
-    - The share is kept before the answer is marked done, and a keep first asks the store whether a share of that nonce is already there. So a process ended between the keep and the mark keeps the turn once, and the retry marks it done.
+    - The share is kept before the answer is marked done. A retry may keep it again under the same nonce, including after the first was drained, and the drain's `Harness.willSend(_:nonce:)` puts nothing on the line for a nonce already on the line or in the log. So a process ended between the keep and the mark makes one turn, and the retry marks it done.
+    - The share is of a new kind, `.notice`, with the notice and the button in `from` and the mind's words for the button in `text`, kept at the send under the door's login as a timer's are. Its marking line is `notice <id>: <button title>`, ahead of the words.
     - A keep the store refuses (`tooMany`, signed out) marks the answer done with a failed status and puts nothing on the line, which the mind reads as a failure.
-    - Pins: `NoticeActionsTests.turnTapIsOneTurn` (a redelivery and a second drain), `turnKeptThenKilledBeforeDone` (the restart at the boundary) and `turnRefusedByStoreSaysSo` (slice 6).
+    - Pins: `NoticeActionsTests.turnTapIsOneTurn` (a redelivery and a second drain), `turnKeptThenKilledBeforeDone` (the restart at the boundary, with the share both still kept and already drained) and `turnRefusedByStoreSaysSo` (slice 6).
 11. **A button drawn that the notice does not hold.** The content extension and the watch controller draw buttons only from a payload `NoticeButtons` reads whole, and draw none from one it refuses or finds cut. The watch controller draws no foreground button. Pins: `NoticeButtonsTests.cutPayloadDrawsNoButtons` and `NoticeButtonsTests.watchDrawsNoForegroundButton` (slice 1).
 
 ## The forms
@@ -121,11 +123,12 @@ topo notify cancel ID            withdraws it, pending or shown
     - `url` and `open` are foreground buttons, which the phone draws and the watch does not (*The category and its buttons*).
     - A button without `do` is an answer. Every button records its id as the answer, whatever else it does.
     - A `turn` is a turn only because the document names one. It is a phone notice's alone.
-- **`--expires SPAN --default ID`:** an unanswered notice is answered `ID`, marked `expired` (*Lifetime*).
+- **`--expires SPAN --default ID`:** an unanswered notice is answered `ID`, marked `expired` (*Lifetime*). `ID` is one of the notice's buttons, since a hub notice's push names the default by its position.
 - **`wait`** waits 60 s by default. It answers by reading the record every 2 s, and earlier when the answer's push wakes it. The phone's `topo` call is bounded at 90 s (`ToolService.defaultBound`) and the hub's at 190 s, so 60 s fits both. An asker that will wait longer calls it again.
 - **Reserved titles:** `answer`, `answers` and `wait` join `list`, `cancel`, `delivered` and `settings` as words a notification is not titled.
 - **`topo decide`**, the issue comment's name for this, is not a second tool. A decision is `topo notify` with `--action`, and help says so.
 - **The hub's forms** are the same, less `--at` and `--in`, which the hub has never had (`docs/hub.md`), and less `turn`, `url` and `open` (*Both sides*).
+- **A notice the hub sends by remote call** (`topo --device iphone notify`) is held to the hub's forms: no `turn`, `url` or `open`, as Review Focus 8 judges it.
 - **A call that needs Topo in front** (`WidgetAction.needsFront`, today `files pick`) is refused as a `run` at the send: a notice's tap runs in the background, and the unlock does not bring Topo forward.
 
 ## The category and its buttons
@@ -135,7 +138,7 @@ topo notify cancel ID            withdraws it, pending or shown
 **On the phone**, a new notification content extension, `TopoNotice`, lists `topo.notice` in `UNNotificationExtensionCategory`.
 
 - It reads the buttons with `NoticeButtons` and sets them with `NSExtensionContext.notificationActions` (iOS 12; [notificationActions](https://developer.apple.com/documentation/foundation/nsextensioncontext/notificationactions), a page with no discussion).
-- It reads them from the notification's `userInfo`, for both kinds: their ids, titles and flags, and no `do`. A phone notice's `do` stays in the app group. The watch cannot reach that group, and a forwarded notification brings its `userInfo` with it.
+- It reads them from the notification's `userInfo`, for both kinds: their ids, titles and flags (unlock, destructive, foreground), and no `do`. A phone notice's `do` stays in the app group. The watch cannot reach that group, and a forwarded notification brings its `userInfo` with it.
 - The system shows actions in the full interface a press opens ([Customizing the appearance of notifications](https://developer.apple.com/documentation/usernotificationsui/customizing-the-appearance-of-notifications)), which is where the extension runs.
 - It implements no `didReceive(_:completionHandler:)`, so "the system delivers the selected action to your app for handling" ([UNNotificationContentExtension](https://developer.apple.com/documentation/usernotificationsui/unnotificationcontentextension)).
 
@@ -195,7 +198,7 @@ If question 5 finds the watch handles a hub notice's tap itself, `TopoWatch` get
 - **Plainly:** a hub notice opened on a phone that was not woken, or on the watch, shows the title, the crumb and the buttons, and no detail.
 - **A service extension is not taken.** A push with `shouldSendMutableContent` passes through a notification service extension, used "to modify the notification's content or download content related to the extension" before it is shown ([UNNotificationServiceExtension](https://developer.apple.com/documentation/usernotifications/unnotificationserviceextension), [shouldSendMutableContent](https://developer.apple.com/documentation/cloudkit/cksubscription/notificationinfo-swift.class/shouldsendmutablecontent)). It could fetch the record and put the whole detail in the body on a phone the push did not wake.
     - The cost is a third extension target, an App ID, and CloudKit and the store's reads inside it, under a time limit Apple does not state. That is about 8 h, follow-up C.
-    - It changes nothing on the watch, where the detail is drawn from the body the phone was handed.
+    - What it would change on the watch is unknown: Apple's pages do not say whether a forwarded notification carries the body the service extension wrote.
 - **Byte budget:** a maximal hub notice is about 450 bytes of fields beside the payload's own keys, under the 4 KB however wide its characters. Slice 2 sends one and a device box checks it arrives whole.
 
 **The hub does a hub notice's buttons.** The tapped device only creates the answer: it holds none of the hub's secrets and may be away from the home network. The hub reads open answers in two ways:
@@ -222,8 +225,8 @@ How an agent outside the hub's Mac runs a command there is that agent's business
 `TopoAppDelegate`'s `userNotificationCenter(_:didReceive:)` splits the identifier into notice and button. It hands them to `NoticeActions`, built as `WidgetActions` is, with the database, the tool table, the request performer, a clock, the door and `LoginLife` handed in. The handler then:
 
 1. **Reads the notice:** from the app group for a phone notice, from the push's `userInfo` for a hub notice. If there is none, if it was kept under another login, or if the phone is signed out, it writes a tap line and nothing else.
-2. **Checks the unlock** (Review Focus 6).
-3. **Journals the owed answer** under a nonce minted here: the button, the nonce, the tap's time and the login. The expiry is judged from this tap's time (Review Focus 5), here and at every retry.
+2. **Reads the unlock** and judges it (Review Focus 6). A retry skips this step and uses the reading journalled with the tap.
+3. **Journals the owed answer** under a nonce minted here: the button, the nonce, the tap's time, the unlock reading and the login. The expiry is judged from this tap's time (Review Focus 5), here and at every retry.
 4. **Creates `NoticeAnswer`:** the button, the device, the tap's time, the nonce and `done: false`.
     - If a record with another nonce is already there, the tap is `taken` and the journal entry is removed.
     - If the create fails, the journal entry stays owed. It is sent again at the next launch, foreground or push, by the same steps, and acted on only within the window.
@@ -232,7 +235,7 @@ How an agent outside the hub's Mac runs a command there is that agent's business
     - `request`: the record is marked done, then the request goes through `ControlRequest.perform`.
     - `turn`: the `Share` is kept first, then the record is marked done (Review Focus 10). It is drained in the background on a locked phone, so it is one turn and works from the watch.
     - `url`, `open`: foreground buttons, on the phone alone. The record is marked done and the app opens the URL, or itself, once it is in front.
-    - The status (an exit, or `0` or `1`, never words) goes on the record.
+    - The status (an exit, or `0` or `1`, never words) goes on the record. A `run` that met a permission never asked, which `PermissionBroker.unasked` leaves undone, is recorded `needs-permission`, so the mind can tell it from a failure and ask the person to open Topo.
 6. **Removes the journal entry** and writes a tap line, through the bounded ring `SurfaceStore.appendTap` keeps for widget taps, factored out of it so a notice's tap carries no widget outcome.
 
 All of this runs inside `beginBackgroundTask`, and the completion handler is called at the end. The notices, the journal and the taps sit in the app group's `Surfaces/` beside what widget taps read from the background. That folder is `completeUntilFirstUserAuthentication`, which a locked phone can read: "Users can respond to actions while the device is locked" ([Declaring your actionable notification types](https://developer.apple.com/documentation/usernotifications/declaring-your-actionable-notification-types)).
