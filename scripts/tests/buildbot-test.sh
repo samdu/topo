@@ -16,18 +16,26 @@ trap 'rm -rf "$work"' EXIT
 awk '/<<.BUILDBOT_RUN.$/ { on = 1; next } /^BUILDBOT_RUN$/ { done = 1; exit } on { print } END { exit !done }' "$doc" > "$work/run.sh" \
   && grep -q 'cmd.sh' "$work/run.sh" || { fail "no whole BUILDBOT_RUN heredoc in $doc"; exit 1; }
 
-# A worktree whose scripts, and a PATH whose xcodebuild, swift and build tools, say they ran.
+# A worktree whose scripts, and a PATH whose xcodebuild, swift and build tools, say they ran: each
+# writes its name, every argument it was given in brackets, and the two variables a command here sets.
 tree="$work/tree"; bin="$work/bin"; ran="$work/ran"
 mkdir -p "$tree/scripts" "$bin" "$work/ota"
 for f in "$tree/scripts/validate-and-push.sh" "$tree/scripts/archive-upload.sh" "$tree/scripts/build-ish.sh" \
          "$tree/scripts/fetch-phonon.sh" "$work/ota/publish-topo.sh" "$bin/xcodebuild" "$bin/swift"; do
-  printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$(basename "$f")" "$ran" > "$f"
+  printf '#!/bin/sh\n{ printf %%s "%s"; printf " [%%s]" "$@"; echo " env [${TOPO_VALIDATE_SLOTS-}] [${BUILD-}]"; } >> "%s"\n' "$(basename "$f")" "$ran" > "$f"
   chmod +x "$f"
 done
 
 # runs <case> <want: run|refused> <command> [the script that ran, for run: validate-and-push.sh by default]
+# A command that runs is run by the wrapper and again by bash alone in the worktree, and what the
+# fakes were given must be the same both times: the wrapper hands on every argument and assignment.
 runs() {
-  local r="$work/run-$RANDOM$RANDOM" exit_code
+  local r="$work/run-$RANDOM$RANDOM" exit_code want=""
+  if [ "$2" = run ]; then
+    rm -f "$ran"; printf '%s\n' "$3" > "$work/direct.sh"
+    (cd "$tree" && PATH="$bin:$PATH" bash "$work/direct.sh" < /dev/null > /dev/null 2>&1)
+    want="$(cat "$ran" 2>/dev/null)"
+  fi
   mkdir "$r"; cp "$work/run.sh" "$r/run.sh"
   printf '%s\n' "$tree" > "$r/worktree"
   printf '%s\n' "$3" > "$r/cmd.sh"
@@ -36,7 +44,8 @@ runs() {
   exit_code="$(cat "$r/log.exit" 2>/dev/null || echo none)"
   case "$2" in
     run)
-      if [ "$exit_code" = 0 ] && [ "$(cut -d' ' -f1 "$ran" 2>/dev/null)" = "${4:-validate-and-push.sh}" ]; then ok "$1"; else fail "$1: exit $exit_code, ran '$(cat "$ran" 2>/dev/null)', log: $(cat "$r/log" 2>/dev/null)"; fi ;;
+      if [ "$exit_code" = 0 ] && [ "$(cut -d' ' -f1 "$ran" 2>/dev/null)" = "${4:-validate-and-push.sh}" ] && [ "$(cat "$ran")" = "$want" ]; then ok "$1"
+      else fail "$1: exit $exit_code, ran '$(cat "$ran" 2>/dev/null)', bash alone ran '$want', log: $(cat "$r/log" 2>/dev/null)"; fi ;;
     refused)
       if [ "$exit_code" = 125 ] && [ ! -e "$ran" ] && grep -q '^buildbot: refused' "$r/log"; then ok "$1"
       else fail "$1: exit $exit_code, ran '$(cat "$ran" 2>/dev/null)', log: $(cat "$r/log" 2>/dev/null)"; fi ;;
@@ -56,6 +65,8 @@ runs "a publish" run "$work/ota/publish-topo.sh --dev 922" publish-topo.sh
 runs "an upload with its build number" run 'BUILD=412 scripts/archive-upload.sh --upload --voice' archive-upload.sh
 runs "a validation with its output joined" run 'scripts/validate-and-push.sh 2>&1'
 runs "a validation with a comment after it" run "scripts/validate-and-push.sh # the widget's PR"
+runs "a hold whose script is named in quotes" run '"scripts/validate-and-push.sh" --hold -- xcodebuild build'
+runs "a publish named by a quoted absolute path" run "'$work/ota/publish-topo.sh' --dev 922" publish-topo.sh
 
 # Holds whose quoting a shell reads one way and a naive reader another, each read off a heredoc as written.
 cmd() { cat; }
@@ -118,6 +129,15 @@ xcodebuild build
 scripts/validate-and-push.sh
 CMD
 )"
+runs "a build in a substitution between apostrophes in double quotes" refused "$(cmd <<'CMD'
+scripts/validate-and-push.sh "it's $(xcodebuild build) Sam's"
+CMD
+)"
+runs "a build in backquotes between apostrophes in double quotes" refused "$(cmd <<'CMD'
+scripts/validate-and-push.sh "it's `xcodebuild build` Sam's"
+CMD
+)"
+runs "a build named in quotes" refused '"xcodebuild" build'
 runs "a build after an unclosed quote" refused "scripts/validate-and-push.sh 'x
 xcodebuild build"
 

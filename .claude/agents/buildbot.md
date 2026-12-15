@@ -49,7 +49,7 @@ cat > "$r/cmd.sh" <<'<name>'
 cat > "$r/run.sh" <<'BUILDBOT_RUN'
 r=$(dirname "$0"); echo $$ > "$r/pid"
 cd "$(cat "$r/worktree")" || { echo "buildbot: cannot cd to the worktree" > "$r/log"; echo 125 > "$r/log.exit.part"; mv "$r/log.exit.part" "$r/log.exit"; exit; }
-perl -0777 -ne 'my $w = qr{[^\s;&|()<>\x60]}; s/\\.|\$\x27(?:\\.|[^\x27\\])*\x27|\x27[^\x27]*\x27|"(?:\\.|\$(?!\()|[^"\\\$\x60])*"|(?<!\S)#[^\n]*/substr($&,0,1) eq "#" ? "" : "Q"/gse; s/[0-9]*>&[0-9]+//g; exit(/\A\s*(?:\w+=$w*[ \t]+)*(?:$w*\/)?(?:validate-and-push|publish-topo|archive-upload)\.sh(?:[ \t]+$w+)*\s*\z/ ? 0 : 1)' "$r/cmd.sh" || { echo "buildbot: refused: not one call of validate-and-push.sh, publish-topo.sh or archive-upload.sh; a build or a test runs inside a hold, scripts/validate-and-push.sh --hold --limit TIME -- bash -c COMMAND" > "$r/log"; echo 125 > "$r/log.exit.part"; mv "$r/log.exit.part" "$r/log.exit"; exit; }
+perl -0777 -ne 'my $w = qr{[^\s;&|()<>\x60]}; s/\\.|\$\x27(?:\\.|[^\x27\\])*\x27|\x27([^\x27]*)\x27|"((?:\\.|\$(?!\()|[^"\\\$\x60])*)"|((?<!\S)#[^\n]*)|[\x27"]/my $q = $1 \/\/ $2; defined $3 ? "" : $& =~ m{\A[\x27"]\z} ? ";" : defined $q && $q =~ m{\A[\w.\/~+@:=,%-]+\z} ? $q : "Q"/gse; s/[0-9]*>&[0-9]+//g; exit(/\A\s*(?:\w+=$w*[ \t]+)*(?:$w*\/)?(?:validate-and-push|publish-topo|archive-upload)\.sh(?:[ \t]+$w+)*\s*\z/ ? 0 : 1)' "$r/cmd.sh" || { echo "buildbot: refused: not one call of validate-and-push.sh, publish-topo.sh or archive-upload.sh; a build or a test runs inside a hold, scripts/validate-and-push.sh --hold --limit TIME -- bash -c COMMAND" > "$r/log"; echo 125 > "$r/log.exit.part"; mv "$r/log.exit.part" "$r/log.exit"; exit; }
 set -m
 bash -c 'trap : HUP; . "$0"' "$r/cmd.sh" < /dev/null > "$r/log" 2>&1 &
 p=$!
