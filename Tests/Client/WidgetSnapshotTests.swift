@@ -481,7 +481,8 @@ final class WidgetSnapshotTests: XCTestCase {
         let wide = WidgetNode.stack(.init(axis: .hstack, children: [.text(.init(text: "Go")), .shape(.init(colour: red, width: 400, height: 10))]))
         XCTAssertEqual(try inked(wide).width, 170, accuracy: 1, "a 400-point side was not drawn at its size")
         let beside = WidgetNode.stack(.init(axis: .hstack, children: [.image(.init(name: "photo")), .shape(.init(colour: red, height: 10))]))
-        XCTAssertEqual(try inked(beside).width, 138, accuracy: 2, "a side left out did not take the image's room")
+        // All of the row but the stack's spacing, which stays beside the image drawn at no width.
+        XCTAssertEqual(try inked(beside).width, 138 - 8, accuracy: 2, "a side left out did not take the image's room")
     }
 
     /// The default written for a reply whose every word is a sentinel holds none of it on a
