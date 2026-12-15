@@ -129,7 +129,7 @@ final class WidgetDocumentTests: XCTestCase {
     /// Each bad part costs itself alone: the first line stands, with its range.
     func testABadPartOfAChartCostsItselfAlone() throws {
         let cases: [(String, String)] = [
-            (#""series": [{"points": [[6, 50], "x", [7], [8, 1, 2], [9, true], [6, 51], [12, 64], [18, 58]]}]"#, "has 5 that are not [x, y], each x once, the first at 1"),
+            (#""series": [{"points": [[6, 50], "x", [7], [8, 1, 2], [9, true], [6, 51], [12, 64], [18, 58]]}]"#, "has 5 that are not [x, y], of numbers within a billion of 0, each x once, the first at 1"),
             (#""series": [{"points": [[6, 50], [12, 64], [18, 58]], "width": 9}]"#, "width is 9.0"),
             (#""series": [{"points": [[6, 50], [12, 64], [18, 58]]}, {"points": [[1, 2]]}]"#, "series[1].points has fewer than the two points"),
             (#""series": [{"points": [[6, 50], [12, 64], [18, 58]]}, 4]"#, "series[1] is not an object"),
