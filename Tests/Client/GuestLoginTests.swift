@@ -364,6 +364,14 @@ final class GuestLoginTests: XCTestCase {
         XCTAssertFalse(why.contains("claudeAiOauth"), why)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         try FileManager.default.removeItem(at: file)
+        // A link to a file the guest cannot open is not followed to it.
+        let elsewhere = home.appendingPathComponent("elsewhere")
+        try Data("x".utf8).write(to: elsewhere)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: elsewhere.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: elsewhere.path) }
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: elsewhere.path)
+        XCTAssertEqual(GuestLogin.credential(at: file), .gone("the credentials file is not a file"))
+        try FileManager.default.removeItem(at: file)
         try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "/dev/zero")
         XCTAssertEqual(GuestLogin.credential(at: file), .gone("the credentials file is not a file"))
         try FileManager.default.removeItem(at: file)

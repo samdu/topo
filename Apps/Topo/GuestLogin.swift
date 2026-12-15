@@ -141,8 +141,9 @@ struct GuestLogin: ClaudeLogin {
     /// it: the folder is opened with no link followed, the file looked at in it with no link
     /// followed, and opened and closed at once. A file that is there and cannot be opened (its
     /// protection class before the first unlock) rests, and Claude Code's word that it is signed
-    /// out is not taken; no file, anything but a file, a link, or a file that opens, which Claude
-    /// Code could read too, is gone, and its word stands. Only the state is said, never a path
+    /// out is not taken; anything else (no file, anything but a file, a link, a folder that cannot
+    /// be opened or looked in, or a file that opens, which Claude Code could read too) is gone,
+    /// and its word stands. Only the state is said, never a path
     /// the guest made or anything the file holds.
     nonisolated static func credential(at file: URL) -> CredentialCheck {
         let folder = Darwin.open(file.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -150,7 +151,7 @@ struct GuestLogin: ClaudeLogin {
             let failure = errno
             if failure == ENOENT { return .gone("no .claude folder") }
             if failure == ELOOP || failure == ENOTDIR { return .gone(".claude is not a folder") }
-            return .rests(".claude cannot be opened (\(String(cString: strerror(failure))))")
+            return .gone(".claude cannot be opened (\(String(cString: strerror(failure))))")
         }
         defer { Darwin.close(folder) }
         let name = file.lastPathComponent
@@ -158,7 +159,7 @@ struct GuestLogin: ClaudeLogin {
         guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
             let failure = errno
             return failure == ENOENT ? .gone("no credentials file")
-                : .rests("the credentials file cannot be looked at (\(String(cString: strerror(failure))))")
+                : .gone("the credentials file cannot be looked at (\(String(cString: strerror(failure))))")
         }
         guard info.st_mode & S_IFMT == S_IFREG else { return .gone("the credentials file is not a file") }
         let opened = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
