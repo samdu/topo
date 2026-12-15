@@ -424,9 +424,9 @@ struct WidgetChartView: View {
         }
     }
 
-    static let labelGap: CGFloat = 2
+    nonisolated static let labelGap: CGFloat = 2
     /// The most of the chart's width its y labels take; the plot has the rest.
-    static let yLabelShare: CGFloat = 0.4
+    nonisolated static let yLabelShare: CGFloat = 0.4
 
     /// Each label at its number on the plot's edge, pinned at the same fraction of its own width or
     /// height as its number is of the axis: an end's label is flush with that end, a middle one
