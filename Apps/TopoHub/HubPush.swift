@@ -37,12 +37,32 @@ enum HubPush {
         return subscription
     }
 
-    /// A save whose results have no entry for the subscription's id.
-    struct SaveUnanswered: Error, CustomStringConvertible {
-        var description: String { "the save answered with no result for \(HubPush.subscriptionID)" }
+    /// The push that tells the hub a notice was answered (`NoticeAnswer`), under its own id,
+    /// `hub-notice-answered`: on an answer's creation, silently, `sequence > 0` as above. Saved
+    /// beside `hub-turn-created` and judged apart from it, so a store whose schema has no
+    /// `NoticeAnswer` yet refuses this one alone.
+    static let answerSubscriptionID = "hub-notice-answered"
+
+    static func answerSubscription() -> CKQuerySubscription {
+        let subscription = CKQuerySubscription(
+            recordType: NoticeAnswer.recordType,
+            predicate: NSPredicate(format: "sequence > 0"),
+            subscriptionID: answerSubscriptionID,
+            options: [.firesOnRecordCreation])
+        subscription.zoneID = TopoCloudKit.zoneID
+        let info = CKSubscription.NotificationInfo()
+        info.shouldSendContentAvailable = true
+        subscription.notificationInfo = info
+        return subscription
     }
 
-    /// What `ensureSubscription()` found and did, for the `hub` log line.
+    /// A save whose results have no entry for the subscription's id.
+    struct SaveUnanswered: Error, CustomStringConvertible {
+        let id: String
+        var description: String { "the save answered with no result for \(id)" }
+    }
+
+    /// What `ensureSubscription(_:)` found and did, for the `hub` log line.
     enum Outcome: Equatable {
         /// The fetch by id found it; nothing was written.
         case found
@@ -60,27 +80,28 @@ enum HubPush {
         }
     }
 
-    /// Saves the subscription unless a fetch by id finds it: one fetch when it does. The caller
-    /// only calls it against the real store.
+    /// Saves `subscription` unless a fetch by id finds it: one fetch when
+    /// it does. The caller only calls it against the real store.
     ///
     /// The save is judged by its own result for this id: the call throws only for the whole
     /// request, a subscription the server refused is in its per-item result, and a result with no
     /// entry for the id is a save that did not happen. The read back after a save tells a
     /// subscription the server does not answer for by id from one that is gone by the next launch.
-    static func ensureSubscription() async throws -> Outcome {
+    static func ensureSubscription(_ subscription: CKSubscription) async throws -> Outcome {
         let database = CKContainer(identifier: TopoCloudKit.containerIdentifier).privateCloudDatabase
-        if try await isThere(database) { return .found }
-        let (saved, _) = try await database.modifySubscriptions(saving: [subscription()], deleting: [])
-        guard let result = saved[subscriptionID] else { throw SaveUnanswered() }
+        let id = subscription.subscriptionID
+        if try await isThere(id, database) { return .found }
+        let (saved, _) = try await database.modifySubscriptions(saving: [subscription], deleting: [])
+        guard let result = saved[id] else { throw SaveUnanswered(id: id) }
         _ = try result.get()
-        return .saved(readBack: try? await isThere(database))
+        return .saved(readBack: try? await isThere(id, database))
     }
 
     /// True when a fetch by id finds the subscription, false when the server says it has no such
     /// item; any other failure throws.
-    private static func isThere(_ database: CKDatabase) async throws -> Bool {
+    private static func isThere(_ id: CKSubscription.ID, _ database: CKDatabase) async throws -> Bool {
         do {
-            _ = try await database.subscription(for: subscriptionID)
+            _ = try await database.subscription(for: id)
             return true
         } catch let error as CKError where error.code == .unknownItem {
             return false
