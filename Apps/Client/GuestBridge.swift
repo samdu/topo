@@ -389,8 +389,8 @@ actor GuestBridge: Brain {
 
     private func answering(_ request: BrainRequest) async throws -> Reply {
         let login = self.login
-        // Which of the turns asked were marked spoken, asked before anything here reads the
-        // ledger, so no wait falls between its checks and the send.
+        // Which of the turns asked were marked spoken, asked after the login is taken and before
+        // anything here reads the ledger.
         var spoken: Set<String> = []
         for turn in request.answering {
             if await self.spoken(turn.nonce) { spoken.insert(turn.nonce) }
@@ -805,9 +805,11 @@ actor GuestBridge: Brain {
             return await withCheckedContinuation { hearing[nonce]?.append($0) }
         }
         hearing[nonce] = []
-        // Asked before `begin` reads the ledger, so no wait falls between its checks and the send.
+        // The login the words were given under is taken before the mark is asked, so a sign-out
+        // while it is asked is one `begin` sees; the mark is asked before `begin` reads the ledger.
+        let login = self.login
         let given = SpokenTurn.words(words, spoken: await spoken(nonce))
-        let heard = await begin(given, nonce: nonce, context: context, model: model)
+        let heard = await begin(given, nonce: nonce, context: context, model: model, login: login)
         stopping.remove(nonce)
         (hearing.removeValue(forKey: nonce) ?? []).forEach { $0.resume(returning: heard) }
         return heard
@@ -817,8 +819,8 @@ actor GuestBridge: Brain {
     /// with nothing sent, whenever the ledger cannot say the guest is free to be given them: a
     /// read that failed, an input outstanding whose end is not known or that was cut off. The
     /// turn is then asked by `answer` once it is saved, which reconciles as it always has.
-    private func begin(_ words: String, nonce: String, context known: [Turn]?, model: ClaudeModel) async -> Bool {
-        let login = self.login
+    private func begin(_ words: String, nonce: String, context known: [Turn]?, model: ClaudeModel, login: Int) async -> Bool {
+        guard self.login == login else { return false }
         let context = known ?? []
         guard readLedger() else { return false }
         if holds(nonce), !adrift(nonce) { return true }

@@ -65,6 +65,38 @@ final class GuestBridgeTests: XCTestCase {
         XCTAssertEqual(turns.map(\.text), ["where are my keys?", "In the drawer."], "the line reached the log")
     }
 
+    /// Words marked spoken given ahead of their turn (`hear`) carry the line, and the turn they
+    /// become is answered by that input, the log holding the words alone.
+    func testSpokenWordsGivenAheadCarryTheSpokenLine() async throws {
+        let db = InMemoryRecordDatabase()
+        let (runner, bridge, guest) = try await launch(db, .reply("Paris."), spoken: { $0 == "n1" })
+        let heard = await bridge.hear("capital of France?", nonce: "n1", context: [], model: .sonnet)
+        XCTAssertTrue(heard)
+        XCTAssertEqual(guest.inputs, ["capital of France?\n\n" + SpokenTurn.line])
+        let result = try await runner.run("capital of France?", model: .sonnet, nonce: "n1", known: [])
+        XCTAssertEqual(result.assistant.text, "Paris.")
+        XCTAssertEqual(guest.inputs.count, 1, "the guest was asked again")
+        let turns = try await log(db)
+        XCTAssertEqual(turns.map(\.text), ["capital of France?", "Paris."])
+    }
+
+    /// A sign-out while `hear` asks whether the words were spoken gives the guest nothing and
+    /// writes no ledger: the login is the one the words were given under, not the one after.
+    func testASignOutWhileTheMarkIsAskedGivesTheGuestNothing() async throws {
+        let gate = Gate()
+        let guest = ScriptedGuest(home: home, script: [.reply("Paris.")])
+        let bridge = GuestBridge(conversation: guest, ledger: ledgerFile,
+                                 spoken: { _ in await gate.pass(); return true })
+        let hearing = Task { await bridge.hear("capital of France?", nonce: "n1", context: [], model: .sonnet) }
+        try await eventually("the mark to be asked") { await gate.waiting }
+        await bridge.forget()
+        await gate.open()
+        let heard = await hearing.value
+        XCTAssertFalse(heard)
+        XCTAssertEqual(guest.inputs, [], "words from before the sign-out reached the guest")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ledgerFile.path), "a ledger was written after the sign-out")
+    }
+
     /// A typed turn is given its words alone.
     func testATypedTurnIsNotGivenTheSpokenLine() async throws {
         let db = InMemoryRecordDatabase()
@@ -103,7 +135,7 @@ final class GuestBridgeTests: XCTestCase {
 
     /// Through the harness: a turn `markSpoken` marked reaches the guest with the line, a typed one
     /// after it without, and neither's words in the log change.
-    func testTheHarnessesSpokenMarkReachesTheGuest() async throws {
+    func testTheHarnessMarkReachesTheGuest() async throws {
         let db = InMemoryRecordDatabase()
         let guest = ScriptedGuest(home: home, script: [.reply("In the drawer."), .reply("You're welcome.")])
         let harness = harness(db, guest)
