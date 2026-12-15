@@ -614,12 +614,12 @@ indirect enum WidgetNode: Equatable, Sendable {
         /// What `minutes` draws once the date has come, in place of 0.
         var past: String?
 
-        /// What `minutes` draws at `now`: the whole minutes left to `date`, rounded down, and once
-        /// it has come `past`, or 0. Not the system's own timer format, which at a minute's
+        /// What `minutes` draws at `now`: the whole minutes left to `date`, rounded down, at most
+        /// `furthest`'s, and once it has come `past`, or 0. Not the system's own timer format, which at a minute's
         /// precision draws "7 minutes" rather than a number and has no words for a time gone.
         func minutes(to date: Date, at now: Date) -> String {
             let left = date.timeIntervalSince(now)
-            return left > 0 ? String(Int(left / 60)) : past ?? "0"
+            return left > 0 ? String(Int(min(left, Self.furthest) / 60)) : past ?? "0"
         }
 
         /// How long after a whole minute is left the next number is drawn: at the moment itself that

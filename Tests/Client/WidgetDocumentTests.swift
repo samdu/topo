@@ -143,6 +143,8 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(text.minutes(to: now + 0.0005, at: now), "0")
         XCTAssertEqual(text.minutes(to: now, at: now), "gone")
         XCTAssertEqual(text.minutes(to: now - 600, at: now), "gone")
+        XCTAssertEqual(text.minutes(to: .distantFuture, at: now), String(Int(WidgetNode.Text.furthest / 60)), "past thirty years")
+        XCTAssertEqual(text.minutes(to: Date(timeIntervalSinceReferenceDate: 1e300), at: now), String(Int(WidgetNode.Text.furthest / 60)))
     }
 
     /// From any moment, the number drawn stands until the next one's moment and is another there.
