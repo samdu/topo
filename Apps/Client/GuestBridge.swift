@@ -336,6 +336,9 @@ actor GuestBridge: Brain {
     /// The nonces `hear` is at work on, each with the calls for the same nonce waiting on it.
     private var hearing: [String: [CheckedContinuation<Bool, Never>]] = [:]
     private let heardObserver: @Sendable (GuestHeard) async -> Void
+    /// Whether the turn said under a nonce is marked spoken (`Harness.markSpoken`): its reply will
+    /// be read aloud, so the guest is given `SpokenTurn.line` after its words.
+    private let spoken: @Sendable (String) async -> Bool
     /// Where a request's failure is told (`failing`): the unified log at `notice` outside a test.
     private let note: @Sendable (String) -> Void
 
@@ -344,11 +347,13 @@ actor GuestBridge: Brain {
     init(conversation: any GuestConversation, ledger file: URL,
          observe: @escaping @Sendable (GuestActivity) async -> Void = { _ in },
          heard: @escaping @Sendable (GuestHeard) async -> Void = { _ in },
+         spoken: @escaping @Sendable (String) async -> Bool = { _ in false },
          note: @escaping @Sendable (String) -> Void = GuestBridge.notice) {
         self.conversation = conversation
         self.file = file
         self.observe = observe
         heardObserver = heard
+        self.spoken = spoken
         self.note = note
         do {
             ledger = try GuestLedger.load(file)
@@ -384,6 +389,12 @@ actor GuestBridge: Brain {
 
     private func answering(_ request: BrainRequest) async throws -> Reply {
         let login = self.login
+        // Which of the turns asked were marked spoken, asked before anything here reads the
+        // ledger, so no wait falls between its checks and the send.
+        var spoken: Set<String> = []
+        for turn in request.answering {
+            if await self.spoken(turn.nonce) { spoken.insert(turn.nonce) }
+        }
         // A request bound to words the guest was given ahead of their turn is answered by that
         // input: waited for while the guest is still on it, and handed over without the slot,
         // which a later input given ahead may be holding.
@@ -528,7 +539,7 @@ actor GuestBridge: Brain {
             !ledger.seen.contains($0.ref) && !received.contains($0.ref) && !waiting.contains($0.ref)
         }
         let told = fresh ? Array(unseen.suffix(Self.contextLimit)) : unseen
-        let input = Self.render(unseen: told, answering: request.answering, fresh: fresh && !told.isEmpty)
+        let input = Self.render(unseen: told, answering: request.answering, spoken: spoken, fresh: fresh && !told.isEmpty)
         // What the guest has seen once this is answered: what the input tells it, what it received
         // of an input the log moved past, and, for a fresh session alone, the history before the
         // last `contextLimit` turns, which it is never told.
@@ -794,7 +805,9 @@ actor GuestBridge: Brain {
             return await withCheckedContinuation { hearing[nonce]?.append($0) }
         }
         hearing[nonce] = []
-        let heard = await begin(words, nonce: nonce, context: context, model: model)
+        // Asked before `begin` reads the ledger, so no wait falls between its checks and the send.
+        let given = SpokenTurn.words(words, spoken: await spoken(nonce))
+        let heard = await begin(given, nonce: nonce, context: context, model: model)
         stopping.remove(nonce)
         (hearing.removeValue(forKey: nonce) ?? []).forEach { $0.resume(returning: heard) }
         return heard
@@ -1359,9 +1372,11 @@ actor GuestBridge: Brain {
 
     /// The input for the guest: the turns of the log it has not seen, oldest first, then the
     /// person's words. A session that has seen nothing is told the turns are the conversation so
-    /// far; one that has seen the log is told they happened meanwhile, elsewhere.
-    static func render(unseen: [Turn], answering: [Turn], fresh: Bool) -> String {
-        render(unseen: unseen, words: answering.map(\.text).joined(separator: "\n\n"), fresh: fresh)
+    /// far; one that has seen the log is told they happened meanwhile, elsewhere. A turn whose
+    /// nonce is in `spoken` is followed by `SpokenTurn.line`; the turns told as context never are.
+    static func render(unseen: [Turn], answering: [Turn], spoken: Set<String> = [], fresh: Bool) -> String {
+        let words = answering.map { SpokenTurn.words($0.text, spoken: spoken.contains($0.nonce)) }
+        return render(unseen: unseen, words: words.joined(separator: "\n\n"), fresh: fresh)
     }
 
     static func render(unseen: [Turn], words: String, fresh: Bool) -> String {
