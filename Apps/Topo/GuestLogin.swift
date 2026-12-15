@@ -135,41 +135,35 @@ struct GuestLogin: ClaudeLogin {
         Self.removeCredentials()
     }
 
-    func credential() async -> CredentialCheck { Self.credential(at: Self.credentialsFile) }
+    func credential() async -> String { Self.credential(at: Self.credentialsFile) }
 
-    /// Whether the credential rests where Claude Code keeps it, judged without reading a byte of
-    /// it: the folder is opened with no link followed, the file looked at in it with no link
-    /// followed, and opened and closed at once. A file that is there and cannot be opened (its
-    /// protection class before the first unlock) rests, and Claude Code's word that it is signed
-    /// out is not taken; anything else (no file, anything but a file, a link, a folder that cannot
-    /// be opened or looked in, or a file that opens, which Claude Code could read too) is gone,
-    /// and its word stands. Only the state is said, never a path
-    /// the guest made or anything the file holds.
-    nonisolated static func credential(at file: URL) -> CredentialCheck {
+    /// The credential's state, for the log, judged without reading a byte of it: the folder is
+    /// opened with no link followed, the file looked at in it with no link followed, and opened and
+    /// closed at once. It says only which of these held, never a path the guest made or anything
+    /// the file holds.
+    nonisolated static func credential(at file: URL) -> String {
         let folder = Darwin.open(file.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard folder >= 0 else {
             let failure = errno
-            if failure == ENOENT { return .gone("no .claude folder") }
-            if failure == ELOOP || failure == ENOTDIR { return .gone(".claude is not a folder") }
-            return .gone(".claude cannot be opened (\(String(cString: strerror(failure))))")
+            if failure == ENOENT { return "no .claude folder" }
+            if failure == ELOOP || failure == ENOTDIR { return ".claude is not a folder" }
+            return ".claude cannot be opened (\(String(cString: strerror(failure))))"
         }
         defer { Darwin.close(folder) }
         let name = file.lastPathComponent
         var info = stat()
         guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
             let failure = errno
-            return failure == ENOENT ? .gone("no credentials file")
-                : .gone("the credentials file cannot be looked at (\(String(cString: strerror(failure))))")
+            return failure == ENOENT ? "no credentials file" : "the credentials file cannot be looked at (\(String(cString: strerror(failure))))"
         }
-        guard info.st_mode & S_IFMT == S_IFREG else { return .gone("the credentials file is not a file") }
+        guard info.st_mode & S_IFMT == S_IFREG else { return "the credentials file is not a file" }
         let opened = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard opened < 0 else {
             Darwin.close(opened)
-            return .gone("the credentials file opens, so Claude Code can read it")
+            return "the credentials file is there and opens"
         }
         let failure = errno
-        if failure == ENOENT { return .gone("no credentials file") }
-        return .rests("the credentials file is there and cannot be opened (\(String(cString: strerror(failure))))")
+        return failure == ENOENT ? "no credentials file" : "the credentials file is there and cannot be opened (\(String(cString: strerror(failure))))"
     }
 
     /// Claude Code's credential in the guest's home, as the host sees it.

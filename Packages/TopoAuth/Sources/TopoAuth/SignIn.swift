@@ -58,8 +58,8 @@ public final class SignIn {
     /// cache says signed in: whatever starts once the cache says so — a launch of the resident,
     /// which checks it — runs under the login this marks, never one the next render marks after it.
     public var beginning: (@MainActor () -> Void)?
-    /// Told what a refresh made of a status it did not accept, in a line for the log: the login
-    /// ended, or kept, and why.
+    /// Told, in a line for the log, that a refresh ended the login on a status it did not accept,
+    /// with the status's summary and the credential's state (`ClaudeLogin.credential`).
     public var refused: (@MainActor (String) -> Void)?
     public private(set) var sheet: Sheet?
     /// A phone signed in under the login before Claude Code's own: the sign-in screen says why it
@@ -135,15 +135,13 @@ public final class SignIn {
         }
     }
 
-    /// Asks `auth status` again, at a guest's boot: a login whose credential has gone puts the
-    /// screen back on the sign-in. A status it does not accept ends the login only when the
-    /// credential is found gone too (`ClaudeLogin.credential`): Claude Code says signed out alike
-    /// for a credential it could not open (before the first unlock), and that
-    /// keeps the login as it stood, to be asked again at the next boot. Either way the outcome is
-    /// told to `refused`. A status that could not be read changes nothing, nor one read across a
-    /// sign-in or a sign-out that began since, nor one read while a sign-out's logout has yet to
-    /// run. It never waits on the queue: a start in the queue boots the guest, and the boot calls
-    /// this.
+    /// Asks `auth status` again, at a guest's boot: a status it does not accept (a logout, a
+    /// credential Claude Code emptied after a refused refresh, one it could not open) puts the
+    /// screen back on the sign-in, and is told to `refused` with the credential's state, since
+    /// Claude Code says signed out alike for each. A status that could not be read changes
+    /// nothing, nor one read across a sign-in or a sign-out that began since, nor one read while a
+    /// sign-out's logout has yet to run. It never waits on the queue: a start in the queue boots
+    /// the guest, and the boot calls this.
     public func refresh() async {
         let generation = generation
         guard !signOutOwed, let status = try? await login.status(),
@@ -154,16 +152,11 @@ public final class SignIn {
             cache.save(status)
             phase = .signedIn
         } else if phase == .signedIn {
-            let check = await login.credential()
+            let credential = await login.credential()
             guard self.generation == generation, !signOutOwed, phase == .signedIn else { return }
-            switch check {
-            case .rests(let why):
-                refused?("login: kept: claude auth status at a guest boot said \(status.summary), but \(why); asked again at the next boot")
-            case .gone(let why):
-                cache.clear()
-                phase = .idle
-                refused?("login: ended: claude auth status at a guest boot said \(status.summary), and \(why)")
-            }
+            cache.clear()
+            phase = .idle
+            refused?("login: ended: claude auth status at a guest boot said \(status.summary); \(credential)")
         }
     }
 

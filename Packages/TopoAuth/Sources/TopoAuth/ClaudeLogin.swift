@@ -18,22 +18,15 @@ public protocol ClaudeLogin: Sendable {
     /// Removes the credential where it rests, at once, with nothing run: the start of a launch
     /// that finds a sign-out owed.
     func discardCredential()
-    /// Whether the credential still rests where Claude Code keeps it, judged from outside Claude
-    /// Code without reading it: asked when `auth status` is not accepted, which says signed out
-    /// alike for a credential gone and for one it could not open.
-    func credential() async -> CredentialCheck
+    /// The credential's state where Claude Code keeps it, in words for the log, judged from
+    /// outside Claude Code without reading it: asked when `auth status` is not accepted, which
+    /// says signed out alike for a credential gone, one emptied and one it could not open. Never
+    /// anything the credential holds.
+    func credential() async -> String
 }
 
 extension ClaudeLogin {
-    /// With no way to look, a signed-out status is taken at its word.
-    public func credential() async -> CredentialCheck { .gone("the credential was not looked for") }
-}
-
-/// The credential as the device found it, with the cause in words for the log. The cause names
-/// the file's state and never anything it holds.
-public enum CredentialCheck: Sendable, Equatable {
-    case gone(String)
-    case rests(String)
+    public func credential() async -> String { "the credential not looked at" }
 }
 
 /// One running `claude auth login`.
