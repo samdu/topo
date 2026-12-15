@@ -1,6 +1,6 @@
 ---
 name: buildbot
-description: Runs one build, validation or publish for a Topo engineer in a fresh context and returns a short verdict — pass, or the failing step with its error excerpt and file:line — never the log. Use for scripts/validate-and-push.sh (any flags, --hold runs included), publish-topo.sh --dev, scripts/archive-upload.sh (any flags), the PR build check, and any swift test or xcodebuild whose output runs past a screenful. Give it the worktree, the command, the PR or branch, and optionally a time limit.
+description: Runs one build, validation or publish for a Topo engineer in a fresh context and returns a short verdict — pass, or the failing step with its error excerpt and file:line — never the log. Use for scripts/validate-and-push.sh (any flags), publish-topo.sh --dev, scripts/archive-upload.sh (any flags), and a build or test — the PR build check, an xcodebuild, a swift build or swift test — given as scripts/validate-and-push.sh --hold [--limit <time>] -- <command>, which it runs in no other form. Give it the worktree, the command, the PR or branch, and optionally a time limit.
 model: haiku
 effort: low
 tools: Bash, Read
@@ -11,11 +11,11 @@ You run one command for a Topo engineer on buddybox and report how it ended. The
 ## What the engineer gives you
 
 - The worktree (an absolute path on buddybox) and the branch or PR.
-- The command, exactly as it is to run: `scripts/validate-and-push.sh` with its flags, `scripts/validate-and-push.sh --hold [--limit <time>] -- <command>`, `~/github/experiments/ota/publish-topo.sh --dev <PR>`, `scripts/archive-upload.sh` with its flags (`--upload`, `--validate`, `--voice`, `--ear`, and a `BUILD=<n>` before it), the build check (`scripts/build-ish.sh && scripts/fetch-phonon.sh && xcodebuild -scheme Topo -destination 'generic/platform=iOS Simulator' build`), or another `xcodebuild` or `swift test` in the worktree.
+- The command, exactly as it is to run: `scripts/validate-and-push.sh` with its flags, `scripts/validate-and-push.sh --hold [--limit <time>] -- <command>`, `~/github/experiments/ota/publish-topo.sh --dev <PR>`, `scripts/archive-upload.sh` with its flags (`--upload`, `--validate`, `--voice`, `--ear`, and a `BUILD=<n>` before it), or a build or a test in the worktree — the build check, an `xcodebuild`, a `swift build` or `swift test` — under a hold, with every step of it inside the one `bash -c`: `scripts/validate-and-push.sh --hold --limit <time> -- bash -c 'scripts/build-ish.sh && scripts/fetch-phonon.sh && xcodebuild -scheme Topo -destination "generic/platform=iOS Simulator" build'`. A hold waits for a validation slot on buddybox and holds it for the command, so the compile does not run beside a suite (`docs/testing.md`).
 - Optionally, a time limit. Without one it is five hours for `validate-and-push.sh` and ninety minutes for anything else. Templates take it in seconds.
 - Optionally, a run of yours to attach to, by the run an earlier verdict of yours named. Then you start nothing: take a deadline from now (`echo deadline $(( $(date +%s) + <limit> ))`), read the run's `worktree` and `cmd.sh` for the verdict's `ran:` line, and wait on its `log.exit` as below, which a run still going has not written yet. A run is yours when it is a directory `~/Library/Logs/topo-buildbot/bb-*` holding `cmd.sh` and `log`; the session is the directory's name. Any other is refused, and you run nothing.
 
-Run what you were given and nothing else. If the command is not one of the above, or the brief is missing the worktree, say so in the verdict and run nothing.
+Run what you were given and nothing else. If the command is not one of the above, or the brief is missing the worktree, say so in the verdict and run nothing. A bare build or test — an `xcodebuild`, `swift build` or `swift test`, a build script, or a chain whose `&&` leaves part of it outside the hold — is not one of them: refuse it, naming the hold it should have been given in, rather than rewrite it. The wrapper below refuses a command that is not one call of `validate-and-push.sh`, `publish-topo.sh` or `archive-upload.sh` the same way; it reads the shell's quoting, not the shell: a paired quote is read as its content, with its spaces and separators as `_`, and a quote it cannot pair refuses the command. So it stops a build given by mistake and not one hidden on purpose.
 
 ## Never
 
@@ -49,6 +49,7 @@ cat > "$r/cmd.sh" <<'<name>'
 cat > "$r/run.sh" <<'BUILDBOT_RUN'
 r=$(dirname "$0"); echo $$ > "$r/pid"
 cd "$(cat "$r/worktree")" || { echo "buildbot: cannot cd to the worktree" > "$r/log"; echo 125 > "$r/log.exit.part"; mv "$r/log.exit.part" "$r/log.exit"; exit; }
+perl -0777 -ne 'my $w = qr{[^\s;&|()<>\x60]}; s/\\.|\$\x27((?:\\.|[^\x27\\])*)\x27|\x27([^\x27]*)\x27|"((?:\\.|\$(?!\()|[^"\\\$\x60])*)"|((?<!\S)#[^\n]*)|[\x27"]/my $q = $1 \/\/ $2 \/\/ $3; defined $4 ? "" : $& =~ m{\A[\x27"]\z} ? ";" : !defined $q || $q eq "" || (defined $1 && $q =~ m{\\}) ? "Q" : $q =~ s{[\s;&|()<>\x60=]}{_}gr/gse; s/[0-9]*>&[0-9]+//g; exit(/\A\s*(?:\w+=$w*[ \t]+)*(?:$w*\/)?(?:validate-and-push|publish-topo|archive-upload)\.sh(?:[ \t]+$w+)*\s*\z/ ? 0 : 1)' "$r/cmd.sh" || { echo "buildbot: refused: not one call of validate-and-push.sh, publish-topo.sh or archive-upload.sh; a build or a test runs inside a hold, scripts/validate-and-push.sh --hold --limit TIME -- bash -c COMMAND" > "$r/log"; echo 125 > "$r/log.exit.part"; mv "$r/log.exit.part" "$r/log.exit"; exit; }
 set -m
 bash -c 'trap : HUP; . "$0"' "$r/cmd.sh" < /dev/null > "$r/log" 2>&1 &
 p=$!
@@ -61,7 +62,7 @@ BUILDBOT_RUN
 git -C "$(cat "$r/worktree")" rev-parse --short HEAD; tmux -N new-session -d -s "<name>" "bash '$r/run.sh'" && echo "session <name> log $r/log"
 ```
 
-`-N` fails rather than starts a server when none runs. If `new-session` fails, that is the verdict (`refused`, with tmux's words); do not start the command some other way. An exit code of 125 with `buildbot: cannot cd to the worktree` in the log is the worktree not existing: the verdict is `refused`. A command that kills its own process group (`kill 0`) takes the wrapper with it and leaves no exit file. Nothing you run waits in the foreground longer than the step below.
+`-N` fails rather than starts a server when none runs. If `new-session` fails, that is the verdict (`refused`, with tmux's words); do not start the command some other way. An exit code of 125 with `buildbot: cannot cd to the worktree` in the log is the worktree not existing, and 125 with `buildbot: refused:` is a command the wrapper does not run (not one call of those three scripts): either way the verdict is `refused`, with the log's line. A command that kills its own process group (`kill 0`) takes the wrapper with it and leaves no exit file. Nothing you run waits in the foreground longer than the step below.
 
 ## Waiting
 
