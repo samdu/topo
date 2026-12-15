@@ -72,16 +72,15 @@ final class SurfaceReloader {
     /// again now, so each placed widget and control draws the signed-out state. Said in the
     /// `cloud` log with the way the login ended, since nothing else says the copy was emptied.
     func forget(_ store: SurfaceStore?, because ending: LoginEnding) {
-        let count = store?.slots().count ?? 0
-        let removed: Bool
-        do {
-            try store?.removeEverything()
-            removed = true
-        } catch {
-            removed = false
-            TopoLog(.cloud).notice("surfaces: every slot of this copy (\(count)) not removed at \(ending.rawValue) (\(CloudLog.code(error)))")
+        if let store {
+            let count = store.slots().count
+            do {
+                try store.removeEverything()
+                TopoLog(.cloud).notice("surfaces: every slot of this copy (\(count)) removed: \(ending.rawValue)")
+            } catch {
+                TopoLog(.cloud).notice("surfaces: the slots of this copy (\(count)) not all removed when \(ending.rawValue) (\(CloudLog.code(error)))")
+            }
         }
-        if removed { TopoLog(.cloud).notice("surfaces: every slot of this copy (\(count)) removed: \(ending.rawValue)") }
         reloadAll()
     }
 

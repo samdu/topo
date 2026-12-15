@@ -13,8 +13,10 @@ import WidgetKit
 /// The records are enumerated from the zone's change feed, from the token the last fetch left,
 /// and never from a query, whose index updates late and omits records that still exist. A slot
 /// leaves the cache only when its removal is confirmed: a deletion in the feed, or a direct fetch
-/// that finds no record beside a read from the start that lists other slots. A read from the start
-/// that lists none confirms nothing, and a fetch that fails or is cancelled keeps what is cached,
+/// that finds no record, on a read that is not from the start or beside a read from the start that
+/// lists another slot. A read from the start that lists none confirms nothing (its token is held
+/// back, so the next fetch reads from the start again), and a fetch that fails or is cancelled
+/// keeps what is cached,
 /// since a last-known slot beats a blank face. Each removal is said in the fetch's line with how
 /// it was confirmed.
 @MainActor
@@ -131,9 +133,14 @@ final class SurfaceCache {
             return nil
         }
         /// The slot's record read by name, or nil when it could not be asked, which is said.
-        func fetched(_ slot: String) async -> SurfaceRecords.Fetched? {
+        func fetched(_ slot: String) async -> ByName? {
             do {
-                return try await records.fetch(slot: slot)
+                switch try await records.read(slot: slot) {
+                case .live(let surface, _): return .surface(surface)
+                case .unreadable: return .unreadable
+                case .cleared: return .cleared
+                case .none: return .absent
+                }
             } catch {
                 outcomes.append("\(slot) not read by name (\(CloudLog.describe(error)))")
                 return nil
@@ -189,16 +196,18 @@ final class SurfaceCache {
             if take(surface, before) == .waits { waiting.insert(surface.slot) }
         }
         for slot in changes.deleted where gone(slot, before, "cleared or deleted in the feed") == .waits { waiting.insert(slot) }
-        // A read from the start that lists no slot at all, while this copy holds some, is not
-        // news that every slot went: a slot is cleared with a tombstone, which any read from the
-        // start lists, so a zone that lists none is one that does not hold the person's slots (a
-        // store answering for another environment, a zone reset, an answer that came back
-        // empty). Nothing is taken away on its word, by name or otherwise; the slots stay until
-        // a tombstone for one comes, its `until` passes or the login ends, and the mind sees
-        // them in its listing to clear.
+        // A read from the start that lists no slot at all, while this copy holds some, confirms
+        // no removal: a slot is cleared with a tombstone, which any read from the start lists, so
+        // a feed that lists none is a store that holds none of the person's slots (one answering
+        // for another environment, a zone reset) or an answer that came back empty. Each cached
+        // slot is still asked for by name: taken when its record is there, removed when that
+        // record is a tombstone, and kept when there is no record at all; and the token is held
+        // back, so every fetch reads from the start until one lists a slot, when the usual
+        // confirmation decides what is still the person's.
         let emptyStart = whole && changes.saved.isEmpty && changes.unreadable.isEmpty && changes.deleted.isEmpty
             && !store.slots().isEmpty
         if emptyStart {
+            unconfirmed = true
             outcomes.append("the feed from the start listed no slot; the \(store.slots().count) slots this copy holds kept")
         }
         // A record the feed listed that this read could not take whole (an asset that did not
@@ -214,9 +223,11 @@ final class SurfaceCache {
             switch await fetched(slot) {
             case .surface(let surface)?:
                 if take(surface, marks) == .done { recheck.remove(slot) }
-            case .gone? where emptyStart:
+            case .cleared?:
+                if gone(slot, marks, "a tombstone by name") != .waits { recheck.remove(slot) }
+            case .absent? where emptyStart:
                 outcomes.append("\(slot) no record by name, kept beside a read from the start that listed none")
-            case .gone?:
+            case .absent?:
                 if gone(slot, marks, "no record by name") != .waits { recheck.remove(slot) }
             case .unreadable?:
                 outcomes.append("\(slot) unreadable by name")
@@ -225,14 +236,18 @@ final class SurfaceCache {
             }
         }
         recheck.formUnion(waiting)
-        if whole, !emptyStart {
+        if whole {
             // A feed read from the start lists what exists; a cached slot it does not list is
             // asked for by name, and goes only when the answer is that no record is there.
             let listed = Set(changes.saved.map(\.slot) + changes.unreadable)
             for slot in store.slots() where !listed.contains(slot) {
                 let marks = marked(slot)
                 switch await fetched(slot) {
-                case .gone?:
+                case .cleared?:
+                    if gone(slot, marks, "a tombstone by name") == .waits { recheck.insert(slot) }
+                case .absent? where emptyStart:
+                    outcomes.append("\(slot) no record by name, kept beside a read from the start that listed none")
+                case .absent?:
                     if gone(slot, marks, "not in the feed from the start and no record by name") == .waits { recheck.insert(slot) }
                 case .surface(let surface)?:
                     if take(surface, marks) == .waits { recheck.insert(slot) }
@@ -284,6 +299,13 @@ final class SurfaceCache {
     private func holds(_ slot: String) -> Bool {
         [store.url(slot: slot), store.notesURL(slot: slot), store.images(slot: slot)]
             .contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// A slot's record as a read by name found it: a tombstone (`cleared`) confirms a removal
+    /// whatever else the fetch read; no record at all (`absent`) confirms one only beside a feed
+    /// that listed something.
+    enum ByName {
+        case surface(SurfaceRecord), unreadable, cleared, absent
     }
 
     /// What became of a record offered to the group: kept or left (`done`), a write that failed,

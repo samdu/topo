@@ -464,7 +464,9 @@ final class PhoneSurfacesTests: XCTestCase {
         XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"], "an empty read took the slots: \(follower.said)")
         XCTAssertTrue(follower.said.contains("the feed from the start listed no slot; the 4 slots this copy holds kept"), follower.said)
         XCTAssertFalse(follower.said.contains("removed"), follower.said)
+        XCTAssertNil(defaults.object(forKey: SurfaceCache.feedKey), "an empty read's token was kept")
 
+        // The next fetch reads from the start again, and takes what it lists.
         await zone.set()
         try await saves("bus", "the hub's again")
         await cache(over: zone).fetch()
@@ -485,6 +487,27 @@ final class PhoneSurfacesTests: XCTestCase {
         await follower.fetch()
         XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage"])
         XCTAssertTrue(follower.said.contains("weather removed: cleared or deleted in the feed"), follower.said)
+    }
+
+    /// A read from the start whose feed lists nothing still asks each cached slot by name: a record
+    /// there is taken and a tombstone removes the slot, and the token is held back.
+    func testAnEmptyFeedStillTakesWhatEachSlotsReadByNameFinds() async throws {
+        let zone = ReadingZone(database)
+        try await followsFourSlots(over: zone)
+        try await clears("weather")
+        try await saves("bus", "the hub's again")
+        await database.expireChangeTokens()
+        await zone.set(feedEmpty: true)
+        let follower = cache(over: zone)
+        await follower.fetch()
+        XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage"])
+        XCTAssertTrue(says("bus", "the hub's again"))
+        XCTAssertTrue(follower.said.contains("weather removed: a tombstone by name"), follower.said)
+        XCTAssertTrue(follower.said.contains("the token kept back"), follower.said)
+        await zone.set()
+        await cache(over: zone).fetch()
+        let next = await zone.asked
+        XCTAssertEqual(next.last, .some(nil), "the fetch after an empty read did not read from the start")
     }
 
     /// A read from the start that lists other slots still takes one whose record is gone by name,
@@ -551,14 +574,14 @@ final class PhoneSurfacesTests: XCTestCase {
         XCTAssertEqual(asked.suffix(2), [nil, nil], "a fetch after the login's end was offered the old token")
     }
 
-    /// The widget's picker: the slots in the group, or, with none, the app's default, so it always
-    /// has something to list.
+    /// The widget's picker: the app's default first, then the slots in the group, so it always has
+    /// something to list.
     func testThePickerOffersTheDefaultWhenThereAreNoSlots() throws {
         XCTAssertEqual(SlotOptions.entries(store).map { "\($0.slot)=\($0.title)" }, ["_default=Topo"])
         XCTAssertEqual(SlotOptions.entries(nil).map(\.slot), [SurfaceStore.defaultSlot])
         try store.write(WidgetDocument.read(Self.document("on")).document, slot: "lamp")
         try store.write(WidgetDocument.read(Self.document("rain")).document, slot: "agenda")
-        XCTAssertEqual(SlotOptions.entries(store).map { "\($0.slot)=\($0.title)" }, ["agenda=agenda", "lamp=lamp"])
+        XCTAssertEqual(SlotOptions.entries(store).map { "\($0.slot)=\($0.title)" }, ["_default=Topo", "agenda=agenda", "lamp=lamp"])
         // The default the picker offers is drawn as an unpicked widget's is: the app's default.
         _ = try store.writeDefault(DefaultSurface.document(nil))
         for picked in [SurfaceStore.defaultSlot, nil] as [String?] {
