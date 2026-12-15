@@ -462,9 +462,13 @@ public struct SocketLeaseProbe: LeaseProbe {
 }
 
 extension NWConnection {
+    /// Waits for the connection to be ready, or to fail. Every caller has started it already, and
+    /// the handler hears changes only from the moment it is set, so the state is read once more
+    /// after setting it: a handshake that finished in between (a loaded host runs a whole one on
+    /// loopback before the next line) would otherwise leave the wait to the caller's bound.
     func waitUntilReady() async throws {
         let box = OneShot<Void>()
-        stateUpdateHandler = { state in
+        @Sendable func settle(_ state: NWConnection.State) {
             switch state {
             case .ready: box.resume(.success(()))
             case .failed(let error): box.resume(.failure(error))
@@ -475,6 +479,8 @@ extension NWConnection {
             default: break
             }
         }
+        stateUpdateHandler = settle
+        settle(state)
         try await box.value()
     }
 
