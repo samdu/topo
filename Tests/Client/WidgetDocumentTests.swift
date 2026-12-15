@@ -132,6 +132,12 @@ final class WidgetDocumentTests: XCTestCase {
             XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
             XCTAssertEqual(try tree(reading), .shape(.init(form: field.contains("capsule") ? .capsule : .rectangle, height: 8)), field)
         }
+        for (field, why) in [(#""height": 0.4"#, "height is 0.4"), (#""height": 401"#, "height is 401.0"), (#""height": "tall""#, "height is not a number")] {
+            let reading = read(#"{"kind": "shape", "width": 12, \#(field)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
+            XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
+            XCTAssertEqual(try tree(reading), .shape(.init(width: 12)), field)
+        }
     }
 
     // MARK: Review Focus 1

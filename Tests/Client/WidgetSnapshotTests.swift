@@ -279,6 +279,15 @@ final class WidgetSnapshotTests: XCTestCase {
             }
             return CGSize(width: CGFloat(xs.count) / Self.scale, height: CGFloat(ys.count) / Self.scale)
         }
+        /// Where the caret's middle is across the bar, from its start: the dark ink above it.
+        func caret(_ pixels: [UInt8]) throws -> CGFloat {
+            let across = Int(size.width * Self.scale)
+            let xs = (0..<(pixels.count / 4)).filter { pixel in
+                pixels[pixel * 4] < 90 && pixels[pixel * 4 + 1] < 90 && pixels[pixel * 4 + 2] < 90
+            }.map { $0 % across }
+            let first = try XCTUnwrap(xs.min(), "no caret"), last = try XCTUnwrap(xs.max())
+            return CGFloat(first + last) / 2 / Self.scale - 16
+        }
         for thickness in [4.0, 12.0] {
             let bar = WidgetNode.Progress(value: 0.25, colour: red, mark: .init(from: now, to: now + 3600), thickness: thickness, track: blue)
             let start = try drawn(.progress(bar), at: now)
@@ -286,7 +295,9 @@ final class WidgetSnapshotTests: XCTestCase {
             XCTAssertEqual(extent(start, red: true).width, 138 * 0.25, accuracy: 1.5)
             XCTAssertEqual(extent(start, red: true).height, thickness, accuracy: 1)
             XCTAssertEqual(extent(start, red: false).width, 138 * 0.75, accuracy: thickness)
-            XCTAssertGreaterThan(Self.changed(start, try drawn(.progress(bar), at: now + 1800)), 0, "the caret did not move")
+            XCTAssertEqual(try caret(start), 0, accuracy: 3)
+            XCTAssertEqual(try caret(drawn(.progress(bar), at: now + 1800)), 69, accuracy: 3)
+            XCTAssertEqual(try caret(drawn(.progress(bar), at: now + 2700)), 138 * 0.75, accuracy: 3)
         }
         let shape = try drawn(.shape(.init(form: .rectangle, colour: red, width: 40, height: 9)), at: now)
         XCTAssertEqual(extent(shape, red: true).width, 40, accuracy: 1)
@@ -304,6 +315,8 @@ final class WidgetSnapshotTests: XCTestCase {
         let tracked = try drawn(.progress(.init(value: 0.5, colour: red, track: blue)), at: now)
         XCTAssertEqual(extent(tracked, red: true).height, 16, accuracy: 1)
         XCTAssertEqual(extent(tracked, red: false).height, 16, accuracy: 1)
+        let gauge = try drawn(.progress(.init(value: 0.5, colour: red)), at: now)
+        XCTAssertEqual(extent(tracked, red: true).height, extent(gauge, red: true).height, accuracy: 1, "not as thick as the gauge")
 
         /// The square points a shape in red covers, which its ends and corners take from.
         func area(_ shape: WidgetNode.Shape) throws -> Double {
@@ -327,6 +340,23 @@ final class WidgetSnapshotTests: XCTestCase {
                                                  family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false))
         let covered = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] > 200 && pixels[$0 + 1] < 60 && pixels[$0 + 2] < 60 }.count
         XCTAssertEqual(Double(covered) / Double(Self.scale * Self.scale), 90, accuracy: 8)
+    }
+
+    /// A side larger than the family is drawn at its size, pushing what is beside it off; a side
+    /// left out takes the room, an image's beside it included.
+    func testAShapesSidesAreItsOwnOrTheRoomThereIs() throws {
+        let red = WidgetColour.hex(light: "#FF0000", dark: "#FF0000")
+        func inked(_ node: WidgetNode) throws -> (width: Double, covered: Double) {
+            let pixels = Self.pixels(try Self.render(node, family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false))
+            let across = 170 * Int(Self.scale)
+            let reds = (0..<(pixels.count / 4)).filter { pixels[$0 * 4] > 200 && pixels[$0 * 4 + 1] < 60 && pixels[$0 * 4 + 2] < 60 }
+            let xs = Set(reds.map { $0 % across })
+            return (Double(xs.count) / Double(Self.scale), Double(reds.count) / Double(Self.scale * Self.scale))
+        }
+        let wide = WidgetNode.stack(.init(axis: .hstack, children: [.text(.init(text: "Go")), .shape(.init(colour: red, width: 400, height: 10))]))
+        XCTAssertEqual(try inked(wide).width, 170, accuracy: 1, "a 400-point side was not drawn at its size")
+        let beside = WidgetNode.stack(.init(axis: .hstack, children: [.image(.init(name: "photo")), .shape(.init(colour: red, height: 10))]))
+        XCTAssertEqual(try inked(beside).width, 138, accuracy: 2, "a side left out did not take the image's room")
     }
 
     /// The default written for a reply whose every word is a sentinel holds none of it on a
