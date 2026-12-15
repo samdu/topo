@@ -25,7 +25,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Topo reads your notes in the Notes app when you ask about them. It changes none.</string>
+	<string>When you ask it to, Topo reads your notes in the Notes app, changing none, and plays music, chooses speakers and adds songs in the Music app.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_topo._tcp</string>
