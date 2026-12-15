@@ -681,6 +681,14 @@ final class PhoneToolsTests: XCTestCase {
         _ = await plain.run(["Stretch"])
         XCTAssertNil(scheduler.buttons["topo-def"])
         XCTAssertEqual(scheduler.scheduled.count, 2)
+        // Every form of the send carries them: now, at a time, after a span.
+        for (index, timing) in [[], ["--at", "2026-09-27T10:00"], ["--in", "90s"]].enumerated() {
+            let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                                  now: { noon }, makeID: { "topo-t\(index)" })
+            let sent = await tool.run(["x", "--action", "ok:OK"] + timing)
+            XCTAssertEqual(sent.status, ToolReply.ok, sent.text)
+            XCTAssertEqual(scheduler.buttons["topo-t\(index)"]?.buttons.map(\.id), ["ok"], "\(timing)")
+        }
     }
 
     /// A button the payload could not carry is refused at the send, and nothing is scheduled: a

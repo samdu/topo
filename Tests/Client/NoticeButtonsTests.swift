@@ -120,22 +120,53 @@ final class NoticeButtonsTests: XCTestCase {
         XCTAssertNil(NoticeTaps.line(category: "", notification: notice.notice, action: "topo-ab12cd34.no", userInfo: info, at: at))
     }
 
-    /// The notices' taps are a ring of their own: they move no widget's outcome or taps, and a
-    /// line holds no title.
+    /// The notices' taps are a ring of their own beside the widgets': 55 of them keep their last 50
+    /// and leave a widget's tap and its outcome as they were.
     func testNoticeTapsAreARingOfTheirOwn() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("notice-taps-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = SurfaceStore(folder: folder)
+        let widget = SurfaceStore.Tap(time: Date(timeIntervalSince1970: 0), slot: "demo", id: "go", revision: 3, kind: "run", status: "1")
+        try store.appendTap(widget)
         for index in 0..<(SurfaceStore.tapsKept + 5) {
             try store.appendNoticeTap(.init(time: Date(timeIntervalSince1970: Double(index)), notice: "topo-\(index)", button: "ok",
                                             kind: "answer", status: "tapped"))
         }
+        XCTAssertNotEqual(store.noticeTapsURL, store.tapsURL)
         XCTAssertEqual(store.noticeTaps().count, SurfaceStore.tapsKept)
+        XCTAssertEqual(store.noticeTaps().first?.notice, "topo-5")
         XCTAssertEqual(store.noticeTaps().last?.notice, "topo-\(SurfaceStore.tapsKept + 4)")
-        XCTAssertTrue(store.taps().isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.outcomesURL.path))
-        let written = try String(contentsOf: store.noticeTapsURL, encoding: .utf8)
-        XCTAssertFalse(written.contains("OK"))
+        XCTAssertEqual(store.taps(), [widget])
+        XCTAssertEqual(store.failed(slot: "demo", revision: 3), ["go"])
+        try store.appendTap(widget)
+        XCTAssertEqual(store.noticeTaps().count, SurfaceStore.tapsKept)
+    }
+
+    /// A title may hold an emoji made with a joiner (a format character); a control character is
+    /// refused.
+    func testATitleTakesAJoinedEmojiAndNoControlCharacter() {
+        XCTAssertNil(NoticeButtons.refusal([.init(id: "fam", title: "👨‍👩‍👧 home")]))
+        XCTAssertNotNil(NoticeButtons.refusal([.init(id: "tab", title: "a\tb")]))
+        XCTAssertNotNil(NoticeButtons.refusal([.init(id: "sep", title: "a\u{1F}b")]))
+    }
+
+    // MARK: Where the buttons are set
+
+    /// The source of the two places a notice's buttons are set, read as it stands: the phone's
+    /// extension sets them for the phone and has no action handler of its own (one would take the
+    /// tap from the app, and the extension is in no suite's reach), and the watch's controller
+    /// sets them for the watch.
+    func testTheExtensionHandsTheTapOnAndTheWatchDrawsForTheWatch() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let notice = root.appendingPathComponent("Apps/Notice")
+        let files = try FileManager.default.contentsOfDirectory(atPath: notice.path).filter { $0.hasSuffix(".swift") }
+        XCTAssertFalse(files.isEmpty, "no Swift read from \(notice.path)")
+        let source = try files.map { try String(contentsOf: notice.appendingPathComponent($0), encoding: .utf8) }.joined()
+        XCTAssertTrue(source.contains("NoticeButtons.actions(for: notification, on: .phone)"))
+        XCTAssertFalse(source.contains("completionHandler"), "the extension handles an action itself")
+        XCTAssertFalse(source.contains("UNNotificationResponse"), "the extension handles an action itself")
+        let watch = try String(contentsOf: root.appendingPathComponent("Apps/TopoWatch/NoticeController.swift"), encoding: .utf8)
+        XCTAssertTrue(watch.contains("NoticeButtons.actions(for: notification, on: .watch)"))
     }
 }

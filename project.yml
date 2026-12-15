@@ -397,7 +397,7 @@ targets:
   # extension for the one category, `topo.notice`, which sets each notification's buttons from its
   # own payload and does nothing else. It implements no action handler, so a tap reaches the app;
   # it holds no app group and reaches no network. The system shows the notification's own title
-  # and body above it, so its view is next to nothing.
+  # and body below it, so its view is next to nothing.
   TopoNotice:
     type: app-extension
     platform: iOS

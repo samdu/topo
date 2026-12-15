@@ -38,8 +38,7 @@
 # The share extension likewise: `PlugIns/TopoShare.appex`, a share-services extension whose
 # activation rule is the dictionary of the four things Topo takes, one of each. And the notices'
 # extension: `PlugIns/TopoNotice.appex`, a notification content extension for `topo.notice`, the
-# one category every notice is in, with a program, a principal class and no action handler of its
-# own to read (that is code, and the suites hold it).
+# one category every notice is in, with a program and a principal class.
 #
 # `BGTaskSchedulerPermittedIdentifiers` is read the same way and for the same reason: no setting
 # generates it, and without `zone.hexagon.topo.turn.*` in it the continued-processing task a turn

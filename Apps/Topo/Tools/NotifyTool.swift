@@ -77,7 +77,7 @@ struct NotifyTool: Tool {
         case delivered
         case settings
         /// Due at `at`, or `after` seconds from when it is scheduled, or now when neither.
-        case schedule(title: String, body: String?, at: Date?, after: TimeInterval?, buttons: [NoticeButtons.Button] = [])
+        case schedule(title: String, body: String?, at: Date?, after: TimeInterval?, buttons: [NoticeButtons.Button])
     }
 
     func run(_ arguments: [String]) async -> ToolReply {

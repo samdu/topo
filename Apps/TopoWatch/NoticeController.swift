@@ -19,7 +19,6 @@ final class NoticeController: WKUserNotificationHostingController<NoticeView> {
         heading = notification.request.content.title
         text = notification.request.content.body
         notificationActions = NoticeButtons.actions(for: notification, on: .watch)
-        setNeedsBodyUpdate()
     }
 }
 

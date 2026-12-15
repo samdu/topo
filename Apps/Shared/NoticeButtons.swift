@@ -12,7 +12,8 @@ import UserNotifications
 /// A payload is read whole or not at all. Each list is written item by item with every item ended
 /// by `separator`, which no id or title can hold, so a list cut short anywhere (CloudKit cuts a
 /// desired key past 100 characters) has lost its last end and is refused, and the three lists have
-/// to agree on the count. A payload refused draws no buttons.
+/// to agree on the count, so a list cut at an item's end is refused by the count. A payload
+/// refused draws no buttons.
 struct NoticeButtons: Sendable, Equatable {
     struct Button: Sendable, Equatable {
         var id: String
@@ -44,15 +45,16 @@ struct NoticeButtons: Sendable, Equatable {
         (1...idLimit).contains(id.count) && id.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) }
     }
 
-    /// A title: 1 to 32 characters, none of them a control character (the separator and a line
-    /// break among them).
+    /// A title: 1 to 32 characters, none of them a control character (Unicode's Cc: the separator
+    /// and a line break among them). A format character, the joiner an emoji is made with, is a
+    /// title's like any other.
     static func isTitle(_ title: String) -> Bool {
-        (1...titleLimit).contains(title.count) && !title.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        (1...titleLimit).contains(title.count) && !title.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
     /// A notice id: what the notification's identifier and every action's start with.
     static func isNotice(_ notice: String) -> Bool {
-        !notice.isEmpty && notice.count <= 64 && !notice.contains(".") && !notice.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        !notice.isEmpty && notice.count <= 64 && !notice.contains(".") && !notice.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
     /// Why these buttons cannot travel, or nil when they can: one to four, each id and title as
