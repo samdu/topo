@@ -24,9 +24,7 @@
    "x": {"labels": [{"at": 0, "text": "00"}, {"at": 12, "text": "12"}, {"at": 24, "text": "24"}]},
    "y": {"min": 30, "max": 90, "labels": [{"at": 50, "text": "50°"}, {"at": 70, "text": "70°"}]}},
   {"kind": "gauge", "value": 0.55, "style": "linear", "label": "Week", "colour": "primary"},
-  {"kind": "progress", "value": 0.2, "colour": "signal"},
   {"kind": "progress", "value": 0.6, "colour": "primary", "thickness": 10, "track": "border"},
-  {"kind": "shape", "colour": "secondary", "height": 2},
   {"kind": "zstack", "alignment": "bottomTrailing", "children": [
     {"kind": "text", "text": "Walk Daphne at six", "style": "callout", "weight": "medium"},
     {"kind": "glyph", "symbol": "pawprint.fill", "size": 18, "colour": "secondary"}
