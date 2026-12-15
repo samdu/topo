@@ -149,6 +149,21 @@ final class WatchSurfaceCacheTests: XCTestCase {
         XCTAssertEqual(store.slots(), [], "development's slot stayed on production's face")
     }
 
+    /// The same install whose first read fails: the copy is still the first environment's at the
+    /// next read, which removes its slots by name.
+    func testAnInstallOverTheOtherEnvironmentsEmptyZoneEndsTheOthersSlotsAfterAFailedRead() async throws {
+        let production = Zone(InMemoryRecordDatabase())
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        await cache.fetch()
+        await production.fail(feed: true, fetch: false)
+        await cache(in: .production, over: production).fetch()
+        XCTAssertEqual(store.slots(), ["weather"])
+        await production.fail(feed: false, fetch: false)
+        await cache(in: .production, over: production).fetch()
+        XCTAssertEqual(store.slots(), [], "development's slot stayed on production's face after a failed read")
+        XCTAssertNil(defaults.object(forKey: WatchSurfaceCache.switchedKey))
+    }
+
     /// The other environment's install whose read keeps no token (a fetch by name that failed)
     /// still ends the first environment's token, since its read changed the group.
     func testAnInstallWhoseReadKeepsNoTokenStillEndsTheOthers() async throws {

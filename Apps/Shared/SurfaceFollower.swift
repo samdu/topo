@@ -15,7 +15,8 @@ import WidgetKit
 /// leaves the cache only when its removal is confirmed: a deletion in the feed, or a direct fetch
 /// that finds no record, on a read that is not from the start or beside a read from the start that
 /// lists another slot. A read from the start that lists none confirms nothing (its token is held
-/// back, so the next fetch reads from the start again), and a fetch that fails or is cancelled
+/// back, so the next fetch reads from the start again) unless the copy holds the other CloudKit
+/// environment's slots, and a fetch that fails or is cancelled
 /// keeps what is cached,
 /// since a last-known slot beats a blank face. Each removal is said in the fetch's line with how
 /// it was confirmed.
@@ -30,6 +31,10 @@ final class SurfaceCache {
     /// The slots whose record the feed listed and a read could not take whole, or whose record
     /// waits on a write of this device's own not yet saved.
     static let recheckKey = "topo.surfaces.recheck"
+    /// Set when a token of the other environment is found, and removed when one of this
+    /// environment's is kept: until then the copy holds the other environment's slots, so a read
+    /// from the start here that lists none still confirms their removal by name.
+    static let switchedKey = "topo.surfaces.switched"
     /// An earlier build's list of the slots the phone followed from a hub, removed at a sign-out.
     static let followedKey = "topo.surfaces.followed"
 
@@ -79,7 +84,7 @@ final class SurfaceCache {
     func forget() { Self.forget(defaults) }
 
     static func forget(_ defaults: UserDefaults) {
-        for key in [feedKey, unnamedTokenKey, recheckKey, followedKey] {
+        for key in [feedKey, unnamedTokenKey, recheckKey, switchedKey, followedKey] {
             defaults.removeObject(forKey: key)
         }
     }
@@ -196,8 +201,8 @@ final class SurfaceCache {
             if take(surface, before) == .waits { waiting.insert(surface.slot) }
         }
         for slot in changes.deleted where gone(slot, before, "cleared or deleted in the feed") == .waits { waiting.insert(slot) }
-        // A read from the start that lists no slot at all confirms no removal, unless it is the
-        // first read over a copy the other environment filled: a slot is cleared with a tombstone, which any read from the start lists, so
+        // A read from the start that lists no slot at all confirms no removal, unless the copy
+        // still holds the other environment's slots (`switchedKey`): a slot is cleared with a tombstone, which any read from the start lists, so
         // a feed that lists none is a store that holds none of the person's slots (one answering
         // for another environment, a zone reset) or an answer that came back empty. Each cached
         // slot is still asked for by name: taken when its record is there, removed when that
@@ -287,13 +292,15 @@ final class SurfaceCache {
     /// kept while this build has none to name, is removed before the group is touched: this read
     /// is from the start, and a token from before it would otherwise outlast it should this read
     /// keep none, and be offered back over a group it no longer describes.
-    /// `switched` says a token of the other environment was found: this copy holds that
-    /// environment's slots, so a read here that lists none confirms their removal.
+    /// `switched` says the copy still holds the other environment's slots (`switchedKey`).
     private func keptToken() -> (token: Data?, switched: Bool) {
-        guard let kept = defaults.dictionary(forKey: Self.feedKey) else { return (nil, false) }
+        guard let kept = defaults.dictionary(forKey: Self.feedKey) else {
+            return (nil, defaults.bool(forKey: Self.switchedKey))
+        }
         guard let environment, kept["environment"] as? String == environment.rawValue else {
             defaults.removeObject(forKey: Self.feedKey)
-            return (nil, environment != nil && kept["environment"] is String)
+            if environment != nil, kept["environment"] is String { defaults.set(true, forKey: Self.switchedKey) }
+            return (nil, defaults.bool(forKey: Self.switchedKey))
         }
         return (kept["token"] as? Data, false)
     }
@@ -301,6 +308,7 @@ final class SurfaceCache {
     private func keep(token: Data) {
         guard let environment else { defaults.removeObject(forKey: Self.feedKey); return }
         defaults.set(["environment": environment.rawValue, "token": token], forKey: Self.feedKey)
+        defaults.removeObject(forKey: Self.switchedKey)
     }
 
     /// Whether any file of `slot` is in the group: its document, its notes or its images.
