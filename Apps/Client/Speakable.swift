@@ -175,7 +175,7 @@ enum Speakable {
     /// commas), a point and exactly two digits, with no digit or letter after them (`£4.505`,
     /// `$2.50m`).
     private static let amount = try! NSRegularExpression(
-        pattern: #"([$£€])(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\d\p{L}]|[.,]\d)"#)
+        pattern: #"([$£€])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\.([0-9]{2})(?![[0-9]\p{L}]|[.,][0-9])"#)
 
     /// A currency's major unit, one and many, and its minor unit, one and many.
     private static let units: [String: (major: (String, String), minor: (String, String))] = [
@@ -243,7 +243,7 @@ enum Speakable {
     /// decimal, a measure, a quantity with its thousands' commas (`482,913`), and a name, a path or
     /// a date it is inside are left as written. Four digits or fewer are a year or a quantity.
     private static let code = try! NSRegularExpression(
-        pattern: #"(?<![\w$£€.,/:@#\-])\d{5,}(?![\w]|\s?%|[.,/:\-]\S|\s?(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence)\b|\s?°)"#)
+        pattern: #"(?<![\w$£€.,/:@#\-])[0-9]{5,}(?![\w]|\s?%|[.,/:\-]\S|\s?(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence)\b|\s?°)"#)
 
     /// Every bare run of five digits or more said a digit at a time, as words ("four eight two
     /// nine one three"): Phonon reads such a run as a quantity ("482 thousand 913"). Phone numbers
@@ -254,7 +254,8 @@ enum Speakable {
         var last = 0
         for match in code.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             out += source.substring(with: NSRange(location: last, length: match.range.location - last))
-            out += source.substring(with: match.range).map { digitWords[Int(String($0))!] }.joined(separator: " ")
+            out += source.substring(with: match.range).compactMap { $0.wholeNumberValue.map { digitWords[$0] } }
+                .joined(separator: " ")
             last = match.range.location + match.range.length
         }
         return out + source.substring(from: last)
@@ -264,7 +265,7 @@ enum Speakable {
     /// followed by a comma, "plus" ahead of the first group for a leading `+`.
     private static func phoneNumber(_ written: String) -> String {
         let groups = written.split(whereSeparator: { !$0.isASCII || !$0.isNumber })
-            .map { $0.map { digitWords[Int(String($0))!] }.joined(separator: " ") }
+            .map { $0.compactMap { $0.wholeNumberValue.map { digitWords[$0] } }.joined(separator: " ") }
         let plus = written.trimmingCharacters(in: .whitespaces).hasPrefix("+")
         return (plus ? "plus " : "") + groups.joined(separator: ", ")
     }
