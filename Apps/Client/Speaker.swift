@@ -894,22 +894,6 @@ final class Speaker {
             previous = character
         }
         var settled = String(text[..<end])
-        // A line that ends in a run of five digits or more waits for the line after it: whether
-        // the run is a code or a quantity is decided by a unit that may open that line (`codes`).
-        // The emphasis or hard break that may close the run is markup, not a word after it. It is
-        // held back to its line's last cut, which no earlier call settled beyond.
-        if settled.last?.isNewline == true,
-           let run = settled.dropLast().range(of: #"[0-9]{5,}[*_~\\\h]*$"#, options: .regularExpression) {
-            let line = settled[..<run.lowerBound]
-            var cut = line.lastIndex(where: \.isNewline).map { line.index(after: $0) } ?? line.startIndex
-            var previous: Character?
-            for index in line[cut...].indices {
-                let character = line[index]
-                if character.isWhitespace && previous.map({ ".!?".contains($0) }) == true { cut = line.index(after: index) }
-                previous = character
-            }
-            settled = String(settled[..<cut])
-        }
         let fences = settled.components(separatedBy: "```")
         if fences.count % 2 == 0 { settled = fences.dropLast().joined(separator: "```") }
         // A table is read as the count of its rows, which every further row changes: none of

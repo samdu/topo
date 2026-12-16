@@ -253,9 +253,12 @@ final class SpeakableTests: XCTestCase {
             XCTAssertEqual(Speakable.codes(unbroken), unbroken, unbroken.debugDescription)
         }
         XCTAssertEqual(Speakable.codes("Code 12345\nnext"), "Code one two three four five\nnext")
-        // A reply's emphasis and line breaks do not part a number from what follows it.
+        // A reply's emphasis does not part a number from what follows it on its line; a line is
+        // said by itself, as the voice says it as soon as it ends.
         check([
-            ("At 25000\nfeet.", "At 25000\nfeet."),
+            ("At 25000\nfeet.", "At two five zero zero zero\nfeet."),
+            ("Your PIN is 48291\nDays left: 3.", "Your PIN is four eight two nine one\nDays left: 3."),
+            ("Front desk: 555 0123\nCode for the gate: 4821.", "Front desk: five five five, zero one two three\nCode for the gate: 4821."),
             ("At **25000** feet.", "At 25000 feet."),
             ("Up *12345*%.", "Up 12345%."),
             ("Code 48291\nnext.", "Code four eight two nine one\nnext."),
@@ -303,15 +306,22 @@ final class SpeakableTests: XCTestCase {
             "Your code is 482913. It costs $4.50. About 482,913 people. Done.",
             "It is 12500 km. Pi is 3.14159. The serial is 31415926! Open build/12345.log now. Done.",
             "Tea is £2.40. Then $4.50-$5.00. Then $0.50. Done.",
-            // A unit on the line after the number decides it, so that line is waited for.
+            // A line is said by itself, whatever the line after it opens with.
             "Done. At 25000\nfeet up. Then more.",
             "At 25000\nCode 48291\nkm away. Done.",
             "Code 48291\n\nMinutes later. Done.",
             "At **25000**\nfeet up. Done.",
             "Up *12345*\n%. Done.",
             "At _25000_\nkm. Done.",
-            "At 25000\\\nfeet. Done.",
             "A 12345. \nNext. Done.",
+            "Climb to 25000\nfeet and hold 30000\nfeet after. Done.",
+            "You walked 12450\nsteps today and 10233\nsteps yesterday. Done.",
+            "At **25000**\nfeet, then **30000**\nfeet. Done.",
+            "At 25000\nfeet 48291\nkm. Done.",
+            "Your order is [482913](https://shop.example.com/orders/482913)\nItems: 2, arriving Friday. Done.",
+            "Flight level [35000](https://example.com/fl)\nfeet is cruising. Done.",
+            "At 25000&nbsp;\nfeet up. Done.",
+            "Front desk: 555 0123\nCode for the gate: 4821. Done.",
         ]
         for reply in replies {
             let whole = Speaker.spoken(reply).map(\.text)
