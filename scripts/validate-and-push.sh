@@ -138,7 +138,7 @@ HOLD_KILL_AFTER="${HOLD_KILL_AFTER:-10}"   # seconds a held command has to end a
 HOLD_SIM_BOUND="${HOLD_SIM_BOUND:-120}"   # seconds each simctl call a hold makes has
 # The runtime a hold's simulator is made from: mac-suite.sh's IOS_SIMULATOR_RUNTIME, which
 # scripts/tests/validate-and-push-test.sh holds this to.
-HOLD_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+HOLD_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-3"
 # When this run began, in microseconds: its place in the line for a slot, whenever it gets
 # there. By the clock that counts from this Mac's start and is never set, so no correction of
 # the time of day puts a later run first; a ticket from before a restart is of a pid long gone.
