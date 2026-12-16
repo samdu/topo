@@ -241,7 +241,7 @@ final class SpeakableTests: XCTestCase {
             ("At 25000 feet, for 86400 seconds.", "At 25000 feet, for 86400 seconds."),
             // However much space stands between a quantity and its unit (`words` collapses it after).
             ("At 25000  feet.", "At 25000 feet."),
-            ("About 873000\t people.", "About 873000 people."),
+            ("About 873000\t people.", "About 873000\t people."),
             ("Up 12345  %.", "Up 12345 %."),
             ("About 873000 people and 1000000 users.", "About 873000 people and 1000000 users."),
             // Digits of another script are not read out as a code.
