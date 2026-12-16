@@ -32,10 +32,9 @@ nonisolated enum AlarmCountdown {
     static func left(total: TimeInterval, elapsed: TimeInterval) -> TimeInterval { max(0, total - elapsed) }
 }
 
-/// What a button the widget draws on a timer's countdown does. `again` is the watch card's Again
-/// on a sounding timer, which starts the next countdown as `topo timer again` does.
+/// What a button the widget draws on a timer's countdown does.
 enum TimerAction: String, Sendable {
-    case pause, resume, cancel, again
+    case pause, resume, cancel
 }
 
 /// The app's side of those buttons, set by `TopoApp` at launch, which the system finishes before
@@ -44,7 +43,7 @@ enum TimerIntents {
     @MainActor static var control: (@MainActor (UUID, TimerAction) async -> Void)?
 }
 
-/// A Pause, Resume, Cancel or Again button on a timer's countdown. A `LiveActivityIntent`, so it runs in
+/// A Pause, Resume or Cancel button on a timer's countdown. A `LiveActivityIntent`, so it runs in
 /// the app's process, launched into the background if it is not running, where `AlarmManager`
 /// answers for the app's own alarms; it keeps the default authentication policy, so a press on
 /// the lock screen asks for no Face ID, as the system's own timer's buttons do not.

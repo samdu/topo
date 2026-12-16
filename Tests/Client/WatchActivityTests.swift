@@ -1,13 +1,11 @@
-import AlarmKit
 import SwiftUI
 import TopoTools
 import XCTest
 
 @testable import Topo
 
-/// The activities on the watch (#956): a `topo activity`'s small region, read with the lock screen's
-/// budget and drawn from what the activity has; and a timer's watch card, whose Again starts the next
-/// countdown and keeps a `--tell` turn once whichever way it arrives.
+/// A `topo activity` on the watch (#956): its small region, read with the lock screen's budget and
+/// drawn from what the activity has.
 @MainActor
 final class WatchActivityTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_793_580_000)
@@ -75,124 +73,5 @@ final class WatchActivityTests: XCTestCase {
         let small = try size(.small)
         XCTAssertGreaterThan(small.height, TrackerView.ringSize, "the small card drew the ring or the mark")
         XCTAssertLessThan(small.height, try size(.lockScreen).height, "the small card kept the note")
-    }
-
-    private func plan() -> TimerPlan {
-        TimerPlan(when: .after(180), label: "Stretch", title: "Other side", pausedTitle: "Held", buttonColor: .token(.text), tint: .token(.primary))
-    }
-
-    /// The card offers Again only where the alert's second button starts the next countdown.
-    func testTheCardsAgainIsTheAlertsCountdownButton() {
-        var plan = plan()
-        XCTAssertNil(AlarmActivityView.again(AlarmKitScheduler.attributes(plan)), "no second button")
-        plan.second = .init(text: "Tell", icon: "bubble.left")
-        plan.tells = true
-        XCTAssertNil(AlarmActivityView.again(AlarmKitScheduler.attributes(plan)), "a button that only tells Topo starts nothing")
-        plan.second = .init(text: "Again", icon: "repeat")
-        plan.again = 180
-        let again = AlarmActivityView.again(AlarmKitScheduler.attributes(plan))
-        XCTAssertEqual(again.map { String(localized: $0.text) }, "Again")
-        XCTAssertEqual(again?.systemImageName, "repeat")
-        XCTAssertEqual(TimerAction(rawValue: "again"), .again)
-    }
-}
-
-/// AlarmKit's alarms as a press of the card meets them: `again` counts, and the list says what
-/// each alarm is doing.
-private final class CardAlarms: AlarmScheduler, @unchecked Sendable {
-    private struct Granted: Authorizer {
-        let name = "Alarms"
-        func access() async -> Access { .granted }
-        func request() async -> Bool { true }
-    }
-
-    private let lock = NSLock()
-    private var _agains = 0
-    private var states: [UUID: TimerStatus.State] = [:]
-    var refuses = false
-
-    var agains: Int { lock.withLock { _agains } }
-    func holds(_ id: UUID, _ state: TimerStatus.State) { lock.withLock { states[id] = state } }
-
-    var authorizer: any Authorizer { Granted() }
-    func schedule(id: UUID, plan: TimerPlan) async throws {}
-    func alarms() async throws -> [TimerStatus] { lock.withLock { states.map { TimerStatus(id: $0.key, state: $0.value) } } }
-    func pause(id: UUID) async throws {}
-    func resume(id: UUID) async throws {}
-    func again(id: UUID) async throws {
-        if refuses { throw CocoaError(.featureUnsupported) }
-        lock.withLock {
-            _agains += 1
-            states[id] = .counting
-        }
-    }
-    func stop(id: UUID) async throws {}
-    func cancel(id: UUID) async throws {}
-}
-
-/// The card's Again is `topo timer again`: AlarmKit's next countdown on a sounding alarm, reached
-/// through the card's `TimerControlIntent`, and no turn of the app's own.
-@MainActor
-final class WatchAgainTests: XCTestCase {
-    private var root: URL!
-    private var records: TimerRecords { TimerRecords(folder: root.appendingPathComponent("Timers")) }
-    private var store: ShareStore { ShareStore(folder: root.appendingPathComponent("Shares")) }
-    private var kept: (@MainActor (UUID, TimerAction) async -> Void)?
-
-    override func setUp() async throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("watch-again-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        kept = TimerIntents.control
-    }
-
-    override func tearDown() async throws {
-        TimerIntents.control = kept
-        try? FileManager.default.removeItem(at: root)
-    }
-
-    /// The card's button, as the system runs it.
-    private func press(_ id: UUID, _ alarms: CardAlarms) async throws {
-        TimerIntents.control = { [records] in await TimerControls.act($0, $1, scheduler: alarms, records: records) }
-        _ = try await TimerControlIntent(alarm: id, action: .again).perform()
-    }
-
-    func testTheCardsAgainStartsTheNextCountdownOfASoundingAlarm() async throws {
-        let id = UUID()
-        let alarms = CardAlarms()
-        alarms.holds(id, .sounding)
-        try await press(id, alarms)
-        XCTAssertEqual(alarms.agains, 1)
-        // A second tap on a card not yet redrawn finds it counting, and starts nothing more.
-        try await press(id, alarms)
-        XCTAssertEqual(alarms.agains, 1)
-    }
-
-    func testAgainOnAnAlarmNotSoundingOrRefusedDoesNothing() async throws {
-        let id = UUID()
-        let alarms = CardAlarms()
-        for state in [TimerStatus.State.counting, .paused, .set] {
-            alarms.holds(id, state)
-            try await press(id, alarms)
-        }
-        try await press(UUID(), alarms)
-        XCTAssertEqual(alarms.agains, 0)
-        alarms.holds(id, .sounding)
-        alarms.refuses = true
-        try await press(id, alarms)
-        XCTAssertEqual(alarms.agains, 0)
-    }
-
-    /// A timer whose second button also tells Topo: the card's Again keeps no turn itself, so
-    /// whatever turn comes is the second button's intent's, as for `topo timer again`.
-    func testAgainKeepsNoTurnOfItsOwn() async throws {
-        let id = UUID()
-        try store.open(files: false)
-        let login = try XCTUnwrap(store.door()?.login)
-        try records.write(.init(label: "Stretch", span: 180, again: 180, tell: "the other side", second: "Again", login: login), for: id)
-        let alarms = CardAlarms()
-        alarms.holds(id, .sounding)
-        try await press(id, alarms)
-        XCTAssertEqual(alarms.agains, 1)
-        XCTAssertTrue(store.shares().isEmpty)
     }
 }

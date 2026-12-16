@@ -274,9 +274,8 @@ targets:
       - Apps/Shared/ActivityDocument.swift
       - Apps/Shared/ProgressTracker.swift
       - Apps/Shared/TrackerView.swift
-      # A timer's metadata, which the countdown is drawn from, and the view that draws it (docs/widgets.md, *Timers*).
+      # A timer's metadata, which the countdown is drawn from (docs/widgets.md, *Timers*).
       - Apps/Shared/TopoAlarmMetadata.swift
-      - Apps/Shared/AlarmActivityView.swift
       - Apps/Shared/SurfaceStore.swift
       - Apps/Shared/Theme.swift
       - Apps/Shared/OctopusMark.swift
