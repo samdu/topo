@@ -173,10 +173,11 @@ enum Speakable {
     }
 
     /// An amount with a minor part: `$`, `£` or `€`, the major amount (with or without thousands'
-    /// commas), a point and exactly two digits, with no digit or letter after them (`£4.505`,
-    /// `$2.50m`).
+    /// commas), a point and exactly two digits, with no digit, letter or further point or comma
+    /// and digit after them (`£4.505`, `$2.50m`), and no letter, `$` or dash against either end
+    /// (`US$4.50`, `$4.50-$5.00`, which would read as "fifty-5").
     private static let amount = try! NSRegularExpression(
-        pattern: #"(?<![\w$])([$£€])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\.([0-9]{2})(?![[0-9]\p{L}]|[.,][0-9])"#)
+        pattern: #"(?<![\w$\-–])([$£€])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\.([0-9]{2})(?![[0-9]\p{L}\-–]|[.,][0-9])"#)
 
     /// A currency's major unit, one and many, and its minor unit, one and many.
     private static let units: [String: (major: (String, String), minor: (String, String))] = [
@@ -265,17 +266,33 @@ enum Speakable {
     }
 
     /// One phone number as it is said: each digit a word, each group of digits as written
-    /// followed by a comma, "plus" ahead of the first group for a leading `+`. A match holding
-    /// anything but ASCII digits, spaces and `+ - ( ) .` — a letter of a vanity number or an
-    /// extension, a digit of another script — or a sentence's end (a `.` before a space), which the
-    /// reading as it is written cuts at (`Speaker.settled`), is left as written.
+    /// followed by a comma, "plus" ahead of the first group for a leading `+`. Only the number the
+    /// match opens with is said so — its ASCII digits, spaces and `+ - ( ) .`, up to a sentence's
+    /// end — and only where a space or the match's end follows it: what the detector takes beyond
+    /// that (an extension's "ext. 89") is left as written, and so is the whole of a match whose
+    /// number runs into anything else (a vanity number's letters, a digit of another script). So a
+    /// number reads alike in a reply still being written, cut at a sentence's end
+    /// (`Speaker.settled`), and in the whole of it. A run of digits with no group and no `+` is
+    /// left to `codes`, which knows a measure or an amount from a code.
     private static func phoneNumber(_ written: String) -> String {
-        guard written.allSatisfy({ ("0"..."9").contains($0) || " +-().".contains($0) }),
-              !written.contains(". ") else { return written }
-        let groups = written.split(whereSeparator: { !$0.isASCII || !$0.isNumber })
-            .map { $0.compactMap { $0.wholeNumberValue.map { digitWords[$0] } }.joined(separator: " ") }
-        let plus = written.trimmingCharacters(in: .whitespaces).hasPrefix("+")
-        return (plus ? "plus " : "") + groups.joined(separator: ", ")
+        let allowed: (Character) -> Bool = { ("0"..."9").contains($0) || " +-().".contains($0) }
+        var end = written.startIndex
+        while end < written.endIndex, allowed(written[end]),
+              !(written[end] == "." && written.index(after: end) < written.endIndex
+                && written[written.index(after: end)].isWhitespace) {
+            end = written.index(after: end)
+        }
+        while end > written.startIndex, !written[written.index(before: end)].isNumber,
+              written[written.index(before: end)] != ")" {
+            end = written.index(before: end)
+        }
+        let number = written[..<end], rest = written[end...]
+        guard number.contains(where: \.isNumber), rest.first.map({ $0.isWhitespace }) ?? true else { return written }
+        let groups = number.split(whereSeparator: { !("0"..."9").contains($0) })
+        let plus = number.trimmingCharacters(in: .whitespaces).hasPrefix("+")
+        guard groups.count > 1 || plus else { return written }
+        let said = groups.map { $0.compactMap { $0.wholeNumberValue.map { digitWords[$0] } }.joined(separator: " ") }
+        return (plus ? "plus " : "") + said.joined(separator: ", ") + rest
     }
 
     private static let digitWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]

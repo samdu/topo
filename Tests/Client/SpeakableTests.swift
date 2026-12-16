@@ -146,6 +146,8 @@ final class SpeakableTests: XCTestCase {
             ("Not a price: £4.505.", "Not a price: £4.505."),
             ("It raised £1.25bn.", "It raised £1.25bn."),
             ("It costs US$4.50.", "It costs US$4.50."),
+            ("It costs $4.50-$5.00.", "It costs $4.50-$5.00."),
+            ("It costs $4.50 to $5.00.", "It costs 4 dollars fifty to 5 dollars."),
         ])
     }
 
@@ -163,11 +165,14 @@ final class SpeakableTests: XCTestCase {
             ("Call 07700 900123.", "Call zero seven seven zero zero, nine zero zero one two three."),
             ("Call +44 20 7946 0958.", "Call plus four four, two zero, seven nine four six, zero nine five eight."),
             ("Call 555-0132.", "Call five five five, zero one three two."),
-            // A match holding letters or another script's digits is left as written, words and
-            // all, and so is one a sentence ends inside, which the reading as written cuts at.
+            // Only the number a match opens with is said digit by digit; an extension the detector
+            // takes with it is left as written, and a number that runs into letters or another
+            // script's digits is left whole.
             ("Call 1-800-MY-APPLE today.", "Call 1-800-MY-APPLE today."),
-            ("Call 555-123-4567 ext. 89 please.", "Call 555-123-4567 ext. 89 please."),
-            ("Call 555-123-4567 extension 89.", "Call 555-123-4567 extension 89."),
+            ("Call 555-123-4567 ext. 89 please.", "Call five five five, one two three, four five six seven ext. 89 please."),
+            ("Call 555-123-4567 extension 89.", "Call five five five, one two three, four five six seven extension 89."),
+            // A run with no groups is a code's to judge: a count of bytes is not one.
+            ("It is 4294967296 bytes.", "It is 4294967296 bytes."),
             ("Call ١٢٣-٤٥٦-٧٨٩٠ now.", "Call ١٢٣-٤٥٦-٧٨٩٠ now."),
             ("Build 4721 is out.", "Build 4721 is out."),
             ("See PR 978.", "See PR 978."),
@@ -229,6 +234,7 @@ final class SpeakableTests: XCTestCase {
     /// The spoken-turn line tells the mind what the listener hears in a block's place, so its
     /// words are the voice's own: "See code block N" with N the block's number from 1 in the
     /// order the reply writes them, which is the caption's, and "A table with N rows".
+    @MainActor
     func testTheSpokenLineSaysWhatTheVoiceSaysForABlock() {
         let reply = "One:\n\n```\na\n```\n\n| a |\n|---|\n| 1 |\n| 2 |\n\nTwo:\n\n```\nb\n```"
         let lines = Speakable.lines(from: reply)
@@ -249,6 +255,30 @@ final class SpeakableTests: XCTestCase {
         let later = Speaker.spoken("First:\n\n```\na\n```" + "\n\n" + "Then:\n\n```\nb\n```")
         XCTAssertEqual(later.compactMap(\.block), [1, 2])
         XCTAssertEqual(later.last?.text, "See code block 2.")
+    }
+
+    /// A reply is read as it is written, a settled stretch at a time (`Speaker.settled`), and when
+    /// it lands only the sentences past those already queued are read (`dropFirst(queued)`). So a
+    /// number rewritten for the voice reads alike in every settled stretch and in the whole: what
+    /// was queued from a stretch is the start of the whole reply's reading, word for word.
+    @MainActor
+    func testANumberReadsAlikeAsTheReplyIsWrittenAndWhenItLands() {
+        let replies = [
+            "Call 555-123-4567 ext. 89 please. Thanks.",
+            "Call +44 20 7946 0958. Or 415-555-0123. Bye now.",
+            "Dial 1-800-MY-APPLE. Or 1-800-692-7753 ext. 4. That is all. Bye now.",
+            "Your code is 482913. It costs $4.50. About 482,913 people. Done.",
+            "It is 12500 km. Pi is 3.14159. The serial is 31415926! Open build/12345.log now. Done.",
+            "Tea is £2.40. Then $4.50-$5.00. Then $0.50. Done.",
+        ]
+        for reply in replies {
+            let whole = Speaker.spoken(reply).map(\.text)
+            for cut in reply.indices {
+                let queued = Speaker.spoken(Speaker.settled(String(reply[..<cut]))).map(\.text)
+                XCTAssertEqual(Array(whole.prefix(queued.count)), queued,
+                               "reply: \(reply.debugDescription), written up to: \(String(reply[..<cut]).debugDescription)")
+            }
+        }
     }
 
     /// Which line stands for which block is carried with the line, not read back from its words:
