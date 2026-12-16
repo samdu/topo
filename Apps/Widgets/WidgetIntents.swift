@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import TopoIdentity
 import WidgetKit
 
 /// What a control on one of the mind's widgets hands on when it is tapped, compiled into the app
@@ -279,11 +280,11 @@ struct WidgetUnlockedRunIntent: LiveActivityIntent {
 }
 #endif
 
-/// The URLs the widgets open: `topo://open`, and `topo://cue?…` for a `link` whose action is a
+/// The URLs the widgets open (the scheme is the identity's, `topo-test` in Topo Test): `topo://open`, and `topo://cue?…` for a `link` whose action is a
 /// turn, since a `Link` hands on a URL and no intent.
 enum WidgetURL {
-    static let scheme = "topo"
-    static let open = URL(string: "topo://open")!
+    static let scheme = TopoIdentity.current.scheme
+    static let open = URL(string: "\(scheme)://open")!
 
     static func cue(slot: String, control: String, revision: Int) -> URL {
         var parts = URLComponents()
@@ -321,10 +322,19 @@ struct SurfaceConfiguration: WidgetConfigurationIntent {
     }
 }
 
-/// The slots in the app group, listed as the person places a widget.
+/// The options as the person places a widget: the app's default first, listed as "Topo", then the
+/// slots in the app group. The default is always there, so the picker has an option when the group
+/// holds no slot (none written yet, or a copy emptied or not readable just now), and a widget
+/// placed on it draws what an unpicked one does and keeps a value the list still offers.
 struct SlotOptions: DynamicOptionsProvider {
-    func results() async throws -> [String] {
-        SurfaceStore.shared()?.slots() ?? []
+    func results() async throws -> IntentItemCollection<String> {
+        let items = Self.entries(SurfaceStore.shared()).map { IntentItem<String>($0.slot, title: LocalizedStringResource(stringLiteral: $0.title)) }
+        return IntentItemCollection(sections: [IntentItemSection(items: items)])
+    }
+
+    /// Each option's stored value and the title it is listed under.
+    static func entries(_ store: SurfaceStore?) -> [(slot: String, title: String)] {
+        [(SurfaceStore.defaultSlot, "Topo")] + (store?.slots() ?? []).map { ($0, $0) }
     }
 }
 

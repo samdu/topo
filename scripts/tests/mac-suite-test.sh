@@ -111,9 +111,11 @@ case "$*" in
   *test-without-building*-skip-testing:TopoUITests*)
     echo "unit port53=${TEST_RUNNER_TOPO_PORT53_SOCKET-}" >> "$CALLS"
     case "$*" in *-skip-testing:TopoTests/SmartTurnRealTests*) echo "unit turn: deselected" ;; *) echo "unit turn: run" ;; esac >> "$CALLS"
+    case "$*" in *-skip-testing:TopoTests/HeadRepairRealTests*) echo "unit head: deselected" ;; *) echo "unit head: run" ;; esac >> "$CALLS"
     echo "unit models=${TEST_RUNNER_TOPO_UNIT_EAR_MODELS-}" >> "$CALLS"
     echo "unit ear=${TEST_RUNNER_TOPO_DEBUG_EAR-}" >> "$CALLS"
     exit 0 ;;
+  *"-derivedDataPath build/device"*"-xcconfig Distribution/TopoTest.xcconfig"*) [ -e build/device/built ] && echo "Topo Test built after Topo" >> "$CALLS"; exit "${TEST_BUILD:-0}" ;;
   *"-derivedDataPath build/device"*) [ ! -e build/device/built ] || echo "device-build over what was there" >> "$CALLS"; : > build/device/built ;;
   *) exit 0 ;;
 esac'
@@ -231,6 +233,7 @@ is "secret-env: drop_secrets: the shell keeps none of them and the rest, and its
 suite green topo_unit topo_ui others
 is "green: no port 53 holder here, none handed to the unit tests" "$(grep '^unit port53' "$CALLS")" "unit port53="
 is "green: the fast lane leaves the real Smart Turn test out by name" "$(grep '^unit turn' "$CALLS")" "unit turn: deselected"
+is "green: the fast lane leaves the real Ultra head test out by name" "$(grep '^unit head' "$CALLS")" "unit head: deselected"
 is "green: exits 0" "$status" 0
 is "green: every suite a success" "$(results)" "topo_unit=success topo_ui=success others=success "
 is "green: the lane is started once" "$(calls 'ci-audio-lane.sh start')" 1
@@ -257,10 +260,10 @@ is "green: four test actions, each without xcodebuild's diagnostics" \
 # for the pins it was resolved from and made afresh for any other, since Xcode 27.2 carries the
 # trait set of the last resolution into the next.
 is "green: every build and test of the project resolves its packages into build/packages" \
-  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj ' "$CALLS"):$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-clonedSourcePackagesDirPath build/packages( |$)' "$CALLS")" "10:10"
+  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj ' "$CALLS"):$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-clonedSourcePackagesDirPath build/packages( |$)' "$CALLS")" "11:11"
 # None looks in the login keychain for a package's credentials: its prompt has nobody to answer it.
 is "green: every build and test of the project keeps its package credentials out of the keychain" \
-  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-packageAuthorizationProvider netrc ' "$CALLS")" 10
+  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-packageAuthorizationProvider netrc ' "$CALLS")" 11
 is "green: others compiles the simulator's sign-in, which only runs by hand" \
   "$(calls 'xcodebuild build-for-testing -project Topo.xcodeproj -scheme TopoSimulatorSignIn')" 1
 is "green: generation left the committed project as it was, and nothing gated it" "$(git -C "$tree" status --porcelain -- Topo.xcodeproj)" ""
@@ -309,7 +312,7 @@ suite device-moved others
 is "pins that moved: exits 0" "$status" 0
 is "pins that moved: built in a directory made afresh" "$(calls 'device-build over what was there')" 0
 is "pins that moved: the package state is made afresh" "$([ -e "$tree/build/packages/workspace-state.json" ] || echo afresh):$(cat "$tree/build/packages/Package.resolved" 2>/dev/null)" "afresh:$(pin two bbb)"
-is "pins that moved: every resolution of the suite came after the state was made afresh" "$(resolved "$(pin two bbb)"):$(calls 'packages=')" "6:6"
+is "pins that moved: every resolution of the suite came after the state was made afresh" "$(resolved "$(pin two bbb)"):$(calls 'packages=')" "7:7"
 # The same in each suite that resolves on its own: the state is fresh before its first resolution.
 pin three > "$pins"
 suite packages-unit topo_unit
@@ -327,8 +330,16 @@ is "pins that are not JSON: made afresh" "$(calls 'device-build over what was th
 rm -f "$pins"
 suite device-no-pins others
 is "no pins in the tree: made afresh every time" "$(calls 'device-build over what was there')" 0
-is "no pins in the tree: the build still runs" "$(calls 'xcodebuild build -project Topo.xcodeproj -scheme Topo -packageAuthorizationProvider netrc -clonedSourcePackagesDirPath build/packages -configuration Release')" 1
+is "no pins in the tree: the build still runs" "$(calls 'xcodebuild build -project Topo.xcodeproj -scheme Topo -packageAuthorizationProvider netrc -clonedSourcePackagesDirPath build/packages -configuration Release')" 2
 pin one > "$pins"
+# Topo Test is built after the released Topo, which is checked before its product is built over,
+# and is checked as itself; a build of it that fails, the suite's failure.
+suite test-app others
+is "Topo Test: built after Topo, and each checked as itself" \
+  "$(calls 'Topo Test built after Topo'):$(grep -E '^check-built-plist.sh .*build/device/' "$CALLS" | cut -d' ' -f2-3 | tr '\n' '|')" \
+  "1:build/device/Build/Products/Release-iphoneos/Topo.app 999|--identity Distribution/TopoTest.xcconfig|"
+TEST_BUILD=1 suite test-app-fails others
+is "Topo Test: a build that fails fails the suite" "$([ "$status" -ne 0 ] && echo failed)" failed
 
 # The quiet part of topo_ui: every UI class but the microphone's, with no lane, no hold, no
 # models, no grants cleared and neither flag, in results of its own, which are held to have
@@ -347,8 +358,9 @@ ear=TopoUITests/MicrophonePressTests/testParakeetHearsTheFixtureThroughTheMicrop
 LANE=full suite unit-full topo_unit
 is "unit, full lane: exits 0" "$status" 0
 is "unit, full lane: the models fetched once" "$(calls fetch-ear-models.sh)" 1
-is "unit, full lane: Silero's detector and Smart Turn, into the ear's cache" "$(grep '^fetch-ear-models.sh' "$CALLS" | sed "s|$work/cache|<cache>|")" "fetch-ear-models.sh <cache>/ear-models silero-vad-coreml smart-turn-v3"
+is "unit, full lane: Silero's detector, Smart Turn and Ultra, into the ear's cache" "$(grep '^fetch-ear-models.sh' "$CALLS" | sed "s|$work/cache|<cache>|")" "fetch-ear-models.sh <cache>/ear-models silero-vad-coreml smart-turn-v3 parakeet-ultra"
 is "unit, full lane: the real Smart Turn test runs" "$(grep '^unit turn' "$CALLS")" "unit turn: run"
+is "unit, full lane: the real Ultra head test runs" "$(grep '^unit head' "$CALLS")" "unit head: run"
 is "unit, full lane: the models handed to the tests" "$(grep '^unit models' "$CALLS" | sed "s|$work/cache|<cache>|")" "unit models=<cache>/ear-models"
 
 LANE=full suite quiet topo_ui:quiet

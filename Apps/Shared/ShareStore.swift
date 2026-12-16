@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import TopoIdentity
 
 /// One thing handed to Topo from outside it, to be a turn: what the person shared from another
 /// app's share sheet, with what they wrote about it, or what a Shortcut sent (`ShortcutIntents`).
@@ -137,7 +138,7 @@ enum ShareRefusal: Error, Equatable {
 /// under, so one that outlives its login by any path is never sent under another. The folder is
 /// left out of the phone's backups: a phone restored from one holds no login.
 struct ShareStore: Sendable {
-    static let appGroup = "group.zone.hexagon.topo"
+    static let appGroup = TopoIdentity.current.appGroup
     /// The most shares held at once.
     static let held = 16
     static let record = ".share.json"

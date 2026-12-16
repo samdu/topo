@@ -1,3 +1,4 @@
+import TopoTurn
 import XCTest
 
 @testable import Topo
@@ -122,6 +123,222 @@ final class SpeakableTests: XCTestCase {
              "First:\nSee code block 1.\nthen:\nSee code block 2.\nand\nSee code block 3."),
             ("> ```\n> quoted\n> ```\n\n```\nafter\n```", "See code block 1.\nSee code block 2."),
         ])
+    }
+
+    /// An amount with a minor part is said as a price is: the major unit, then the minor amount
+    /// in words with no unit, since Phonon names the minor unit itself and calls pence cents. The
+    /// minor unit is said only when there is no major amount. Whole amounts, and anything that is
+    /// not an amount, are left as written.
+    func testAnAmountIsSaidAsAPrice() {
+        check([
+            ("It costs $4.50.", "It costs 4 dollars fifty."),
+            ("It costs £4.50.", "It costs 4 pounds fifty."),
+            ("It costs €4.50.", "It costs 4 euros fifty."),
+            ("It costs $4.00.", "It costs 4 dollars."),
+            ("It costs $4.05.", "It costs 4 dollars oh five."),
+            ("It costs $0.50.", "It costs 50 cents."),
+            ("It costs £0.01.", "It costs 1 penny."),
+            ("It costs £1.20.", "It costs 1 pound twenty."),
+            ("It costs $1,234.56.", "It costs 1,234 dollars fifty-six."),
+            ("Tea is £2.40 and cake is £3.15.", "Tea is 2 pounds forty and cake is 3 pounds fifteen."),
+            ("It costs £4.", "It costs £4."),
+            ("It costs $12500.", "It costs $12500."),
+            ("Not a price: £4.505.", "Not a price: £4.505."),
+            ("It raised £1.25bn.", "It raised £1.25bn."),
+            ("It costs US$4.50.", "It costs US$4.50."),
+            ("It costs $4.50-$5.00.", "It costs $4.50-$5.00."),
+            ("It costs $4.50–$5.00.", "It costs $4.50–$5.00."),
+            ("It costs $4.50—$5.00.", "It costs $4.50—$5.00."),
+            ("It costs $4.50 to $5.00.", "It costs 4 dollars fifty to 5 dollars."),
+        ])
+    }
+
+    /// A phone number, as the platform's detector finds one, is said a digit at a time in words,
+    /// each group as written followed by a pause and a leading `+` as "plus". What the detector
+    /// does not take for a phone number is left to the rules after it.
+    func testAPhoneNumberIsSaidDigitByDigitInItsGroups() {
+        check([
+            ("Call 415-555-0123.", "Call four one five, five five five, zero one two three."),
+            ("Call (415) 555-0123.", "Call four one five, five five five, zero one two three."),
+            ("Call 4155550123.", "Call four one five five five five zero one two three."),
+            ("Call +1 415 555 0123.", "Call plus one, four one five, five five five, zero one two three."),
+            ("Call +1-415-555-0123.", "Call plus one, four one five, five five five, zero one two three."),
+            ("Call 020 7946 0958.", "Call zero two zero, seven nine four six, zero nine five eight."),
+            ("Call 07700 900123.", "Call zero seven seven zero zero, nine zero zero one two three."),
+            ("Call +44 20 7946 0958.", "Call plus four four, two zero, seven nine four six, zero nine five eight."),
+            // Two groups and a hyphen are a range as often as a local number: Phonon reads either.
+            ("Call 555-0132.", "Call 555-0132."),
+            ("It takes 300-1200 ms.", "It takes 300-1200 ms."),
+            ("Pages 150-2000.", "Pages 150-2000."),
+            ("Rooms 101-1250.", "Rooms 101-1250."),
+            ("It costs $500-1000.", "It costs $500-1000."),
+            ("From 1990-2005.", "From 1990-2005."),
+            // Only the number a match opens with is said digit by digit; an extension the detector
+            // takes with it is left as written, and a number that runs into letters or another
+            // script's digits is left whole.
+            ("Call 1-800-MY-APPLE today.", "Call 1-800-MY-APPLE today."),
+            ("Call 555-123-4567 ext. 89 please.", "Call five five five, one two three, four five six seven ext. 89 please."),
+            ("Call 555-123-4567 extension 89.", "Call five five five, one two three, four five six seven extension 89."),
+            // A run with no groups is a code's to judge: a count of bytes is not one.
+            ("It is 4294967296 bytes.", "It is 4294967296 bytes."),
+            ("Call ١٢٣-٤٥٦-٧٨٩٠ now.", "Call ١٢٣-٤٥٦-٧٨٩٠ now."),
+            ("Build 4721 is out.", "Build 4721 is out."),
+            ("See PR 978.", "See PR 978."),
+            ("Version 26.1.2.", "Version 26.1.2."),
+            ("It is due on 15/12/2026.", "It is due on 15/12/2026."),
+            ("It is due on 2026-12-15.", "It is due on 2026-12-15."),
+            ("Meet at 10:30.", "Meet at 10:30."),
+            ("About 1,234,567 people.", "About 1,234,567 people."),
+            ("It was built in 1987.", "It was built in 1987."),
+            ("Add 23 eggs.", "Add 23 eggs."),
+            ("The PIN is 0472.", "The PIN is 0472."),
+        ])
+    }
+
+    /// A bare run of five digits or more is a code, said a digit at a time in words, since Phonon
+    /// reads it as a quantity. One that is part of something else is left as written: a quantity
+    /// with its commas, an amount, a decimal, a measure or a percentage, a name, an address, a path
+    /// or a date; and so are four digits or fewer.
+    func testABareRunOfFiveDigitsIsACode() {
+        check([
+            ("Your code is 482913.", "Your code is four eight two nine one three."),
+            ("Codes 48291, 77310 and 10293.", "Codes four eight two nine one, seven seven three one zero and one zero two nine three."),
+            ("The serial is 31415926!", "The serial is three one four one five nine two six!"),
+            ("Code: 12345.", "Code: one two three four five."),
+            // Ten digits read alike whether the detector takes them for a phone number or not.
+            ("Your code is 4829137201.", "Your code is four eight two nine one three seven two zero one."),
+            ("Tracking 9400111899223197428490.", "Tracking nine four zero zero one one one eight nine nine two two three one nine seven four two eight four nine zero."),
+            ("(12345)", "(one two three four five)"),
+            ("About 482,913 people.", "About 482,913 people."),
+            ("It costs $12500.", "It costs $12500."),
+            ("It costs £12500.50.", "It costs 12500 pounds fifty."),
+            ("It is 12345 dollars.", "It is 12345 dollars."),
+            ("Pi is 3.14159.", "Pi is 3.14159."),
+            ("It is 31415.9 metres.", "It is 31415.9 metres."),
+            ("Version 12345.6.", "Version 12345.6."),
+            ("It is 12500 km away.", "It is 12500 km away."),
+            ("It is 12500km away.", "It is 12500km away."),
+            ("It is 12500 mAh.", "It is 12500 mAh."),
+            ("It weighs 12500 g.", "It weighs 12500 g."),
+            ("It reached 40000°.", "It reached 40000°."),
+            ("Up 12345%.", "Up 12345%."),
+            ("Up 12345 %.", "Up 12345 %."),
+            ("Mail a12345@example.com.", "Mail a12345@example.com."),
+            ("See https://example.com/order?id=123456 now.", "See a link to example dot com now."),
+            ("Open https://example.com/a?x=1&id=123456 now.", "Open a link to example dot com now."),
+            ("See example.com/order?id=123456.", "See example.com/order?id=123456."),
+            ("Go to example.com/12345/b.", "Go to example.com/12345/b."),
+            ("Open it at ?id=123456&page=12345.", "Open it at ?id=123456&page=12345."),
+            ("Open build/12345.log.", "Open build slash 12345 dot log."),
+            ("Open 12345.log.", "Open 12345 dot log."),
+            ("Ticket ABC-12345.", "Ticket ABC-12345."),
+            ("Ticket #12345.", "Ticket #12345."),
+            ("Order 12345-678.", "Order 12345-678."),
+            ("Rows 10000–20000.", "Rows 10000–20000."),
+            ("It is 1987.", "It is 1987."),
+            ("Run `echo 12345`.", "Run echo one two three four five."),
+            ("At `25000` feet.", "At two five zero zero zero feet."),
+            ("Open `IMG_12345.jpg`.", "Open IMG_12345 dot jpg."),
+            ("At 25000 feet, for 86400 seconds.", "At 25000 feet, for 86400 seconds."),
+            // However much space stands between a quantity and its unit (`words` collapses it after).
+            ("At 25000  feet.", "At 25000 feet."),
+            ("About 873000\t people.", "About 873000\t people."),
+            ("Up 12345  %.", "Up 12345 %."),
+            ("About 873000 people and 1000000 users.", "About 873000 people and 1000000 users."),
+            // Digits of another script are not read out as a code.
+            ("Code ١٢٣٤٥ now.", "Code ١٢٣٤٥ now."),
+        ])
+        // Called directly, any whitespace between a quantity and its unit, a line break or a
+        // no-break space included; a reply never hands it a line break (`words` says a line at a time).
+        for unbroken in ["At 25000\nfeet", "Up 12345\n%", "At 40000\n°", "At 25000\u{00A0}km",
+                         "Up 12345\u{202F}%", "At 25000 \n feet"] {
+            XCTAssertEqual(Speakable.codes(unbroken), unbroken, unbroken.debugDescription)
+        }
+        XCTAssertEqual(Speakable.codes("Code 12345\nnext"), "Code one two three four five\nnext")
+        // A reply's emphasis does not part a number from what follows it on its line; a line is
+        // said by itself, as the voice says it as soon as it ends.
+        check([
+            ("At 25000\nfeet.", "At two five zero zero zero\nfeet."),
+            ("Your PIN is 48291\nDays left: 3.", "Your PIN is four eight two nine one\nDays left: 3."),
+            ("Call 415-555-0123\nCode for the gate: 4821.", "Call four one five, five five five, zero one two three\nCode for the gate: 4821."),
+            ("At **25000** feet.", "At 25000 feet."),
+            ("Up *12345*%.", "Up 12345%."),
+            ("Code 48291\nnext.", "Code four eight two nine one\nnext."),
+            ("Call **415**-555-0123.", "Call four one five, five five five, zero one two three."),
+            ("Costs **$4.50**.", "Costs 4 dollars fifty."),
+        ])
+    }
+
+    /// The spoken-turn line tells the mind what the listener hears in a block's place, so its
+    /// words are the voice's own: "See code block N" with N the block's number from 1 in the
+    /// order the reply writes them, which is the caption's, and "A table with N rows".
+    @MainActor
+    func testTheSpokenLineSaysWhatTheVoiceSaysForABlock() {
+        let reply = "One:\n\n```\na\n```\n\n| a |\n|---|\n| 1 |\n| 2 |\n\nTwo:\n\n```\nb\n```"
+        let lines = Speakable.lines(from: reply)
+        XCTAssertEqual(lines.compactMap(\.codeBlock), [1, 2])
+        XCTAssertEqual(Markdown.blocks(reply).compactMap(\.codeNumber), [1, 2], "the captions the transcript draws")
+        let block = lines.first { $0.codeBlock == 2 }?.text
+        XCTAssertEqual(block, "See code block 2.")
+        let table = lines.first { $0.text.hasPrefix("A table") }?.text
+        XCTAssertEqual(table, "A table with 2 rows.")
+        for said in [block, table].compactMap({ $0 }) {
+            let named = String(said.dropLast()).replacingOccurrences(of: "2", with: "N")
+            XCTAssertTrue(SpokenTurn.line.contains("\"" + named + "\""), "the line does not say \(named)")
+        }
+        XCTAssertTrue(SpokenTurn.line.contains("numbered from 1 in the order written in this reply"))
+        // A reply's later message, after a tool call, is more of the same text after a paragraph
+        // break as the voice reads it, so its block is numbered on from the first message's, as
+        // the transcript's caption is (`codeBefore`).
+        let later = Speaker.spoken("First:\n\n```\na\n```" + "\n\n" + "Then:\n\n```\nb\n```")
+        XCTAssertEqual(later.compactMap(\.block), [1, 2])
+        XCTAssertEqual(later.last?.text, "See code block 2.")
+    }
+
+    /// A reply is read as it is written, a settled stretch at a time (`Speaker.settled`), and when
+    /// it lands only the sentences past those already queued are read (`dropFirst(queued)`). So a
+    /// number rewritten for the voice reads alike in every settled stretch and in the whole: what
+    /// was queued from a stretch is the start of the whole reply's reading, word for word.
+    @MainActor
+    func testANumberReadsAlikeAsTheReplyIsWrittenAndWhenItLands() {
+        let replies = [
+            "Call 555-123-4567 ext. 89 please. Thanks.",
+            "Call +44 20 7946 0958. Or 415-555-0123. Bye now.",
+            "Dial 1-800-MY-APPLE. Or 1-800-692-7753 ext. 4. That is all. Bye now.",
+            "Your code is 482913. It costs $4.50. About 482,913 people. Done.",
+            "It is 12500 km. Pi is 3.14159. The serial is 31415926! Open build/12345.log now. Done.",
+            "Tea is £2.40. Then $4.50-$5.00. Then $0.50. Done.",
+            // A line is said by itself, whatever the line after it opens with.
+            "Done. At 25000\nfeet up. Then more.",
+            "At 25000\nCode 48291\nkm away. Done.",
+            "Code 48291\n\nMinutes later. Done.",
+            "At **25000**\nfeet up. Done.",
+            "Up *12345*\n%. Done.",
+            "At _25000_\nkm. Done.",
+            "A 12345. \nNext. Done.",
+            "Climb to 25000\nfeet and hold 30000\nfeet after. Done.",
+            "You walked 12450\nsteps today and 10233\nsteps yesterday. Done.",
+            "At **25000**\nfeet, then **30000**\nfeet. Done.",
+            "At 25000\nfeet 48291\nkm. Done.",
+            "Your order is [482913](https://shop.example.com/orders/482913)\nItems: 2, arriving Friday. Done.",
+            "Flight level [35000](https://example.com/fl)\nfeet is cruising. Done.",
+            "At 25000&nbsp;\nfeet up. Done.",
+            "Front desk: 555 0123\nCode for the gate: 4821. Done.",
+            "At 25000\u{2028}feet up. Done.",
+            "Up 12345\u{0B}%. Done.",
+        ]
+        for reply in replies {
+            let whole = Speaker.spoken(reply).map(\.text)
+            var before = ""
+            for cut in reply.indices {
+                let settled = Speaker.settled(String(reply[..<cut]))
+                XCTAssertTrue(settled.hasPrefix(before), "settled \(settled.debugDescription) after \(before.debugDescription)")
+                before = settled
+                let queued = Speaker.spoken(settled).map(\.text)
+                XCTAssertEqual(Array(whole.prefix(queued.count)), queued,
+                               "reply: \(reply.debugDescription), written up to: \(String(reply[..<cut]).debugDescription)")
+            }
+        }
     }
 
     /// Which line stands for which block is carried with the line, not read back from its words:

@@ -54,6 +54,13 @@ for argument in "$@"; do
   esac
 done
 
+# TestFlight takes the released Topo alone. Another identity's settings (Distribution/TopoTest.xcconfig)
+# reach xcodebuild unasked through XCODE_XCCONFIG_FILE, and a Topo Test signed for distribution would
+# keep its records in Production, with the released app's. The project's own settings are the released
+# ones, and the archive is read below, before anything is exported or sent.
+[ -z "${XCODE_XCCONFIG_FILE:-}" ] \
+  || { echo "XCODE_XCCONFIG_FILE is set ($XCODE_XCCONFIG_FILE), and its settings would go over the released app's; unset it" >&2; exit 1; }
+
 # TestFlight only insists on one thing: the build number goes up. Seconds
 # since 2026 is monotonic, short enough to read, and needs nothing kept
 # between runs.
@@ -70,33 +77,12 @@ commit="$(git rev-parse HEAD)"
 [ -n "$(git branch -r --contains "$commit")" ] \
   || { echo "$commit is on no remote branch; push it first, since the About screen points at it" >&2; exit 1; }
 
-# The key: from the environment, the login keychain or 1Password, in that order,
-# and in whatever shape it was kept (scripts/asc-pem.sh). Over ssh the keychain
-# answers nothing and exits 0, so an empty answer is what sends the read on to
-# the item `Topo App Store Connect` in the Homelab vault, asked only with a
-# service account in the environment or dotfiles' with-secrets installed (a
-# SCOPED_SECRETS host such as buddybox, whose op shim loads the token from its
-# file), through dotfiles' op shim where there is one. Nothing here writes it anywhere but a folder of its own, which is where
+# The key (scripts/asc-key.sh). It is written nowhere but a folder of its own, which is where
 # altool looks and which is taken away on the way out. With it xcodebuild
 # registers a new target's App ID and makes its profile with no Apple ID signed
 # in to Xcode; without it the archive is whatever Xcode's own accounts allow,
 # and there is no upload.
-#
-# 1Password is asked through dotfiles' op shim where it is installed: run headless, the real op can stop
-# on a consent prompt for the 1Password app's container that nobody sees, and
-# the shim keeps it off that container (dotfiles shims/op).
-asc_op() { if [ -x "$HOME/.local/shims/op" ]; then printf '%s' "$HOME/.local/shims/op"; else printf op; fi; }
-asc_part() { # asc_part <the environment's value> <keychain service> <1Password field>
-  local got="$1"
-  [ -n "$got" ] || got="$(security find-generic-password -s "$2" -w 2>/dev/null || true)"
-  if [ -z "$got" ] && { [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ] || [ -x "$HOME/.local/shims/with-secrets" ]; }; then
-    got="$("$(asc_op)" read "op://Homelab/Topo App Store Connect/$3" 2>/dev/null || true)"
-  fi
-  printf '%s' "$got"
-}
-key_id="$(asc_part "${ASC_KEY_ID:-}" topo-asc-key-id key_id)"
-issuer="$(asc_part "${ASC_ISSUER_ID:-}" topo-asc-issuer-id issuer_id)"
-private_key="$(asc_part "${ASC_PRIVATE_KEY:-}" topo-asc-private-key private_key)"
+source "$root/scripts/asc-key.sh"
 # A key found in part is said, not taken for no key.
 missing="$([ -n "$key_id" ] || printf ' key id')$([ -n "$issuer" ] || printf ' issuer id')$([ -n "$private_key" ] || printf ' private key')"
 if [ -n "$key_id$issuer$private_key" ] && [ -n "$missing" ]; then
@@ -266,6 +252,10 @@ rm -rf "$archive"
   CURRENT_PROJECT_VERSION="$build" \
   TOPO_SOURCE_COMMIT="$commit" \
   TOPO_CHANNEL=testflight
+
+identifier="$(plutil -extract CFBundleIdentifier raw -o - "$archive/Products/Applications/$scheme.app/Info.plist" 2>/dev/null || true)"
+[ "$identifier" = zone.hexagon.topo ] \
+  || { echo "the archive is ${identifier:-an app that does not say its bundle ID}, not zone.hexagon.topo; TestFlight takes the released Topo alone" >&2; exit 1; }
 
 "${scrubbed[@]}" xcodebuild -exportArchive \
   -archivePath "$archive" \

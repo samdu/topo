@@ -20,7 +20,7 @@ They are constants because finding them is a search over the photograph rather t
 swift Design/make-icons.swift        # from the repository root
 ```
 
-It reads the SVG and the stone and writes every app icon in the repository — `Apps/Topo` (iOS), `Apps/TopoWatch`, `Apps/TopoHub` (macOS) and `Apps/TopoTV`, whose icon is a layered stack so it parallaxes under the remote — and the cabochons' disc. Everything it writes is committed, so building the apps needs nothing but Xcode; run this only when the mark or the stone changes, and commit what it writes.
+It reads the SVG and the stone and writes every app icon in the repository — `Apps/Topo` (iOS), `Apps/TopoWatch`, `Apps/TopoHub` (macOS) and `Apps/TopoTV`, whose icon is a layered stack so it parallaxes under the remote — and the cabochons' disc. The phone and the watch have a second icon each, `AppIconTest`, the same drawing with the stone under a red cast: Topo Test's, so it is told from Topo on one home screen (`docs/install.md`, *Topo Test*). Everything it writes is committed, so building the apps needs nothing but Xcode; run this only when the mark or the stone changes, and commit what it writes.
 
 The tvOS top shelf art is written at @1x only; the @2x version is several megabytes of smooth gradient for a surface nobody has seen yet, and it is one line in the script when the TV app is worth submitting.
 

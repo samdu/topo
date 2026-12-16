@@ -90,6 +90,248 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(mark.fraction(at: from + 500), 1)
     }
 
+    // MARK: A line chart
+
+    private func readChart(_ fields: String) throws -> (WidgetNode.Chart, notes: [String]) {
+        let reading = read(#"{"kind": "chart", \#(fields)}"#)
+        let node = try tree(reading)
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [], "the kept copy is not read whole")
+        XCTAssertEqual(again.document.families, reading.document.families)
+        return (try XCTUnwrap({ if case .chart(let chart) = node { chart } else { nil } }(), "not a chart"), reading.notes)
+    }
+
+    static let line = #""series": [{"points": [[6, 50], [12, 64], [18, 58]]}]"#
+
+    /// Points are put in order of x; a range left out is everything drawn, the band and markers too.
+    func testAChartsRangeIsWhatItDraws() throws {
+        let (chart, notes) = try readChart(#""series": [{"points": [[18, 58], [6, 50], [12, 64]]}], "band": {"points": [[0, 45, 55], [24, 48, 60]]}, "markers": [{"x": 12, "y": 70}]"#)
+        XCTAssertEqual(notes, [])
+        XCTAssertEqual(chart.series.first?.points.map(\.x), [6, 12, 18])
+        XCTAssertEqual([chart.x.min, chart.x.max, chart.y.min, chart.y.max], [0, 24, 45, 70])
+    }
+
+    /// A range that leaves out something drawn is widened to it, so no line runs off the chart.
+    func testARangeIsWidenedToHoldWhatIsDrawn() throws {
+        let (chart, notes) = try readChart(#"\#(Self.line), "y": {"min": 55, "max": 100}"#)
+        XCTAssertEqual([chart.y.min, chart.y.max], [50, 100])
+        XCTAssertEqual(notes.count, 1, "\(notes)")
+        XCTAssertTrue(notes.first?.contains("y.min is 55.0, above a point at 50.0") == true, "\(notes)")
+
+        let (high, highNotes) = try readChart(#"\#(Self.line), "x": {"min": 0, "max": 12}"#)
+        XCTAssertEqual([high.x.min, high.x.max], [0, 18])
+        XCTAssertEqual(highNotes.count, 1, "\(highNotes)")
+        XCTAssertTrue(highNotes.first?.contains("x.max is 12.0, below a point at 18.0") == true, "\(highNotes)")
+    }
+
+    /// A flat line has no range of its own, and neither axis is ever empty or too narrow to scale:
+    /// one narrower than `chartLeastSpan` is widened about its middle.
+    func testAFlatLineHasARange() throws {
+        let (chart, _) = try readChart(#""series": [{"points": [[1, 7], [2, 7]]}]"#)
+        XCTAssertEqual([chart.y.min, chart.y.max], [6.5, 7.5])
+        let (narrow, notes) = try readChart(#""series": [{"points": [[0, 0], [0.000000001, 1]]}], "y": {"min": 0, "max": 0.000000001}"#)
+        XCTAssertEqual(notes.count, 1, "\(notes)")
+        XCTAssertEqual(narrow.x.max - narrow.x.min, 1, accuracy: 1e-12)
+        XCTAssertEqual(narrow.x.min + narrow.x.max, 1e-9, accuracy: 1e-12, "the range is not centred on the points")
+        XCTAssertEqual([narrow.y.min, narrow.y.max], [0, 1])
+    }
+
+    /// Each bad part costs itself alone: the first line stands, with its range.
+    func testABadPartOfAChartCostsItselfAlone() throws {
+        let cases: [(String, String)] = [
+            (#""series": [{"points": [[6, 50], "x", [7], [8, 1, 2], [9, true], [6, 51], [12, 64], [18, 58]]}]"#, "has 5 that are not [x, y], of numbers within a billion of 0, each x once, the first at 1"),
+            (#""series": [{"points": [[6, 50], [12, 64], [18, 58]], "width": 9}]"#, "width is 9.0"),
+            (#""series": [{"points": [[6, 50], [12, 64], [18, 58]]}, {"points": [[1, 2]]}]"#, "series[1].points has fewer than the two points"),
+            (#""series": [{"points": [[6, 50], [12, 64], [18, 58]]}, 4]"#, "series[1] is not an object"),
+            (#"\#(Self.line), "band": {"points": [[6, 60, 50], [7, 51, 52]]}"#, "band.points has 1 that is not [x, low, high]"),
+            (#"\#(Self.line), "band": {"points": [[8, 52, 56], [6, 60, 50], [16, 52, 56]]}"#, "band.points has 1 that is not [x, low, high]"),
+            (#"\#(Self.line), "markers": [{"x": 8, "y": 52}, {"x": 6}, {"x": 16, "y": 60}]"#, "markers[1] has an x or a y that is not a number"),
+            (#"\#(Self.line), "x": {"labels": [{"at": 8, "text": "8"}, {"at": 30, "text": "30"}, {"at": 16, "text": "16"}]}"#, "x.labels[1] is not"),
+            (#"\#(Self.line), "band": 3"#, "band is not an object of points"),
+            (#"\#(Self.line), "markers": [{"x": 6}]"#, "markers[0] has an x or a y that is not a number"),
+            (#"\#(Self.line), "x": {"labels": [{"at": 30, "text": "30"}]}"#, "x.labels[0] is not"),
+            (#"\#(Self.line), "x": {"min": 4, "max": 4}"#, "x.max is not above min"),
+            (#"\#(Self.line), "y": "auto""#, "y is not an object of min, max and labels"),
+            (#"\#(Self.line), "grid": true"#, "grid is not a field"),
+        ]
+        for (fields, why) in cases {
+            let (chart, notes) = try readChart(fields)
+            XCTAssertTrue(notes.contains { $0.contains(why) }, "\(fields): \(notes)")
+            XCTAssertEqual(chart.series, [.init(points: [.init(x: 6, y: 50), .init(x: 12, y: 64), .init(x: 18, y: 58)])], fields)
+            XCTAssertEqual([chart.x.min, chart.x.max, chart.y.min, chart.y.max], [6, 18, 50, 64], fields)
+            // The good neighbours of a bad band point, marker or label stand.
+            XCTAssertEqual(chart.band?.spans.map(\.x) ?? [], fields.contains("[8, 52, 56]") ? [8, 16] : [], fields)
+            XCTAssertEqual(chart.markers.map(\.at.x), fields.contains(#"{"x": 8, "y": 52}"#) ? [8, 16] : [], fields)
+            XCTAssertEqual(chart.x.labels.map(\.at), fields.contains(#""at": 8"#) ? [8, 16] : [], fields)
+        }
+    }
+
+    func testAChartIsHeldToItsBudgets() throws {
+        let points = (0..<120).map { "[\($0), 1]" }.joined(separator: ", ")
+        let many = Array(repeating: #"{"points": [[0, 1], [1, 2]]}"#, count: 6).joined(separator: ", ")
+        let long = String(repeating: "m", count: 20)
+        let (first, notes) = try readChart(#""series": [{"points": [\#(points)]}], "markers": [{"x": 1, "y": 1, "text": "\#(long)"}]"#)
+        XCTAssertEqual(first.series.first?.points.count, WidgetDocument.pointLimit)
+        XCTAssertEqual(first.markers.first?.text?.count, WidgetDocument.markTextLimit)
+        XCTAssertEqual(notes.count, 2, "\(notes)")
+        XCTAssertEqual(try readChart(#""series": [\#(many)]"#).0.series.count, WidgetDocument.seriesLimit)
+
+        let spans = (0..<120).map { "[\($0), 0, 2]" }.joined(separator: ", ")
+        let markers = (0..<9).map { #"{"x": \#($0), "y": 1}"# }.joined(separator: ", ")
+        let labels = (0..<9).map { #"{"at": \#($0), "text": "\#(long)"}"# }.joined(separator: ", ")
+        let (more, moreNotes) = try readChart(#""band": {"points": [\#(spans)]}, "markers": [\#(markers)], "x": {"labels": [\#(labels)]}"#)
+        XCTAssertEqual(more.band?.spans.count, WidgetDocument.pointLimit)
+        XCTAssertEqual(more.markers.map(\.at.x), (0..<WidgetDocument.markLimit).map(Double.init))
+        XCTAssertEqual(more.x.labels.map(\.at), (0..<WidgetDocument.markLimit).map(Double.init))
+        XCTAssertTrue(more.x.labels.allSatisfy { $0.text.count == WidgetDocument.markTextLimit }, "\(more.x.labels)")
+        for why in ["band.points has 120, over the 100", "markers has 9, and a chart takes 8", "x.labels has 9, and a chart takes 8"] {
+            XCTAssertTrue(moreNotes.contains { $0.contains(why) }, "\(why): \(moreNotes)")
+        }
+        XCTAssertEqual(moreNotes.count, 3 + WidgetDocument.markLimit, "a note for each cut label's text: \(moreNotes)")
+    }
+
+    /// A chart with nothing to draw is dropped, and its neighbours stand.
+    func testAChartWithNothingToDrawIsDropped() throws {
+        let reading = read(#"{"kind": "vstack", "children": [{"kind": "chart", "series": []}, {"kind": "divider"}]}"#)
+        XCTAssertEqual(try children(tree(reading)), [.divider])
+        XCTAssertTrue(reading.notes.contains { $0.contains("no series and no band to draw") }, "\(reading.notes)")
+    }
+
+    /// A chart's numbers are within a billion of 0, a flat line at the bound kept inside it, and
+    /// a time in seconds since 1970 is told as too large rather than as malformed.
+    func testAChartsNumbersAreWithinTheirBound() throws {
+        for edge in [WidgetDocument.chartBound, -WidgetDocument.chartBound] {
+            let (flat, notes) = try readChart(#""series": [{"points": [[0, \#(edge)], [1, \#(edge)]]}]"#)
+            XCTAssertEqual(notes, [])
+            XCTAssertEqual([flat.y.min, flat.y.max], edge > 0 ? [edge - 1, edge] : [edge, edge + 1], "a line at the bound is not in the range of 1 that ends there")
+        }
+        let reading = read(#"{"kind": "chart", "series": [{"points": [[1797292638, 5], [1797296238, 6], [2, 7], [3, 8]]}], "markers": [{"x": 1797292638, "y": 5}]}"#)
+        XCTAssertTrue(reading.notes.contains { $0.contains("has 2 that are not [x, y], of numbers within a billion of 0") }, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.contains("not a number within a billion of 0") }, "\(reading.notes)")
+    }
+    // MARK: A bar's style and the shape part
+
+    func testABarsThicknessAndTrackAreReadAndKept() throws {
+        let reading = read(##"{"kind": "progress", "value": 0.38, "thickness": 4, "track": ["#EEEEEE", "#333333"], "mark": {"from": "2026-12-05T21:00:00Z", "to": "2026-12-06T02:00:00Z"}}"##)
+        XCTAssertEqual(reading.notes, [])
+        guard case .progress(let progress) = try tree(reading) else { return XCTFail("not a progress") }
+        XCTAssertEqual(progress.thickness, 4)
+        XCTAssertEqual(progress.track, .hex(light: "#EEEEEE", dark: "#333333"))
+        XCTAssertNotNil(progress.mark)
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    // MARK: Minutes until a time
+
+    private func text(_ reading: WidgetDocument.Reading) throws -> WidgetNode.Text {
+        let node = try tree(reading)
+        return try XCTUnwrap({ if case .text(let text) = node { text } else { nil } }(), "not a text")
+    }
+
+    func testMinutesAndTheirPastAreReadAndKept() throws {
+        let reading = read(#"{"kind": "text", "date": "2026-12-14T20:07:00Z", "dateStyle": "minutes", "past": "gone"}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(try text(reading).dateStyle, .minutes)
+        XCTAssertEqual(try text(reading).past, "gone")
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    func testShapesAreReadAndKept() throws {
+        let reading = read(#"{"kind": "vstack", "children": [{"kind": "shape", "shape": "capsule", "colour": "signal", "width": 4, "height": 24}, {"kind": "shape", "height": 0.5}, {"kind": "shape", "shape": "rectangle", "width": 12, "height": 12, "corner": 3}]}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(try children(tree(reading)), [
+            .shape(.init(form: .capsule, colour: .token(.signal), width: 4, height: 24)),
+            .shape(.init(form: .rectangle, height: 0.5)),
+            .shape(.init(form: .rectangle, width: 12, height: 12, corner: 3)),
+        ])
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    /// Each bad field costs itself: the bar and the shape stand with that field's default.
+    func testABadFieldOfABarOrAShapeCostsItselfAlone() throws {
+        for (field, why) in [(#""thickness": 0"#, "thickness is 0.0"), (#""thickness": "thin""#, "thickness is not a thickness"), (#""track": "grey""#, "track is not a colour")] {
+            let reading = read(#"{"kind": "progress", "value": 0.5, "colour": "signal", \#(field)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
+            XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
+            XCTAssertEqual(try tree(reading), .progress(.init(value: 0.5, colour: .token(.signal))), field)
+        }
+        for (field, why) in [(#""shape": "star""#, "shape is not one of capsule, rectangle"), (#""width": 0"#, "width is 0.0"), (#""width": 401"#, "width is 401.0"),
+                             (#""corner": 33"#, "corner is 33.0"), (#""colour": "teal""#, "colour is not a colour"), (#""shape": "capsule", "corner": 4"#, "corner is a rectangle's")] {
+            let reading = read(#"{"kind": "shape", "height": 8, \#(field)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
+            XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
+            XCTAssertEqual(try tree(reading), .shape(.init(form: field.contains("capsule") ? .capsule : .rectangle, height: 8)), field)
+        }
+        for (field, why) in [(#""height": 0.4"#, "height is 0.4"), (#""height": 401"#, "height is 401.0"), (#""height": "tall""#, "height is not a length in points")] {
+            let reading = read(#"{"kind": "shape", "width": 12, \#(field)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
+            XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
+            XCTAssertEqual(try tree(reading), .shape(.init(width: 12)), field)
+        }
+    }
+
+    /// A `past` that nothing would draw, or of the wrong kind, costs itself alone.
+    func testAPastNothingDrawsIsNotedAndDropped() throws {
+        for fields in [#""date": "2026-12-14T20:07:00Z", "dateStyle": "timer", "past": "gone""#, #""dateStyle": "minutes", "past": "gone""#,
+                       #""date": "2026-12-14T20:07:00Z", "dateStyle": "minutes", "past": 4"#] {
+            let reading = read(#"{"kind": "text", "text": "Bus", \#(fields)}"#)
+            XCTAssertEqual(reading.notes.filter { $0.contains(".past ") }.count, 1, "\(fields): \(reading.notes)")
+            XCTAssertNil(try text(reading).past, fields)
+            XCTAssertEqual(try text(reading).text, "Bus", fields)
+        }
+    }
+
+    /// `past` is words on a lock screen as `text` is: cut there, through the default as well.
+    func testAPastIsCutToTheFamilysLength() throws {
+        let node = #"{"kind": "text", "date": "2026-12-14T20:07:00Z", "dateStyle": "minutes", "past": "\#(String(repeating: "g", count: 80))"}"#
+        let own = read(node, family: "accessoryRectangular")
+        XCTAssertTrue(own.notes.contains { $0.contains("past is 80 characters") }, "\(own.notes)")
+        guard case .text(let cut) = try tree(own, .accessoryRectangular) else { return XCTFail("not a text") }
+        XCTAssertEqual(cut.past?.count, WidgetDocument.accessoryTextLimit)
+        let fallback = read(node, family: "default")
+        XCTAssertTrue(fallback.notes.contains { $0.contains("a text of 80 characters") }, "\(fallback.notes)")
+        guard case .text(let drawn)? = fallback.document.tree(for: .accessoryRectangular) else { return XCTFail("not a text") }
+        XCTAssertEqual(drawn.past?.count, WidgetDocument.accessoryTextLimit)
+    }
+
+    /// Rounded down, never negative; a minute is whole at its own boundary and gone just after.
+    func testMinutesAreWholeAndNeverNegative() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var text = WidgetNode.Text()
+        let cases: [(TimeInterval, String)] = [(479, "7"), (421, "7"), (420, "7"), (419.999, "6"), (60.0005, "1"), (60, "1"), (59.999, "0"), (0.0005, "0"), (0, "0"), (-600, "0")]
+        for (left, drawn) in cases {
+            XCTAssertEqual(text.minutes(to: now + left, at: now), drawn, "\(left) s")
+        }
+        text.past = "gone"
+        XCTAssertEqual(text.minutes(to: now + 0.0005, at: now), "0")
+        XCTAssertEqual(text.minutes(to: now, at: now), "gone")
+        XCTAssertEqual(text.minutes(to: now - 600, at: now), "gone")
+        XCTAssertEqual(text.minutes(to: .distantFuture, at: now), String(Int(WidgetNode.Text.furthest / 60)), "past thirty years")
+        XCTAssertEqual(text.minutes(to: Date(timeIntervalSinceReferenceDate: 1e300), at: now), String(Int(WidgetNode.Text.furthest / 60)))
+    }
+
+    /// From any moment, the number drawn stands until the next one's moment and is another there.
+    func testTheNextMinuteIsWhenTheNumberChanges() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let text = WidgetNode.Text(past: "gone")
+        for left: TimeInterval in [0.5, 59.999, 60, 60.0005, 61, 420, 479.25] {
+            let next = try XCTUnwrap(WidgetNode.Text.nextMinute(to: now + left, after: now), "\(left) s")
+            XCTAssertGreaterThan(next, now, "\(left) s")
+            XCTAssertNotEqual(text.minutes(to: now + left, at: next), text.minutes(to: now + left, at: now), "\(left) s")
+            if next.timeIntervalSince(now) > 0.01 {
+                XCTAssertEqual(text.minutes(to: now + left, at: next - 0.002), text.minutes(to: now + left, at: now), "\(left) s")
+            }
+        }
+        XCTAssertNil(WidgetNode.Text.nextMinute(to: now, after: now))
+        XCTAssertNil(WidgetNode.Text.nextMinute(to: now + 2 * WidgetNode.Text.furthest, after: now))
+    }
+
     // MARK: Review Focus 1
 
     /// One case per rule, each refused with a note that names the field and why.
@@ -496,7 +738,10 @@ final class WidgetDocumentTests: XCTestCase {
          {"kind": "glyph", "symbol": "star.fill", "colour": "signal", "size": 20},
          {"kind": "image", "name": "photo", "fit": "fill", "corner": 8},
          {"kind": "gauge", "value": 3, "min": 0, "max": 10, "label": "Steps", "style": "linear", "colour": "highlight"},
-         {"kind": "progress", "value": 0.25},
+         {"kind": "progress", "value": 0.25, "thickness": 4, "track": "border"},
+         {"kind": "shape", "shape": "capsule", "colour": "primary", "height": 4},
+         {"kind": "chart", "series": [{"points": [[0, 1], [1.5, 2.25]], "colour": "signal", "width": 1, "dashed": true}], "band": {"points": [[0, 0, 1], [1, 1, 3]], "colour": "#88888844"},
+          "markers": [{"x": 1.5, "y": 2.25, "text": "high", "side": "below", "colour": "primary"}], "x": {"min": -1, "max": 2, "labels": [{"at": 0, "text": "0"}]}, "y": {"labels": [{"at": 3, "text": "3"}]}},
          {"kind": "spacer", "min": 4}, {"kind": "divider"},
          {"kind": "zstack", "alignment": "bottomTrailing", "children": []}
        ]},

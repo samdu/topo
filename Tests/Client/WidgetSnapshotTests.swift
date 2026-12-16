@@ -73,9 +73,9 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     static func render(_ node: WidgetNode, family: WidgetFamilyName, size: CGSize, dark: Bool,
-                       privateText: Bool = false, failed: Set<String> = []) throws -> CGImage {
+                       privateText: Bool = false, failed: Set<String> = [], now: Date = Date(), standsAlone: Bool = false) throws -> CGImage {
         let context = WidgetContext(slot: "fixture", revision: 1, family: family, images: ["photo": photo], privateText: privateText,
-                                    failed: failed)
+                                    failed: failed, now: now, standsAlone: standsAlone)
         let view = WidgetNodeView(node: node, context: context)
             .padding(family.isAccessory ? 0 : 16)
             .frame(width: size.width, height: size.height)
@@ -240,9 +240,142 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(TrackerView.estimate(card, stale: true), .stale(card.updated))
     }
 
+    // MARK: The chart
+
+    /// Where one ink lies in a chart drawn alone over the 138 points inside a small widget's
+    /// padding, in points from its top left: its bounds and the square points it covers.
+    private func ink(_ channel: Int, in chart: WidgetNode.Chart) throws -> (box: CGRect, area: Double) {
+        try ink(in: chart) { red, green, blue in
+            [red, green, blue].enumerated().allSatisfy { $0.offset == channel ? $0.element > 180 : $0.element < 90 }
+        }
+    }
+
+    /// The same, for the pixels `matching` takes among those well off the ground's colour.
+    private func ink(in chart: WidgetNode.Chart, matching: (UInt8, UInt8, UInt8) -> Bool) throws -> (box: CGRect, area: Double) {
+        let image = try Self.render(.chart(chart), family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false)
+        let pixels = Self.pixels(image)
+        let ground = Array(pixels[0..<3])
+        var (left, right, top, bottom, count) = (Int.max, Int.min, Int.max, Int.min, 0)
+        for y in 0..<image.height {
+            for x in 0..<image.width {
+                let at = (y * image.width + x) * 4
+                guard (0..<3).contains(where: { abs(Int(pixels[at + $0]) - Int(ground[$0])) > 60 }),
+                      matching(pixels[at], pixels[at + 1], pixels[at + 2]) else { continue }
+                (left, right, top, bottom, count) = (min(left, x), max(right, x), min(top, y), max(bottom, y), count + 1)
+            }
+        }
+        guard count > 0 else { return (.null, 0) }
+        let box = CGRect(x: CGFloat(left) / Self.scale - 16, y: CGFloat(top) / Self.scale - 16,
+                         width: CGFloat(right - left + 1) / Self.scale, height: CGFloat(bottom - top + 1) / Self.scale)
+        return (box, Double(count) / Double(Self.scale * Self.scale))
+    }
+
+    private static let red = WidgetColour.hex(light: "#FF0000", dark: "#FF0000")
+    private static let green = WidgetColour.hex(light: "#00FF00", dark: "#00FF00")
+    private static let blue = WidgetColour.hex(light: "#0000FF", dark: "#0000FF")
+    private static let tenth = WidgetNode.Chart.Axis(min: 0, max: 10)
+
+    /// A series is drawn at its values, its width and its dashes, and the band between its bounds.
+    func testAChartDrawsItsSeriesAndBandWhereTheirValuesAre() throws {
+        typealias Chart = WidgetNode.Chart
+        func level(_ y: Double, width: Double = 4, dashed: Bool = false) -> Chart {
+            Chart(series: [.init(points: [.init(x: 1, y: y), .init(x: 9, y: y)], colour: Self.red, width: width, dashed: dashed)],
+                  x: Self.tenth, y: Self.tenth)
+        }
+        let low = try ink(0, in: level(2.5)), high = try ink(0, in: level(7.5))
+        XCTAssertEqual(low.box.midY, 138 * 0.75, accuracy: 2)
+        XCTAssertEqual(high.box.midY, 138 * 0.25, accuracy: 2)
+        XCTAssertEqual(low.box.midX, 69, accuracy: 2)
+        XCTAssertEqual(low.box.width, 138 * 0.8 + 4, accuracy: 3)
+        XCTAssertEqual(low.box.height, 4, accuracy: 1)
+        XCTAssertEqual(try ink(0, in: level(5, width: 1)).box.height, 1, accuracy: 1)
+
+        let dashed = try ink(0, in: level(5, dashed: true))
+        XCTAssertEqual(dashed.box.width, low.box.width, accuracy: 9)
+        XCTAssertLessThan(dashed.area, low.area * 0.7)
+        XCTAssertGreaterThan(dashed.area, low.area * 0.2)
+
+        var banded = level(5)
+        banded.band = .init(spans: [.init(x: 0, low: 2, high: 8), .init(x: 10, low: 2, high: 8)], colour: Self.blue)
+        let band = try ink(2, in: banded)
+        XCTAssertEqual(band.box.minY, 138 * 0.2, accuracy: 2)
+        XCTAssertEqual(band.box.height, 138 * 0.6, accuracy: 2)
+        XCTAssertEqual(band.box.width, 138, accuracy: 2)
+        XCTAssertEqual(try ink(0, in: banded).box.height, 4, accuracy: 1, "the band covers the line")
+    }
+
+    /// A marker is a dot at its point with its words on the side asked for, held inside the
+    /// chart at its edge.
+    func testAChartDrawsItsMarkersAndLabels() throws {
+        typealias Chart = WidgetNode.Chart
+        func marked(_ x: Double, _ y: Double, _ text: String? = nil, _ side: Chart.Marker.Side = .above) -> Chart {
+            Chart(series: [.init(points: [.init(x: 0, y: 0), .init(x: 10, y: 0)], colour: Self.red)],
+                  markers: [.init(at: .init(x: x, y: y), text: text, side: side, colour: Self.green)], x: Self.tenth, y: Self.tenth)
+        }
+        let bare = try ink(1, in: marked(5, 5))
+        XCTAssertEqual(bare.box.midX, 69, accuracy: 1.5)
+        XCTAssertEqual(bare.box.midY, 69, accuracy: 1.5)
+        XCTAssertEqual(bare.box.width, 6, accuracy: 1)
+        XCTAssertEqual(bare.area, 36, accuracy: 4)
+        XCTAssertLessThan(bare.area, bare.box.width * bare.box.height * 0.9, "a marker is not a dot")
+        let above = try ink(1, in: marked(5, 5, "88")), below = try ink(1, in: marked(5, 5, "88", .below))
+        XCTAssertLessThan(above.box.minY, bare.box.minY - 6)
+        XCTAssertEqual(above.box.maxY, bare.box.maxY, accuracy: 1)
+        XCTAssertGreaterThan(below.box.maxY, bare.box.maxY + 6)
+        XCTAssertEqual(below.box.minY, bare.box.minY, accuracy: 1)
+        for (x, y) in [(0.0, 10.0), (10.0, 10.0)] {
+            let edge = try ink(1, in: marked(x, y, "88888"))
+            XCTAssertGreaterThan(edge.box.width, 24, "the words at \(x), \(y) are cut")
+            XCTAssertGreaterThanOrEqual(edge.box.minX, -3.5)
+            XCTAssertLessThanOrEqual(edge.box.maxX, 141.5)
+            XCTAssertGreaterThanOrEqual(edge.box.minY, -3.5)
+        }
+
+    }
+
+    /// Each label is drawn at its number beside the plot, under it or before it, and an end's is
+    /// flush with that end rather than past it.
+    func testAChartsLabelsAreAtTheirNumbers() throws {
+        typealias Chart = WidgetNode.Chart
+        /// Where the labels' ink lies, and the line's, a level line through the middle of the plot.
+        func labelled(x: [Chart.Axis.Label] = [], y: [Chart.Axis.Label] = []) throws -> (labels: CGRect, line: CGRect) {
+            var chart = Chart(series: [.init(points: [.init(x: 0, y: 5), .init(x: 10, y: 5)], colour: Self.green)], x: Self.tenth, y: Self.tenth)
+            chart.x.labels = x
+            chart.y.labels = y
+            let words = try ink(in: chart) { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
+            return (words.box, try ink(1, in: chart).box)
+        }
+        let start = try labelled(x: [.init(at: 0, text: "00")])
+        XCTAssertEqual(start.labels.minX, start.line.minX, accuracy: 2)
+        XCTAssertGreaterThan(start.labels.minY, start.line.maxY + 50, "the x labels are not under the plot")
+        XCTAssertLessThanOrEqual(start.labels.maxY, 138.5)
+        let end = try labelled(x: [.init(at: 10, text: "24")])
+        XCTAssertEqual(end.labels.maxX, end.line.maxX, accuracy: 2)
+        let middle = try labelled(x: [.init(at: 5, text: "12")])
+        XCTAssertEqual(middle.labels.midX, middle.line.midX, accuracy: 1.5)
+        XCTAssertEqual(middle.labels.minY, end.labels.minY, accuracy: 0.5)
+
+        let top = try labelled(y: [.init(at: 10, text: "88")])
+        XCTAssertEqual(top.labels.minY, 0, accuracy: 3)
+        XCTAssertLessThan(top.labels.maxX, top.line.minX, "the y labels are not before the plot")
+        XCTAssertGreaterThan(top.line.width, 138 - 25, "short y labels took more than their own width")
+        XCTAssertEqual(top.line.midY, 69, accuracy: 1.5)
+        let level = try labelled(y: [.init(at: 5, text: "50")])
+        XCTAssertEqual(level.labels.midY, level.line.midY, accuracy: 1.5)
+        let bottom = try labelled(y: [.init(at: 0, text: "00")])
+        XCTAssertEqual(bottom.labels.maxY, 138, accuracy: 3)
+
+        let wide = String(repeating: "W", count: WidgetDocument.markTextLimit)
+        let long = try labelled(x: [.init(at: 0, text: wide), .init(at: 10, text: wide)], y: [.init(at: 5, text: wide)])
+        XCTAssertGreaterThan(long.line.width, 138 * (1 - WidgetChartView.yLabelShare) - 6, "long y labels took the plot's room")
+        XCTAssertGreaterThanOrEqual(long.labels.minX, -0.5, "a label is drawn past the chart")
+        XCTAssertLessThanOrEqual(long.labels.maxX, 138.5, "a label is drawn past the chart")
+        XCTAssertLessThanOrEqual(long.labels.maxY, 138.5, "a label is drawn past the chart")
+    }
+
     /// The fixtures hold every kind their family takes: all of them on the home screen.
     func testTheHomeScreenFixturesHoldEveryKind() throws {
-        let every: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "topo",
+        let every: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart", "topo",
                                   "spacer", "divider", "button", "toggle", "link"]
         for family in [WidgetFamilyName.systemSmall, .systemMedium, .systemLarge] {
             var kinds: Set<String> = []
@@ -256,6 +389,108 @@ final class WidgetSnapshotTests: XCTestCase {
     private static func reply(_ text: String) -> Turn {
         Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 2), parents: [], role: .assistant, text: text,
              at: Date(timeIntervalSince1970: 1_900_000_000))
+    }
+
+    /// A bar drawn in shapes is as thick as its document says, filled as far as its value, and
+    /// keeps the caret at the entry's moment; a shape is the size it was given.
+    func testABarInShapesIsItsThicknessAndKeepsItsCaret() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let size = CGSize(width: 170, height: 170)
+        let red = WidgetColour.hex(light: "#FF0000", dark: "#FF0000"), blue = WidgetColour.hex(light: "#0000FF", dark: "#0000FF")
+        func drawn(_ node: WidgetNode, at moment: Date) throws -> [UInt8] {
+            Self.pixels(try Self.render(node, family: .systemSmall, size: size, dark: false, now: moment))
+        }
+        /// The points a colour covers, across and down, at their widest.
+        func extent(_ pixels: [UInt8], red: Bool) -> CGSize {
+            let across = Int(size.width * Self.scale)
+            var xs: Set<Int> = [], ys: Set<Int> = []
+            for pixel in 0..<(pixels.count / 4) {
+                let (r, g, b) = (pixels[pixel * 4], pixels[pixel * 4 + 1], pixels[pixel * 4 + 2])
+                guard g < 60, red ? (r > 200 && b < 60) : (b > 200 && r < 60) else { continue }
+                xs.insert(pixel % across)
+                ys.insert(pixel / across)
+            }
+            return CGSize(width: CGFloat(xs.count) / Self.scale, height: CGFloat(ys.count) / Self.scale)
+        }
+        /// Where the caret's middle is across the bar, from its start: the dark ink above it.
+        func caret(_ pixels: [UInt8]) throws -> CGFloat {
+            let across = Int(size.width * Self.scale)
+            let xs = (0..<(pixels.count / 4)).filter { pixel in
+                pixels[pixel * 4] < 90 && pixels[pixel * 4 + 1] < 90 && pixels[pixel * 4 + 2] < 90
+            }.map { $0 % across }
+            let first = try XCTUnwrap(xs.min(), "no caret"), last = try XCTUnwrap(xs.max())
+            return CGFloat(first + last) / 2 / Self.scale - 16
+        }
+        for thickness in [4.0, 12.0] {
+            let bar = WidgetNode.Progress(value: 0.25, colour: red, mark: .init(from: now, to: now + 3600), thickness: thickness, track: blue)
+            let start = try drawn(.progress(bar), at: now)
+            // The family's width less its padding is 138 points.
+            XCTAssertEqual(extent(start, red: true).width, 138 * 0.25, accuracy: 1.5)
+            XCTAssertEqual(extent(start, red: true).height, thickness, accuracy: 1)
+            XCTAssertEqual(extent(start, red: false).width, 138 * 0.75, accuracy: thickness)
+            XCTAssertEqual(try caret(start), 0, accuracy: 3)
+            XCTAssertEqual(try caret(drawn(.progress(bar), at: now + 1800)), 69, accuracy: 3)
+            XCTAssertEqual(try caret(drawn(.progress(bar), at: now + 2700)), 138 * 0.75, accuracy: 3)
+        }
+        let shape = try drawn(.shape(.init(form: .rectangle, colour: red, width: 40, height: 9)), at: now)
+        XCTAssertEqual(extent(shape, red: true).width, 40, accuracy: 1)
+        XCTAssertEqual(extent(shape, red: true).height, 9, accuracy: 1)
+        let rule = try drawn(.shape(.init(form: .capsule, colour: red, height: 3)), at: now)
+        XCTAssertEqual(extent(rule, red: true).width, 138, accuracy: 2)
+
+        // Either field alone styles the bar, the other at its default.
+        let thin = try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5)), at: now)
+        XCTAssertEqual(extent(thin, red: true).height, 5, accuracy: 1)
+        XCTAssertEqual(Self.changed(thin, try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5, track: .token(.border))), at: now)), 0)
+        // `border` is nearer the ground than `channelTolerance`, so this one is compared whole.
+        XCTAssertNotEqual(thin, try drawn(.progress(.init(value: 0.5, colour: red, thickness: 5, track: .token(.clear))), at: now),
+                          "the default track is not drawn")
+        let tracked = try drawn(.progress(.init(value: 0.5, colour: red, track: blue)), at: now)
+        XCTAssertEqual(extent(tracked, red: true).height, 16, accuracy: 1)
+        XCTAssertEqual(extent(tracked, red: false).height, 16, accuracy: 1)
+        let gauge = try drawn(.progress(.init(value: 0.5, colour: red)), at: now)
+        XCTAssertEqual(extent(tracked, red: true).height, extent(gauge, red: true).height, accuracy: 1, "not as thick as the gauge")
+
+        /// The square points a shape in red covers, which its ends and corners take from.
+        func area(_ shape: WidgetNode.Shape) throws -> Double {
+            let pixels = try drawn(.shape(shape), at: now)
+            let covered = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] > 200 && pixels[$0 + 1] < 60 && pixels[$0 + 2] < 60 }.count
+            return Double(covered) / Double(Self.scale * Self.scale)
+        }
+        XCTAssertEqual(try area(.init(colour: red, width: 40, height: 20)), 800, accuracy: 8)
+        XCTAssertEqual(try area(.init(form: .capsule, colour: red, width: 40, height: 20)), 714, accuracy: 20)
+        XCTAssertEqual(try area(.init(colour: red, width: 40, height: 40, corner: 16)), 1380, accuracy: 50)
+        let plain = try drawn(.shape(.init(width: 40, height: 20)), at: now)
+        XCTAssertEqual(Self.changed(plain, try drawn(.shape(.init(colour: .token(.highlight), width: 40, height: 20)), at: now)), 0)
+    }
+
+    /// A shape keeps its size in a stack with more in it than fits.
+    func testAShapeKeepsItsSizeInACrowdedStack() throws {
+        let red = WidgetColour.hex(light: "#FF0000", dark: "#FF0000")
+        let row = WidgetNode.stack(.init(axis: .hstack, children: [.text(.init(text: "Go")), .shape(.init(colour: red, width: 5, height: 18))]))
+        let lines = (0..<12).map { WidgetNode.text(.init(text: "Line \($0)")) }
+        let pixels = Self.pixels(try Self.render(.stack(.init(axis: .vstack, children: Array(lines[..<6]) + [row] + Array(lines[6...]))),
+                                                 family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false))
+        let covered = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] > 200 && pixels[$0 + 1] < 60 && pixels[$0 + 2] < 60 }.count
+        XCTAssertEqual(Double(covered) / Double(Self.scale * Self.scale), 90, accuracy: 8)
+    }
+
+    /// A side larger than the family is drawn at its size, pushing what is beside it off; a side
+    /// left out takes the room, an image's beside it included.
+    func testAShapesSidesAreItsOwnOrTheRoomThereIs() throws {
+        let red = WidgetColour.hex(light: "#FF0000", dark: "#FF0000")
+        func inked(_ node: WidgetNode) throws -> (width: Double, covered: Double) {
+            let pixels = Self.pixels(try Self.render(node, family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false))
+            let across = 170 * Int(Self.scale)
+            let reds = (0..<(pixels.count / 4)).filter { pixels[$0 * 4] > 200 && pixels[$0 * 4 + 1] < 60 && pixels[$0 * 4 + 2] < 60 }
+            let xs = Set(reds.map { $0 % across })
+            return (Double(xs.count) / Double(Self.scale), Double(reds.count) / Double(Self.scale * Self.scale))
+        }
+        let wide = WidgetNode.stack(.init(axis: .hstack, children: [.text(.init(text: "Go")), .shape(.init(colour: red, width: 400, height: 10))]))
+        XCTAssertEqual(try inked(wide).width, 170, accuracy: 1, "a 400-point side was not drawn at its size")
+        let beside = WidgetNode.stack(.init(axis: .hstack, children: [.image(.init(name: "photo")), .shape(.init(colour: red, height: 10))]))
+        // All of the row but the stack's spacing, which stays beside the image drawn at no width.
+        XCTAssertEqual(try inked(beside).width, 138 - 8, accuracy: 2, "a side left out did not take the image's room")
     }
 
     /// The default written for a reply whose every word is a sentinel holds none of it on a
@@ -302,6 +537,31 @@ final class WidgetSnapshotTests: XCTestCase {
             XCTAssertEqual(reading.notes, [])
             for (family, _) in Self.families { XCTAssertNotNil(document.tree(for: family), family.rawValue) }
         }
+    }
+
+    /// `minutes` draws the number at the entry's own moment, as the same words written would be.
+    func testMinutesAreDrawnAtTheEntrysMoment() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let size = CGSize(width: 170, height: 170)
+        func drawn(_ text: WidgetNode.Text, at moment: Date) throws -> [UInt8] {
+            Self.pixels(try Self.render(.text(text), family: .systemSmall, size: size, dark: false, now: moment))
+        }
+        let text = WidgetNode.Text(text: "Bus", date: now + 450, dateStyle: .minutes, past: "gone")
+        let cases: [(TimeInterval, String)] = [(0, "Bus 7"), (30, "Bus 7"), (31, "Bus 6"), (420, "Bus 0"), (480, "Bus gone")]
+        for (later, words) in cases {
+            let moment = now + later
+            XCTAssertEqual(Self.changed(try drawn(text, at: moment), try drawn(.init(text: words), at: moment)), 0, words)
+        }
+        XCTAssertGreaterThan(Self.changed(try drawn(text, at: now), try drawn(text, at: now + 31)), 0, "two moments, one picture")
+
+        // With no entry to come after it, a time ahead is the system's to tick, and one gone is `past`.
+        func alone(_ text: WidgetNode.Text) throws -> [UInt8] {
+            Self.pixels(try Self.render(.text(text), family: .systemSmall, size: size, dark: false, standsAlone: true))
+        }
+        let ahead = Date() + 3600 + 1800
+        XCTAssertGreaterThan(Self.changed(try alone(.init(date: ahead, dateStyle: .minutes)), try drawn(.init(date: ahead, dateStyle: .minutes), at: Date())), 0,
+                             "a card that cannot count drew the number")
+        XCTAssertEqual(Self.changed(try alone(.init(date: Date() - 300, dateStyle: .minutes, past: "gone")), try alone(.init(text: "gone"))), 0)
     }
 
     /// A control whose last run failed is drawn with its mark: each control of each fixture, marked,
