@@ -90,6 +90,79 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(mark.fraction(at: from + 500), 1)
     }
 
+    // MARK: Minutes until a time
+
+    private func text(_ reading: WidgetDocument.Reading) throws -> WidgetNode.Text {
+        let node = try tree(reading)
+        return try XCTUnwrap({ if case .text(let text) = node { text } else { nil } }(), "not a text")
+    }
+
+    func testMinutesAndTheirPastAreReadAndKept() throws {
+        let reading = read(#"{"kind": "text", "date": "2026-12-14T20:07:00Z", "dateStyle": "minutes", "past": "gone"}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(try text(reading).dateStyle, .minutes)
+        XCTAssertEqual(try text(reading).past, "gone")
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    /// A `past` that nothing would draw, or of the wrong kind, costs itself alone.
+    func testAPastNothingDrawsIsNotedAndDropped() throws {
+        for fields in [#""date": "2026-12-14T20:07:00Z", "dateStyle": "timer", "past": "gone""#, #""dateStyle": "minutes", "past": "gone""#,
+                       #""date": "2026-12-14T20:07:00Z", "dateStyle": "minutes", "past": 4"#] {
+            let reading = read(#"{"kind": "text", "text": "Bus", \#(fields)}"#)
+            XCTAssertEqual(reading.notes.filter { $0.contains(".past ") }.count, 1, "\(fields): \(reading.notes)")
+            XCTAssertNil(try text(reading).past, fields)
+            XCTAssertEqual(try text(reading).text, "Bus", fields)
+        }
+    }
+
+    /// `past` is words on a lock screen as `text` is: cut there, through the default as well.
+    func testAPastIsCutToTheFamilysLength() throws {
+        let node = #"{"kind": "text", "date": "2026-12-14T20:07:00Z", "dateStyle": "minutes", "past": "\#(String(repeating: "g", count: 80))"}"#
+        let own = read(node, family: "accessoryRectangular")
+        XCTAssertTrue(own.notes.contains { $0.contains("past is 80 characters") }, "\(own.notes)")
+        guard case .text(let cut) = try tree(own, .accessoryRectangular) else { return XCTFail("not a text") }
+        XCTAssertEqual(cut.past?.count, WidgetDocument.accessoryTextLimit)
+        let fallback = read(node, family: "default")
+        XCTAssertTrue(fallback.notes.contains { $0.contains("a text of 80 characters") }, "\(fallback.notes)")
+        guard case .text(let drawn)? = fallback.document.tree(for: .accessoryRectangular) else { return XCTFail("not a text") }
+        XCTAssertEqual(drawn.past?.count, WidgetDocument.accessoryTextLimit)
+    }
+
+    /// Rounded down, never negative; a minute is whole at its own boundary and gone just after.
+    func testMinutesAreWholeAndNeverNegative() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var text = WidgetNode.Text()
+        let cases: [(TimeInterval, String)] = [(479, "7"), (421, "7"), (420, "7"), (419.999, "6"), (60.0005, "1"), (60, "1"), (59.999, "0"), (0.0005, "0"), (0, "0"), (-600, "0")]
+        for (left, drawn) in cases {
+            XCTAssertEqual(text.minutes(to: now + left, at: now), drawn, "\(left) s")
+        }
+        text.past = "gone"
+        XCTAssertEqual(text.minutes(to: now + 0.0005, at: now), "0")
+        XCTAssertEqual(text.minutes(to: now, at: now), "gone")
+        XCTAssertEqual(text.minutes(to: now - 600, at: now), "gone")
+        XCTAssertEqual(text.minutes(to: .distantFuture, at: now), String(Int(WidgetNode.Text.furthest / 60)), "past thirty years")
+        XCTAssertEqual(text.minutes(to: Date(timeIntervalSinceReferenceDate: 1e300), at: now), String(Int(WidgetNode.Text.furthest / 60)))
+    }
+
+    /// From any moment, the number drawn stands until the next one's moment and is another there.
+    func testTheNextMinuteIsWhenTheNumberChanges() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let text = WidgetNode.Text(past: "gone")
+        for left: TimeInterval in [0.5, 59.999, 60, 60.0005, 61, 420, 479.25] {
+            let next = try XCTUnwrap(WidgetNode.Text.nextMinute(to: now + left, after: now), "\(left) s")
+            XCTAssertGreaterThan(next, now, "\(left) s")
+            XCTAssertNotEqual(text.minutes(to: now + left, at: next), text.minutes(to: now + left, at: now), "\(left) s")
+            if next.timeIntervalSince(now) > 0.01 {
+                XCTAssertEqual(text.minutes(to: now + left, at: next - 0.002), text.minutes(to: now + left, at: now), "\(left) s")
+            }
+        }
+        XCTAssertNil(WidgetNode.Text.nextMinute(to: now, after: now))
+        XCTAssertNil(WidgetNode.Text.nextMinute(to: now + 2 * WidgetNode.Text.furthest, after: now))
+    }
+
     // MARK: Review Focus 1
 
     /// One case per rule, each refused with a note that names the field and why.
