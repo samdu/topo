@@ -125,6 +125,23 @@ final class SpeakableTests: XCTestCase {
         ])
     }
 
+    /// Pounds with pence are said as pounds and pence, since Phonon says the pence of `£4.50` as
+    /// cents; whole pounds and other currencies are left as written.
+    func testPoundsAndPenceAreSaidAsPence() {
+        check([
+            ("It costs £4.50.", "It costs 4 pounds and 50 pence."),
+            ("It costs £0.99.", "It costs 99 pence."),
+            ("It costs £1.05.", "It costs 1 pound and 5 pence."),
+            ("It costs £0.01.", "It costs 1 penny."),
+            ("It costs £1,234.56 in total.", "It costs 1,234 pounds and 56 pence in total."),
+            ("Tea is £2.40 and cake is £3.15.", "Tea is 2 pounds and 40 pence and cake is 3 pounds and 15 pence."),
+            ("It costs £4.", "It costs £4."),
+            ("It costs £1,250.00.", "It costs £1,250.00."),
+            ("It costs $4.50 or €3.20.", "It costs $4.50 or €3.20."),
+            ("Not a price: £4.505.", "Not a price: £4.505."),
+        ])
+    }
+
     /// The spoken-turn line tells the mind what the listener hears in a block's place, so its
     /// words are the voice's own: "See code block N" with N the block's number from 1 in the
     /// order the reply writes them, which is the caption's, and "A table with N rows".

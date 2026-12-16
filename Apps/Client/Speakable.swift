@@ -37,6 +37,9 @@ import Foundation
 ///   is read as the word; a shorter one is left as it is written, since it is more likely an
 ///   initialism the voice should spell.
 ///
+/// - An amount in pounds and pence (`£4.50`) is said in words, "4 pounds and 50 pence", since
+///   Phonon says its pence as cents; whole pounds are left as written.
+///
 /// Phonon then normalises what is left as English (`Language.english`): numbers, amounts, dates,
 /// emails and the symbols between them are said as words. None of the above is done there.
 enum Speakable {
@@ -161,8 +164,39 @@ enum Speakable {
         return out
     }
 
-    /// Bare text: every path and file name in it read aloud, and nothing else touched.
+    /// An amount in pounds with pence: `£`, the pounds (with or without thousands' commas), a
+    /// point and exactly two digits.
+    private static let poundsAndPence = try! NSRegularExpression(
+        pattern: #"£(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\d.,]\d)"#)
+
+    /// Pounds and pence said as pounds and pence. Phonon's English normaliser says the pence of
+    /// `£4.50` as cents ("four pounds and fifty cents"); written out in words it says them as
+    /// they are. Whole pounds (`£4`, `£1,250.00`) it says rightly, so they are left as written.
+    static func pounds(_ text: String) -> String {
+        let source = text as NSString
+        var out = ""
+        var last = 0
+        for match in poundsAndPence.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+            out += source.substring(with: NSRange(location: last, length: match.range.location - last))
+            let whole = source.substring(with: match.range(at: 1))
+            let pence = Int(source.substring(with: match.range(at: 2))) ?? 0
+            let penceSaid = "\(pence) \(pence == 1 ? "penny" : "pence")"
+            if pence == 0 {
+                out += source.substring(with: match.range)
+            } else if whole == "0" {
+                out += penceSaid
+            } else {
+                out += "\(whole) \(whole == "1" ? "pound" : "pounds") and " + penceSaid
+            }
+            last = match.range.location + match.range.length
+        }
+        return out + source.substring(from: last)
+    }
+
+    /// Bare text: every path and file name in it read aloud, amounts in pounds and pence said
+    /// as such, and nothing else touched.
     private static func bare(_ text: String) -> String {
+        let text = pounds(text)
         let source = text as NSString
         var out = ""
         var last = 0
