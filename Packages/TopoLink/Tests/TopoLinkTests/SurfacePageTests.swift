@@ -178,9 +178,8 @@ import TopoCore
         let port = try await server.start()
         defer { Task { await server.stop() } }
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        connection.start(queue: .global())
         defer { connection.cancel() }
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: .global())
         try await connection.send(Data("GET /s/\(token)/surface.json HTTP/1.1\r\nHost: mac.local\r\n\r\n".utf8))
         let status = try await connection.readLine(maximum: 128)
         #expect(status.trimmingCharacters(in: .whitespacesAndNewlines) == "HTTP/1.1 200 OK")
