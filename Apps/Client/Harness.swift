@@ -1107,9 +1107,12 @@ final class Harness {
         let before = hearingLine, giving = self.giving
         hearingLine = Task { [weak self] in
             await before?.value
-            for entry in line {
+            for listed in line {
+                // The entry as the line holds it now, found by its nonce, so a mark set since the
+                // line was read (`markSpoken`) is given with it.
                 guard !Task.isCancelled, let self, self.login == login, self.giving == giving,
-                      self.pending.contains(entry), !self.said(entry.nonce) else { continue }
+                      let entry = self.pending.first(where: { $0.nonce == listed.nonce }),
+                      !self.said(entry.nonce) else { continue }
                 if let runner = self.runner {
                     await runner.hear(entry.logged, model: self.model, nonce: entry.nonce, known: self.known)
                 } else if self.unreached {
