@@ -46,15 +46,32 @@ import TopoCore
         #expect(took >= 0.4 && took < 2)
     }
 
+    /// A connection's outcome is heard however busy its queue is when it comes and however late it
+    /// is awaited: a loaded host can hold the connection's queue past its handshake, and a change
+    /// already queued when the handler is set reaches nobody.
+    /// Mutant: the handler set when the outcome is awaited, with or without a read of `state` after
+    /// it; both run to the bound in this shape.
+    @Test func aConnectionWhoseQueueIsBusyAsItBecomesReadyIsReady() async throws {
+        let server = try LeaseProbeServer(advertising: nil) { _, _ in true }
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+        let queue = DispatchQueue(label: "test.busy-queue")
+        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        defer { connection.cancel() }
+        let ready = connection.startReady(queue: queue)
+        queue.async { usleep(300_000) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await LeaseProbeServer.within(10) { try await ready.value() } != nil)
+    }
+
     /// A request that arrives one byte at a time is still one request.
     @Test func serverReadsAFragmentedRequest() async throws {
         let server = try LeaseProbeServer(advertising: nil) { device, epoch in device == DeviceID("hub") && epoch == 3 }
         let port = try await server.start()
         defer { Task { await server.stop() } }
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        connection.start(queue: .global())
         defer { connection.cancel() }
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: .global())
         for byte in "hold hub 3\n".utf8 {
             try await connection.send(Data([byte]))
             try await Task.sleep(for: .milliseconds(5))
@@ -94,8 +111,7 @@ import TopoCore
         var silent: [NWConnection] = []
         for _ in 0..<(LeaseProbeServer.unprovenAtOnce + extra) {
             let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-            connection.start(queue: .global())
-            try await connection.waitUntilReady()
+            try await connection.startAndWaitUntilReady(queue: .global())
             silent.append(connection)
         }
         let deadline = ContinuousClock.now + .seconds(5)
@@ -117,9 +133,8 @@ import TopoCore
         let port = try await server.start()
         defer { Task { await server.stop() } }
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        connection.start(queue: .global())
         defer { connection.cancel() }
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: .global())
         try await connection.send(Data(repeating: UInt8(ascii: "x"), count: 300))
         // The server answers no and closes with the rest of the line unread, which resets the
         // connection; the reset can reach the client before the no does. Either is a refusal,
