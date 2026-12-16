@@ -6,18 +6,19 @@ import XCTest
 
 /// Pictures of `topo activity`'s small family at the watch's Smart Stack sizes (Human Interface
 /// Guidelines, *Live Activities*, watchOS dimensions), for a person to look at: run with
-/// `TOPO_RENDER_DIR` set (`TEST_RUNNER_TOPO_RENDER_DIR` through xcodebuild) and it writes a PNG per
-/// example and size there; without it, it is skipped. It asserts nothing about how they look.
+/// `TOPO_RENDER_DIR` set (`TEST_RUNNER_TOPO_RENDER_DIR` through xcodebuild) and it keeps a PNG per
+/// example and size there; without it, it draws them into a scratch folder it removes. It asserts
+/// only that each example draws, at the card's size, and nothing about how they look.
 @MainActor
 final class WatchRenderTests: XCTestCase {
     /// 41 mm and 45 mm, in points.
     static let sizes: [(name: String, size: CGSize)] = [("41mm", CGSize(width: 165, height: 72.5)), ("45mm", CGSize(width: 184, height: 80.5))]
 
     func testRenderTheSmallFamilyAtWatchSizes() throws {
-        guard let dir = ProcessInfo.processInfo.environment["TOPO_RENDER_DIR"], !dir.isEmpty else {
-            throw XCTSkip("TOPO_RENDER_DIR is not set")
-        }
-        let folder = URL(fileURLWithPath: dir, isDirectory: true)
+        let dir = ProcessInfo.processInfo.environment["TOPO_RENDER_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+        let folder = dir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("watch-renders-\(UUID().uuidString)")
+        defer { if dir == nil { try? FileManager.default.removeItem(at: folder) } }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let now = Date()
         var states: [(String, ActivityState)] = []
@@ -45,6 +46,7 @@ final class WatchRenderTests: XCTestCase {
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 2
                 let image = try XCTUnwrap(renderer.uiImage, "\(name) \(sizeName) drew nothing")
+                XCTAssertEqual(image.size.width, size.width + 12, "\(name) \(sizeName) is not the card's width")
                 try XCTUnwrap(image.pngData()).write(to: folder.appendingPathComponent("watch-small-\(name)-\(sizeName).png"))
             }
         }
