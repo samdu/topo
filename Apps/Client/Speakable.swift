@@ -45,8 +45,12 @@ import Foundation
 /// - A bare run of five digits or more is a code and is said a digit at a time in words, since
 ///   Phonon reads it as a quantity; one that is part of an amount, a decimal, a measure, a
 ///   quantity with commas, a name or a path is left as written, and so is a run of four or fewer.
-/// - A phone number, as `NSDataDetector` finds one, is said a digit at a time in words, each group
-///   of it a pause, a leading `+` "plus", since Phonon reads four digits or more as a quantity.
+/// - A phone number, as `NSDataDetector` finds one, is said first: a digit at a time in words,
+///   each group of it a pause, a leading `+` "plus", since Phonon reads four digits or more as a
+///   quantity. Only the number a match opens with is said so; an extension the detector takes
+///   with it is left as written, a number running into letters is left whole, two groups joined
+///   by a hyphen alone (`555-0132`, `300-1200`, a range as often as not) are left to Phonon, and a
+///   run with no group and no `+` is left to the code rule.
 ///
 /// Phonon then normalises what is left as English (`Language.english`): numbers, amounts, dates,
 /// emails and the symbols between them are said as words. None of the above is done there.
@@ -225,7 +229,8 @@ enum Speakable {
     /// "+44 20 7946 0958" is "plus four four, two zero, seven nine four six, zero nine five eight".
     /// Phonon reads a run of four or more digits as a quantity ("482 thousand 913"), and digits
     /// written apart each with a pause of its own, which loses the grouping; written as words,
-    /// it reads them as a person reads a number out.
+    /// it reads them as a person reads a number out. What of a match is said so is `phoneNumber`'s
+    /// to judge: the number it opens with, and nothing the detector takes beyond it.
     static func phoneNumbers(_ text: String) -> String {
         let source = text as NSString
         var out = ""
@@ -240,14 +245,14 @@ enum Speakable {
 
     /// A bare run of five digits or more: a code, a serial or a tracking number, read a digit at
     /// a time. Not one that is part of something else — after a letter, a digit, a currency sign,
-    /// a point, a comma, a slash, a colon, a hyphen, an `@` or a `#`; before a letter, `%`, a unit,
+    /// a point, a comma, a slash, a colon, a hyphen, an `@`, a `#`, or a query's `?`, `=` or `&`; before a letter, `%`, a unit,
     /// or a point, a comma, a slash, a colon or a hyphen with more after it — so an amount, a
     /// decimal, a measure, a quantity with its thousands' commas (`482,913`), and a name, a path or
     /// a date it is inside are left as written, and so is one followed by a common unit or count
     /// (`25000 feet`, `86400 seconds`, `873000 people`). Four digits or fewer are a year or a
     /// quantity.
     private static let code = try! NSRegularExpression(
-        pattern: #"(?<![\w$£€.,/:@#\-])[0-9]{5,}(?![\w]|\s?%|[.,/:\-]\S|\s?(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?)\b|\s?°)"#)
+        pattern: #"(?<![\w$£€.,/:@#=?&\-])[0-9]{5,}(?![\w]|\s?%|[.,/:\-]\S|\s?(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?)\b|\s?°)"#)
 
     /// Every bare run of five digits or more said a digit at a time, as words ("four eight two
     /// nine one three"): Phonon reads such a run as a quantity ("482 thousand 913"). Phone numbers
@@ -273,7 +278,8 @@ enum Speakable {
     /// number runs into anything else (a vanity number's letters, a digit of another script). So a
     /// number reads alike in a reply still being written, cut at a sentence's end
     /// (`Speaker.settled`), and in the whole of it. A run of digits with no group and no `+` is
-    /// left to `codes`, which knows a measure or an amount from a code.
+    /// left to `codes`, which knows a measure or an amount from a code, and two groups joined by a
+    /// hyphen alone are left to Phonon.
     private static func phoneNumber(_ written: String) -> String {
         let allowed: (Character) -> Bool = { ("0"..."9").contains($0) || " +-().".contains($0) }
         var end = written.startIndex
@@ -291,6 +297,10 @@ enum Speakable {
         let groups = number.split(whereSeparator: { !("0"..."9").contains($0) })
         let plus = number.trimmingCharacters(in: .whitespaces).hasPrefix("+")
         guard groups.count > 1 || plus else { return written }
+        // Two groups joined by a hyphen alone is a range as often as a local number (`300-1200`,
+        // `150-2000`, which the detector takes), and Phonon reads it as written as one ("300 to
+        // 1,200") and the number's digits as a person reads them out.
+        if !plus, groups.count == 2, number.allSatisfy({ ("0"..."9").contains($0) || $0 == "-" }) { return written }
         let said = groups.map { $0.compactMap { $0.wholeNumberValue.map { digitWords[$0] } }.joined(separator: " ") }
         return (plus ? "plus " : "") + said.joined(separator: ", ") + rest
     }

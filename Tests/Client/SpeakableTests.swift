@@ -164,7 +164,13 @@ final class SpeakableTests: XCTestCase {
             ("Call 020 7946 0958.", "Call zero two zero, seven nine four six, zero nine five eight."),
             ("Call 07700 900123.", "Call zero seven seven zero zero, nine zero zero one two three."),
             ("Call +44 20 7946 0958.", "Call plus four four, two zero, seven nine four six, zero nine five eight."),
-            ("Call 555-0132.", "Call five five five, zero one three two."),
+            // Two groups and a hyphen are a range as often as a local number: Phonon reads either.
+            ("Call 555-0132.", "Call 555-0132."),
+            ("It takes 300-1200 ms.", "It takes 300-1200 ms."),
+            ("Pages 150-2000.", "Pages 150-2000."),
+            ("Rooms 101-1250.", "Rooms 101-1250."),
+            ("It costs $500-1000.", "It costs $500-1000."),
+            ("From 1990-2005.", "From 1990-2005."),
             // Only the number a match opens with is said digit by digit; an extension the detector
             // takes with it is left as written, and a number that runs into letters or another
             // script's digits is left whole.
@@ -216,6 +222,11 @@ final class SpeakableTests: XCTestCase {
             ("Up 12345%.", "Up 12345%."),
             ("Up 12345 %.", "Up 12345 %."),
             ("Mail a12345@example.com.", "Mail a12345@example.com."),
+            ("See https://example.com/order?id=123456 now.", "See a link to example dot com now."),
+            ("Open https://example.com/a?x=1&id=123456 now.", "Open a link to example dot com now."),
+            ("See example.com/order?id=123456.", "See example.com/order?id=123456."),
+            ("Go to example.com/12345/b.", "Go to example.com/12345/b."),
+            ("Open it at ?id=123456&page=12345.", "Open it at ?id=123456&page=12345."),
             ("Open build/12345.log.", "Open build slash 12345 dot log."),
             ("Open 12345.log.", "Open 12345 dot log."),
             ("Ticket ABC-12345.", "Ticket ABC-12345."),
