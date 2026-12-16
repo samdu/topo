@@ -7,8 +7,11 @@ let package = Package(
     products: [
         .library(name: "TopoAuth", targets: ["TopoAuth"]),
     ],
+    dependencies: [
+        .package(path: "../TopoCore"),
+    ],
     targets: [
-        .target(name: "TopoAuth"),
-        .testTarget(name: "TopoAuthTests", dependencies: ["TopoAuth"]),
+        .target(name: "TopoAuth", dependencies: [.product(name: "TopoIdentity", package: "TopoCore")]),
+        .testTarget(name: "TopoAuthTests", dependencies: ["TopoAuth", .product(name: "TopoIdentity", package: "TopoCore")]),
     ]
 )
