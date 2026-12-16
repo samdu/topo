@@ -62,12 +62,12 @@ final class WatchActivityTests: XCTestCase {
         let tracker = try XCTUnwrap(read(#"{"tracker": \#(focused)}"#).document.tracker)
         let card = TrackerCard(tracker)
         XCTAssertFalse(card.note.isEmpty, "the fixture's focused step has no note to leave out")
-        let state = ActivityState(card: card)
-        func size(_ region: ActivityRegion) throws -> CGSize {
-            let renderer = ImageRenderer(content: ActivityRegionView(region: region, slot: "s", state: state))
+        // The cards themselves: the small region also lays its margins and the whole card round them.
+        func size(_ form: TrackerView.Form) throws -> CGSize {
+            let renderer = ImageRenderer(content: TrackerView(card: card, form: form))
             renderer.proposedSize = ProposedViewSize(width: 184, height: 120)
             renderer.scale = 1
-            let image = try XCTUnwrap(renderer.cgImage, "\(region) drew nothing")
+            let image = try XCTUnwrap(renderer.cgImage, "\(form) drew nothing")
             return CGSize(width: image.width, height: image.height)
         }
         let small = try size(.small)
