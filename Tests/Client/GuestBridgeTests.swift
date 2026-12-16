@@ -1737,6 +1737,25 @@ final class GuestBridgeTests: XCTestCase {
         XCTAssertEqual(logged8.map(\.text), ["run the report", "Report sent."])
         XCTAssertNil(harness.unfinished)
     }
+
+    /// A spoken turn cut off is shown by its words, without the mark (`unfinishedWords`, which the
+    /// chat's button and the diagnostics row read), and asking again gives the guest the line again.
+    func testAnUnfinishedSpokenTurnIsShownByItsWordsAndAskedAgainWithTheLine() async throws {
+        let db = InMemoryRecordDatabase()
+        let guest = ScriptedGuest(home: home, script: [.cutOff])
+        let harness = harness(db, guest)
+        harness.markSpoken(harness.willSend("run the report"))
+        await harness.retry()
+        XCTAssertEqual(harness.unfinished?.text, SpokenMark.marked("run the report"))
+        XCTAssertEqual(harness.unfinishedWords, "run the report")
+        let row = await harness.diagnostics().rows.first { $0.0 == "Unfinished turn" }?.1
+        XCTAssertEqual(row.map { $0.hasSuffix(": run the report") }, true, "the diagnostics row: \(row ?? "none")")
+
+        guest.then(.reply("Report sent."))
+        await harness.askAgain()
+        XCTAssertEqual(guest.inputs, Array(repeating: "run the report\n\n" + SpokenTurn.line, count: 2))
+        XCTAssertNil(harness.unfinishedWords)
+    }
 }
 
 /// The guest's start: a failure is not kept, so the start that follows it tries again.

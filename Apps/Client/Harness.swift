@@ -129,6 +129,9 @@ final class Harness {
     /// The person's turn the guest was cut off answering, which is not asked again unless the
     /// person asks (`askAgain`). Nil when there is none.
     private(set) var unfinished: Turn?
+    /// The unfinished turn's words as said, without a spoken turn's mark (`SpokenMark`), as the
+    /// chat's Unfinished button and the diagnostics row show them.
+    var unfinishedWords: String? { unfinished.map { SpokenMark.words(in: $0.text) } }
     /// The person's turns in the log whose reply failed on this device (a turn's or a pass's
     /// attempt), until the guest begins answering one, a reply to it is in the log, or the login
     /// ends. With `unfinished`, what `repliesStopped` draws as failed.
@@ -2254,7 +2257,7 @@ final class Harness {
         rows.append(("Last CloudKit error", database.lastError.map { "\(Self.clock($0.at)) \($0.message)" } ?? "none"))
         rows.append(("Last CloudKit success", database.lastSuccess.map(Self.clock) ?? "none"))
         rows.append(("Brain", await brain.describe()))
-        rows.append(("Unfinished turn", unfinished.map { "\($0.ref): \(SpokenMark.words(in: $0.text))" } ?? "none"))
+        rows.append(("Unfinished turn", unfinished.map { "\($0.ref): \(unfinishedWords ?? "")" } ?? "none"))
         rows.append(("Claude login", LoginCache(defaults: defaults).status?.summary ?? "signed out"))
         rows.append(("Model", "\(name(of: model)) (\(model.rawValue))"))
         rows.append(("Turns on screen", "\(turns.count)"))
