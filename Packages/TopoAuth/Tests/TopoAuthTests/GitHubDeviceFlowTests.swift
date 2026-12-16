@@ -210,7 +210,7 @@ final class Counter: @unchecked Sendable {
         let connection = Connection(token: "gho_a", account: "samdu")
         try store.save(connection, for: .github)
         #if os(macOS)
-        #expect(keychain.holdsItem(service: KeychainConnectionStore.service, account: "github"),
+        #expect(keychain.holdsItem(service: store.service, account: "github"),
                 "the store wrote outside the keychain it was pointed at")
         #endif
         #expect(try store.load(.github) == connection)

@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TopoIdentity
 
 /// Who to thank: the mark, the version, where the name comes from, and what
 /// `THIRD-PARTY` says. The list is read from the file in the bundle rather
@@ -64,7 +65,7 @@ struct AboutView: View {
     private var header: some View {
         VStack(spacing: 8) {
             OctopusMark().frame(width: 88, height: 88)
-            Text("Topo").font(.title2.weight(.semibold))
+            Text(TopoIdentity.current.name).font(.title2.weight(.semibold))
             Text(Self.version).font(.footnote).foregroundStyle(.secondary)
             Text("Open source under the GPL, and not for profit.")
                 .font(.footnote)

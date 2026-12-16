@@ -3,15 +3,15 @@
 <plist version="1.0">
 <dict>
 	<key>BAAppGroupID</key>
-	<string>group.zone.hexagon.topo</string>
+	<string>group.$(TOPO_ID)</string>
 	<key>BAHasManagedAssetPacks</key>
 	<true/>
 	<key>BAUsesAppleHosting</key>
 	<true/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>zone.hexagon.topo.turn.*</string>
-		<string>zone.hexagon.topo.surfaces</string>
+		<string>$(TOPO_ID).turn.*</string>
+		<string>$(TOPO_ID).surfaces</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
@@ -31,10 +31,10 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>zone.hexagon.topo</string>
+			<string>$(TOPO_ID)</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>topo</string>
+				<string>$(TOPO_SCHEME)</string>
 			</array>
 		</dict>
 	</array>
@@ -55,6 +55,12 @@
 	<true/>
 	<key>TopoChannel</key>
 	<string>$(TOPO_CHANNEL)</string>
+	<key>TopoID</key>
+	<string>$(TOPO_ID)</string>
+	<key>TopoName</key>
+	<string>$(TOPO_NAME)</string>
+	<key>TopoScheme</key>
+	<string>$(TOPO_SCHEME)</string>
 	<key>TopoSourceCommit</key>
 	<string>$(TOPO_SOURCE_COMMIT)</string>
 	<key>UIBackgroundModes</key>

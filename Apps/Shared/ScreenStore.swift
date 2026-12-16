@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import TopoIdentity
 
 /// Why the screen is not being kept, in words the system's broadcast sheet shows the person.
 enum ScreenRefusal: Error, Equatable {
@@ -29,7 +30,7 @@ enum ScreenRefusal: Error, Equatable {
 /// are held, the oldest going first. The stills are the person's whole screen, so they are
 /// readable only while the phone is unlocked and are left out of its backups.
 struct ScreenStore: Sendable {
-    static let appGroup = "group.zone.hexagon.topo"
+    static let appGroup = TopoIdentity.current.appGroup
     /// The most stills held.
     static let ring = 30
     /// A broadcast whose extension has seen no frame for this long is over, however it ended.
