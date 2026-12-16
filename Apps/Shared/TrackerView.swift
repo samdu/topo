@@ -180,7 +180,7 @@ struct TrackerView: View {
             Circle().stroke(Theme.border, lineWidth: Self.ringLine)
             Circle()
                 .trim(from: 0, to: card.fraction)
-                .stroke(card.state == .failed ? Theme.signal : accent, style: StrokeStyle(lineWidth: Self.ringLine, lineCap: .round))
+                .stroke(card.state == .failed || card.state == .stale ? Theme.signal : accent, style: StrokeStyle(lineWidth: Self.ringLine, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .accessibilityLabel("\(card.past) of \(card.steps.count) steps done")

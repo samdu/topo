@@ -67,7 +67,7 @@ final class ProgressTrackerTests: XCTestCase {
         XCTAssertEqual(reading.notes, [])
         let tracker = try XCTUnwrap(reading.tracker)
         XCTAssertEqual(tracker.state, .running)
-        XCTAssertEqual(tracker.phase, "[5/5] IPA pack · packing")
+        XCTAssertEqual(tracker.phase, "[5/5] package · packing")
         XCTAssertEqual(try XCTUnwrap(tracker.phaseFraction), 0.4077, accuracy: 1e-9)
         XCTAssertEqual(tracker.phaseEta, Date(timeIntervalSince1970: 1_797_375_420))
         XCTAssertEqual(tracker.staleAfter, 300)

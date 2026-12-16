@@ -224,6 +224,11 @@ final class WidgetSnapshotTests: XCTestCase {
         let fresh = Self.pixels(try Self.render(card, form: .lockScreen, size: Self.trackerForms[0].2, dark: false, stale: false))
         let stale = Self.pixels(try Self.render(card, form: .lockScreen, size: Self.trackerForms[0].2, dark: false, stale: true))
         XCTAssertGreaterThan(Self.changed(fresh, stale), Self.changedTolerance, "stale is not another picture")
+        var quiet = card
+        quiet.state = .stale
+        quiet.ended = card.updated
+        let gone = Self.pixels(try Self.render(quiet, form: .lockScreen, size: Self.trackerForms[0].2, dark: false, stale: false))
+        XCTAssertGreaterThan(Self.changed(fresh, gone), Self.changedTolerance, "a tracker the pane says is stale is not another picture")
     }
 
     func testEstimatePicksTheSystemsWordFirst() throws {
