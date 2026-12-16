@@ -15,7 +15,7 @@ This plan is for #987. Previews are one feature, whichever mind is answering, th
 - No new transcript mechanism, no new record type or field, and no Apple step.
 - The feature is not done until both the phone's half and the hub's half work.
 
-Each claim below is marked **(code)** where it was read from main (`bd04b3b2`) or from #971's branch, and **(guess)** where it is memory or reasoning not yet checked. #971's render test (`WatchRenderTests`, commit `63c8f21e`) is on its engineer's local branch and not yet pushed to the PR's head; it is read from there.
+Each claim below is marked **(code)** where it was read from main (`bd04b3b2`; sizes, `Theme.adaptive`, `HubTools`' messages, `WidgetSlotEdits`, `HomeFile.clear` and `Device.Kind` checked by this plan's engineer) or from #971's branch, and **(guess)** where it is memory or reasoning not yet checked. #971's render test (`WatchRenderTests`, commit `63c8f21e`) is on its engineer's local branch and not yet pushed to the PR's head; it is read from there.
 
 ## Global Constraints
 
@@ -67,11 +67,12 @@ Each entry is pinned to the test that catches it, in the slice named.
     - Pin: `WidgetPreviewTests.judgesAsSet` and `.drawsTheFamiliesSetWould` (slice 3).
 3. **Preview and live drawing differently.**
     - Every layout wrapper the extensions put round a region or a slot, and the background colour, move into `Apps/Shared`, and both the extensions and the preview call them. The wrappers are the lock screen's `.padding()`, the expanded island's `.padding(.horizontal, 4)` and the small family's `smallInset`.
-    - Pin: `WidgetSnapshotTests` and `ActivityDocumentTests`' renders draw through the shared presentation rather than their own padding (today 16 and 12 pt, **(code)**), against their reference images (slice 1). A wrapper lost in the move changes the references.
+    - Pin: `PresentationInsetTests` (slice 1) measures each wrapper rather than comparing pictures. It takes the rendered size of each region and family through the shared presentation, minus the bare view's, and checks it against the insets the extension draws at slice 1's base: `.padding()` on the lock screen, 4 on each side of the expanded island, and `smallInset`. Reference images re-recorded in the same PR could not catch a lost wrapper; a measured inset does.
+    - Pin: `scripts/tests/widget-extension-layout-test.sh` fails if `Apps/Widgets/TopoActivity.swift`, `TopoWidgets.swift` or `TopoMoment.swift` calls `padding`, `frame`, `background`, `clipShape` or `offset`. The one exception is the signed-out view's mark, which the preview never draws and which the test names by line (slice 1).
     - Pin: `PreviewSheetTests.tilesAreThePresentation` asserts that each preview tile is pixel-equal to the shared presentation drawn alone at its size (slice 2).
 4. **A preview that does something.**
     - A preview starts no activity and reserves no slot (`ActivityKeeper.reserve`). A preview waiting on a poll never makes a `start` fail with "starting".
-    - It writes no slot, record (save in slice 4) or app-group file, calls no `SurfaceWrites.expect`, reloads no timeline, asks for no local network access, makes no cue and runs no control.
+    - It writes no slot, record (beyond slice 4's own) or app-group file, calls no `SurfaceWrites.expect`, reloads no timeline, asks for no local network access, makes no cue and runs no control.
     - Pin: `ActivityPreviewTests.previewTouchesNothing` and `WidgetPreviewTests.previewTouchesNothing`, over the fake host, the keeper, `SurfaceStore`, `SurfaceWrites` and the reloader (slices 2, 3).
 5. **A preview under an ended login.**
     - Both tools take the call's mark (`ToolCall.context`). `WidgetTool` takes none today **(code)**, and the preview gains it.
@@ -86,14 +87,14 @@ Each entry is pinned to the test that catches it, in the slice named.
 9. **A picture that reads as the real thing.** Every image carries its surface's name, its size in points, its appearance (light or dark) and the word *approximate* where §4 says so. Pin: `PreviewSheetTests.everyTileIsLabelled`, which reads the sheet's layout, not its pixels (slice 2).
 10. **A preview asked for from the hub.**
     - Until slice 4, `RemoteCallRunner` refuses `activity preview` and `widget preview`.
-    - From slice 4, a remote call's preview writes nothing into the guest's home. It saves each picture as `attachment/preview-<call>-<n>`, create-only, under the call's mark judged after the render. The call's text answer names the records.
+    - From slice 4, a remote call's preview writes nothing into the guest's home. It saves each picture as an `Attachment` record named `preview-image/<call>-<n>` (n from 1 to at most 12), create-only, under the call's mark judged after the render. The call's text answer names the records.
     - The phone knows a call is remote because `RemoteCallRunner` hands the tool a records destination in-process, on a field of the call that the tool service never sets. There is no argument the guest's own `topo` could pass to ask for record writes.
     - Pins: `RemoteCallRunnerTests.previewIsRefused` (slices 2, 3), then `.previewWritesNoHomeFile` and `.guestCannotAskForRecords` (slice 4).
 11. **The hub taking a picture that is not its call's.**
-    - The hub fetches `attachment/preview-<call>-<n>` by ID. It takes a record only when the record's `name` is the call's id and `n`, and its `device` is the phone the call named.
-    - It writes each with `MindAttachments.place`'s walk, then deletes the record.
-    - Its sweep deletes only names beginning `attachment/preview-` that are over an hour old. This covers the records of a call that "took the call and did not answer" **(code: `HubTools`)**. The sweep never touches a turn's attachment.
-    - Pin: `HubPreviewTests` over `InMemoryRecordDatabase`, with a turn attachment beside the preview records (slice 4).
+    - The hub fetches `preview-image/<call>-<n>` by ID. It takes a record only when the record's `name` is the call's id and `n`, and its `device` is the phone the call named.
+    - It writes each with `MindAttachments.place`'s walk, then deletes the record by ID.
+    - `Attachment` has no indexed field, so nothing can be queried **(code: `docs/cloudkit.md`)**. The hub records each preview call's id in a ledger of its own before it asks. A call that "took the call and did not answer" **(code: `HubTools`)** is cleaned up from that ledger an hour later: every name `preview-image/<call>-1` to `-12` is deleted by ID. The hub never deletes a name it did not derive from its own call, and never touches `attachment/<nonce>`.
+    - Pin: `HubPreviewTests` over `InMemoryRecordDatabase`, with a turn's attachment beside the preview records (slice 4).
 
 ## 1. Scope
 
