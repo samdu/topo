@@ -247,7 +247,7 @@ Hours are an engineer's, excluding suite wall time.
         - *with the mind on the hub, ask for a widget preview in the phone's chat: the pictures appear, and match the same document previewed with the mind on the phone;*
         - *leave the phone locked on a table for ten minutes while the engineer's script previews from the hub 20 times: nothing to do but leave it.* The PR records the numbers.
 
-**About 29 h in four PRs,** plus #989's 15 h before slice 4. With a Codex round each and three device rounds (about 3 h each), it comes to about 47 h. The feature is reported done only when slice 4 has merged.
+**About 29 h in four PRs,** plus #989's 19 h before slice 4. With a Codex round each and three device rounds (about 3 h each), the two together come to about 55 h. The feature is reported done only when slice 4 has merged.
 
 **What needs the owner's Apple step:** nothing.
 
