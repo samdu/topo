@@ -143,6 +143,9 @@ struct TrackerView: View {
                 (Text(verbatim: "updated ") + relative(updated) + Text(verbatim: " ago")).foregroundStyle(Theme.signal)
             case .ended(let failed, let ended):
                 (Text(verbatim: failed ? "failed " : "done ") + relative(ended) + Text(verbatim: " ago")).foregroundStyle(Theme.textMuted)
+            case .eta(let eta) where form == .small:
+                // The watch's card has no room for a running "about 24 min, 58 sec": the time it ends.
+                (Text(verbatim: "by ") + Text(eta, style: .time)).foregroundStyle(Theme.textMuted)
             case .eta(let eta):
                 (Text(verbatim: "about ") + relative(eta)).foregroundStyle(Theme.textMuted)
             case .updated(let updated):
