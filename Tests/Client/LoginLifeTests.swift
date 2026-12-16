@@ -214,6 +214,47 @@ final class LoginLifeTests: XCTestCase {
         XCTAssertTrue(sync.owed.isEmpty)
         XCTAssertNil(TurnImages.cached(image), "a picture outlived the login")
     }
+
+    /// A credential Claude Code emptied after a refused refresh: a regular file that opens, over
+    /// which `auth status` says signed out. The boot's refresh ends the login, the widgets' copy
+    /// goes with it, and the end is said with the credential's state, read from the real file
+    /// without a byte of it.
+    func testAnEmptiedCredentialStillEndsTheLoginAndSaysWhy() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("login-life-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent(".claude/.credentials.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}"#.utf8).write(to: file)
+        let life = LoginLife()
+        let store = SurfaceStore(folder: home.appendingPathComponent("group"))
+        try store.write(WidgetDocument.read(WidgetTool.example).document, slot: "demo")
+        let cache = LoginCache(defaults: UserDefaults(suiteName: "login-life-\(UUID().uuidString)")!)
+        cache.save(ClaudeLoginStatus(loggedIn: true, authMethod: "claude.ai", subscriptionType: "max"))
+        let signIn = SignIn(login: EmptiedLogin(file: file), cache: cache)
+        var told: [String] = []
+        signIn.refused = { told.append($0) }
+        let was = signIn.phase
+        await signIn.refresh()
+        // What TopoApp's `onChange(of: signIn.phase)` does.
+        DefaultSurface(store: { store }, reloader: SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, reloadControlKind: { _ in },
+                                                                     reloadEveryControl: {}, schedule: { _, _ in }),
+                       login: life).follow(from: was, to: signIn.phase, latest: nil)
+        XCTAssertEqual(signIn.phase, .idle)
+        XCTAssertEqual(store.slots(), [])
+        XCTAssertEqual(told, ["login: ended: claude auth status at a guest boot said signed out; the credentials file is there and opens"])
+    }
+}
+
+/// A Claude Code that emptied its credential after a refused refresh: `auth status` says signed
+/// out, and the device looks at the real file.
+private struct EmptiedLogin: ClaudeLogin {
+    let file: URL
+    func prepare(progress: @escaping @Sendable (String) -> Void) async throws {}
+    func begin(_ heard: @escaping @Sendable (LoginEvent) -> Void) async throws -> any LoginAttempt { throw CancellationError() }
+    func status() async throws -> ClaudeLoginStatus { ClaudeLoginStatus(loggedIn: false) }
+    func logout() async -> Bool { true }
+    func discardCredential() {}
+    func credential() async -> String { GuestLogin.credential(at: file) }
 }
 
 /// A Claude Code signed in with Claude.ai.
