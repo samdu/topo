@@ -30,9 +30,10 @@ final class GuestBridgeTests: XCTestCase {
     /// One launch of the phone: a bridge read from the ledger on disk, over a guest with this
     /// script, and a runner of its own.
     private func launch(_ database: any RecordDatabase, _ script: ScriptedGuest.Answer...,
-                        device: DeviceID? = nil) async throws -> (TurnRunner, GuestBridge, ScriptedGuest) {
+                        device: DeviceID? = nil,
+                        spoken: @escaping @Sendable (String) async -> Bool = { _ in false }) async throws -> (TurnRunner, GuestBridge, ScriptedGuest) {
         let guest = ScriptedGuest(home: home, script: script)
-        let bridge = GuestBridge(conversation: guest, ledger: ledgerFile)
+        let bridge = GuestBridge(conversation: guest, ledger: ledgerFile, spoken: spoken)
         let device = device ?? phone
         let log = TurnLog(database: database)
         let lease = steadyLease(database, device)
@@ -49,6 +50,105 @@ final class GuestBridgeTests: XCTestCase {
     private func write(_ database: any RecordDatabase, _ role: TurnRole, _ text: String, device: String) async throws -> Turn {
         let log = TurnLog(database: database)
         return try await log.writer(for: DeviceID(device)).append(role, text, continuing: try await log.read())
+    }
+
+    // MARK: - Spoken turns
+
+    /// A turn marked spoken is given to the guest with `SpokenTurn.line` after its words, and the
+    /// log keeps the words as they were heard.
+    func testASpokenTurnIsGivenTheSpokenLineAndTheLogKeepsTheWords() async throws {
+        let db = InMemoryRecordDatabase()
+        let (runner, _, guest) = try await launch(db, .reply("In the drawer."), spoken: { $0 == "said-aloud" })
+        _ = try await runner.run("where are my keys?", model: .sonnet, nonce: "said-aloud")
+        XCTAssertEqual(guest.inputs, ["where are my keys?\n\n" + SpokenTurn.line])
+        let turns = try await log(db)
+        XCTAssertEqual(turns.map(\.text), ["where are my keys?", "In the drawer."], "the line reached the log")
+    }
+
+    /// Words marked spoken given ahead of their turn (`hear`) carry the line, and the turn they
+    /// become is answered by that input, the log holding the words alone.
+    func testSpokenWordsGivenAheadCarryTheSpokenLine() async throws {
+        let db = InMemoryRecordDatabase()
+        let (runner, bridge, guest) = try await launch(db, .reply("Paris."), spoken: { $0 == "n1" })
+        let heard = await bridge.hear("capital of France?", nonce: "n1", context: [], model: .sonnet)
+        XCTAssertTrue(heard)
+        XCTAssertEqual(guest.inputs, ["capital of France?\n\n" + SpokenTurn.line])
+        let result = try await runner.run("capital of France?", model: .sonnet, nonce: "n1", known: [])
+        XCTAssertEqual(result.assistant.text, "Paris.")
+        XCTAssertEqual(guest.inputs.count, 1, "the guest was asked again")
+        let turns = try await log(db)
+        XCTAssertEqual(turns.map(\.text), ["capital of France?", "Paris."])
+    }
+
+    /// A sign-out while `hear` asks whether the words were spoken gives the guest nothing and
+    /// writes no ledger: the login is the one the words were given under, not the one after.
+    func testASignOutWhileTheMarkIsAskedGivesTheGuestNothing() async throws {
+        let gate = Gate()
+        let guest = ScriptedGuest(home: home, script: [.reply("Paris.")])
+        let bridge = GuestBridge(conversation: guest, ledger: ledgerFile,
+                                 spoken: { _ in await gate.pass(); return true })
+        let hearing = Task { await bridge.hear("capital of France?", nonce: "n1", context: [], model: .sonnet) }
+        try await eventually("the mark to be asked") { await gate.waiting }
+        await bridge.forget()
+        await gate.open()
+        let heard = await hearing.value
+        XCTAssertFalse(heard)
+        XCTAssertEqual(guest.inputs, [], "words from before the sign-out reached the guest")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ledgerFile.path), "a ledger was written after the sign-out")
+    }
+
+    /// A typed turn is given its words alone.
+    func testATypedTurnIsNotGivenTheSpokenLine() async throws {
+        let db = InMemoryRecordDatabase()
+        let (runner, _, guest) = try await launch(db, .reply("In the drawer."), spoken: { $0 == "said-aloud" })
+        _ = try await runner.run("where are my keys?", model: .sonnet, nonce: "typed")
+        XCTAssertEqual(guest.inputs, ["where are my keys?"])
+    }
+
+    /// A spoken turn already in the log, asked by `answer` rather than given ahead, carries the
+    /// line too; the log's text is the words alone.
+    func testASpokenTurnAnsweredFromTheLogIsGivenTheSpokenLine() async throws {
+        let db = InMemoryRecordDatabase()
+        let person = try await write(db, .person, "turn the lights off", device: "pad")
+        let nonce = person.nonce
+        let (runner, _, guest) = try await launch(db, .reply("Done."), spoken: { $0 == nonce })
+        _ = try await runner.answerPending(model: .sonnet)
+        XCTAssertEqual(guest.inputs.last, "turn the lights off\n\n" + SpokenTurn.line)
+        let turns = try await log(db)
+        XCTAssertEqual(turns.map(\.text), ["turn the lights off", "Done."])
+    }
+
+    /// Only the turns being answered carry the line: a spoken turn told as context does not, and
+    /// a typed turn answered beside a spoken one keeps its words alone.
+    func testOnlyTheSpokenTurnsAnsweredCarryTheLine() {
+        func turn(_ sequence: Int64, _ text: String, _ nonce: String) -> Turn {
+            Turn(ref: TurnRef(device: phone, sequence: sequence), parents: [], role: .person, text: text, at: Date(), nonce: nonce)
+        }
+        let input = GuestBridge.render(unseen: [turn(1, "earlier", "old")],
+                                       answering: [turn(2, "typed", "typed"), turn(3, "said", "said")],
+                                       spoken: ["old", "said"], fresh: false)
+        XCTAssertTrue(input.contains("Them: earlier\n\n"))
+        XCTAssertFalse(input.contains("Them: earlier\n\n" + SpokenTurn.line))
+        XCTAssertTrue(input.hasSuffix("typed\n\nsaid\n\n" + SpokenTurn.line))
+        XCTAssertEqual(input.components(separatedBy: SpokenTurn.line).count, 2, "the line was given more than once")
+    }
+
+    /// Through the harness: a turn `markSpoken` marked reaches the guest with the line, a typed one
+    /// after it without, and neither's words in the log change.
+    func testTheHarnessMarkReachesTheGuest() async throws {
+        let db = InMemoryRecordDatabase()
+        let guest = ScriptedGuest(home: home, script: [.reply("In the drawer."), .reply("You're welcome.")])
+        let harness = harness(db, guest)
+        let said = harness.willSend("where are my keys?")
+        harness.markSpoken(said)
+        await harness.retry()
+        harness.willSend("thanks")
+        await harness.retry()
+        XCTAssertEqual(guest.inputs.first, "where are my keys?\n\n" + SpokenTurn.line)
+        XCTAssertEqual(guest.inputs.last.map { $0.hasSuffix("thanks") }, true)
+        XCTAssertFalse(guest.inputs.last?.contains(SpokenTurn.line) ?? true, "a typed turn was given the line")
+        let logged = try await log(db)
+        XCTAssertEqual(logged.filter { $0.role == .person }.map(\.text), ["where are my keys?", "thanks"])
     }
 
     // MARK: - Compaction
