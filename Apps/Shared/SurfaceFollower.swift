@@ -13,8 +13,13 @@ import WidgetKit
 /// The records are enumerated from the zone's change feed, from the token the last fetch left,
 /// and never from a query, whose index updates late and omits records that still exist. A slot
 /// leaves the cache only when its removal is confirmed: a deletion in the feed, or a direct fetch
-/// that finds no record. A fetch that fails any other way keeps what is cached, since a
-/// last-known slot beats a blank face.
+/// that finds no record, on a read that is not from the start or beside a read from the start that
+/// lists another slot. A read from the start that lists none confirms nothing (its token is held
+/// back, so the next fetch reads from the start again) unless the copy holds the other CloudKit
+/// environment's slots, and a fetch that fails or is cancelled
+/// keeps what is cached,
+/// since a last-known slot beats a blank face. Each removal is said in the fetch's line with how
+/// it was confirmed.
 @MainActor
 final class SurfaceCache {
     /// The feed's token and the CloudKit environment that issued it, kept together as one value:
@@ -26,6 +31,12 @@ final class SurfaceCache {
     /// The slots whose record the feed listed and a read could not take whole, or whose record
     /// waits on a write of this device's own not yet saved.
     static let recheckKey = "topo.surfaces.recheck"
+    /// The environment whose slots the copy holds, set when a token of another environment is
+    /// found and removed when a token is kept, a read from the start lists a slot, or that
+    /// environment reads again: until then a read
+    /// from the start in another environment that lists no slot still confirms their removal by
+    /// name, while one in the environment named here is over its own slots.
+    static let switchedKey = "topo.surfaces.switched"
     /// An earlier build's list of the slots the phone followed from a hub, removed at a sign-out.
     static let followedKey = "topo.surfaces.followed"
 
@@ -75,7 +86,7 @@ final class SurfaceCache {
     func forget() { Self.forget(defaults) }
 
     static func forget(_ defaults: UserDefaults) {
-        for key in [feedKey, unnamedTokenKey, recheckKey, followedKey] {
+        for key in [feedKey, unnamedTokenKey, recheckKey, switchedKey, followedKey] {
             defaults.removeObject(forKey: key)
         }
     }
@@ -87,7 +98,7 @@ final class SurfaceCache {
         let standing = writer?.login() ?? { true }
         guard standing() else { return false }
         defaults.removeObject(forKey: Self.unnamedTokenKey)
-        let token = keptToken()
+        let (token, switched) = keptToken()
         // Sampled before the feed is read, so a write of this device's own made or landed while
         // the read was out leaves its slot to the next fetch.
         let before = writer?.marks() ?? [:]
@@ -129,9 +140,14 @@ final class SurfaceCache {
             return nil
         }
         /// The slot's record read by name, or nil when it could not be asked, which is said.
-        func fetched(_ slot: String) async -> SurfaceRecords.Fetched? {
+        func fetched(_ slot: String) async -> ByName? {
             do {
-                return try await records.fetch(slot: slot)
+                switch try await records.read(slot: slot) {
+                case .live(let surface, _): return .surface(surface)
+                case .unreadable: return .unreadable
+                case .cleared: return .cleared
+                case .none: return .absent
+                }
             } catch {
                 outcomes.append("\(slot) not read by name (\(CloudLog.describe(error)))")
                 return nil
@@ -158,8 +174,9 @@ final class SurfaceCache {
             }
             return outcome == .failed ? .failed : .done
         }
-        /// The slot's record is gone: the cached slot goes with it.
-        func gone(_ slot: String, _ marks: [String: Int]) -> Taken {
+        /// The slot's record is gone: the cached slot goes with it. `cause` is how the removal was
+        /// confirmed, said with it.
+        func gone(_ slot: String, _ marks: [String: Int], _ cause: String) -> Taken {
             guard WidgetDocument.isSlot(slot) else { return .done }
             // Judged by what is on disk, not by what reads: a cached document that cannot be
             // read just now is still a slot the deletion has to take away, and one a removal
@@ -173,7 +190,7 @@ final class SurfaceCache {
             do {
                 try store.remove(slot: slot)
                 moved = true
-                outcomes.append("\(slot) removed")
+                outcomes.append("\(slot) removed: \(cause)")
                 return .done
             } catch {
                 unconfirmed = true
@@ -185,7 +202,31 @@ final class SurfaceCache {
         for surface in changes.saved {
             if take(surface, before) == .waits { waiting.insert(surface.slot) }
         }
-        for slot in changes.deleted where gone(slot, before) == .waits { waiting.insert(slot) }
+        for slot in changes.deleted where gone(slot, before, "cleared or deleted in the feed") == .waits { waiting.insert(slot) }
+        // A read from the start that lists no slot at all confirms no removal, unless the copy
+        // still holds the other environment's slots (`switchedKey`): a slot is cleared with a tombstone, which any read from the start lists, so
+        // a feed that lists none is a store that holds none of the person's slots (one answering
+        // for another environment, a zone reset) or an answer that came back empty. Each cached
+        // slot is still asked for by name: taken when its record is there, removed when that
+        // record is a tombstone, and kept when there is no record at all; and the token is held
+        // back, so every fetch reads from the start until one lists a slot, when the usual
+        // confirmation decides what is still the person's. That holds for an empty copy too (one
+        // emptied at a login's end, say), so an empty answer never leaves a token behind it that
+        // would keep the copy empty until a slot is next written; a person with no slot at all
+        // so reads an empty feed from the start at each fetch.
+        // A read from the start here that lists a slot has heard this environment's own: the copy
+        // is no longer the other's alone, so the mark goes whether or not this read's token is kept.
+        if whole, !(changes.saved.isEmpty && changes.unreadable.isEmpty && changes.deleted.isEmpty) {
+            defaults.removeObject(forKey: Self.switchedKey)
+        }
+        let emptyStart = whole && !switched
+            && changes.saved.isEmpty && changes.unreadable.isEmpty && changes.deleted.isEmpty
+        if emptyStart {
+            unconfirmed = true
+            let held = store.slots().count
+            outcomes.append(held == 0 ? "the feed from the start listed no slot"
+                : "the feed from the start listed no slot; the \(held) slots this copy held asked for by name")
+        }
         // A record the feed listed that this read could not take whole (an asset that did not
         // load) is asked for by name at each fetch until it reads or is gone. The token moves on
         // without it: a record malformed for good would otherwise hold the token for good, and
@@ -199,8 +240,12 @@ final class SurfaceCache {
             switch await fetched(slot) {
             case .surface(let surface)?:
                 if take(surface, marks) == .done { recheck.remove(slot) }
-            case .gone?:
-                if gone(slot, marks) != .waits { recheck.remove(slot) }
+            case .cleared?:
+                if gone(slot, marks, "a tombstone by name") != .waits { recheck.remove(slot) }
+            case .absent? where emptyStart:
+                outcomes.append("\(slot) no record by name, kept beside a read from the start that listed none")
+            case .absent?:
+                if gone(slot, marks, "no record by name") != .waits { recheck.remove(slot) }
             case .unreadable?:
                 outcomes.append("\(slot) unreadable by name")
             case nil:
@@ -210,13 +255,18 @@ final class SurfaceCache {
         recheck.formUnion(waiting)
         if whole {
             // A feed read from the start lists what exists; a cached slot it does not list is
-            // asked for by name, and goes only when the answer is that no record is there.
+            // asked for by name, and goes when that answer is a tombstone, or no record at all
+            // beside a feed that listed something.
             let listed = Set(changes.saved.map(\.slot) + changes.unreadable)
             for slot in store.slots() where !listed.contains(slot) {
                 let marks = marked(slot)
                 switch await fetched(slot) {
-                case .gone?:
-                    if gone(slot, marks) == .waits { recheck.insert(slot) }
+                case .cleared?:
+                    if gone(slot, marks, "a tombstone by name") == .waits { recheck.insert(slot) }
+                case .absent? where emptyStart:
+                    outcomes.append("\(slot) no record by name, kept beside a read from the start that listed none")
+                case .absent?:
+                    if gone(slot, marks, "not in the feed from the start and no record by name") == .waits { recheck.insert(slot) }
                 case .surface(let surface)?:
                     if take(surface, marks) == .waits { recheck.insert(slot) }
                 case .unreadable?:
@@ -249,24 +299,42 @@ final class SurfaceCache {
     /// kept while this build has none to name, is removed before the group is touched: this read
     /// is from the start, and a token from before it would otherwise outlast it should this read
     /// keep none, and be offered back over a group it no longer describes.
-    private func keptToken() -> Data? {
-        guard let kept = defaults.dictionary(forKey: Self.feedKey) else { return nil }
-        guard let environment, kept["environment"] as? String == environment.rawValue else {
+    /// `switched` says the copy still holds another environment's slots (`switchedKey`).
+    private func keptToken() -> (token: Data?, switched: Bool) {
+        if let kept = defaults.dictionary(forKey: Self.feedKey) {
+            if let environment, kept["environment"] as? String == environment.rawValue {
+                return (kept["token"] as? Data, false)
+            }
             defaults.removeObject(forKey: Self.feedKey)
-            return nil
+            if environment != nil, let other = kept["environment"] as? String {
+                defaults.set(other, forKey: Self.switchedKey)
+            }
         }
-        return kept["token"] as? Data
+        guard let holder = defaults.string(forKey: Self.switchedKey) else { return (nil, false) }
+        guard let environment, holder != environment.rawValue else {
+            if environment != nil { defaults.removeObject(forKey: Self.switchedKey) }
+            return (nil, false)
+        }
+        return (nil, true)
     }
 
     private func keep(token: Data) {
         guard let environment else { defaults.removeObject(forKey: Self.feedKey); return }
         defaults.set(["environment": environment.rawValue, "token": token], forKey: Self.feedKey)
+        defaults.removeObject(forKey: Self.switchedKey)
     }
 
     /// Whether any file of `slot` is in the group: its document, its notes or its images.
     private func holds(_ slot: String) -> Bool {
         [store.url(slot: slot), store.notesURL(slot: slot), store.images(slot: slot)]
             .contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// A slot's record as a read by name found it: a tombstone (`cleared`) confirms a removal
+    /// whatever else the fetch read; no record at all (`absent`) confirms one only beside a feed
+    /// that listed something.
+    enum ByName {
+        case surface(SurfaceRecord), unreadable, cleared, absent
     }
 
     /// What became of a record offered to the group: kept or left (`done`), a write that failed,

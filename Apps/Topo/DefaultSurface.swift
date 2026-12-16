@@ -55,7 +55,7 @@ final class DefaultSurface {
         if was == .signedIn, phase != .signedIn {
             if login.standing {
                 login.end()
-                reloader.forget(store())
+                reloader.forget(store(), because: .loginGone)
             }
             forget()
         }

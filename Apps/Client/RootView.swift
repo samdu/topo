@@ -38,7 +38,7 @@ struct RootView: View {
                                     demoteHarness: { await harness.demote() },
                                     forgetMemory: { memory.forget() },
                                     runTeardowns: { LoginLife.shared.runTeardowns() },
-                                    forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared()) },
+                                    forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .viewerArrival) },
                                     forgetConnections: { connections.forget() },
                                     forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) }).act()
             }
