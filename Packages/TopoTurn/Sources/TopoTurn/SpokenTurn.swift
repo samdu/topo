@@ -16,6 +16,8 @@ public enum SpokenTurn {
         + "the voice says each code block as \"See code block N\", numbered from 1 in the order written in this reply, "
         + "the number the chat captions it with, and a table as \"A table with N rows\". "
         + "Refer to a block by that name, as \"code block 1\". "
+        + "Put commas in a large quantity (12,500): five or more digits together are read as a code, one digit at a time. "
+        + "Write a date with its month's name. "
         + "Delegate multi-step work, so you stay responsive over the voice.]"
 
     /// The words the mind is given for a turn: the person's own, then the line when it was spoken.

@@ -125,21 +125,92 @@ final class SpeakableTests: XCTestCase {
         ])
     }
 
-    /// Pounds with pence are said as pounds and pence, since Phonon says the pence of `£4.50` as
-    /// cents; whole pounds and other currencies are left as written.
-    func testPoundsAndPenceAreSaidAsPence() {
+    /// An amount with a minor part is said as a price is: the major unit, then the minor amount
+    /// in words with no unit, since Phonon names the minor unit itself and calls pence cents. The
+    /// minor unit is said only when there is no major amount. Whole amounts, and anything that is
+    /// not an amount, are left as written.
+    func testAnAmountIsSaidAsAPrice() {
         check([
-            ("It costs £4.50.", "It costs 4 pounds and 50 pence."),
-            ("It costs £0.99.", "It costs 99 pence."),
-            ("It costs £1.05.", "It costs 1 pound and 5 pence."),
+            ("It costs $4.50.", "It costs 4 dollars fifty."),
+            ("It costs £4.50.", "It costs 4 pounds fifty."),
+            ("It costs €4.50.", "It costs 4 euros fifty."),
+            ("It costs $4.00.", "It costs 4 dollars."),
+            ("It costs $4.05.", "It costs 4 dollars oh five."),
+            ("It costs $0.50.", "It costs 50 cents."),
             ("It costs £0.01.", "It costs 1 penny."),
-            ("It costs £1,234.56 in total.", "It costs 1,234 pounds and 56 pence in total."),
-            ("Tea is £2.40 and cake is £3.15.", "Tea is 2 pounds and 40 pence and cake is 3 pounds and 15 pence."),
+            ("It costs £1.20.", "It costs 1 pound twenty."),
+            ("It costs $1,234.56.", "It costs 1,234 dollars fifty-six."),
+            ("Tea is £2.40 and cake is £3.15.", "Tea is 2 pounds forty and cake is 3 pounds fifteen."),
             ("It costs £4.", "It costs £4."),
-            ("It costs £1,250.00.", "It costs £1,250.00."),
-            ("It costs $4.50 or €3.20.", "It costs $4.50 or €3.20."),
+            ("It costs $12500.", "It costs $12500."),
             ("Not a price: £4.505.", "Not a price: £4.505."),
             ("It raised £1.25bn.", "It raised £1.25bn."),
+        ])
+    }
+
+    /// A phone number, as the platform's detector finds one, is said a digit at a time in words,
+    /// each group as written followed by a pause and a leading `+` as "plus". What the detector
+    /// does not take for a phone number is left to the rules after it.
+    func testAPhoneNumberIsSaidDigitByDigitInItsGroups() {
+        check([
+            ("Call 415-555-0123.", "Call four one five, five five five, zero one two three."),
+            ("Call (415) 555-0123.", "Call four one five, five five five, zero one two three."),
+            ("Call 4155550123.", "Call four one five five five five zero one two three."),
+            ("Call +1 415 555 0123.", "Call plus one, four one five, five five five, zero one two three."),
+            ("Call +1-415-555-0123.", "Call plus one, four one five, five five five, zero one two three."),
+            ("Call 020 7946 0958.", "Call zero two zero, seven nine four six, zero nine five eight."),
+            ("Call 07700 900123.", "Call zero seven seven zero zero, nine zero zero one two three."),
+            ("Call +44 20 7946 0958.", "Call plus four four, two zero, seven nine four six, zero nine five eight."),
+            ("Call 555-0132.", "Call five five five, zero one three two."),
+            ("Build 4721 is out.", "Build 4721 is out."),
+            ("See PR 978.", "See PR 978."),
+            ("Version 26.1.2.", "Version 26.1.2."),
+            ("It is due on 15/12/2026.", "It is due on 15/12/2026."),
+            ("It is due on 2026-12-15.", "It is due on 2026-12-15."),
+            ("Meet at 10:30.", "Meet at 10:30."),
+            ("About 1,234,567 people.", "About 1,234,567 people."),
+            ("It was built in 1987.", "It was built in 1987."),
+            ("Add 23 eggs.", "Add 23 eggs."),
+            ("The PIN is 0472.", "The PIN is 0472."),
+        ])
+    }
+
+    /// A bare run of five digits or more is a code, said a digit at a time in words, since Phonon
+    /// reads it as a quantity. One that is part of something else is left as written: a quantity
+    /// with its commas, an amount, a decimal, a measure or a percentage, a name, an address, a path
+    /// or a date; and so are four digits or fewer.
+    func testABareRunOfFiveDigitsIsACode() {
+        check([
+            ("Your code is 482913.", "Your code is four eight two nine one three."),
+            ("Codes 48291, 77310 and 10293.", "Codes four eight two nine one, seven seven three one zero and one zero two nine three."),
+            ("The serial is 31415926!", "The serial is three one four one five nine two six!"),
+            ("Code: 12345.", "Code: one two three four five."),
+            // Ten digits read alike whether the detector takes them for a phone number or not.
+            ("Your code is 4829137201.", "Your code is four eight two nine one three seven two zero one."),
+            ("Tracking 9400111899223197428490.", "Tracking nine four zero zero one one one eight nine nine two two three one nine seven four two eight four nine zero."),
+            ("(12345)", "(one two three four five)"),
+            ("About 482,913 people.", "About 482,913 people."),
+            ("It costs $12500.", "It costs $12500."),
+            ("It costs £12500.50.", "It costs 12500 pounds fifty."),
+            ("It is 12345 dollars.", "It is 12345 dollars."),
+            ("Pi is 3.14159.", "Pi is 3.14159."),
+            ("It is 31415.9 metres.", "It is 31415.9 metres."),
+            ("Version 12345.6.", "Version 12345.6."),
+            ("It is 12500 km away.", "It is 12500 km away."),
+            ("It is 12500km away.", "It is 12500km away."),
+            ("It is 12500 mAh.", "It is 12500 mAh."),
+            ("It weighs 12500 g.", "It weighs 12500 g."),
+            ("It reached 40000°.", "It reached 40000°."),
+            ("Up 12345%.", "Up 12345%."),
+            ("Up 12345 %.", "Up 12345 %."),
+            ("Mail a12345@example.com.", "Mail a12345@example.com."),
+            ("Open build/12345.log.", "Open build slash 12345 dot log."),
+            ("Open 12345.log.", "Open 12345 dot log."),
+            ("Ticket ABC-12345.", "Ticket ABC-12345."),
+            ("Ticket #12345.", "Ticket #12345."),
+            ("Order 12345-678.", "Order 12345-678."),
+            ("It is 1987.", "It is 1987."),
+            ("Run `echo 12345`.", "Run echo 12345."),
         ])
     }
 
