@@ -93,7 +93,7 @@ Each entry is pinned to the test that catches it, in the slice named.
 11. **The hub taking a picture that is not its call's.**
     - The hub fetches `preview-image/<call>-<n>` by ID. It takes a record only when the record's `name` is the call's id and `n`, and its `device` is the phone the call named.
     - It writes each with `MindAttachments.place`'s walk, then deletes the record by ID.
-    - `Attachment` has no indexed field, so nothing can be queried **(code: `docs/cloudkit.md`)**. The hub records each preview call's id in a ledger of its own before it asks. A call that "took the call and did not answer" **(code: `HubTools`)** is cleaned up from that ledger an hour later: every name `preview-image/<call>-1` to `-12` is deleted by ID. The hub never deletes a name it did not derive from its own call, and never touches `attachment/<nonce>`.
+    - The hub lists `Attachment` records from its zone mirror (`records(ofType:)`, which needs no index, **(code)**), as #989's sweep does (`docs/plans/hub-reply-images.md`, Review Focus 7). An hour after a call, it deletes, one by ID at a time, only names beginning `preview-image/` that are over an hour old. That covers a call that "took the call and did not answer" **(code: `HubTools`)**. It never touches `attachment/<nonce>` or `reply-image/`. With #989, the mirror keeps no `Attachment` bytes.
     - Pin: `HubPreviewTests` over `InMemoryRecordDatabase`, with a turn's attachment beside the preview records (slice 4).
 
 ## 1. Scope
