@@ -54,6 +54,8 @@ final class HeadRepairTests: XCTestCase {
     func testAHeadIsKeptOnlyWhenItsMedianConfidenceClearsTheBar() {
         XCTAssertTrue(HeadRepair.credible([0.9, 0.38, 0.95, 0.8, 0.92]), "one weak function word does not cost the head")
         XCTAssertFalse(HeadRepair.credible([0.3, 0.5, 0.75]), "what noise makes the model say is dropped")
+        XCTAssertFalse(HeadRepair.credible([0.4, 0.8]), "an even count's median is the mean of its middle two")
+        XCTAssertTrue(HeadRepair.credible([0.6, 0.8]))
         XCTAssertFalse(HeadRepair.credible([]))
     }
 }
@@ -77,12 +79,12 @@ final class HeadRepairRealTests: XCTestCase {
             let heard = try await engine.transcribe(looped(phrase, start: start, length: 107_012), boosted: false)
             print("head repair: from \(start), heard \"\(heard)\"")
             let said = words(heard)
-            XCTAssertEqual(said.filter { $0 == "lanterns" }.count, 2,
-                           "from \(start), the two whole phrases' \"lanterns\" were not both heard: \"\(heard)\"")
-            XCTAssertGreaterThanOrEqual(said.count, 12, "from \(start), a phrase or more was dropped: \"\(heard)\"")
-            XCTAssertEqual(said.first, "elephants", "from \(start), the words do not begin with the first phrase's: \"\(heard)\"")
-            XCTAssertEqual(Array(said.suffix(4)), ["purple", "elephants", "juggle", "seven"],
-                           "from \(start), the words do not end with the third phrase begun: \"\(heard)\"")
+            // The last of one phrase, the whole of the next and the third begun, each word once: a
+            // dropped head, a head put after, or a word doubled at the seam all differ from this.
+            XCTAssertEqual(said, ["elephants", "juggle", "seven", "lanterns",
+                                  "purple", "elephants", "juggle", "seven", "lanterns",
+                                  "purple", "elephants", "juggle", "seven"],
+                           "from \(start), heard \"\(heard)\"")
         }
     }
 }

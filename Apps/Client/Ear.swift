@@ -533,7 +533,9 @@ enum HeadRepair {
     /// Whether a head's decode is speech rather than what noise makes the model say.
     static func credible(_ confidences: [Float]) -> Bool {
         guard !confidences.isEmpty else { return false }
-        return confidences.sorted()[confidences.count / 2] >= confidence
+        let sorted = confidences.sorted(), middle = sorted.count / 2
+        let median = sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
+        return median >= confidence
     }
 
     /// The level above which a frame counts as speech, scaled to the utterance's own loudness.

@@ -42,7 +42,7 @@ fetch() {  # fetch <path> <size> <sha256>
   # A partial of this process's own: two fetches into one directory (the unit suite's and the
   # microphone's, on two slots) each download and verify their own and rename it into place.
   local part="$file.part.$$"
-  curl -fsSL --retry 3 -o "$part" "$url"
+  curl -fsSL --retry 3 -o "$part" "$url" || { rm -f "$part"; exit 1; }
   if ! matches "$part" "$2" "$3"; then
     echo "error: ear-bundle: $1 is $(stat -f %z "$part") bytes, sha256 $(shasum -a 256 "$part" | cut -d' ' -f1); the pin says $2 bytes, $3" >&2
     rm -f "$part"

@@ -40,7 +40,7 @@ while IFS=$'\t' read -r id repo revision path size sha; do
   fi
   mkdir -p "$(dirname "$file")"
   part="$file.part.$$"
-  curl -fsSL --retry 3 -o "$part" "https://huggingface.co/$repo/resolve/$revision/$path"
+  curl -fsSL --retry 3 -o "$part" "https://huggingface.co/$repo/resolve/$revision/$path" || { rm -f "$part"; exit 1; }
   got_size="$(stat -f %z "$part")"
   got_sha="$(shasum -a 256 "$part" | cut -d' ' -f1)"
   if [ "$got_size" != "$size" ] || [ "$got_sha" != "$sha" ]; then
