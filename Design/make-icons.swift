@@ -89,6 +89,12 @@ struct Cut {
 let groundCut = Cut(cx: 0.5024, cy: 0.4928, side: 0.5750)
 let gemCut = Cut(cx: 0.5064, cy: 0.5112, side: 0.7775)
 
+/// The colour laid over the stone, its light and shade kept: none for Topo, and red for Topo Test's
+/// icons, so the two are told apart on one home screen (docs/install.md). A cast and not a second
+/// picture, as the badge's is.
+var cast: NSColor?
+let testCast = NSColor(srgbRed: 0.86, green: 0.10, blue: 0.12, alpha: 1)
+
 /// The stone covering a rectangle, cropped rather than stretched: the top shelf
 /// is far wider than it is tall and a squashed stone is a different stone. What
 /// is narrowed is the window and never the destination, so no part of the card
@@ -104,6 +110,13 @@ func fill(_ rect: NSRect, from cut: Cut) {
                             y: (1 - cut.cy) * height - window.height / 2,
                             width: window.width, height: window.height),
                operation: .sourceOver, fraction: 1)
+    if let cast, let cg = NSGraphicsContext.current?.cgContext {
+        cg.saveGState()
+        cg.setBlendMode(.color)
+        cg.setFillColor(cast.cgColor)
+        cg.fill(rect)
+        cg.restoreGState()
+    }
 }
 
 // MARK: - The cut
@@ -305,38 +318,34 @@ func square(_ pixels: Int, ground: Ground, mark fraction: CGFloat) -> Data {
            markHeight: CGFloat(pixels) * fraction, markPath: markPath)
 }
 
-print("iOS")
-try write(square(1024, ground: .full, mark: 0.62), "Apps/Topo/Assets.xcassets/AppIcon.appiconset/icon-1024.png")
-try write(json: """
-{
-  "images" : [
+/// One app's icon set for a platform whose icon is a single full-bleed square.
+func single(_ platform: String, _ set: String, mark: CGFloat) throws {
+    try write(square(1024, ground: .full, mark: mark), "\(set).appiconset/icon-1024.png")
+    try write(json: """
     {
-      "filename" : "icon-1024.png",
-      "idiom" : "universal",
-      "platform" : "ios",
-      "size" : "1024x1024"
+      "images" : [
+        {
+          "filename" : "icon-1024.png",
+          "idiom" : "universal",
+          "platform" : "\(platform)",
+          "size" : "1024x1024"
+        }
+      ],
+      "info" : { "author" : "xcode", "version" : 1 }
     }
-  ],
-  "info" : { "author" : "xcode", "version" : 1 }
+    """, "\(set).appiconset/Contents.json")
 }
-""", "Apps/Topo/Assets.xcassets/AppIcon.appiconset/Contents.json")
 
-print("watchOS")
-// The watch masks its icon to a circle, so the mark sits a little smaller.
-try write(square(1024, ground: .full, mark: 0.54), "Apps/TopoWatch/Assets.xcassets/AppIcon.appiconset/icon-1024.png")
-try write(json: """
-{
-  "images" : [
-    {
-      "filename" : "icon-1024.png",
-      "idiom" : "universal",
-      "platform" : "watchos",
-      "size" : "1024x1024"
-    }
-  ],
-  "info" : { "author" : "xcode", "version" : 1 }
+// Topo's icons, and Topo Test's beside them under the red cast (`TOPO_ICON`, project.yml).
+for (name, colour) in [("AppIcon", nil), ("AppIconTest", testCast)] as [(String, NSColor?)] {
+    cast = colour
+    print("iOS, \(name)")
+    try single("ios", "Apps/Topo/Assets.xcassets/\(name)", mark: 0.62)
+    print("watchOS, \(name)")
+    // The watch masks its icon to a circle, so the mark sits a little smaller.
+    try single("watchos", "Apps/TopoWatch/Assets.xcassets/\(name)", mark: 0.54)
 }
-""", "Apps/TopoWatch/Assets.xcassets/AppIcon.appiconset/Contents.json")
+cast = nil
 
 print("macOS")
 var macImages: [String] = []
