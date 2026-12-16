@@ -10,7 +10,7 @@ This plan is for #989. A reply the hub's mind writes can carry an image as markd
 4. **No mirror copies.** The zone's mirror on every device stops keeping an `Attachment`'s bytes, so a standing picture is not held and rewritten everywhere.
 5. **No new record type, field or zone.** `Attachment` has to be in the Production schema, which slice 1 reads. If it is not there, its deploy is the owner's step.
 
-Each claim is marked **(code)** where it was read from main at `bd04b3b2`, and **(guess)** where it is memory or reasoning not yet checked.
+Each claim is marked **(code)** where it was read from main at `bd04b3b2` (`fetch` by ID going to the server, `records(ofType:)` needing no index, `letAttachmentsGo`, `mindRoot`, Womble's files and the hub's `mac` registration checked by this plan's engineer), and **(guess)** where it is memory or reasoning not yet checked.
 
 ## Global Constraints
 
@@ -77,8 +77,9 @@ Each entry is pinned to the test that catches it, in the slice named. "TopoCore'
     - The phone's store of fetched pictures is keyed by record ID, never by path. A miss is not kept, so asking again finds a picture that has since landed.
     - Pin: `HubReplyImageTests.nameMustMatch` and `.twoRepliesNamingOnePathDrawTheirOwn` (slice 2).
 4. **The reply held, or the wrong bytes sent.**
-    - The pictures are read and shrunk in memory before the append, bounded at 5 s altogether. They are saved after the append, so a slow upload never delays the words or the voice, and a file rewritten after the reply cannot reach that reply's record.
-    - Only the hub's own replies, `reply.ref.device` being this Mac, send anything. That includes a reply owed from an earlier pass and settled in a later one **(code: `TurnRunner`'s settling of owed replies)**.
+    - The pictures are read and shrunk in memory at the end of `NativeBrain.answer`, before the runner appends, bounded at 5 s altogether **(code: `answer` returns the reply to the runner)**. They are held by the reply's nonce until the append is known. They are saved after the append, so a slow upload never delays the words or the voice, and a file rewritten after the reply cannot reach that reply's record.
+    - Only the hub's own replies, `reply.ref.device` being this Mac, send anything. That includes a reply owed from an earlier pass and settled in a later one, which does not reach `replied` today **(code: `TurnRunner`'s settling of owed replies)**. Slice 1 gives that path the same hook, a change to `TopoTurn` if it must be.
+    - A crash or a stop between the append and the save means the picture is not sent. That is accepted: the reply's words are whole, and the picture says "Not sent from the Mac".
     - Pins (slice 1):
         - `ReplyPicturesTests.replyLandsBeforeAnyUpload` over `HoldingDatabase.holdNextSave`;
         - `.bytesAreReadBeforeTheAppend`;
@@ -93,19 +94,21 @@ Each entry is pinned to the test that catches it, in the slice named. "TopoCore'
     - The hub lists `Attachment` records from its own zone mirror (`records(ofType:)`), which needs no index **(code: `RecordDatabase`, `CloudKitRecordDatabase`)**.
     - It deletes, one record per call as `NativeBrain.letAttachmentsGo` does **(code)**, only records that meet all three of these:
         - the name begins `reply-image/`;
-        - `device` is this Mac;
-        - `at` is past the retention.
+        - `at` is past the retention;
+        - it is any Mac's, so a retired Mac's pictures do not stand for ever. Two hubs deleting one record is harmless: a delete of a record already gone is not an error **(code: `CloudKitRecordDatabase`)**.
     - The sweep runs at launch and every hour while the hub runs, so the retention holds whether or not another picture is sent. Nothing it deletes is named from a file anyone else can write.
-    - Pin: `ReplyPicturesTests.sweepDeletesOnlyItsOwnOldPictures` (slice 1). It plants a turn's attachment, another Mac's `reply-image/` record and a fresh one of its own beside an old one, and hands in the clock and the hourly tick.
+    - Pin: `ReplyPicturesTests.sweepDeletesOnlyItsOwnOldPictures` (slice 1). It plants a turn's attachment and a fresh `reply-image/` record beside old ones of this Mac's and another's, and hands in the clock and the hourly tick.
 8. **A picture held and rewritten on every device.**
     - The zone mirror keeps every record of every type, in memory and in a file it rewrites whole after each read that changed anything **(code: `ZoneMirror`)**. On the hub that is about every 5 s (measured by this plan's review, read-only, from the hub's marks).
     - The mirror keeps an `Attachment`'s fields but not its `file`'s bytes. A fetch by ID, which goes to the server **(code: `CloudKitRecordDatabase.fetch`)**, is the only way to the bytes. That also takes `TurnAttachment`'s files out of every mirror.
-    - Pin: `ZoneMirrorTests.attachmentBytesAreNotKept`, in memory and in the file (slice 1).
+    - Every store answers alike: a listing (`records(ofType:)`) never carries an `Attachment`'s bytes and a fetch by ID always does, on `InMemoryRecordDatabase`, the journal and CloudKit's mirror. The suites therefore pass only on the semantics the real store has.
+    - Pins: `ZoneMirrorTests.attachmentBytesAreNotKept`, in memory and in the file, and a `RecordDatabaseContract` case over every store (slice 1).
 9. **The wrong reader for a reply.**
     - A reply whose writer's `Device` record says `kind` `mac` **(code: `Pairing.swift`; the hub registers as `mac`, `HubModel`)** goes to the record.
     - A reply this device wrote reads its guest, as today.
     - A reply another phone or pad wrote draws "Not on this device" and reads nothing. That closes a path that today reads this device's guest for another device's path **(code)**.
-    - A writer whose `Device` record cannot be read is asked again on the row's next appearance and on each 5 s tick, not taken for a Mac and not given to the guest.
+    - A writer with no `Device` record is not a Mac. Phones may not register one (#371), while the hub registers itself as `mac` **(code: `HubModel`)**.
+    - A writer whose record could not be read (iCloud did not answer) is asked again on the row's next appearance and on each 5 s tick for the 2-minute window. It is not taken for a Mac and not given to the guest, and after the window it draws "Not on this device".
     - Pin: `HubReplyImageTests.readerByWriter` (slice 2).
 
 ## How the picture travels
