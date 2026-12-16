@@ -237,6 +237,7 @@ final class SpeakableTests: XCTestCase {
             ("Rows 10000–20000.", "Rows 10000–20000."),
             ("It is 1987.", "It is 1987."),
             ("Run `echo 12345`.", "Run echo one two three four five."),
+            ("At `25000` feet.", "At two five zero zero zero feet."),
             ("Open `IMG_12345.jpg`.", "Open IMG_12345 dot jpg."),
             ("At 25000 feet, for 86400 seconds.", "At 25000 feet, for 86400 seconds."),
             // However much space stands between a quantity and its unit (`words` collapses it after).
@@ -247,7 +248,8 @@ final class SpeakableTests: XCTestCase {
             // Digits of another script are not read out as a code.
             ("Code ١٢٣٤٥ now.", "Code ١٢٣٤٥ now."),
         ])
-        // Any whitespace between a quantity and its unit, a line break or a no-break space included.
+        // Called directly, any whitespace between a quantity and its unit, a line break or a
+        // no-break space included; a reply never hands it a line break (`words` says a line at a time).
         for unbroken in ["At 25000\nfeet", "Up 12345\n%", "At 40000\n°", "At 25000\u{00A0}km",
                          "Up 12345\u{202F}%", "At 25000 \n feet"] {
             XCTAssertEqual(Speakable.codes(unbroken), unbroken, unbroken.debugDescription)
@@ -258,7 +260,7 @@ final class SpeakableTests: XCTestCase {
         check([
             ("At 25000\nfeet.", "At two five zero zero zero\nfeet."),
             ("Your PIN is 48291\nDays left: 3.", "Your PIN is four eight two nine one\nDays left: 3."),
-            ("Front desk: 555 0123\nCode for the gate: 4821.", "Front desk: five five five, zero one two three\nCode for the gate: 4821."),
+            ("Call 415-555-0123\nCode for the gate: 4821.", "Call four one five, five five five, zero one two three\nCode for the gate: 4821."),
             ("At **25000** feet.", "At 25000 feet."),
             ("Up *12345*%.", "Up 12345%."),
             ("Code 48291\nnext.", "Code four eight two nine one\nnext."),

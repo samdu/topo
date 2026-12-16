@@ -29,8 +29,8 @@ import Foundation
 ///   first and no rule below runs inside it.
 /// - Inline code is a literal, so its punctuation is said wherever it is, with no judgement of what
 ///   it names: every `/` "slash", every `.` with no space after it "dot" (`./look.json` "dot slash
-///   look dot json", `x.c` "x dot c"), every `~` "tilde"; a code of five digits or more in it is
-///   said as one is outside backticks.
+///   look dot json", `x.c` "x dot c"), every `~` "tilde"; a run of five digits or more in it is
+///   said as a code, a digit at a time, whatever follows the backticks (`` `25000` feet ``).
 /// - Outside backticks, a file name or a path is read with its punctuation said: `look.json` "look
 ///   dot json", `/home/topo` "slash home slash topo", `~/.claude` "tilde slash dot claude",
 ///   `Apps/Client` "Apps slash Client", while `e.g.`, `3.5` and `and/or` are left as written. A
