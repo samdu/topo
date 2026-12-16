@@ -135,6 +135,37 @@ struct GuestLogin: ClaudeLogin {
         Self.removeCredentials()
     }
 
+    func credential() async -> String { Self.credential(at: Self.credentialsFile) }
+
+    /// The credential's state, for the log, judged without reading a byte of it: the folder is
+    /// opened with no link followed, the file looked at in it with no link followed, and opened and
+    /// closed at once. It says only which of these held, never a path the guest made or anything
+    /// the file holds.
+    nonisolated static func credential(at file: URL) -> String {
+        let folder = Darwin.open(file.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else {
+            let failure = errno
+            if failure == ENOENT { return "no .claude folder" }
+            if failure == ELOOP || failure == ENOTDIR { return ".claude is not a folder" }
+            return ".claude cannot be opened (\(String(cString: strerror(failure))))"
+        }
+        defer { Darwin.close(folder) }
+        let name = file.lastPathComponent
+        var info = stat()
+        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            let failure = errno
+            return failure == ENOENT ? "no credentials file" : "the credentials file cannot be looked at (\(String(cString: strerror(failure))))"
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { return "the credentials file is not a file" }
+        let opened = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard opened < 0 else {
+            Darwin.close(opened)
+            return "the credentials file is there and opens"
+        }
+        let failure = errno
+        return failure == ENOENT ? "no credentials file" : "the credentials file is there and cannot be opened (\(String(cString: strerror(failure))))"
+    }
+
     /// Claude Code's credential in the guest's home, as the host sees it.
     nonisolated static var credentialsFile: URL {
         GuestResident.homeDirectory.appendingPathComponent(".claude/.credentials.json")
