@@ -1,18 +1,20 @@
 # Previewing an activity or a widget before it goes live
 
-This plan is for #987: Topo draws a Live Activity or a widget slot without starting or setting it, the person sees the picture in the chat, asks for changes, and Topo looks at the same picture to check its own layout. Nothing goes live until the mind runs `topo activity start` or `topo widget set` with the document it previewed.
+This plan is for #987, one feature whether the phone's mind or the hub's is answering: Topo draws a Live Activity or a widget slot without starting or setting it, the person sees the picture in the chat, asks for changes, and Topo looks at the same picture to check its own layout. Nothing goes live until the mind runs `topo activity start` or `topo widget set` with the document it previewed.
 
 **The proposal in one line:**
 
 - `topo activity preview [SLOT] JSON` and `topo widget preview [SLOT] JSON` judge the document exactly as `start` and `set` do, draw every region or family it fills with the extension's own views through `ImageRenderer`, and write one labelled PNG into the guest's home, printing its path.
 - The mind reads the PNG itself (Claude Code's Read shows it the image) and shows it to the person as a reply image, `![Preview](/home/topo/previews/…png)`, which the chat already draws from the guest (`GuestImages`, `docs/chat.md`).
-- No new transcript mechanism, no new record, no Apple step.
+- On the hub, the mind asks the phone to draw it (`topo --device iphone activity preview …`). The phone sends the picture back as an `Attachment` record, the hub puts it in the mind's home, and the hub's reply shows it through #989's path (`docs/plans/hub-reply-images.md`).
+- No new transcript mechanism, no new record type or field, no Apple step. The feature is not done until both the phone's half and the hub's half work.
 
 Each claim below is marked **(code)** where it was read from main or from #971's branch, and **(guess)** where it is memory or reasoning not yet checked. #971's render test (`WatchRenderTests`, commit `63c8f21e`) is on its engineer's local branch and not yet pushed to the PR's head (`c186bd83`); it is read from there.
 
 ## Global Constraints
 
 - **#987, the owner's word, 2026-12-15:** "I think we probably need to bake in a way to preview these in the app itself so that we don't have to push it live and see what it looks like. Also that, you know, Topo won't have to push it live. You can iterate on it in a thing or in the chat."
+- **The owner's ruling, 2026-12-15 (relayed by the PM):** "Do 2 first, and then just do previews as one feature." #989, the hub reply's picture, comes first; widgets are in; previews in a Thing wait for #936.
 - **#987's questions:** widgets as well as activities; which sizes; reuse "the drawing code and the render test #971's engineer used (`ActivityRegionView` through `ImageRenderer` at the watch's Smart Stack sizes), so preview and live cannot drift apart"; what it cannot show faithfully; how the picture reaches the chat and the guest.
 - **CLAUDE.md, *Where the risk lives*, the widget as a document:** "a value reaching `WidgetNodeView` unchecked — a number not finite or out of its range, a name not a case, a symbol the system lacks — or one bad field or node taking more than itself down with it". A preview is drawn from the same reading, so the same words hold of it.
 - **The same section, a Live Activity's document:** "a start or an update sent without `ActivityPayload` judging the attributes and the state together", "a poll that follows a redirect, reads past its cap or outlives its deadline", and "a listing, a start, an update or an end acting under any login but the one its call carries (`ToolCall.context`)". A preview is held to these as a start is.
@@ -30,7 +32,8 @@ Each entry is pinned to the test that catches it, in the slice named.
 3. **A preview that does something.** A preview starts no activity, writes no slot, record or app-group file, makes no cue and runs no control. Pin: `ActivityPreviewTests.previewTouchesNothing` and `WidgetPreviewTests.previewTouchesNothing` over the fake host and `SurfaceStore` (slices 2, 3).
 4. **A preview under an ended login.** Judged before and after the poll, as `start` is. Pin: `ActivityPreviewTests.endedLoginWritesNothing` (slice 2).
 5. **The file.** Written only through `HomeFile` under `previews/`, a name of the tool's own making (UTC time and slot), never over an existing file; old previews swept by age. Pin: `PreviewFileTests` with a link planted at `previews` and at the name (slice 2).
-6. **A preview asked for from the hub.** `RemoteCallRunner` refuses `activity preview` and `widget preview` (exit 2, "preview is the phone's own") before the tool runs, for the reason its comment gives `photos` and `screen`: it writes into the guest's home. Pin: `RemoteCallRunnerTests.previewIsRefused` (slice 2, and slice 3 for `widget`).
+6. **A preview asked for from the hub writing into the phone's guest.** A remote call's preview writes nothing into the guest's home: `RemoteCallRunner.allowed`'s rule against tools that do holds. Its picture goes into an `Attachment` record, `attachment/preview-<call>`, create-only, and the call's text answer names that record. Until slice 4 lands, `RemoteCallRunner` refuses `preview` outright. Pins: `RemoteCallRunnerTests.previewIsRefused` (slices 2 and 3), then `RemoteCallRunnerTests.previewWritesNoHomeFile` (slice 4).
+8. **The hub taking a picture that is not its call's.** The hub fetches `attachment/preview-<call>` by ID and takes it only when the record's `name` is the call's id and its `device` is the phone the call named, then writes it into the mind's home with `MindAttachments.place`'s walk. It deletes the record once placed, and a sweep removes any left over an hour old. Pin: `HubPreviewTests` over `InMemoryRecordDatabase` (slice 4).
 7. **A picture that reads as the real thing.** Every tile carries its region's name, its size in points and the word *approximate* where *What it cannot show* says so. Pin: `PreviewSheetTests.everyTileIsLabelled` reads the sheet's layout, not its pixels (slice 2).
 
 ## 1. Scope
@@ -92,7 +95,14 @@ Slice 2 reads the guessed sizes from Apple's *Live Activities* and *Widgets* spe
 
 **The guest:** `topo help activity` and `topo help widget` gain `preview` and the loop above. Nothing else in the guest changes.
 
-**The hub:** the hub compiles `Apps/Shared` but `WidgetNodeView`, `TrackerView` and `ActivityRegionView` are `#if os(iOS)` (and watchOS) **(code)**, and `RemoteCall`'s answer is text up to 16,000 characters **(code)**, so a phone render cannot come back by remote call without a new asset field and a production schema deploy. The Mac can run `ImageRenderer`, but macOS's text styles are smaller than iOS's (body 13 against 17 points) **(guess, from memory)**, so a Mac render of the same view draws text the wrong size unless the shared views map styles to iOS sizes on macOS. And a hub reply's image names a path on the Mac, which the phone's chat cannot read: it reads the phone's guest only **(code: `docs/chat.md`, "there is no guest: a second device")**. So a hub preview could serve the mind's own check, not the person's eyes. The phone cannot draw it for the hub either: `RemoteCallRunner` refuses `preview` (Review Focus 6), and a hub reply naming a phone's `previews/` path would be read through the phone's guest, which need not be running while a hub answers. Question 2.
+**The hub:** once #989 lands, a picture in the mind's home reaches the phone's chat as a hub reply's image. What is left is how the hub gets the picture. There are two ways:
+
+- **The phone draws it (recommended).** The hub's `topo activity preview` and `topo widget preview` are a remote call to the phone (`activity` and `widget` are already on `RemoteCallRunner.allowed`, **(code)**). The phone renders through the same `PreviewSheet` and saves the PNG as an `Attachment` record (`attachment/preview-<call>`; the existing type and fields, **(code: `docs/cloudkit.md`)**). The call's text answer, at most 16,000 characters **(code: `RemoteCall.textLimit`)**, carries the notes and the record's name. The hub fetches the record and writes the PNG into the mind's home under `previews/`, prints the path, and the mind reads it and shows it as on the phone.
+    - *For:* it is the same code on the same platform, so the sizes, fonts and symbols are the phone's, with nothing new to keep in step. It needs no macOS port of `WidgetNodeView`, `TrackerView` and `ActivityRegionView`, which are `#if os(iOS)` (and watchOS) **(code)**.
+    - *Against:* the phone must answer. A remote call wakes it by push and runs within 45 s **(code: `RemoteCall`)**. One that does not answer fails as the call does, "the phone did not answer", which the mind says to the person. Whether `ImageRenderer` draws in a background wake is **(guess)**.
+- **The Mac draws it.** The views are compiled for macOS and drawn there. macOS's text styles are smaller than iOS's (body 13 against 17 points) **(guess, from memory)**, so every font the views name would need a table of iOS sizes on macOS. SF Symbols, `Gauge`'s accessory styles and `Text`'s timer styles may draw differently too **(guess)**. That is a second rendering path to keep in step with the first, and the drift #987 asks to rule out.
+
+**What slice 4 measures before it is built:** over 20 previews from the hub with the phone locked and in a pocket, the time from the call to the path printed (median and slowest), and how many failed. It also checks that a background wake's render matches the foreground's byte for byte. If more than one in ten fail, or the slowest passes 45 s, the Mac render is put to the owner as the alternative, with those numbers.
 
 ## 6. Slices
 
@@ -101,17 +111,18 @@ Hours are an engineer's, excluding suite wall time.
 1. **Shared presentation** (about 4 h). The activity frame and the widget body move to `Apps/Shared`; `surface(document:…)`; `ActivityTool.prepare`. No behaviour change: the existing render suites and #971's watch tests pass unchanged. Review Focus 2. No device box. Waits on #971 merging, since it moves the same code.
 2. **`topo activity preview`** (about 8 h). `PreviewSheet` (sizes, tiles, captions, footer), the HomeFile write and sweep under `previews/`, help. Review Focus 1, 3, 4, 5, 6, 7. Device box: *the tea example and a tracker, previewed in the chat and then started: the lock screen, the island and the watch's Smart Stack look like the picture, apart from what the picture says is approximate.*
 3. **`topo widget preview`** (about 5 h). Every family the document fills, the slot's images. Review Focus 3, 6. Device box: *a widget previewed in the chat and then set: a home-screen widget and a lock-screen rectangular one look like the picture, apart from what it says is approximate.*
-4. **The hub's half** (about 10 h, if question 2 says build it): a 2 h spike first comparing a Mac render with the phone's at fixed sizes; then the views compiled for macOS with the text-style map, `topo activity preview` and `topo widget preview` on the hub writing into the mind's home. No device box: the hub's suite can compare the Mac's tiles with fixtures from the phone's.
+4. **The hub's half** (about 8 h, after #989's two slices): the phone's remote-call path to an `Attachment` record, the hub's `preview` forms fetching it into the mind's home, the sweep, and the measurement above recorded in the PR. Review Focus 6, 8. Device box: *with the mind on the hub and the phone locked, ask for a widget preview in the chat. The picture appears in the phone's chat, and matches one previewed with the mind on the phone.*
 
-**About 17 h for the phone (slices 1–3) in three PRs, 27 h with the hub;** with a Codex round each and two device rounds (about 3 h each), about 30 h and 42 h.
+**About 25 h in four PRs,** plus #989's 15 h before slice 4. With a Codex round each and three device rounds (about 3 h each), about 42 h. The feature is reported done only when slice 4 has merged.
 
-**What needs the owner's Apple step:** nothing. No new target, App ID, entitlement or record type.
+**What needs the owner's Apple step:** nothing. There is no new target, App ID, entitlement, record type or field. The `Attachment` type has to be in Production, which #989's slice 1 checks.
 
 ## 7. Questions for the owner
 
-1. **Widgets in the first cut, or activities only?** Recommendation: both, activities first (slices 2 then 3); the widget half is about 5 h on the same renderer.
-2. **The hub's half: build the Mac render now, or leave it out until a hub reply's image can reach the phone's chat?** Recommendation: leave it out for now, with that reason written in `docs/widgets.md`, and open the hub-reply-image item separately; a Mac picture only the mind sees, with text sizes mapped by hand, is 10 h for the least-used half.
-3. **In a Thing: wait for Things?** Recommendation: yes. The chat gets it now; the file a preview writes is what a Thing will show, and the Thing's own design (#936) decides whether it re-renders live.
+Widgets are settled in (the owner's ruling above).
+
+1. **On the hub, should the phone draw the preview or the Mac?** Recommendation: the phone. It is the one renderer, so the hub's picture cannot drift from the phone's, and it costs no macOS port. Its price is that the phone must answer within 45 s, which slice 4 measures before it is built. If it fails more than one in ten, the Mac render comes back to you with the numbers.
+2. **In a Thing: wait for Things?** Recommendation: yes. The chat gets it now; the file a preview writes is what a Thing will show, and the Thing's own design (#936) decides whether it re-renders live.
 
 ## Proof
 
