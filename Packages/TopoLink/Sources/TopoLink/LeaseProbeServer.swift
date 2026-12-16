@@ -279,13 +279,13 @@ public actor LeaseProbeServer {
         unproven[secure, default: 0] += 1
         var counted = true
         defer { if counted { unproven[secure, default: 0] -= 1 } }
-        connection.start(queue: DispatchQueue(label: "zone.hexagon.topo.link.serve"))
+        let ready = connection.startReady(queue: DispatchQueue(label: "zone.hexagon.topo.link.serve"))
         defer { connection.cancel() }
         // The channel's handshake, within the request's bound: a connection without the key never
         // gets past it, and one whose handshake agreed anything but the channel's version and suite
         // is dropped before a byte of it is read.
         if secure {
-            guard await Self.within(Self.requestBound, { try await connection.waitUntilReady() }) != nil,
+            guard await Self.within(Self.requestBound, { try await ready.value() }) != nil,
                   NudgeTLS.agreed(connection) else {
                 handshakesFailed += 1
                 Perf.mark("hub.channel.handshakeFailed n=\(handshakesFailed)")
@@ -442,8 +442,7 @@ public struct SocketLeaseProbe: LeaseProbe {
             deadline.cancel()
             connection.cancel()
         }
-        connection.start(queue: DispatchQueue(label: "zone.hexagon.topo.link.probe"))
-        guard (try? await connection.waitUntilReady()) != nil,
+        guard (try? await connection.startAndWaitUntilReady(queue: DispatchQueue(label: "zone.hexagon.topo.link.probe"))) != nil,
               (try? await connection.send(ProbeWire.request(lease))) != nil,
               let line = try? await connection.readLine(maximum: 16) else { return false }
         return line.trimmingCharacters(in: .whitespacesAndNewlines) == "yes"
@@ -462,7 +461,11 @@ public struct SocketLeaseProbe: LeaseProbe {
 }
 
 extension NWConnection {
-    func waitUntilReady() async throws {
+    /// Starts the connection on `queue` and returns what it comes to: ready, or why not. The state
+    /// handler is set before `start`, because it hears only the changes made after it is set and a
+    /// change already queued for the connection's callouts when it is set reaches nobody: set any
+    /// later, a handshake that a loaded host finishes first leaves the wait to its caller's bound.
+    func startReady(queue: DispatchQueue) -> OneShot<Void> {
         let box = OneShot<Void>()
         stateUpdateHandler = { state in
             switch state {
@@ -475,7 +478,13 @@ extension NWConnection {
             default: break
             }
         }
-        try await box.value()
+        start(queue: queue)
+        return box
+    }
+
+    /// Starts the connection on `queue` and waits for it to be ready (`startReady`).
+    func startAndWaitUntilReady(queue: DispatchQueue) async throws {
+        try await startReady(queue: queue).value()
     }
 
     func send(_ data: Data) async throws {

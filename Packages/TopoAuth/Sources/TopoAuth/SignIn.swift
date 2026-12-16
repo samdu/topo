@@ -58,6 +58,9 @@ public final class SignIn {
     /// cache says signed in: whatever starts once the cache says so — a launch of the resident,
     /// which checks it — runs under the login this marks, never one the next render marks after it.
     public var beginning: (@MainActor () -> Void)?
+    /// Told, in a line for the log, that a refresh ended the login on a status it did not accept,
+    /// with the status's summary and the credential's state (`ClaudeLogin.credential`).
+    public var refused: (@MainActor (String) -> Void)?
     public private(set) var sheet: Sheet?
     /// A phone signed in under the login before Claude Code's own: the sign-in screen says why it
     /// asks again, until the next sign-in.
@@ -132,8 +135,10 @@ public final class SignIn {
         }
     }
 
-    /// Asks `auth status` again, at a guest's boot: a login that has gone (a logout, an expired
-    /// refresh) puts the screen back on the sign-in. A status that could not be read changes
+    /// Asks `auth status` again, at a guest's boot: a status it does not accept (a logout, a
+    /// credential Claude Code emptied after a refused refresh, one it could not open) puts the
+    /// screen back on the sign-in, and is told to `refused` with the credential's state, since
+    /// Claude Code says signed out alike for each. A status that could not be read changes
     /// nothing, nor one read across a sign-in or a sign-out that began since, nor one read while a
     /// sign-out's logout has yet to run. It never waits on the queue: a start in the queue boots
     /// the guest, and the boot calls this.
@@ -147,8 +152,11 @@ public final class SignIn {
             cache.save(status)
             phase = .signedIn
         } else if phase == .signedIn {
+            let credential = await login.credential()
+            guard self.generation == generation, !signOutOwed, phase == .signedIn else { return }
             cache.clear()
             phase = .idle
+            refused?("login: ended: claude auth status at a guest boot said \(status.summary); \(credential)")
         }
     }
 
