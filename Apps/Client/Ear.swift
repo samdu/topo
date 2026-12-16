@@ -486,30 +486,30 @@ final class SampleSink: @unchecked Sendable {
 /// Speech the decode passed over at the utterance's start. Parakeet v3's family (Ultra among it)
 /// has cuts of audio on which the joint predicts blank through whole phrases and only begins
 /// emitting after a pause, so a decode of a whole utterance can come back as its last phrase
-/// alone (#982: "Purple elephants juggle seven." for the fixture's phrase twice and a third begun;
-/// offline, the fixture looped and cut at every 20 ms phase at five lengths, 62 of 2940 cuts lost a
-/// phrase or more, every one this shape). FluidAudio 0.18.5 retries a window that decodes to
-/// nothing (its #909) and, on audio past one window, probes a word-less span before the first
-/// word (its seam-gap repair), but a single window, which every utterance under 15 s is, gets
-/// neither. This is that probe for the single window, with FluidAudio's own gates: the span from
-/// the start to the first word is decoded on its own when it is at least `minimumSeconds` long
-/// and holds `speechSeconds` of 80 ms frames above the level its seam-gap repair calls speech,
-/// and what comes back is kept only when its median token confidence clears `confidence`. A
-/// person who presses and waits before speaking has a silent head, which the energy gate keeps
-/// from a second decode; a phrase the decode dropped is decoded again from a different cut, which
-/// put back every dropped phrase of the 62, made no cut's text shorter, and ran on 86 of the 2940.
+/// alone (#982: "Purple elephants juggle seven." for most of the fixture's phrase, the whole of it
+/// and a third begun). FluidAudio 0.18.5 retries a decode that comes back with no words at all
+/// (its #909, on a single window too) and, on audio past one 15 s window, probes a word-less span
+/// before the first word (its seam-gap repair); a decode under one window that keeps its last
+/// phrase and drops the rest passes through both. So every decode of the ear's checks its own
+/// head: the span from the start to the first word is decoded on its own when it is at least
+/// `minimumSeconds` long (Topo's choice: FluidAudio's seam-gap repair starts at half a second)
+/// and holds `speechSeconds` of 80 ms frames above the speech level that repair uses, and what
+/// comes back is put in front when its median token confidence clears `confidence`, the bar that
+/// repair splices at. Unlike that repair the splice drops no word that echoes the decode's
+/// first, since the head ends where the decode's first word begins. A person who presses and
+/// waits before speaking has a silent head, which the energy gate keeps from a second decode.
 enum HeadRepair {
     static let sampleRate = Ear.rate
     /// An encoder frame: the unit FluidAudio's speech gate counts in.
     static let frame = 1_280
-    /// FluidAudio's minimum for a decode (1 s).
+    /// The shortest head decoded again: Topo's choice, a second.
     static let minimumSeconds = 1.0
     /// FluidAudio's seam-gap repair: speech it looks for in a gap before probing it.
     static let speechSeconds = 0.5
-    /// FluidAudio's median confidence for a probe's tokens to be spliced in.
+    /// FluidAudio's seam-gap repair: the median confidence a probe's tokens are spliced at.
     static let confidence: Float = 0.7
-    /// FluidAudio's adaptive speech level: 0.3 of the 75th percentile of the non-silent frames'
-    /// RMS, between −66 and −42 dBFS.
+    /// FluidAudio's seam-gap repair's adaptive speech level: 0.3 of the 75th percentile of the
+    /// non-silent frames' RMS, between −66 and −42 dBFS.
     static let floor: Float = 0.0005
     static let ceiling: Float = 0.008
 
@@ -686,13 +686,25 @@ actor EarEngine: SpeechEngine {
         var text = result.text
         var timings = result.tokenTimings ?? []
         // The head the decode passed over, decoded on its own and put back in front (`HeadRepair`).
-        // It starts at sample zero, so its timings share the utterance's origin.
+        // It starts at sample zero, so its timings share the utterance's origin. A head decode
+        // that fails costs the repair alone: the decode already made is the answer.
         if let cut = HeadRepair.cut(samples, firstWordAt: timings.first?.startTime) {
-            let head = try await decode(Array(samples[..<cut]))
-            let headTimings = head.tokenTimings ?? []
-            if HeadRepair.credible(headTimings.map(\.confidence)) {
-                text = head.text + " " + text
-                timings = headTimings + timings
+            let began = ContinuousClock.now
+            do {
+                let head = try await decode(Array(samples[..<cut]))
+                let headTimings = head.tokenTimings ?? []
+                let kept = HeadRepair.credible(headTimings.map(\.confidence))
+                if kept {
+                    text = head.text + " " + text
+                    timings = headTimings + timings
+                }
+                let took = ContinuousClock.now - began
+                let ms = Int(took.components.seconds) * 1_000 + Int(took.components.attoseconds / 1_000_000_000_000_000)
+                log.info("ear: head of \(String(format: "%.2f", Double(cut) / Double(Ear.rate))) s decoded again, \(kept ? "kept" : "dropped"), \(ms) ms")
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                log.error("ear: head of \(String(format: "%.2f", Double(cut) / Double(Ear.rate))) s not decoded again: \(String(describing: type(of: error)))")
             }
         }
         if boosted, let boost {

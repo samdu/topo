@@ -39,18 +39,21 @@ fetch() {  # fetch <path> <size> <sha256>
   matches "$file" "$2" "$3" && return 0
   mkdir -p "$(dirname "$file")"
   local url="$base/$(jq -rn --arg p "$1" '$p | @uri' | sed 's/%2F/\//g')"
-  curl -fsSL --retry 3 -o "$file.part" "$url"
-  if ! matches "$file.part" "$2" "$3"; then
-    echo "error: ear-bundle: $1 is $(stat -f %z "$file.part") bytes, sha256 $(shasum -a 256 "$file.part" | cut -d' ' -f1); the pin says $2 bytes, $3" >&2
-    rm -f "$file.part"
+  # A partial of this process's own: two fetches into one directory (the unit suite's and the
+  # microphone's, on two slots) each download and verify their own and rename it into place.
+  local part="$file.part.$$"
+  curl -fsSL --retry 3 -o "$part" "$url"
+  if ! matches "$part" "$2" "$3"; then
+    echo "error: ear-bundle: $1 is $(stat -f %z "$part") bytes, sha256 $(shasum -a 256 "$part" | cut -d' ' -f1); the pin says $2 bytes, $3" >&2
+    rm -f "$part"
     exit 1
   fi
-  mv "$file.part" "$file"
+  mv "$part" "$file"
 }
 
 jq -r '.files[] | [.path, (.size|tostring), .sha256] | @tsv' "$pin" |
 while IFS=$'\t' read -r path size sha; do fetch "$path" "$size" "$sha"; done
-cp "$pin" "$dest/bundle.json"
+cp "$pin" "$dest/bundle.json.$$" && mv "$dest/bundle.json.$$" "$dest/bundle.json"
 echo "ear-bundle: $name verified in $dest"
 
 [ "$package" = yes ] || exit 0

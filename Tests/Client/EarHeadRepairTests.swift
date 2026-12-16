@@ -2,7 +2,7 @@ import AVFoundation
 import XCTest
 @testable import Topo
 
-/// The fixture's phrase, looped as the microphone lane plays it.
+/// The fixture's phrase, once.
 private func fixture() throws -> [Float] {
     let wav = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Fixtures/purple-elephants.wav")
@@ -60,8 +60,9 @@ final class HeadRepairTests: XCTestCase {
 
 /// The real Parakeet Ultra on the cuts the offline sweep found it drops a head on (#982): the
 /// fixture looped end to end, 107012 samples (the failing run's utterance) from 15360 or 15680
-/// samples in, where a bare decode answers "Purple elephants juggle seven." for two whole phrases
-/// and a third begun. The model is the one `scripts/fetch-ear-models.sh` verified into the
+/// samples in, the last 1.9 s of one phrase, the whole of the next and 1.9 s of a third, where a
+/// bare decode answers "Purple elephants juggle seven.", the third alone. The head, decoded
+/// again, comes before it. The model is the one `scripts/fetch-ear-models.sh` verified into the
 /// directory `TOPO_UNIT_EAR_MODELS` names, on the full lane; the fast lane leaves the class out by
 /// name, and without the directory it fails rather than skips.
 final class HeadRepairRealTests: XCTestCase {
@@ -79,6 +80,9 @@ final class HeadRepairRealTests: XCTestCase {
             XCTAssertEqual(said.filter { $0 == "lanterns" }.count, 2,
                            "from \(start), the two whole phrases' \"lanterns\" were not both heard: \"\(heard)\"")
             XCTAssertGreaterThanOrEqual(said.count, 12, "from \(start), a phrase or more was dropped: \"\(heard)\"")
+            XCTAssertEqual(said.first, "elephants", "from \(start), the words do not begin with the first phrase's: \"\(heard)\"")
+            XCTAssertEqual(Array(said.suffix(4)), ["purple", "elephants", "juggle", "seven"],
+                           "from \(start), the words do not end with the third phrase begun: \"\(heard)\"")
         }
     }
 }
