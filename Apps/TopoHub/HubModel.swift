@@ -115,6 +115,7 @@ final class HubModel {
     private var signals: [DispatchSourceSignal] = []
     private var signalledAsleep = false
     private var subscribed = false
+    private var answersAsked = false
 
     /// CloudKit when the bundle carries the iCloud entitlement, otherwise the
     /// testing package's in-memory store: an unsigned build runs, shows every
@@ -332,16 +333,29 @@ final class HubModel {
         })
     }
 
-    /// The hub's push subscription, saved once a launch with the mind on, against the real store
-    /// only. A failure is logged and left: the poll answers without it.
+    /// The hub's push subscriptions, against the real store only, with the mind on, each judged
+    /// apart so one refused does not keep the other from being saved. The turn's is asked for at
+    /// each pass of the switch's loop until it is saved (the poll answers without it). The
+    /// answers' is asked for once a launch, saved or not: a store whose schema has no
+    /// `NoticeAnswer` refuses it at every ask, and the answers are read without it.
     private func subscribe() async {
-        guard store == .cloudKit, mindOn, !subscribed else { return }
+        guard store == .cloudKit, mindOn else { return }
+        if !subscribed { subscribed = await Self.subscribe(HubPush.subscription()) }
+        // Asked again after the turn's await: the switch may have gone off while it ran.
+        guard mindOn, !answersAsked else { return }
+        answersAsked = true
+        _ = await Self.subscribe(HubPush.answerSubscription())
+    }
+
+    private static func subscribe(_ subscription: CKSubscription) async -> Bool {
+        let id = subscription.subscriptionID
         do {
-            let outcome = try await HubPush.ensureSubscription()
-            subscribed = true
-            Self.log.notice("push subscription \(HubPush.subscriptionID, privacy: .public) \(outcome.described, privacy: .public)")
+            let outcome = try await HubPush.ensureSubscription(subscription)
+            log.notice("push subscription \(id, privacy: .public) \(outcome.described, privacy: .public)")
+            return true
         } catch {
-            Self.log.error("push subscription failed: \(String(describing: error), privacy: .public)")
+            log.error("push subscription \(id, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            return false
         }
     }
 

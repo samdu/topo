@@ -269,6 +269,10 @@ struct WidgetSlotEdits: Sendable {
     Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, topo, spacer, divider, button, toggle, link.
     A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
     that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say.
+    A text's "date" (ISO 8601) is drawn by its "dateStyle": relative, timer, time, date or minutes. minutes is
+    the whole minutes until it, rounded down, a bare number counting down by itself with no set, then 0, or
+    the text's "past" ("gone", say) once it has come. A number a text: three departures are three texts. The watch's Smart
+    Stack card cannot count, and draws a time ahead as relative.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
