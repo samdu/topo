@@ -897,10 +897,10 @@ final class Speaker {
         // A line that ends in a run of five digits or more waits for the line after it: whether
         // the run is a code or a quantity is decided by a unit that may open that line (`codes`).
         // It is held back to its line's last cut, which no earlier call settled beyond.
-        if settled.hasSuffix("\n"),
+        if settled.last?.isNewline == true,
            let run = settled.dropLast().range(of: #"[0-9]{5,}\h*$"#, options: .regularExpression) {
             let line = settled[..<run.lowerBound]
-            var cut = line.lastIndex(of: "\n").map { line.index(after: $0) } ?? line.startIndex
+            var cut = line.lastIndex(where: \.isNewline).map { line.index(after: $0) } ?? line.startIndex
             var previous: Character?
             for index in line[cut...].indices {
                 let character = line[index]

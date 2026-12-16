@@ -253,6 +253,15 @@ final class SpeakableTests: XCTestCase {
             XCTAssertEqual(Speakable.codes(unbroken), unbroken, unbroken.debugDescription)
         }
         XCTAssertEqual(Speakable.codes("Code 12345\nnext"), "Code one two three four five\nnext")
+        // A reply's emphasis and line breaks do not part a number from what follows it.
+        check([
+            ("At 25000\nfeet.", "At 25000\nfeet."),
+            ("At **25000** feet.", "At 25000 feet."),
+            ("Up *12345*%.", "Up 12345%."),
+            ("Code 48291\nnext.", "Code four eight two nine one\nnext."),
+            ("Call **415**-555-0123.", "Call four one five, five five five, zero one two three."),
+            ("Costs **$4.50**.", "Costs 4 dollars fifty."),
+        ])
     }
 
     /// The spoken-turn line tells the mind what the listener hears in a block's place, so its

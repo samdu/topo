@@ -117,19 +117,26 @@ enum Speakable {
         pattern: #"(?:[A-Za-z][A-Za-z0-9+.\-]*://|www\.)[^\s<>]+|[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+"#)
 
     /// The words of one block as they are said: inline code as a literal, everything else by the
-    /// rules for bare text, and every URL and address in either left alone. Runs of spaces the
-    /// saying leaves are closed up, and each line trimmed.
+    /// rules for bare text, and every URL and address in either left alone. Prose is said whole
+    /// across its runs, so emphasis or a line break between a number and what follows it
+    /// (`**25000** feet`) does not change how the number is read. Runs of spaces the saying leaves
+    /// are closed up, and each line trimmed.
     static func words(_ text: AttributedString) -> String {
         var out = ""
+        var prose = ""
         for run in text.runs {
             let piece = String(text[run.range].characters)
-            if let link = run.link, let host = host(of: link, writtenAs: piece) {
-                out += "a link to " + host
+            let literal = run.inlinePresentationIntent?.contains(.code) == true
+            let host = run.link.flatMap { host(of: $0, writtenAs: piece) }
+            if host == nil && !literal {
+                prose += piece
                 continue
             }
-            let literal = run.inlinePresentationIntent?.contains(.code) == true
-            out += outsideAddresses(piece, literal ? Self.literal : Self.bare)
+            out += outsideAddresses(prose, Self.bare)
+            prose = ""
+            out += host.map { "a link to " + $0 } ?? outsideAddresses(piece, Self.literal)
         }
+        out += outsideAddresses(prose, Self.bare)
         return out.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespaces) }
