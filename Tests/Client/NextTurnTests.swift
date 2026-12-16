@@ -99,12 +99,12 @@ final class NextTurnTests: XCTestCase {
         let harness = harness(db, defaults: makeDefaults(), transport: ScriptedTransport((200, reply("Will do."))))
         let row = NextTurn()
         let spoken = Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 1), parents: [], role: .person,
-                          text: SpokenMark.marked("call Helen"), at: Date(), nonce: "said")
+                          text: SpokenMark.marked("call the plumber"), at: Date(), nonce: "said")
         XCTAssertTrue(row.edit(spoken, in: harness))
-        XCTAssertEqual(row.text, "call Helen")
+        XCTAssertEqual(row.text, "call the plumber")
         await send(row, via: harness)
         let turns = try await log(db).filter { $0.role == .person }.map(\.text)
-        XCTAssertEqual(turns, ["call Helen"], "the edited words went to the log marked spoken")
+        XCTAssertEqual(turns, ["call the plumber"], "the edited words went to the log marked spoken")
     }
 
     // MARK: The row after a relaunch
