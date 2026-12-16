@@ -247,6 +247,12 @@ final class SpeakableTests: XCTestCase {
             // Digits of another script are not read out as a code.
             ("Code ١٢٣٤٥ now.", "Code ١٢٣٤٥ now."),
         ])
+        // Any whitespace between a quantity and its unit, a line break or a no-break space included.
+        for unbroken in ["At 25000\nfeet", "Up 12345\n%", "At 40000\n°", "At 25000\u{00A0}km",
+                         "Up 12345\u{202F}%", "At 25000 \n feet"] {
+            XCTAssertEqual(Speakable.codes(unbroken), unbroken, unbroken.debugDescription)
+        }
+        XCTAssertEqual(Speakable.codes("Code 12345\nnext"), "Code one two three four five\nnext")
     }
 
     /// The spoken-turn line tells the mind what the listener hears in a block's place, so its

@@ -248,11 +248,11 @@ enum Speakable {
     /// a point, a comma, a slash, a colon, a hyphen, an `@`, a `#`, or a query's `?`, `=` or `&`; before a letter, `%`, a unit,
     /// or a point, a comma, a slash, a colon or a hyphen with more after it — so an amount, a
     /// decimal, a measure, a quantity with its thousands' commas (`482,913`), and a name, a path or
-    /// a date it is inside are left as written, and so is one followed by a common unit or count
+    /// a date it is inside are left as written, and so is one followed, across any whitespace, by `%`, `°` or a common unit or count
     /// (`25000 feet`, `86400 seconds`, `873000 people`). Four digits or fewer are a year or a
     /// quantity.
     private static let code = try! NSRegularExpression(
-        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[0-9]{5,}(?![\w]|\h*%|[.,/:\-–—]\S|\h*(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?)\b|\h*°)"#)
+        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[0-9]{5,}(?![\w]|\s*%|[.,/:\-–—]\S|\s*(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?)\b|\s*°)"#)
 
     /// Every bare run of five digits or more said a digit at a time, as words ("four eight two
     /// nine one three"): Phonon reads such a run as a quantity ("482 thousand 913"). Phone numbers
