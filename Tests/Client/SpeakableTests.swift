@@ -139,6 +139,7 @@ final class SpeakableTests: XCTestCase {
             ("It costs £1,250.00.", "It costs £1,250.00."),
             ("It costs $4.50 or €3.20.", "It costs $4.50 or €3.20."),
             ("Not a price: £4.505.", "Not a price: £4.505."),
+            ("It raised £1.25bn.", "It raised £1.25bn."),
         ])
     }
 
@@ -159,6 +160,12 @@ final class SpeakableTests: XCTestCase {
             XCTAssertTrue(SpokenTurn.line.contains("\"" + named + "\""), "the line does not say \(named)")
         }
         XCTAssertTrue(SpokenTurn.line.contains("numbered from 1 in the order written in this reply"))
+        // A reply's later message, after a tool call, is more of the same text after a paragraph
+        // break as the voice reads it, so its block is numbered on from the first message's, as
+        // the transcript's caption is (`codeBefore`).
+        let later = Speaker.spoken("First:\n\n```\na\n```" + "\n\n" + "Then:\n\n```\nb\n```")
+        XCTAssertEqual(later.compactMap(\.block), [1, 2])
+        XCTAssertEqual(later.last?.text, "See code block 2.")
     }
 
     /// Which line stands for which block is carried with the line, not read back from its words:

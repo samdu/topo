@@ -165,9 +165,9 @@ enum Speakable {
     }
 
     /// An amount in pounds with pence: `£`, the pounds (with or without thousands' commas), a
-    /// point and exactly two digits.
+    /// point and exactly two digits, with no digit or letter after them (`£4.505`, `£2.50m`).
     private static let poundsAndPence = try! NSRegularExpression(
-        pattern: #"£(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\d.,]\d)"#)
+        pattern: #"£(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\d\p{L}]|[.,]\d)"#)
 
     /// Pounds and pence said as pounds and pence. Phonon's English normaliser says the pence of
     /// `£4.50` as cents ("four pounds and fifty cents"); written out in words it says them as
