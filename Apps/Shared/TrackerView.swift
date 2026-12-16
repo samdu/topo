@@ -29,6 +29,10 @@ struct TrackerView: View {
     static let ringLine: CGFloat = 3
     static let ringSize: CGFloat = 20
     static let rowSpacing: CGFloat = 6
+    /// The watch's card is the width of a phone's island: the title and the step a size down, so
+    /// the step keeps its words and the estimate gives way.
+    static let smallTitle = Font.subheadline.weight(.semibold)
+    static let smallFocus = Font.footnote
 
     var body: some View {
         switch form {
@@ -51,7 +55,7 @@ struct TrackerView: View {
         VStack(alignment: .leading, spacing: Self.rowSpacing) {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: card.title)
-                    .font(.headline)
+                    .font(form == .small ? Self.smallTitle : .headline)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -62,9 +66,10 @@ struct TrackerView: View {
             bar
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: card.focus?.label ?? "")
-                    .font(.subheadline)
+                    .font(form == .small ? Self.smallFocus : .subheadline)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
+                    .layoutPriority(1)
                     .accessibilityIdentifier("tracker-focus")
                 Spacer(minLength: 8)
                 estimate
@@ -217,7 +222,8 @@ struct ActivityRegionView: View {
 
     /// What a region draws. Every region draws its own tree, else the tracker, else the mark; the
     /// small family (the watch's Smart Stack, where ActivityKit otherwise draws the island's compact
-    /// pair) falls back from the tracker to that pair, then to the lock screen's tree, then the mark.
+    /// pair) falls back from the tracker to the lock screen's tree, which is made to be read, then to
+    /// that pair, then the mark.
     enum Source: Equatable {
         case tree(ActivityRegion)
         case tracker
@@ -229,8 +235,8 @@ struct ActivityRegionView: View {
         if layout.regions[region] != nil { return .tree(region) }
         if card != nil { return .tracker }
         guard region == .small else { return .mark }
-        if layout.regions[.islandCompactLeading] != nil || layout.regions[.islandCompactTrailing] != nil { return .compactPair }
         if layout.regions[.lockScreen] != nil { return .tree(.lockScreen) }
+        if layout.regions[.islandCompactLeading] != nil || layout.regions[.islandCompactTrailing] != nil { return .compactPair }
         return .mark
     }
 
@@ -242,10 +248,18 @@ struct ActivityRegionView: View {
                     .minimumScaleFactor(0.5)
             }
             .clipped()
+        } else if region == .small {
+            content
+                .padding(Self.smallInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
             content
         }
     }
+
+    /// The small family's margins: ActivityKit hands its view the Smart Stack's whole card, corners
+    /// and all, so content drawn to the edge is cut by the card's rounding.
+    static let smallInset = EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
 
     @ViewBuilder
     private var content: some View {

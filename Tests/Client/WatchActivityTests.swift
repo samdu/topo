@@ -34,8 +34,8 @@ final class WatchActivityTests: XCTestCase {
         XCTAssertNotNil(layout.regions[.small])
     }
 
-    /// The small family draws its own tree, else the tracker, else the island's compact pair, else
-    /// the lock screen's tree, else the mark; every other region keeps its own tree, the tracker or
+    /// The small family draws its own tree, else the tracker, else the lock screen's tree, else the
+    /// island's compact pair, else the mark; every other region keeps its own tree, the tracker or
     /// the mark.
     func testTheSmallRegionFallsBackToWhatTheActivityHas() throws {
         let card = TrackerCard(try XCTUnwrap(read(#"{"tracker": \#(TrackerFixtures.wiki)}"#).document.tracker))
@@ -45,8 +45,8 @@ final class WatchActivityTests: XCTestCase {
         let everything = layout([.small, .islandCompactLeading, .islandCompactTrailing, .lockScreen])
         XCTAssertEqual(ActivityRegionView.source(.small, layout: everything, card: card), .tree(.small))
         XCTAssertEqual(ActivityRegionView.source(.small, layout: layout([.islandCompactLeading, .lockScreen]), card: card), .tracker)
-        XCTAssertEqual(ActivityRegionView.source(.small, layout: layout([.islandCompactTrailing, .lockScreen]), card: nil), .compactPair)
-        XCTAssertEqual(ActivityRegionView.source(.small, layout: layout([.lockScreen]), card: nil), .tree(.lockScreen))
+        XCTAssertEqual(ActivityRegionView.source(.small, layout: layout([.islandCompactTrailing, .lockScreen]), card: nil), .tree(.lockScreen))
+        XCTAssertEqual(ActivityRegionView.source(.small, layout: layout([.islandCompactLeading]), card: nil), .compactPair)
         XCTAssertEqual(ActivityRegionView.source(.small, layout: ActivityLayout(), card: nil), .mark)
         // The other regions are as they were: no borrowing.
         XCTAssertEqual(ActivityRegionView.source(.islandMinimal, layout: layout([.lockScreen, .islandCompactLeading]), card: nil), .mark)
