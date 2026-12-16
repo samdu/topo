@@ -23,23 +23,23 @@ Every technology in Apple's developer documentation index, sorted by what it is 
 
 | | Technologies |
 |---|---|
-| Reached by a `topo` tool | 15 |
-| A phone app can reach them, no `topo` form yet | 33 |
+| Reached by a `topo` tool | 16 |
+| A phone app can reach them, no `topo` form yet | 32 |
 | Used by Topo for its own running | 17 |
 | Not a `topo` endpoint | 334 |
 | **All** | **399** |
 
-| Endpoints | In the 15 reached kits | In the 33 candidate kits | All |
+| Endpoints | In the 16 reached kits | In the 32 candidate kits | All |
 |---|---|---|---|
 | mapped | 52 | 0 | 52 |
-| mapped here | 12 | 0 | 12 |
-| open | 49 | 62 | 111 |
-| ruling | 19 | 13 | 32 |
+| mapped here | 18 | 0 | 18 |
+| open | 53 | 52 | 105 |
+| ruling | 21 | 11 | 32 |
 | gated | 3 | 5 | 8 |
-| not for topo | 5 | 5 | 10 |
-| **All** | **140** | **85** | **225** |
+| not for topo | 7 | 3 | 10 |
+| **All** | **154** | **71** | **225** |
 
-So 64 of 225 endpoint rows have a `topo` form (52 before this change, 12 added by it). Of the rows a form could be written for today with no ruling and no grant from Apple (175), 64 are written. 32 wait on a ruling, 8 on Apple or hardware, and 10 are not for `topo`.
+So 70 of 225 endpoint rows have a `topo` form (52 before this change, 18 added by it). Of the rows a form could be written for today with no ruling and no grant from Apple (175), 70 are written. 32 wait on a ruling, 8 on Apple or hardware, and 10 are not for `topo`.
 
 ## Kits `topo` reaches
 
@@ -191,7 +191,7 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 
 ### AlarmKit
 
-`topo timer`, `Apps/Topo/Tools/TimerTool.swift:250`. The one kit issue 694 counts as mapped all the way. 8 of 8 rows mapped.
+`topo timer`, `Apps/Topo/Tools/TimerTool.swift:243`. The one kit issue 694 counts as mapped all the way. 8 of 8 rows mapped.
 
 | State | Endpoint | Apple's call | `topo` form |
 |---|---|---|---|
@@ -265,6 +265,27 @@ The tools here are the phone's (`Apps/Topo/Tools/`); `topo calendar` and `topo r
 | ruling | Open any web address or another app, which is also how a Shortcut is run by name | `UIApplication.open(_:options:completionHandler:)`: `topo open-url` opens Claude's sign-in hosts alone today | `topo open URL` |
 | open | Print a file from the guest's home | `UIPrintInteractionController` | `topo print PATH` |
 
+### MusicKit
+
+`topo music`, `Apps/Topo/Tools/MusicTool.swift:61`. New with this change. Reads, and drives the Music app's own player; adds nothing to the library and changes no playlist. Needs the MusicKit service on the App ID and the Media & Apple Music permission; playing from the catalogue wants a subscription. 6 of 14 rows mapped.
+
+| State | Endpoint | Apple's call | `topo` form |
+|---|---|---|---|
+| mapped here | What is playing in Music, whether it is playing and how far in | `SystemMusicPlayer.shared.queue.currentEntry`, `state.playbackStatus`, `playbackTime` | `topo music now` |
+| mapped here | Play, pause, skip | `SystemMusicPlayer.play()`, `pause()`, `skipToNextEntry()`, `skipToPreviousEntry()` | `topo music play\|pause\|next\|previous` |
+| mapped here | Search Apple Music's catalogue | `MusicCatalogSearchRequest` | `topo music search TERM [--kind song\|album\|artist\|playlist] [--limit N]` |
+| mapped here | Play a song, an album or a playlist, from the library or the catalogue; an album or a playlist in order, with shuffle and the repeat of one song turned off | `MusicLibraryRequest`, `MusicCatalogResourceRequest`, `SystemMusicPlayer.shared.queue` | `topo music play song\|album\|playlist ID` |
+| mapped here | The person's playlists, and what is on one | `MusicLibraryRequest<Playlist>`, `with([.tracks])` | `topo music playlists`, `topo music playlist ID` |
+| mapped here | What they played lately | `MusicRecentlyPlayedRequest<Song>` | `topo music recent` |
+| open | Search the person's own library | `MusicLibrarySearchRequest` | `topo music search TERM --library` |
+| open | Queue something after what is playing, rather than in its place | `MusicPlayer.Queue.insert(_:position:)` | `topo music queue song\|album\|playlist ID [--next]` |
+| open | Shuffle and repeat | `state.shuffleMode`, `state.repeatMode` | `topo music shuffle on\|off`, `topo music repeat off\|one\|all` |
+| open | Apple Music's picks for the person, and the charts | `MusicPersonalRecommendationsRequest`, `MusicCatalogChartsRequest` | `topo music picks`, `topo music charts` |
+| ruling | Add a catalogue song or album to the library | `MusicLibrary.shared.add(_:)` | `topo music add song\|album ID` |
+| ruling | Make a playlist, or add a song to one | `MusicLibrary.shared.createPlaylist(name:…)`, `add(_:to:)` | `topo music playlist add …` |
+| not for topo | Put an audio file into the library on the phone | MusicKit has no call for it: on iOS only a sync or the Music app on a Mac adds a file | none on the phone; see Scripting Bridge for the Mac |
+| not for topo | Choose the speaker or the HomePod the sound comes out of | MusicKit has no call for it: the route is the person's to pick, in Control Center or `AVRoutePickerView` | none on the phone; see Scripting Bridge for the Mac |
+
 ### Notes and other scriptable apps, by Apple events
 
 `topo notes`, `Apps/Shared/NotesTool.swift:62, :158`. New with this change, and the hub's alone: Apple gives no app a framework for Notes, on a phone or a Mac, so the Mac hub asks the Notes app by Apple events. It does not link Scripting Bridge; one fixed script sends the same events through `/usr/bin/osascript`. Read only. macOS asks the person once whether Topo Hub may control Notes. The names in Apple's column are the apps' scripting dictionaries'; Notes' were read off macOS 27.2, the other apps' were not. 4 of 11 rows mapped.
@@ -307,27 +328,6 @@ Proposed as `topo health`, read only. Needs: the HealthKit capability on the App
 | ruling | Write a sample: a weight, water, a mindful minute | `HKHealthStore.save(_:)` | `topo health add MEASURE VALUE` |
 | ruling | Delete a sample Topo wrote | `HKHealthStore.delete(_:)` | `topo health delete ID` |
 | gated | Clinical records | `HKClinicalType`: a separate capability and Apple's review | none |
-
-### MusicKit
-
-Proposed as `topo music`. Needs: the MusicKit service on the App ID and the Media & Apple Music permission; playing from the catalogue wants a subscription.
-
-| State | Endpoint | Apple's call | `topo` form |
-|---|---|---|---|
-| open | What is playing in Music, whether it is playing and how far in | `SystemMusicPlayer.shared.queue.currentEntry`, `state.playbackStatus`, `playbackTime` | `topo music now` |
-| open | Play, pause, skip | `SystemMusicPlayer.play()`, `pause()`, `skipToNextEntry()`, `skipToPreviousEntry()` | `topo music play\|pause\|next\|previous` |
-| open | Search Apple Music's catalogue | `MusicCatalogSearchRequest` | `topo music search TERM [--kind song\|album\|artist\|playlist] [--limit N]` |
-| open | Play a song, an album or a playlist, from the library or the catalogue | `MusicLibraryRequest`, `MusicCatalogResourceRequest`, `SystemMusicPlayer.shared.queue` | `topo music play song\|album\|playlist ID` |
-| open | The person's playlists, and what is on one | `MusicLibraryRequest<Playlist>`, `with([.tracks])` | `topo music playlists`, `topo music playlist ID` |
-| open | What they played lately | `MusicRecentlyPlayedRequest<Song>` | `topo music recent` |
-| open | Search the person's own library | `MusicLibrarySearchRequest` | `topo music search TERM --library` |
-| open | Queue something after what is playing, rather than in its place | `MusicPlayer.Queue.insert(_:position:)` | `topo music queue song\|album\|playlist ID [--next]` |
-| open | Shuffle and repeat | `state.shuffleMode`, `state.repeatMode` | `topo music shuffle on\|off`, `topo music repeat off\|one\|all` |
-| open | Apple Music's picks for the person, and the charts | `MusicPersonalRecommendationsRequest`, `MusicCatalogChartsRequest` | `topo music picks`, `topo music charts` |
-| ruling | Add a catalogue song or album to the library | `MusicLibrary.shared.add(_:)` | `topo music add song\|album ID` |
-| ruling | Make a playlist, or add a song to one | `MusicLibrary.shared.createPlaylist(name:…)`, `add(_:to:)` | `topo music playlist add …` |
-| not for topo | Put an audio file into the library on the phone | MusicKit has no call for it: on iOS only a sync or the Music app on a Mac adds a file | none on the phone; see Scripting Bridge for the Mac |
-| not for topo | Choose the speaker or the HomePod the sound comes out of | MusicKit has no call for it: the route is the person's to pick, in Control Center or `AVRoutePickerView` | none on the phone; see Scripting Bridge for the Mac |
 
 ### WorkoutKit
 
@@ -644,10 +644,10 @@ Accounts, Address Book, Address Book UI, Assets Library, ClockKit, GLKit, iAd, N
 
 ## What decides the rest
 
-- **The 49 open rows in kits already reached** are additions to tools that exist, most of them reads behind a permission the tool already asks. They are the cheapest next step: no new capability, no new usage string except where the row says so.
+- **The 53 open rows in kits already reached** are additions to tools that exist, most of them reads behind a permission the tool already asks. They are the cheapest next step: no new capability, no new usage string except where the row says so.
 - **The 32 ruling rows** are one question asked 32 times: may the mind change or delete what the person already has, send something in their name, or open a page. Today `topo` adds an event, a reminder and a photo, marks a reminder done, and edits and deletes nothing. A plan that names which of these it may do, and what the person sees first, decides them together.
 - **The candidate kits** each cost a capability or a usage string, and a usage string the built product lacks ends the process at the call (`CLAUDE.md`, *The tool service*). WeatherKit and Core Motion are the two with the most a person would ask for.
-- **`RemoteCallRunner.allowed`** names the tools a hub may run on the phone, and a widget's control may run any of the phone's tools, those in `WidgetAction.unlockTools` only once the phone is unlocked. A new subcommand of a tool is reachable from a widget the day it lands, and from the hub where its tool is on that list, so each new form is judged against both. `topo notes` is the hub's own and is reached by neither.
+- **`RemoteCallRunner.allowed`** names the tools a hub may run on the phone, and a widget's control may run any of the phone's tools, those in `WidgetAction.unlockTools` only once the phone is unlocked. A new subcommand of a tool is reachable from a widget the day it lands, and from the hub where its tool is on that list, so each new form is judged against both. `topo music` is not on the hub's list: a hub's mind does not drive the phone's Music through `topo --device`, which is a ruling to make and not an oversight. `topo notes` is the hub's own and is reached by neither.
 
 ## Method
 

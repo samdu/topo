@@ -10,13 +10,22 @@
   ]},
   {"kind": "divider"},
   {"kind": "hstack", "spacing": 8, "children": [
+    {"kind": "shape", "shape": "capsule", "colour": "secondary", "width": 4, "height": 20},
     {"kind": "glyph", "symbol": "cart", "colour": "highlight", "size": 20},
     {"kind": "text", "text": "Groceries after work", "style": "body", "lines": 2},
     {"kind": "spacer"},
     {"kind": "image", "name": "photo", "fit": "fill", "corner": 12}
   ]},
+  {"kind": "chart",
+   "band": {"points": [[0, 48, 55], [6, 47, 54], [12, 58, 67], [18, 57, 66], [24, 50, 57]]},
+   "series": [{"points": [[0, 50], [6, 49], [12, 60], [18, 59], [24, 52]], "colour": "textMuted", "width": 1},
+              {"points": [[0, 52], [6, 50], [12, 66]], "colour": "highlight", "width": 3},
+              {"points": [[12, 66], [15, 69], [18, 64], [24, 54]], "colour": "highlight", "width": 3, "dashed": true}],
+   "markers": [{"x": 15, "y": 69, "text": "69°", "colour": "signal"}, {"x": 6, "y": 50, "text": "50°", "side": "below", "colour": "primary"}],
+   "x": {"labels": [{"at": 0, "text": "00"}, {"at": 12, "text": "12"}, {"at": 24, "text": "24"}]},
+   "y": {"min": 30, "max": 90, "labels": [{"at": 50, "text": "50°"}, {"at": 70, "text": "70°"}]}},
   {"kind": "gauge", "value": 0.55, "style": "linear", "label": "Week", "colour": "primary"},
-  {"kind": "progress", "value": 0.2, "colour": "signal"},
+  {"kind": "progress", "value": 0.6, "colour": "primary", "thickness": 10, "track": "border"},
   {"kind": "zstack", "alignment": "bottomTrailing", "children": [
     {"kind": "text", "text": "Walk Daphne at six", "style": "callout", "weight": "medium"},
     {"kind": "glyph", "symbol": "pawprint.fill", "size": 18, "colour": "secondary"}

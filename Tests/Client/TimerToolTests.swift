@@ -214,13 +214,13 @@ final class TimerToolTests: XCTestCase {
     func testOnScreenRaisesNoPromptInTheBackground() async {
         for (state, prompts) in [(UIApplication.State.background, 0), (.inactive, 1), (.active, 1)] {
             let permission = AlarmPermission(.undetermined)
-            let asked = await TimerTool.OnScreen(alarms: permission, state: { state }, asked: TimerTool.Asked()).request()
+            let asked = await OnScreen(asking: permission, state: { state }, asked: OnScreen.Asked()).request()
             XCTAssertEqual(asked, prompts == 1, "\(state.rawValue)")
             XCTAssertEqual(permission.prompts, prompts, "\(state.rawValue)")
         }
         // Granted meanwhile by another call's prompt: a yes, asking nothing.
         let granted = AlarmPermission(.granted)
-        let yes = await TimerTool.OnScreen(alarms: granted, state: { .background }, asked: TimerTool.Asked()).request()
+        let yes = await OnScreen(asking: granted, state: { .background }, asked: OnScreen.Asked()).request()
         XCTAssertTrue(yes)
         XCTAssertEqual(granted.prompts, 0)
     }

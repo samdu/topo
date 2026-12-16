@@ -291,3 +291,4 @@ extension ScreenTool: ArgumentReading { func read(_ arguments: [String]) throws 
 extension FilesTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
 extension LogTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
 extension PhotosTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension MusicTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
