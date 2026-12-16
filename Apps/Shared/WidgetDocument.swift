@@ -570,6 +570,7 @@ indirect enum WidgetNode: Equatable, Sendable {
     case image(Image)
     case gauge(Gauge)
     case progress(Progress)
+    case shape(Shape)
     case topo(Pose)
     case spacer(min: Double)
     case divider
@@ -668,6 +669,10 @@ indirect enum WidgetNode: Equatable, Sendable {
         /// A window of time the bar's caret marks how far through, drawn where the entry's moment
         /// falls in it: a usage bar's period, say, beside how much of it is spent.
         var mark: Mark?
+        /// The bar's thickness in points, and the colour of the part not filled. With either, the
+        /// bar is drawn in shapes, since the system's gauge takes neither.
+        var thickness: Double?
+        var track: WidgetColour?
 
         struct Mark: Equatable, Sendable {
             var from: Date
@@ -680,6 +685,18 @@ indirect enum WidgetNode: Equatable, Sendable {
                 return min(max(now.timeIntervalSince(from) / span, 0), 1)
             }
         }
+    }
+
+    /// A filled shape: a rule, a swatch, a bar, or with both sides given a badge's ground. A side
+    /// given is fixed, and one not given takes the room there is.
+    struct Shape: Equatable, Sendable {
+        enum Form: String, CaseIterable, Sendable { case capsule, rectangle }
+        var form: Form = .rectangle
+        var colour: WidgetColour?
+        var width: Double?
+        var height: Double?
+        /// A rectangle's alone: a capsule's ends are round already.
+        var corner: Double = 0
     }
 
     /// Topo himself, in one of the poses the engine draws for work, and idle.
@@ -695,6 +712,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         case .image: "image"
         case .gauge: "gauge"
         case .progress: "progress"
+        case .shape: "shape"
         case .topo: "topo"
         case .spacer: "spacer"
         case .divider: "divider"
@@ -832,6 +850,14 @@ extension WidgetNode {
                 object["mark"] = ["from": WidgetReader.fractionalDates.string(from: mark.from),
                                   "to": WidgetReader.fractionalDates.string(from: mark.to)]
             }
+            if let thickness = progress.thickness { object["thickness"] = thickness }
+            if let track = progress.track { object["track"] = track.json }
+        case .shape(let shape):
+            object["shape"] = shape.form.rawValue
+            if let colour = shape.colour { object["colour"] = colour.json }
+            if let width = shape.width { object["width"] = width }
+            if let height = shape.height { object["height"] = height }
+            if shape.form == .rectangle { object["corner"] = shape.corner }
         case .topo(let pose):
             object["pose"] = pose.rawValue
         case .spacer(let min):
@@ -1040,7 +1066,7 @@ final class WidgetReader {
 
     // MARK: A node
 
-    private static let kinds = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress",
+    private static let kinds = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape",
                                 "topo", "spacer", "divider", "button", "toggle", "link"]
 
     /// One node at `path`, or nil when it is dropped: a kind nothing reads, a control past the
@@ -1075,6 +1101,7 @@ final class WidgetReader {
         case "image": made = image(fields)
         case "gauge": made = .gauge(gauge(fields))
         case "progress": made = .progress(progress(fields))
+        case "shape": made = .shape(shape(fields))
         case "topo": made = .topo(fields.named("pose", WidgetNode.Pose.self) ?? .idle)
         case "spacer": made = .spacer(min: fields.number("min", in: 0...64, "a length in points between 0 and 64") ?? 0)
         case "divider": made = .divider
@@ -1217,7 +1244,20 @@ final class WidgetReader {
                 fields.note("mark", "is not {\"from\": ISO 8601, \"to\": ISO 8601} with the end after the start, so no caret is drawn")
             }
         }
+        progress.thickness = fields.number("thickness", in: 1...32, "a thickness in points between 1 and 32")
+        progress.track = fields.colour("track")
         return progress
+    }
+
+    private func shape(_ fields: Fields) -> WidgetNode.Shape {
+        var shape = WidgetNode.Shape(form: fields.named("shape", WidgetNode.Shape.Form.self) ?? .rectangle, colour: fields.colour("colour"))
+        shape.width = fields.number("width", in: 0.5...400, "a length in points between 0.5 and 400")
+        shape.height = fields.number("height", in: 0.5...400, "a length in points between 0.5 and 400")
+        if let corner = fields.number("corner", in: 0...32, "a length in points between 0 and 32") {
+            if shape.form == .rectangle { shape.corner = corner }
+            else { fields.note("corner", "is a rectangle's, and a capsule's ends are round already, so it was not read") }
+        }
+        return shape
     }
 
     private static func clamp(_ value: Double, _ low: Double, _ high: Double, _ fields: Fields, _ key: String) -> Double {
