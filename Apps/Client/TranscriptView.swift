@@ -640,7 +640,8 @@ enum TurnMenu {
         if turn.role == .person, let edit = actions.edit {
             items.append(Item(title: "Edit", systemImage: "pencil", act: { edit(turn) }))
         }
-        let text = turn.text
+        // A person's words are copied as said, without a spoken turn's mark (`SpokenMark`).
+        let text = turn.role == .person ? SpokenMark.words(in: turn.text) : turn.text
         items.append(Item(title: "Copy", systemImage: "doc.on.doc", act: { copy(text) }))
         return items
     }

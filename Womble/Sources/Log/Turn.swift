@@ -51,6 +51,18 @@ struct Turn: Hashable {
     let text: String
     let at: Date
 
+    /// What a turn said into the microphone carries ahead of the person's
+    /// words: TopoCore's `SpokenMark` and the blank line after it, held to
+    /// the same `spoken-turn.json`. It is what the mind is told, not what
+    /// was said.
+    static let spokenMark = "[Said aloud]\n\n"
+
+    /// The words as said: a person's text without the spoken mark.
+    var words: String {
+        guard role == .person, text.hasPrefix(Turn.spokenMark) else { return text }
+        return String(text.dropFirst(Turn.spokenMark.count))
+    }
+
     /// Nil if the record is not a well-formed turn: a sequence below 1 is not
     /// one, and neither is a parent list Womble cannot parse in full. An
     /// absent `parents` field reads as no parents, since CloudKit may drop an

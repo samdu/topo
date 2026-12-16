@@ -1,15 +1,17 @@
 import Testing
+import TopoCore
 @testable import TopoTurn
 
 struct SpokenTurnTests {
-    /// A spoken turn's words are the person's, untouched, then the line after a blank line.
+    /// A spoken turn's input is the person's words, untouched and without the mark, then the line
+    /// after a blank line.
     @Test func aSpokenTurnsWordsAreFollowedByTheLine() {
-        #expect(SpokenTurn.words("  where are my keys?\n", spoken: true) == "  where are my keys?\n\n\n" + SpokenTurn.line)
+        #expect(SpokenTurn.input(SpokenMark.marked("  where are my keys?\n")) == "  where are my keys?\n\n\n" + SpokenTurn.line)
     }
 
     /// A typed turn's words are given as they are.
     @Test func aTypedTurnsWordsAreTheirOwn() {
-        #expect(SpokenTurn.words("where are my keys?", spoken: false) == "where are my keys?")
+        #expect(SpokenTurn.input("where are my keys?") == "where are my keys?")
     }
 
     /// The line says each thing the mind is told: read aloud, a few short sentences, a tool call's

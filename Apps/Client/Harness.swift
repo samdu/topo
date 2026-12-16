@@ -387,6 +387,15 @@ final class Harness {
     private struct Outgoing: Codable, Equatable {
         var text: String
         var nonce: String
+        /// Marked spoken (`markSpoken`) while on the line, set straight after the words are put on
+        /// it and before anything sends; absent in an outbox written before the mark existed.
+        var spoken: Bool?
+
+        /// The words as they go to the log and to the guest ahead of their turn: the text, with
+        /// the spoken mark ahead of it when it was said and its reply will be read aloud
+        /// (`SpokenMark`), which is how every device that answers it knows. The row, the line's
+        /// readers and the outbox keep the text alone.
+        var logged: String { spoken == true ? SpokenMark.marked(text) : text }
     }
     private static let outboxKey = "topo.harness.outbox"
     /// Where this device stood with the lease when it last asked (`TurnRunner.Standing`), kept
@@ -483,7 +492,6 @@ final class Harness {
         log = TurnLog(database: self.database)
         relay.writing = { [weak self] in self?.follow($0) }
         relay.heard = { [weak self] in self?.follow($0) }
-        relay.spoken = { [weak self] in self?.spokenNonces.contains($0) ?? false }
         spokenNonces = defaults.stringArray(forKey: Self.spokenKey) ?? []
         if let data = defaults.data(forKey: Self.outboxKey),
            let saved = try? JSONDecoder().decode([Outgoing].self, from: data) {
@@ -512,8 +520,7 @@ final class Harness {
         let relay = GuestRelay()
         let bridge = GuestBridge(conversation: conversation, ledger: ledger,
                                  observe: { activity in await relay.tell(activity) },
-                                 heard: { heard in await relay.tell(heard) },
-                                 spoken: { nonce in await relay.isSpoken(nonce) })
+                                 heard: { heard in await relay.tell(heard) })
         return (bridge, relay)
     }
 
@@ -691,7 +698,7 @@ final class Harness {
             if let existing = self.writer { writer = existing } else { writer = try await log.writer(for: device) }
             while let next = pending.first {
                 let transcript = try await log.read()
-                let person = try await writer.append(.person, next.text, continuing: transcript, nonce: next.nonce)
+                let person = try await writer.append(.person, next.logged, continuing: transcript, nonce: next.nonce)
                 show(person)
                 if pending.first == next { pending.removeFirst() }
             }
@@ -909,7 +916,10 @@ final class Harness {
     /// That turn was said into the microphone and its reply is one to read aloud, which is what
     /// makes it spoken; the mark outlives the screen, so the reply to what was said before a
     /// relaunch is still an answer to something spoken.
+    /// The words still on the line are marked too (`Outgoing.spoken`), so the log's turn carries
+    /// the spoken mark and every mind that answers it is told; the caller marks before it sends.
     func markSpoken(_ nonce: String) {
+        if let entry = pending.firstIndex(where: { $0.nonce == nonce }) { pending[entry].spoken = true }
         guard !spokenNonces.contains(nonce) else { return }
         spokenNonces.append(nonce)
         if spokenNonces.count > Self.spokenLimit {
@@ -1098,9 +1108,9 @@ final class Harness {
                 guard !Task.isCancelled, let self, self.login == login, self.giving == giving,
                       self.pending.contains(entry), !self.said(entry.nonce) else { continue }
                 if let runner = self.runner {
-                    await runner.hear(entry.text, model: self.model, nonce: entry.nonce, known: self.known)
+                    await runner.hear(entry.logged, model: self.model, nonce: entry.nonce, known: self.known)
                 } else if self.unreached {
-                    _ = await self.brain.hear(entry.text, nonce: entry.nonce, context: self.known, model: self.model)
+                    _ = await self.brain.hear(entry.logged, nonce: entry.nonce, context: self.known, model: self.model)
                 }
             }
         }
@@ -1150,7 +1160,7 @@ final class Harness {
             await waiting.value
             guard let self, self.runner == nil, self.login == login else { return false }
             self.unreached = true
-            return await self.brain.hear(attempt.text, nonce: attempt.nonce, context: self.known, model: self.model)
+            return await self.brain.hear(attempt.logged, nonce: attempt.nonce, context: self.known, model: self.model)
         }
         do {
             try await ensureZone()
@@ -1198,7 +1208,7 @@ final class Harness {
     @discardableResult
     private func run(_ attempt: Outgoing) async -> Bool {
         let generation = inFlight, login = self.login
-        let text = attempt.text
+        let text = attempt.logged
         turnOpen = true
         // Every way out closes the turn, unless a sign-out or a demotion already has and the
         // flag is the next login's.
@@ -2244,7 +2254,7 @@ final class Harness {
         rows.append(("Last CloudKit error", database.lastError.map { "\(Self.clock($0.at)) \($0.message)" } ?? "none"))
         rows.append(("Last CloudKit success", database.lastSuccess.map(Self.clock) ?? "none"))
         rows.append(("Brain", await brain.describe()))
-        rows.append(("Unfinished turn", unfinished.map { "\($0.ref): \($0.text)" } ?? "none"))
+        rows.append(("Unfinished turn", unfinished.map { "\($0.ref): \(SpokenMark.words(in: $0.text))" } ?? "none"))
         rows.append(("Claude login", LoginCache(defaults: defaults).status?.summary ?? "signed out"))
         rows.append(("Model", "\(name(of: model)) (\(model.rawValue))"))
         rows.append(("Turns on screen", "\(turns.count)"))
@@ -2282,11 +2292,7 @@ final class GuestRelay {
     var writing: (@MainActor (GuestActivity) -> Void)?
     /// And for what became of words given to the guest ahead of their turn.
     var heard: (@MainActor (GuestHeard) -> Void)?
-    /// Whether the turn said under a nonce is marked spoken (`Harness.markSpoken`), which the
-    /// guest is told beside its words (`SpokenTurn`).
-    var spoken: (@MainActor (String) -> Bool)?
     nonisolated init() {}
-    func isSpoken(_ nonce: String) -> Bool { spoken?(nonce) ?? false }
     func tell(_ what: GuestHeard) { heard?(what) }
     func tell(_ activity: GuestActivity) {
         writing?(activity)
