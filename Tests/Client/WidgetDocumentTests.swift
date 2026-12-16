@@ -90,6 +90,20 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(mark.fraction(at: from + 500), 1)
     }
 
+    // MARK: A bar's style and the shape part
+
+    func testABarsThicknessAndTrackAreReadAndKept() throws {
+        let reading = read(##"{"kind": "progress", "value": 0.38, "thickness": 4, "track": ["#EEEEEE", "#333333"], "mark": {"from": "2026-12-05T21:00:00Z", "to": "2026-12-06T02:00:00Z"}}"##)
+        XCTAssertEqual(reading.notes, [])
+        guard case .progress(let progress) = try tree(reading) else { return XCTFail("not a progress") }
+        XCTAssertEqual(progress.thickness, 4)
+        XCTAssertEqual(progress.track, .hex(light: "#EEEEEE", dark: "#333333"))
+        XCTAssertNotNil(progress.mark)
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
     // MARK: Minutes until a time
 
     private func text(_ reading: WidgetDocument.Reading) throws -> WidgetNode.Text {
@@ -105,6 +119,42 @@ final class WidgetDocumentTests: XCTestCase {
         let again = WidgetDocument.read(reading.document.text, from: .store)
         XCTAssertEqual(again.notes, [])
         XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    func testShapesAreReadAndKept() throws {
+        let reading = read(#"{"kind": "vstack", "children": [{"kind": "shape", "shape": "capsule", "colour": "signal", "width": 4, "height": 24}, {"kind": "shape", "height": 0.5}, {"kind": "shape", "shape": "rectangle", "width": 12, "height": 12, "corner": 3}]}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(try children(tree(reading)), [
+            .shape(.init(form: .capsule, colour: .token(.signal), width: 4, height: 24)),
+            .shape(.init(form: .rectangle, height: 0.5)),
+            .shape(.init(form: .rectangle, width: 12, height: 12, corner: 3)),
+        ])
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    /// Each bad field costs itself: the bar and the shape stand with that field's default.
+    func testABadFieldOfABarOrAShapeCostsItselfAlone() throws {
+        for (field, why) in [(#""thickness": 0"#, "thickness is 0.0"), (#""thickness": "thin""#, "thickness is not a thickness"), (#""track": "grey""#, "track is not a colour")] {
+            let reading = read(#"{"kind": "progress", "value": 0.5, "colour": "signal", \#(field)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
+            XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
+            XCTAssertEqual(try tree(reading), .progress(.init(value: 0.5, colour: .token(.signal))), field)
+        }
+        for (field, why) in [(#""shape": "star""#, "shape is not one of capsule, rectangle"), (#""width": 0"#, "width is 0.0"), (#""width": 401"#, "width is 401.0"),
+                             (#""corner": 33"#, "corner is 33.0"), (#""colour": "teal""#, "colour is not a colour"), (#""shape": "capsule", "corner": 4"#, "corner is a rectangle's")] {
+            let reading = read(#"{"kind": "shape", "height": 8, \#(field)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
+            XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
+            XCTAssertEqual(try tree(reading), .shape(.init(form: field.contains("capsule") ? .capsule : .rectangle, height: 8)), field)
+        }
+        for (field, why) in [(#""height": 0.4"#, "height is 0.4"), (#""height": 401"#, "height is 401.0"), (#""height": "tall""#, "height is not a length in points")] {
+            let reading = read(#"{"kind": "shape", "width": 12, \#(field)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
+            XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
+            XCTAssertEqual(try tree(reading), .shape(.init(width: 12)), field)
+        }
     }
 
     /// A `past` that nothing would draw, or of the wrong kind, costs itself alone.
@@ -569,7 +619,8 @@ final class WidgetDocumentTests: XCTestCase {
          {"kind": "glyph", "symbol": "star.fill", "colour": "signal", "size": 20},
          {"kind": "image", "name": "photo", "fit": "fill", "corner": 8},
          {"kind": "gauge", "value": 3, "min": 0, "max": 10, "label": "Steps", "style": "linear", "colour": "highlight"},
-         {"kind": "progress", "value": 0.25},
+         {"kind": "progress", "value": 0.25, "thickness": 4, "track": "border"},
+         {"kind": "shape", "shape": "capsule", "colour": "primary", "height": 4},
          {"kind": "spacer", "min": 4}, {"kind": "divider"},
          {"kind": "zstack", "alignment": "bottomTrailing", "children": []}
        ]},
