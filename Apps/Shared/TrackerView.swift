@@ -260,8 +260,10 @@ struct ActivityRegionView: View {
         }
     }
 
-    /// The small family's margins: ActivityKit hands its view the Smart Stack's whole card, corners
-    /// and all, so content drawn to the edge is cut by the card's rounding.
+    /// The small family's margins. It is drawn by the lock screen's closure, which gets no system
+    /// margins (the lock screen pads itself), and Apple documents content margins only for the
+    /// island's modes, so this takes it that the watch's card hands the view its whole rect, corners
+    /// and all; the watch itself is the check of that.
     static let smallInset = EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
 
     @ViewBuilder

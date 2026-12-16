@@ -40,7 +40,7 @@ struct ActivityTool: Tool {
           "families": a node tree per region, in topo widget's grammar: lockScreen, islandExpanded,
                      islandCompactLeading, islandCompactTrailing, islandMinimal, and small (the watch's Smart
                      Stack). A region without one draws the tracker, or Topo's mark; small without one draws
-                     the tracker, else the two compact regions side by side, else lockScreen. Text with "date" and "dateStyle": "timer" counts by itself, with no
+                     the tracker, else lockScreen, else the two compact regions side by side. Text with "date" and "dateStyle": "timer" counts by itself, with no
                      update, so a countdown needs none; a timer that sounds at zero is topo timer, not an activity;
           "until": ISO 8601, at most 12 h ahead: the activity is taken off then while Topo runs, or when Topo
                      next comes to the screen, and reads stale past it meanwhile;

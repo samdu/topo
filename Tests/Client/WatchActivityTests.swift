@@ -55,23 +55,23 @@ final class WatchActivityTests: XCTestCase {
         XCTAssertNil(ActivityRegionView.bound(.small))
     }
 
-    /// The small tracker is the lock screen's card without the note: something drawn, and shorter.
+    /// The small tracker leaves the note out: the same card with and without a note draws the same
+    /// height in the small form, where the lock screen's grows by the note's line.
     func testTheSmallTrackerDrawsTheCardWithoutItsNote() throws {
         // The wiki's example focused on its first step, whose note is "26.1 → 26.2 available".
         let focused = TrackerFixtures.wiki.replacingOccurrences(of: #""current": 1"#, with: #""current": 0"#)
-        let tracker = try XCTUnwrap(read(#"{"tracker": \#(focused)}"#).document.tracker)
-        let card = TrackerCard(tracker)
+        let card = TrackerCard(try XCTUnwrap(read(#"{"tracker": \#(focused)}"#).document.tracker))
         XCTAssertFalse(card.note.isEmpty, "the fixture's focused step has no note to leave out")
-        // The cards themselves: the small region also lays its margins and the whole card round them.
-        func size(_ form: TrackerView.Form) throws -> CGSize {
+        var bare = card
+        bare.note = ""
+        func height(_ card: TrackerCard, _ form: TrackerView.Form) throws -> Int {
             let renderer = ImageRenderer(content: TrackerView(card: card, form: form))
             renderer.proposedSize = ProposedViewSize(width: 184, height: 120)
             renderer.scale = 1
-            let image = try XCTUnwrap(renderer.cgImage, "\(form) drew nothing")
-            return CGSize(width: image.width, height: image.height)
+            return try XCTUnwrap(renderer.cgImage, "\(form) drew nothing").height
         }
-        let small = try size(.small)
-        XCTAssertGreaterThan(small.height, TrackerView.ringSize, "the small card drew the ring or the mark")
-        XCTAssertLessThan(small.height, try size(.lockScreen).height, "the small card kept the note")
+        XCTAssertGreaterThan(try height(card, .small), Int(TrackerView.ringSize), "the small card drew the ring or the mark")
+        XCTAssertEqual(try height(card, .small), try height(bare, .small), "the small card drew the note")
+        XCTAssertGreaterThan(try height(card, .lockScreen), try height(bare, .lockScreen), "the note is not a line on the lock screen")
     }
 }

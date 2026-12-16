@@ -144,7 +144,7 @@ struct ActivityDocument: Equatable, Sendable {
 /// Where an activity is drawn: the lock screen (and the banner over another app), the Dynamic
 /// Island's four forms, and `small`, ActivityKit's small family: the watch's Smart Stack, and
 /// CarPlay. A region without its own tree draws the tracker design, or the mark; `small` without
-/// one draws the tracker, else the island's compact pair, else the lock screen's tree.
+/// one draws the tracker, else the lock screen's tree, else the island's compact pair.
 enum ActivityRegion: String, CaseIterable, Sendable {
     case lockScreen, islandExpanded, islandCompactLeading, islandCompactTrailing, islandMinimal, small
 }
