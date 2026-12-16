@@ -238,6 +238,8 @@ final class WidgetSnapshotTests: XCTestCase {
         card.state = .failed
         XCTAssertEqual(TrackerView.estimate(card, stale: false), .ended(failed: true, card.updated))
         XCTAssertEqual(TrackerView.estimate(card, stale: true), .stale(card.updated))
+        card.state = .stale
+        XCTAssertEqual(TrackerView.estimate(card, stale: false), .stale(card.updated), "the pane's stale is gone quiet, not done")
     }
 
     // MARK: The chart

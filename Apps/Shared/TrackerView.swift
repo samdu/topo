@@ -107,7 +107,7 @@ struct TrackerView: View {
         }
     }
 
-    /// "3 of 7", or the end: a tick, or the failure mark.
+    /// "3 of 7", or the end: a tick, the failure mark, or the quiet mark.
     @ViewBuilder
     private var count: some View {
         switch card.state {
@@ -122,6 +122,9 @@ struct TrackerView: View {
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.signal)
                 .accessibilityLabel("failed")
+        case .stale:
+            Image(systemName: "moon.zzz.fill").font(.caption).foregroundStyle(Theme.signal)
+                .accessibilityLabel("gone quiet")
         }
     }
 
@@ -146,7 +149,8 @@ struct TrackerView: View {
         .accessibilityIdentifier("tracker-estimate")
     }
 
-    /// Which estimate the trailing text is: stale first, since the system's word outranks the card's.
+    /// Which estimate the trailing text is: stale first, the system's word or the pane's, since
+    /// either outranks the rest of the card.
     enum Estimate: Equatable {
         case stale(Date)
         case ended(failed: Bool, Date)
@@ -155,7 +159,7 @@ struct TrackerView: View {
     }
 
     static func estimate(_ card: TrackerCard, stale: Bool) -> Estimate {
-        if stale { return .stale(card.updated) }
+        if stale || card.state == .stale { return .stale(card.updated) }
         if let ended = card.ended, card.state != .running { return .ended(failed: card.state == .failed, ended) }
         if let eta = card.eta, eta > card.updated { return .eta(eta) }
         return .updated(card.updated)

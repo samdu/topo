@@ -173,6 +173,21 @@ final class ActivityKeeperTests: XCTestCase {
         XCTAssertEqual(fetcher.fetched.count, 1)
     }
 
+    func testATrackerGoneStaleEndsTheActivity() async throws {
+        let fetcher = FakeTrackerFetcher([TrackerFixtures.stale, TrackerFixtures.stale])
+        let keeper = keeper(fetcher)
+        let id = try start()
+        keeper.keep(id)
+        await tick()
+        XCTAssertEqual(host.updates, 0, "a stale tracker is not a running one to update")
+        XCTAssertEqual(host.ends.count, 1)
+        guard case .end(let ended, let state?, .standard) = host.ends[0] else { return XCTFail("\(host.ends)") }
+        XCTAssertEqual(ended, id)
+        XCTAssertEqual(state.card?.state, .stale)
+        await tick()
+        XCTAssertEqual(fetcher.fetched.count, 1, "the poll stopped with the activity")
+    }
+
     func testAFailedFetchChangesNothing() async throws {
         let fetcher = FakeTrackerFetcher([nil, "not json", #"{"kind": "decision"}"#])
         let keeper = keeper(fetcher)
