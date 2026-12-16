@@ -514,7 +514,7 @@ final class VaultMigrationTests: XCTestCase {
 
         XCTAssertNil(second)
         let made = device.iCloudDriveRoot
-            .appendingPathComponent("Obsidian/\(VaultHome.vaultName)", isDirectory: true)
+            .appendingPathComponent("Obsidian/\(VaultHome.vaultName())", isDirectory: true)
         XCTAssertEqual(memory.home.folder, made)
         XCTAssertEqual(text("Groceries.md", in: made), "eggs")
         XCTAssertNotNil(text(".topo/mirror.json", in: made))
@@ -618,7 +618,7 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertNil(moved)
 
         let made = device.iCloudDriveRoot
-            .appendingPathComponent("Obsidian/\(VaultHome.vaultName)", isDirectory: true)
+            .appendingPathComponent("Obsidian/\(VaultHome.vaultName())", isDirectory: true)
         XCTAssertEqual(memory.home.folder, made)
         XCTAssertEqual(text("Groceries.md", in: made), "eggs")
         XCTAssertEqual(memory.homeSummary, "iCloud Drive › Obsidian › Topo")

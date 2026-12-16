@@ -29,7 +29,12 @@ struct MomentProvider: RelevanceEntriesProvider {
 
     /// The card: the slot's `accessoryRectangular` tree, the default's when the slot has none.
     static func entry(slot: String?, store: SurfaceStore? = SurfaceStore.shared(), at date: Date) -> SurfaceEntry {
-        SurfaceEntry(date: date, surface: SurfaceProvider.surface(slot: slot, family: .accessoryRectangular, at: date, store: store))
+        var surface = SurfaceProvider.surface(slot: slot, family: .accessoryRectangular, at: date, store: store)
+        if case .drawn(let node, var context, let tint, let tap) = surface {
+            context.standsAlone = true
+            surface = .drawn(node: node, context: context, tint: tint, tap: tap)
+        }
+        return SurfaceEntry(date: date, surface: surface)
     }
 
     func placeholder(context: Context) -> SurfaceEntry {
