@@ -294,11 +294,19 @@ final class SpeakableTests: XCTestCase {
             "Your code is 482913. It costs $4.50. About 482,913 people. Done.",
             "It is 12500 km. Pi is 3.14159. The serial is 31415926! Open build/12345.log now. Done.",
             "Tea is £2.40. Then $4.50-$5.00. Then $0.50. Done.",
+            // A unit on the line after the number decides it, so that line is waited for.
+            "Done. At 25000\nfeet up. Then more.",
+            "At 25000\nCode 48291\nkm away. Done.",
+            "Code 48291\n\nMinutes later. Done.",
         ]
         for reply in replies {
             let whole = Speaker.spoken(reply).map(\.text)
+            var before = ""
             for cut in reply.indices {
-                let queued = Speaker.spoken(Speaker.settled(String(reply[..<cut]))).map(\.text)
+                let settled = Speaker.settled(String(reply[..<cut]))
+                XCTAssertTrue(settled.hasPrefix(before), "settled \(settled.debugDescription) after \(before.debugDescription)")
+                before = settled
+                let queued = Speaker.spoken(settled).map(\.text)
                 XCTAssertEqual(Array(whole.prefix(queued.count)), queued,
                                "reply: \(reply.debugDescription), written up to: \(String(reply[..<cut]).debugDescription)")
             }
