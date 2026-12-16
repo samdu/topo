@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import TopoIdentity
 import WidgetKit
 
 /// What a control on one of the mind's widgets hands on when it is tapped, compiled into the app
@@ -279,11 +280,11 @@ struct WidgetUnlockedRunIntent: LiveActivityIntent {
 }
 #endif
 
-/// The URLs the widgets open: `topo://open`, and `topo://cue?…` for a `link` whose action is a
+/// The URLs the widgets open (the scheme is the identity's, `topo-test` in Topo Test): `topo://open`, and `topo://cue?…` for a `link` whose action is a
 /// turn, since a `Link` hands on a URL and no intent.
 enum WidgetURL {
-    static let scheme = "topo"
-    static let open = URL(string: "topo://open")!
+    static let scheme = TopoIdentity.current.scheme
+    static let open = URL(string: "\(scheme)://open")!
 
     static func cue(slot: String, control: String, revision: Int) -> URL {
         var parts = URLComponents()

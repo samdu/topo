@@ -72,6 +72,7 @@ struct WidgetNodeView: View {
         case .gauge(let gauge): gaugeView(gauge)
         case .progress(let progress):
             progressView(progress)
+        case .shape(let shape): shapeView(shape)
         case .topo(let pose):
             // Pictures take the room the words and the controls leave.
             WidgetMascotView(pose: pose).layoutPriority(-1)
@@ -190,15 +191,13 @@ struct WidgetNodeView: View {
     /// The caret's height in points: a mark over the bar, not a second bar.
     static let caretSize: CGFloat = 6
 
-    /// A capacity gauge rather than a `ProgressView`, which draws as UIKit's own bar and which no
+    /// The bar (`barView`), which is no `ProgressView`: that draws as UIKit's own bar, which no
     /// renderer but the system's can draw. With a mark, a caret over the bar at how far the entry's
     /// moment is through the mark's window, in the bar's own width; the provider makes an entry
     /// every few minutes while a window runs, so it moves with no reload.
     @ViewBuilder
     private func progressView(_ progress: WidgetNode.Progress) -> some View {
-        let bar = Gauge(value: progress.value) { EmptyView() }
-            .gaugeStyle(.linearCapacity)
-            .tint(progress.colour?.color ?? Theme.highlight)
+        let bar = barView(progress)
         if let mark = progress.mark {
             let fraction = mark.fraction(at: context.now)
             VStack(spacing: 0) {
@@ -215,6 +214,48 @@ struct WidgetNodeView: View {
         } else {
             bar
         }
+    }
+
+    /// A bar's thickness when its document gives a track and no thickness: what the system's gauge
+    /// draws, so a track alone changes the colour and nothing else.
+    static let barThickness: CGFloat = 16
+
+    /// The bar itself: the system's gauge, or shapes when the document gives a thickness or a
+    /// track, since the gauge fixes both. The filled part is cut by the track's own ends, so a
+    /// value near nothing is drawn as little as it is.
+    @ViewBuilder
+    private func barView(_ progress: WidgetNode.Progress) -> some View {
+        let colour = progress.colour?.color ?? Theme.highlight
+        if progress.thickness == nil, progress.track == nil {
+            Gauge(value: progress.value) { EmptyView() }
+                .gaugeStyle(.linearCapacity)
+                .tint(colour)
+        } else {
+            GeometryReader { space in
+                Capsule().fill(progress.track?.color ?? Theme.border)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(colour).frame(width: space.size.width * progress.value)
+                    }
+                    .clipShape(Capsule())
+            }
+            .frame(height: progress.thickness.map { CGFloat($0) } ?? Self.barThickness)
+            .accessibilityElement()
+            .accessibilityValue(Text(progress.value, format: .percent.precision(.fractionLength(0))))
+        }
+    }
+
+    /// Its sides are fixed rather than the most it takes: a shape that could give way is the first
+    /// thing a crowded stack squeezes, to nothing.
+    private func shapeView(_ shape: WidgetNode.Shape) -> some View {
+        let width = shape.width.map { CGFloat($0) }, height = shape.height.map { CGFloat($0) }
+        return Group {
+            switch shape.form {
+            case .capsule: Capsule().fill(shape.colour?.color ?? Theme.highlight)
+            case .rectangle: RoundedRectangle(cornerRadius: shape.corner).fill(shape.colour?.color ?? Theme.highlight)
+            }
+        }
+        .frame(width: width, height: height)
+        .accessibilityHidden(true)
     }
 
     static func number(_ value: Double) -> String {

@@ -1,4 +1,5 @@
 import Foundation
+import TopoIdentity
 
 /// A service Topo connects to on the person's behalf. Its token is held by the app in the device
 /// keychain and never written into the guest: the guest asks the app for it over the tool service
@@ -70,24 +71,29 @@ extension ConnectionStore {
     }
 }
 
-/// The keychain, service `zone.hexagon.topo.connections`, one account a service, synced in the
-/// access group `syncGroup`, which the phone's app and the hub are both entitled to, so a token
-/// connected on either is the other's too (`KeychainItem.syncGroup`). A token an earlier build kept
+/// The keychain, service `zone.hexagon.topo.connections` (the identity's: `TopoIdentity`), one
+/// account a service, synced in the access group `syncGroup`, which Topo on the phone and the hub
+/// are both entitled to, so a token connected on either is the other's too
+/// (`KeychainItem.syncGroup`); Topo Test's is its own, and no hub's. A token an earlier build kept
 /// on this device alone is moved into the group as it is read (`KeychainItem.promote`).
 public struct KeychainConnectionStore: ConnectionStore {
-    public static let service = "zone.hexagon.topo.connections"
+    /// The keychain service, one per identity.
+    public let service: String
     /// The team's prefix (`DEVELOPMENT_TEAM` in `project.yml`) and the group the entitlements name.
-    public static let syncGroup = "4A5NSJ6Y3G.zone.hexagon.topo.connections"
+    public let syncGroup: String
 
     #if os(macOS)
     /// A file-based keychain for the tests (`KeychainItem.keychainPath`).
     public var keychainPath: String?
     #endif
 
-    public init() {}
+    public init(identity: TopoIdentity = .current) {
+        service = identity.connections
+        syncGroup = "4A5NSJ6Y3G.\(identity.connections)"
+    }
 
     private func item(_ service: ConnectionService) -> KeychainItem {
-        var item = KeychainItem(service: Self.service, account: service.rawValue, syncGroup: Self.syncGroup)
+        var item = KeychainItem(service: self.service, account: service.rawValue, syncGroup: syncGroup)
         #if os(macOS)
         item.keychainPath = keychainPath
         #endif
