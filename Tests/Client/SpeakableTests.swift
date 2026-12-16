@@ -145,6 +145,7 @@ final class SpeakableTests: XCTestCase {
             ("It costs $12500.", "It costs $12500."),
             ("Not a price: £4.505.", "Not a price: £4.505."),
             ("It raised £1.25bn.", "It raised £1.25bn."),
+            ("It costs US$4.50.", "It costs US$4.50."),
         ])
     }
 
@@ -162,6 +163,12 @@ final class SpeakableTests: XCTestCase {
             ("Call 07700 900123.", "Call zero seven seven zero zero, nine zero zero one two three."),
             ("Call +44 20 7946 0958.", "Call plus four four, two zero, seven nine four six, zero nine five eight."),
             ("Call 555-0132.", "Call five five five, zero one three two."),
+            // A match holding letters or another script's digits is left as written, words and
+            // all, and so is one a sentence ends inside, which the reading as written cuts at.
+            ("Call 1-800-MY-APPLE today.", "Call 1-800-MY-APPLE today."),
+            ("Call 555-123-4567 ext. 89 please.", "Call 555-123-4567 ext. 89 please."),
+            ("Call 555-123-4567 extension 89.", "Call 555-123-4567 extension 89."),
+            ("Call ١٢٣-٤٥٦-٧٨٩٠ now.", "Call ١٢٣-٤٥٦-٧٨٩٠ now."),
             ("Build 4721 is out.", "Build 4721 is out."),
             ("See PR 978.", "See PR 978."),
             ("Version 26.1.2.", "Version 26.1.2."),
@@ -210,7 +217,12 @@ final class SpeakableTests: XCTestCase {
             ("Ticket #12345.", "Ticket #12345."),
             ("Order 12345-678.", "Order 12345-678."),
             ("It is 1987.", "It is 1987."),
-            ("Run `echo 12345`.", "Run echo 12345."),
+            ("Run `echo 12345`.", "Run echo one two three four five."),
+            ("Open `IMG_12345.jpg`.", "Open IMG_12345 dot jpg."),
+            ("At 25000 feet, for 86400 seconds.", "At 25000 feet, for 86400 seconds."),
+            ("About 873000 people and 1000000 users.", "About 873000 people and 1000000 users."),
+            // Digits of another script are not read out as a code.
+            ("Code ١٢٣٤٥ now.", "Code ١٢٣٤٥ now."),
         ])
     }
 

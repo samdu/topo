@@ -29,7 +29,8 @@ import Foundation
 ///   first and no rule below runs inside it.
 /// - Inline code is a literal, so its punctuation is said wherever it is, with no judgement of what
 ///   it names: every `/` "slash", every `.` with no space after it "dot" (`./look.json` "dot slash
-///   look dot json", `x.c` "x dot c"), every `~` "tilde".
+///   look dot json", `x.c` "x dot c"), every `~` "tilde"; a code of five digits or more in it is
+///   said as one is outside backticks.
 /// - Outside backticks, a file name or a path is read with its punctuation said: `look.json` "look
 ///   dot json", `/home/topo` "slash home slash topo", `~/.claude` "tilde slash dot claude",
 ///   `Apps/Client` "Apps slash Client", while `e.g.`, `3.5` and `and/or` are left as written. A
@@ -157,7 +158,7 @@ enum Speakable {
 
     /// Inline code: every slash, tilde, and dot followed by something, said.
     private static func literal(_ code: String) -> String {
-        let characters = Array(code)
+        let characters = Array(codes(code))
         var out = ""
         for (index, character) in characters.enumerated() {
             let next = index + 1 < characters.count ? characters[index + 1] : nil
@@ -175,7 +176,7 @@ enum Speakable {
     /// commas), a point and exactly two digits, with no digit or letter after them (`£4.505`,
     /// `$2.50m`).
     private static let amount = try! NSRegularExpression(
-        pattern: #"([$£€])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\.([0-9]{2})(?![[0-9]\p{L}]|[.,][0-9])"#)
+        pattern: #"(?<![\w$])([$£€])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\.([0-9]{2})(?![[0-9]\p{L}]|[.,][0-9])"#)
 
     /// A currency's major unit, one and many, and its minor unit, one and many.
     private static let units: [String: (major: (String, String), minor: (String, String))] = [
@@ -241,9 +242,11 @@ enum Speakable {
     /// a point, a comma, a slash, a colon, a hyphen, an `@` or a `#`; before a letter, `%`, a unit,
     /// or a point, a comma, a slash, a colon or a hyphen with more after it — so an amount, a
     /// decimal, a measure, a quantity with its thousands' commas (`482,913`), and a name, a path or
-    /// a date it is inside are left as written. Four digits or fewer are a year or a quantity.
+    /// a date it is inside are left as written, and so is one followed by a common unit or count
+    /// (`25000 feet`, `86400 seconds`, `873000 people`). Four digits or fewer are a year or a
+    /// quantity.
     private static let code = try! NSRegularExpression(
-        pattern: #"(?<![\w$£€.,/:@#\-])[0-9]{5,}(?![\w]|\s?%|[.,/:\-]\S|\s?(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence)\b|\s?°)"#)
+        pattern: #"(?<![\w$£€.,/:@#\-])[0-9]{5,}(?![\w]|\s?%|[.,/:\-]\S|\s?(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?)\b|\s?°)"#)
 
     /// Every bare run of five digits or more said a digit at a time, as words ("four eight two
     /// nine one three"): Phonon reads such a run as a quantity ("482 thousand 913"). Phone numbers
@@ -262,8 +265,13 @@ enum Speakable {
     }
 
     /// One phone number as it is said: each digit a word, each group of digits as written
-    /// followed by a comma, "plus" ahead of the first group for a leading `+`.
+    /// followed by a comma, "plus" ahead of the first group for a leading `+`. A match holding
+    /// anything but ASCII digits, spaces and `+ - ( ) .` — a letter of a vanity number or an
+    /// extension, a digit of another script — or a sentence's end (a `.` before a space), which the
+    /// reading as it is written cuts at (`Speaker.settled`), is left as written.
     private static func phoneNumber(_ written: String) -> String {
+        guard written.allSatisfy({ ("0"..."9").contains($0) || " +-().".contains($0) }),
+              !written.contains(". ") else { return written }
         let groups = written.split(whereSeparator: { !$0.isASCII || !$0.isNumber })
             .map { $0.compactMap { $0.wholeNumberValue.map { digitWords[$0] } }.joined(separator: " ") }
         let plus = written.trimmingCharacters(in: .whitespaces).hasPrefix("+")
@@ -272,12 +280,17 @@ enum Speakable {
 
     private static let digitWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
 
-    /// A whole number from 1 to 99 in English words, as the platform spells it ("fifty-six").
-    private static func spelled(_ number: Int) -> String {
+    /// The whole numbers from 0 to 99 in English words, as the platform spells them ("fifty-six"),
+    /// made once.
+    private static let spelledNumbers: [String] = {
         let format = NumberFormatter()
         format.numberStyle = .spellOut
         format.locale = Locale(identifier: "en_US")
-        return format.string(from: NSNumber(value: number)) ?? String(number)
+        return (0..<100).map { format.string(from: NSNumber(value: $0)) ?? String($0) }
+    }()
+
+    private static func spelled(_ number: Int) -> String {
+        spelledNumbers.indices.contains(number) ? spelledNumbers[number] : String(number)
     }
 
     /// Bare text: every path and file name in it read aloud, every phone number, code and amount
