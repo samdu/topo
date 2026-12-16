@@ -1,0 +1,11 @@
+// Topo Test: the build for testing, which installs beside the public Topo (docs/install.md,
+// *Topo Test*). The same targets and scheme, with these four passed over project.yml's values:
+//
+//   xcodebuild -project Topo.xcodeproj -scheme Topo -xcconfig Distribution/TopoTest.xcconfig …
+//
+// `scripts/check-built-plist.sh --identity` and `scripts/check-app-ids.sh` read the identity here too.
+// A build for TestFlight never takes one: scripts/archive-upload.sh refuses it.
+TOPO_ID = zone.hexagon.topo.test
+TOPO_NAME = Topo Test
+TOPO_SCHEME = topo-test
+TOPO_ICON = AppIconTest

@@ -429,7 +429,7 @@ final class ControlRequestTests: XCTestCase {
         let tapped = Task { await tap(actions, revision: revision) }
         while server.requests.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         login.end()
-        reloader.forget(store)
+        reloader.forget(store, because: .signOut)
         await tapped.value
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
         XCTAssertEqual(store.taps(), [], "a request cancelled at sign-out was recorded")
