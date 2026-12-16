@@ -87,8 +87,10 @@ WATCHOS_SIMULATOR_RUNTIME="com.apple.CoreSimulator.SimRuntime.watchOS-27-2"
 XCODEGEN_VERSION="2.46.0"
 # The one test only the full lane runs: Parakeet hearing the fixture.
 REAL_EAR_TEST="TopoUITests/MicrophonePressTests/testParakeetHearsTheFixtureThroughTheMicrophone"
-# The unit suite's one test the full lane alone runs: the real Smart Turn judging the fixture.
+# The unit suite's tests the full lane alone runs: the real Smart Turn judging the fixture, and
+# the real Parakeet Ultra hearing the cuts it drops a head on (#982).
 REAL_TURN_TEST="TopoTests/SmartTurnRealTests"
+REAL_HEAD_TEST="TopoTests/HeadRepairRealTests"
 SUITES=(topo_unit topo_ui others scripts)
 # The class the audio lane exists for, and the order everything asked for runs in: the parts of
 # `topo_ui` are suites by their own names.
@@ -601,13 +603,14 @@ suite_topo_unit() {
     claude="$(scripts/fetch-pinned.sh claude-code "$cache/claude-code")" || return 1
     # Silero's detector (1 MB), which SileroLoadTests loads as the app does, in the cache the full
     # lane's microphone test reads the rest of the ear's models from; and on the full lane Smart
-    # Turn's model for its real test, which the fast lane leaves out by name rather than skip.
+    # Turn's model and Parakeet Ultra for their real tests, which the fast lane leaves out by name
+    # rather than skip.
     local named=(silero-vad-coreml)
     if [ "$lane" = full ]; then
-      named+=(smart-turn-v3)
+      named+=(smart-turn-v3 parakeet-ultra)
     else
-      select=("-skip-testing:$REAL_TURN_TEST")
-      echo "Fast lane: $REAL_TURN_TEST is deselected."
+      select=("-skip-testing:$REAL_TURN_TEST" "-skip-testing:$REAL_HEAD_TEST")
+      echo "Fast lane: $REAL_TURN_TEST and $REAL_HEAD_TEST are deselected."
     fi
     say "The unit suite's models: ${named[*]}"
     scripts/fetch-ear-models.sh "$cache/ear-models" "${named[@]}" || return 1

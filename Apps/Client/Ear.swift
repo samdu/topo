@@ -483,6 +483,81 @@ final class SampleSink: @unchecked Sendable {
     }
 }
 
+/// Speech the decode passed over at the utterance's start. Parakeet v3's family (Ultra among it)
+/// has cuts of audio on which the joint predicts blank through whole phrases and only begins
+/// emitting after a pause, so a decode of a whole utterance can come back as its last phrase
+/// alone (#982: "Purple elephants juggle seven." for the fixture's phrase twice and a third begun;
+/// offline, the fixture looped and cut at every 20 ms phase at five lengths, 62 of 2940 cuts lost a
+/// phrase or more, every one this shape). FluidAudio 0.18.5 retries a window that decodes to
+/// nothing (its #909) and, on audio past one window, probes a word-less span before the first
+/// word (its seam-gap repair), but a single window, which every utterance under 15 s is, gets
+/// neither. This is that probe for the single window, with FluidAudio's own gates: the span from
+/// the start to the first word is decoded on its own when it is at least `minimumSeconds` long
+/// and holds `speechSeconds` of 80 ms frames above the level its seam-gap repair calls speech,
+/// and what comes back is kept only when its median token confidence clears `confidence`. A
+/// person who presses and waits before speaking has a silent head, which the energy gate keeps
+/// from a second decode; a phrase the decode dropped is decoded again from a different cut, which
+/// put back every dropped phrase of the 62, made no cut's text shorter, and ran on 86 of the 2940.
+enum HeadRepair {
+    static let sampleRate = Ear.rate
+    /// An encoder frame: the unit FluidAudio's speech gate counts in.
+    static let frame = 1_280
+    /// FluidAudio's minimum for a decode (1 s).
+    static let minimumSeconds = 1.0
+    /// FluidAudio's seam-gap repair: speech it looks for in a gap before probing it.
+    static let speechSeconds = 0.5
+    /// FluidAudio's median confidence for a probe's tokens to be spliced in.
+    static let confidence: Float = 0.7
+    /// FluidAudio's adaptive speech level: 0.3 of the 75th percentile of the non-silent frames'
+    /// RMS, between −66 and −42 dBFS.
+    static let floor: Float = 0.0005
+    static let ceiling: Float = 0.008
+
+    /// The sample the head ends at, when it is to be decoded on its own: the first word's start,
+    /// late enough and with speech before it. Nil for a decode with no words (FluidAudio's own
+    /// retry has had that), an early first word, or a head with no speech in it.
+    static func cut(_ samples: [Float], firstWordAt start: TimeInterval?) -> Int? {
+        guard let start, start >= minimumSeconds else { return nil }
+        let end = min(samples.count, Int(start * Double(sampleRate)) / frame * frame)
+        guard end >= Int(minimumSeconds * Double(sampleRate)) else { return nil }
+        let level = speechLevel(samples)
+        var voiced = 0
+        var at = 0
+        while at + frame <= end {
+            if rms(samples[at..<(at + frame)]) > level { voiced += 1 }
+            at += frame
+        }
+        return Double(voiced * frame) / Double(sampleRate) >= speechSeconds ? end : nil
+    }
+
+    /// Whether a head's decode is speech rather than what noise makes the model say.
+    static func credible(_ confidences: [Float]) -> Bool {
+        guard !confidences.isEmpty else { return false }
+        return confidences.sorted()[confidences.count / 2] >= confidence
+    }
+
+    /// The level above which a frame counts as speech, scaled to the utterance's own loudness.
+    static func speechLevel(_ samples: [Float]) -> Float {
+        var levels: [Float] = []
+        var at = 0
+        while at + frame <= samples.count {
+            let level = rms(samples[at..<(at + frame)])
+            if level > 0 { levels.append(level) }
+            at += frame
+        }
+        guard !levels.isEmpty else { return ceiling }
+        levels.sort()
+        let reference = levels[min(levels.count - 1, Int(Double(levels.count) * 0.75))]
+        return min(ceiling, max(floor, reference * 0.3))
+    }
+
+    private static func rms(_ slice: ArraySlice<Float>) -> Float {
+        var sum: Float = 0
+        for sample in slice { sum += sample * sample }
+        return (sum / Float(slice.count)).squareRoot()
+    }
+}
+
 #if canImport(FluidAudio)
 /// Parakeet's per-token timings, which the rescore step lines the spotter's evidence up
 /// against. Named here so a `Boost` outside this file needs no FluidAudio of its own.
@@ -598,15 +673,30 @@ actor EarEngine: SpeechEngine {
 
     /// One utterance. A fresh decoder state per call: every session, and every caption glance,
     /// is its own utterance, and LSTM state carried across them would let one borrow context
-    /// no real utterance gets.
+    /// no real utterance gets. A head the decode passed over is decoded again on its own
+    /// (`HeadRepair`) before the rescore, which is handed both decodes' timings.
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String {
         guard let asr else { throw EarError.unavailable("Parakeet is not loaded") }
         let layers = await asr.decoderLayerCount
-        var state = TdtDecoderState.make(decoderLayers: layers)
-        let result = try await asr.transcribe(samples, decoderState: &state)
+        func decode(_ audio: [Float]) async throws -> ASRResult {
+            var state = TdtDecoderState.make(decoderLayers: layers)
+            return try await asr.transcribe(audio, decoderState: &state)
+        }
+        let result = try await decode(samples)
         var text = result.text
+        var timings = result.tokenTimings ?? []
+        // The head the decode passed over, decoded on its own and put back in front (`HeadRepair`).
+        // It starts at sample zero, so its timings share the utterance's origin.
+        if let cut = HeadRepair.cut(samples, firstWordAt: timings.first?.startTime) {
+            let head = try await decode(Array(samples[..<cut]))
+            let headTimings = head.tokenTimings ?? []
+            if HeadRepair.credible(headTimings.map(\.confidence)) {
+                text = head.text + " " + text
+                timings = headTimings + timings
+            }
+        }
         if boosted, let boost {
-            if let rescored = await boost.rescored(text, timings: result.tokenTimings ?? [], samples: samples) {
+            if let rescored = await boost.rescored(text, timings: timings, samples: samples) {
                 text = rescored
             }
         }

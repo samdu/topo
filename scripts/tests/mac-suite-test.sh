@@ -111,6 +111,7 @@ case "$*" in
   *test-without-building*-skip-testing:TopoUITests*)
     echo "unit port53=${TEST_RUNNER_TOPO_PORT53_SOCKET-}" >> "$CALLS"
     case "$*" in *-skip-testing:TopoTests/SmartTurnRealTests*) echo "unit turn: deselected" ;; *) echo "unit turn: run" ;; esac >> "$CALLS"
+    case "$*" in *-skip-testing:TopoTests/HeadRepairRealTests*) echo "unit head: deselected" ;; *) echo "unit head: run" ;; esac >> "$CALLS"
     echo "unit models=${TEST_RUNNER_TOPO_UNIT_EAR_MODELS-}" >> "$CALLS"
     echo "unit ear=${TEST_RUNNER_TOPO_DEBUG_EAR-}" >> "$CALLS"
     exit 0 ;;
@@ -231,6 +232,7 @@ is "secret-env: drop_secrets: the shell keeps none of them and the rest, and its
 suite green topo_unit topo_ui others
 is "green: no port 53 holder here, none handed to the unit tests" "$(grep '^unit port53' "$CALLS")" "unit port53="
 is "green: the fast lane leaves the real Smart Turn test out by name" "$(grep '^unit turn' "$CALLS")" "unit turn: deselected"
+is "green: the fast lane leaves the real Ultra head test out by name" "$(grep '^unit head' "$CALLS")" "unit head: deselected"
 is "green: exits 0" "$status" 0
 is "green: every suite a success" "$(results)" "topo_unit=success topo_ui=success others=success "
 is "green: the lane is started once" "$(calls 'ci-audio-lane.sh start')" 1
@@ -347,8 +349,9 @@ ear=TopoUITests/MicrophonePressTests/testParakeetHearsTheFixtureThroughTheMicrop
 LANE=full suite unit-full topo_unit
 is "unit, full lane: exits 0" "$status" 0
 is "unit, full lane: the models fetched once" "$(calls fetch-ear-models.sh)" 1
-is "unit, full lane: Silero's detector and Smart Turn, into the ear's cache" "$(grep '^fetch-ear-models.sh' "$CALLS" | sed "s|$work/cache|<cache>|")" "fetch-ear-models.sh <cache>/ear-models silero-vad-coreml smart-turn-v3"
+is "unit, full lane: Silero's detector, Smart Turn and Ultra, into the ear's cache" "$(grep '^fetch-ear-models.sh' "$CALLS" | sed "s|$work/cache|<cache>|")" "fetch-ear-models.sh <cache>/ear-models silero-vad-coreml smart-turn-v3 parakeet-ultra"
 is "unit, full lane: the real Smart Turn test runs" "$(grep '^unit turn' "$CALLS")" "unit turn: run"
+is "unit, full lane: the real Ultra head test runs" "$(grep '^unit head' "$CALLS")" "unit head: run"
 is "unit, full lane: the models handed to the tests" "$(grep '^unit models' "$CALLS" | sed "s|$work/cache|<cache>|")" "unit models=<cache>/ear-models"
 
 LANE=full suite quiet topo_ui:quiet
