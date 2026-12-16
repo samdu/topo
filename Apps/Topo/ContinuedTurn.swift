@@ -1,5 +1,6 @@
 import BackgroundTasks
 import Foundation
+import TopoIdentity
 import TopoUserland
 
 /// A turn's `BGContinuedProcessingTask`, as `GuestLifecycle` holds it: its progress rises with
@@ -68,7 +69,7 @@ final class ContinuedTurnTask: ContinuedTask {
 /// once the task expires they say the turn is being stopped.
 @MainActor
 enum ContinuedTurns {
-    nonisolated static let prefix = "zone.hexagon.topo.turn"
+    nonisolated static let prefix = TopoIdentity.current.turnTask
     nonisolated static let title = "Topo"
     nonisolated static let subtitle = "Still working. Tap to keep it going"
     nonisolated static let stopping = "Stopping. Open Topo to carry on"

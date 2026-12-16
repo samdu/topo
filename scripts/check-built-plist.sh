@@ -62,9 +62,32 @@
 # `Surface` push wakes the watch with no mode declared, and App Store Connect refuses an archive
 # whose watch declares it, 90362); and the topo URL scheme, which a whole watch widget's tap opens.
 #
-#   scripts/check-built-plist.sh <path to Topo.app> [expected CFBundleVersion]
-#   scripts/check-built-plist.sh --watch <path to TopoWatch.app>
+# Which Topo it is, in every bundle of it, is scripts/check-identity.py's to say, run from here with
+# the same `--identity` and `--signed`: the released Topo unless `--identity` names another's
+# settings (Distribution/TopoTest.xcconfig), and `--signed` fails a product whose entitlements do
+# not read, for a script about to publish or install it.
+#
+#   scripts/check-built-plist.sh [--identity <xcconfig>] [--signed] <path to Topo.app> [expected CFBundleVersion]
+#   scripts/check-built-plist.sh [--identity <xcconfig>] [--signed] --watch <path to TopoWatch.app>
 set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+which=()
+id=zone.hexagon.topo
+scheme=topo
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --identity)
+            settings="${2:?usage: check-built-plist.sh --identity <xcconfig> <Topo.app>}"
+            which+=(--identity "$settings")
+            id="$(sed -nE 's/^TOPO_ID[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' "$settings")"
+            scheme="$(sed -nE 's/^TOPO_SCHEME[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1/p' "$settings")"
+            [ -n "$id" ] && [ -n "$scheme" ] || { echo "$settings names no TOPO_ID and TOPO_SCHEME" >&2; exit 1; }
+            shift 2 ;;
+        --signed) which+=(--signed); shift ;;
+        *) break ;;
+    esac
+done
 
 if [ "${1:-}" = --watch ]; then
     watch="${2:?usage: check-built-plist.sh --watch <TopoWatch.app>}"
@@ -84,13 +107,15 @@ if [ "${1:-}" = --watch ]; then
     esac
     schemes="$(plutil -extract CFBundleURLTypes json -o - -- "$watch/Info.plist" 2>/dev/null || true)"
     case "$schemes" in
-        *'"CFBundleURLSchemes":["topo"]'*) ;;
+        *"\"CFBundleURLSchemes\":[\"$scheme\"]"*) ;;
         *)
-            echo "$watch/Info.plist does not declare the topo URL scheme (CFBundleURLTypes: ${schemes:-absent}); a watch widget's tap would open nothing" >&2
+            echo "$watch/Info.plist does not declare the $scheme URL scheme (CFBundleURLTypes: ${schemes:-absent}); a watch widget's tap would open nothing" >&2
             status=1
             ;;
     esac
-    [ "$status" -eq 0 ] && echo "$watch embeds TopoWatchWidgets.appex, declares no remote-notification background mode${modes:+ (WKBackgroundModes $modes)} and the topo URL scheme"
+    # An embedded copy is read with the phone app it is in.
+    [ "${TOPO_WATCH_EMBEDDED:-}" = yes ] || "$here/check-identity.py" ${which[@]+"${which[@]}"} --watch "$watch" || status=1
+    [ "$status" -eq 0 ] && echo "$watch embeds TopoWatchWidgets.appex, declares no remote-notification background mode${modes:+ (WKBackgroundModes $modes)} and the $scheme URL scheme"
     exit "$status"
 fi
 
@@ -141,8 +166,8 @@ fi
 # The voice's asset pack: without these the system never downloads it, and a TestFlight or App
 # Store install has no voice.
 value="$(plutil -extract BAAppGroupID raw -o - -- "$plist" 2>/dev/null || true)"
-if [ "$value" != group.zone.hexagon.topo ]; then
-    echo "$app/Info.plist does not set BAAppGroupID to group.zone.hexagon.topo ( ${value:-absent} ); the voice's asset pack would not download" >&2
+if [ "$value" != "group.$id" ]; then
+    echo "$app/Info.plist does not set BAAppGroupID to group.$id ( ${value:-absent} ); the voice's asset pack would not download" >&2
     status=1
 fi
 for key in BAHasManagedAssetPacks BAUsesAppleHosting; do
@@ -196,9 +221,9 @@ fi
 
 schemes="$(plutil -extract CFBundleURLTypes json -o - -- "$plist" 2>/dev/null || true)"
 case "$schemes" in
-    *'"CFBundleURLSchemes":["topo"]'*) ;;
+    *"\"CFBundleURLSchemes\":[\"$scheme\"]"*) ;;
     *)
-        echo "$app/Info.plist does not declare the topo URL scheme (CFBundleURLTypes: ${schemes:-absent}); a widget's link would open nothing" >&2
+        echo "$app/Info.plist does not declare the $scheme URL scheme (CFBundleURLTypes: ${schemes:-absent}); a widget's link would open nothing" >&2
         status=1
         ;;
 esac
@@ -211,16 +236,16 @@ fi
 
 permitted="$(plutil -extract BGTaskSchedulerPermittedIdentifiers json -o - -- "$plist" 2>/dev/null || true)"
 case "$permitted" in
-    *'"zone.hexagon.topo.turn.*"'*) ;;
+    *"\"$id.turn.*\""*) ;;
     *)
-        echo "$app/Info.plist does not permit zone.hexagon.topo.turn.* (BGTaskSchedulerPermittedIdentifiers: ${permitted:-absent}); a turn behind another app would have the grace alone" >&2
+        echo "$app/Info.plist does not permit $id.turn.* (BGTaskSchedulerPermittedIdentifiers: ${permitted:-absent}); a turn behind another app would have the grace alone" >&2
         status=1
         ;;
 esac
 case "$permitted" in
-    *'"zone.hexagon.topo.surfaces"'*) ;;
+    *"\"$id.surfaces\""*) ;;
     *)
-        echo "$app/Info.plist does not permit zone.hexagon.topo.surfaces (BGTaskSchedulerPermittedIdentifiers: ${permitted:-absent}); widgets written on another device would be read only on the push and in front" >&2
+        echo "$app/Info.plist does not permit $id.surfaces (BGTaskSchedulerPermittedIdentifiers: ${permitted:-absent}); widgets written on another device would be read only on the push and in front" >&2
         status=1
         ;;
 esac
@@ -257,8 +282,8 @@ else
         granted="$(mktemp)"
         codesign -d --entitlements - --xml "$broadcast" > "$granted" 2>/dev/null || true
         if ! /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups" "$granted" 2>/dev/null \
-            | grep -qx '[[:space:]]*group\.zone\.hexagon\.topo'; then
-            echo "TopoBroadcast.appex is signed without the group.zone.hexagon.topo app group; it would refuse every share as signed out" >&2
+            | sed 's/^[[:space:]]*//' | grep -qxF "group.$id"; then
+            echo "TopoBroadcast.appex is signed without the group.$id app group; it would refuse every share as signed out" >&2
             status=1
         fi
         rm -f "$granted"
@@ -289,8 +314,8 @@ else
         granted="$(mktemp)"
         codesign -d --entitlements - --xml "$app/PlugIns/TopoShare.appex" > "$granted" 2>/dev/null || true
         if ! /usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups" "$granted" 2>/dev/null \
-            | grep -qx '[[:space:]]*group\.zone\.hexagon\.topo'; then
-            echo "TopoShare.appex is signed without the group.zone.hexagon.topo app group; the sheet would say to sign in, always" >&2
+            | sed 's/^[[:space:]]*//' | grep -qxF "group.$id"; then
+            echo "TopoShare.appex is signed without the group.$id app group; the sheet would say to sign in, always" >&2
             status=1
         fi
         rm -f "$granted"
@@ -402,8 +427,10 @@ else
             status=1
         fi
     done
-    "$0" --watch "$watch" >/dev/null || status=1
+    TOPO_WATCH_EMBEDDED=yes "$0" ${which[@]+"${which[@]}"} --watch "$watch" >/dev/null || status=1
 fi
+
+"$here/check-identity.py" ${which[@]+"${which[@]}"} "$app" || status=1
 
 if [ -n "$build" ]; then
     got="$(plutil -extract CFBundleVersion raw -o - -- "$plist" 2>/dev/null || true)"
@@ -413,5 +440,5 @@ if [ -n "$build" ]; then
     fi
 fi
 
-[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' nine usage strings, the topo URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task and the surfaces' refresh, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
+[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' nine usage strings, the $scheme URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task and the surfaces' refresh, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
 exit "$status"

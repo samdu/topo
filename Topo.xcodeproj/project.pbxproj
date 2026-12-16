@@ -35,7 +35,7 @@
 		08756ABA4D1897A2C82100E0 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8BC4617024AD72D114DF8C7 /* ChatView.swift */; };
 		095680D4B174FA43431D2FDD /* MemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34ADA43B0BBA13AF3327AD59 /* MemoryView.swift */; };
 		095AA2E26A94E478E1E1679E /* MascotRoost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6904A480352F2D00E38BFD6F /* MascotRoost.swift */; };
-		096E17824B3DE752BA9DFFB9 /* TopoProxy in Frameworks */ = {isa = PBXBuildFile; productRef = F62F043A4758AE7705F44F5A /* TopoProxy */; };
+		096E17824B3DE752BA9DFFB9 /* TopoUserland in Frameworks */ = {isa = PBXBuildFile; productRef = 3F4F449C8FB0A054DAD1B18D /* TopoUserland */; };
 		0976D124684A18961E33D414 /* ModelHousekeeping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8754F62EDF1AAB55C1C79A7C /* ModelHousekeeping.swift */; };
 		09D03775629325E5961A91C5 /* TopoControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90EBB1BE1833BA552EC766A5 /* TopoControls.swift */; };
 		0A67EE7A352872D7F853A84C /* Markdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FC9FFAAA4BD7ABBD9C126D5 /* Markdown.swift */; };
@@ -81,7 +81,7 @@
 		1A4A1FF0701B1901DD91BEE6 /* EventKitTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = C817334D4EFAECC24FA524E9 /* EventKitTools.swift */; };
 		1AC3F2C25541D9EE00858132 /* BundleStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB59A7CE1943BEFADBA9F296 /* BundleStore.swift */; };
 		1B3F00A031C733A3AA32860D /* RemoteCallRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29F310E2CCDC24334EA6B4EB /* RemoteCallRunner.swift */; };
-		1B7B2F193C4455E96A95552E /* TopoTurn in Frameworks */ = {isa = PBXBuildFile; productRef = FE39E35328B7F68962D1C4D7 /* TopoTurn */; };
+		1B7B2F193C4455E96A95552E /* TopoAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 45B7067577746DC49D3FFD8F /* TopoAuth */; };
 		1B8DBB5A70457082D6843E1F /* FirstRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAA62817ACBB2D81A716AAF2 /* FirstRun.swift */; };
 		1B9E9CB9DD780A0C56591B99 /* NextTurn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 168BFCB3EC9C31AD43D68959 /* NextTurn.swift */; };
 		1BC59D44A4D7713252277BB6 /* GuestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC5C273524C6EE9CB5783D8E /* GuestTests.swift */; };
@@ -128,7 +128,7 @@
 		249A82C20C430A4001D3E983 /* licence-libarchive-freebsd.txt in Resources */ = {isa = PBXBuildFile; fileRef = E8C6CC8012D2FC546AB11D7D /* licence-libarchive-freebsd.txt */; };
 		24B040D63DE3B72667EF7483 /* ActivityToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77906425CE9467DCBC47C566 /* ActivityToolTests.swift */; };
 		24D0E6115E039F63E2B34C67 /* ClaudeCodeInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C85E2F26724D2DFDA22E0E7 /* ClaudeCodeInstallerTests.swift */; };
-		250B656BBEC3CA81673470FE /* TopoLink in Frameworks */ = {isa = PBXBuildFile; productRef = B4CE6500B8E3EE51A150BA5D /* TopoLink */; };
+		250B656BBEC3CA81673470FE /* TopoTurn in Frameworks */ = {isa = PBXBuildFile; productRef = FE39E35328B7F68962D1C4D7 /* TopoTurn */; };
 		25D0AD52663088082F9A8518 /* ActivityDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58F7E9A81BD1A92E931F7BEF /* ActivityDocumentTests.swift */; };
 		263E7336197C616811DD2E21 /* VocabularyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 255D132EA660241074B17048 /* VocabularyView.swift */; };
 		267DD4CD342CBBEE76A5980E /* ProgressTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87C17BE688DD21C46E7D3630 /* ProgressTracker.swift */; };
@@ -199,7 +199,7 @@
 		3BE69BB349803DC3645E76D6 /* ControlDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE2D998B2B0A1A14F93BC1BD /* ControlDocument.swift */; };
 		3C29782D202AC24F494EB20A /* LicenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 834457A014E7809E1A052937 /* LicenceTests.swift */; };
 		3C6EE019F5CEBDDD755176BB /* TopoCloudKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94DA9AB030655FE57E305922 /* TopoCloudKit.swift */; };
-		3D5D0CF7EF60B0276E25FCCB /* TopoUserland in Frameworks */ = {isa = PBXBuildFile; productRef = 3F4F449C8FB0A054DAD1B18D /* TopoUserland */; };
+		3D5D0CF7EF60B0276E25FCCB /* PhononTTS in Frameworks */ = {isa = PBXBuildFile; productRef = 95E782B5900703B64F828B86 /* PhononTTS */; };
 		3D995697C1B9630733547F8B /* Scripted.swift in Sources */ = {isa = PBXBuildFile; fileRef = C59D3ACBB326C6FA9743600D /* Scripted.swift */; };
 		3DACBB555F2EC78AAE73038D /* MemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34ADA43B0BBA13AF3327AD59 /* MemoryView.swift */; };
 		3DBFBA399C354755BB11316F /* LaunchPortsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F38D6DA5F2D24CAB99BB2FA7 /* LaunchPortsTests.swift */; };
@@ -211,7 +211,7 @@
 		3F40B4A4F20B9CE518EE643B /* licence-libarchive-text.txt in Resources */ = {isa = PBXBuildFile; fileRef = 5158E6654D78DD98CFD07A20 /* licence-libarchive-text.txt */; };
 		3F631DF7F5E2E65CCCC2C53F /* RootfsInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3A3C4700E7D184EF8B26C0A /* RootfsInstallerTests.swift */; };
 		3FBFC544ED5E6814EF713061 /* NotesTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBDE019763DA7DABB6E4AC24 /* NotesTool.swift */; };
-		3FD6601DD9ABAC3CC53FD7B5 /* TopoAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 45B7067577746DC49D3FFD8F /* TopoAuth */; };
+		3FD6601DD9ABAC3CC53FD7B5 /* TopoIdentity in Frameworks */ = {isa = PBXBuildFile; productRef = 28FE632EE02054BB28657619 /* TopoIdentity */; };
 		401B6A2FC58B0C8B9816E808 /* ReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C9A782EE9118805036640C7 /* ReplayTests.swift */; };
 		40BC1BBB8875382EE324637F /* DraftRowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A14CA41BFE4E4DD5AE1BAD1 /* DraftRowTests.swift */; };
 		40E23CCF71FAD376F271311A /* PhotosToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DA33EA8462B1B0879858056 /* PhotosToolTests.swift */; };
@@ -288,6 +288,7 @@
 		5848F2221D988D4F93698E6A /* TopoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4E0F75855123C685AAD8ED1 /* TopoApp.swift */; };
 		584E6416EFAA10B2642A3F54 /* SetupMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18C253887A3CC531320A7911 /* SetupMeter.swift */; };
 		5878914BB6E8230BB6DB9916 /* NotesTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBDE019763DA7DABB6E4AC24 /* NotesTool.swift */; };
+		58DAC7FDD5CED6A38FA2EC3B /* TopoIdentity in Frameworks */ = {isa = PBXBuildFile; productRef = 8339B8DB02D79D144F7CE392 /* TopoIdentity */; };
 		58F4A446C15FEFC415A6A93E /* SurfaceSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD15A5AEE33677DF707FA651 /* SurfaceSyncTests.swift */; };
 		59EDCD49C11265516D3B72C2 /* WidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AE5605E998B30A3C3841A2D /* WidgetIntents.swift */; };
 		5A7025B898D90B5AAC55129D /* WatchSurfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = A937031358337FDFD5743C85 /* WatchSurfaces.swift */; };
@@ -364,7 +365,7 @@
 		75EA79F9C8359D549B93F57A /* ReadAloudTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12A0F094716A2E2BD27D9B63 /* ReadAloudTests.swift */; };
 		76617C5CB68EFA3B14BBFE2E /* ContinuedTurnTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A75BC358249A62CCF446E0F8 /* ContinuedTurnTests.swift */; };
 		7695D80B3970D3FD9FB67245 /* HubTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8697C01B03B7924F40186B92 /* HubTools.swift */; };
-		76BB1BDBDC4DD21349653397 /* TopoAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 7C22D3C31068651AA320F6FC /* TopoAuth */; };
+		76BB1BDBDC4DD21349653397 /* TopoIdentity in Frameworks */ = {isa = PBXBuildFile; productRef = CB6872276431D2973096649B /* TopoIdentity */; };
 		777229898D028852579EC681 /* ActivityDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 833FF800AF0B74BA2F57AC39 /* ActivityDocument.swift */; };
 		77877FC67766FC00F446FC85 /* licence-mit-nom.txt in Resources */ = {isa = PBXBuildFile; fileRef = 858B4313326A782140396AD3 /* licence-mit-nom.txt */; };
 		7795BF9860D868E43D85AE80 /* LoginLife.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72BB5D4CA1E963FD89A06953 /* LoginLife.swift */; };
@@ -378,7 +379,7 @@
 		78E24FE04F378EB661F776F2 /* licence-fastcluster.txt in Resources */ = {isa = PBXBuildFile; fileRef = 376BCEC5903C9EB286BCE9E1 /* licence-fastcluster.txt */; };
 		7A8B1ADFEA35183A04493998 /* WidgetDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B7CF6CF5796598AF8B0437D /* WidgetDocument.swift */; };
 		7B6542E14EB920F1A6FABB7D /* TopoPlacementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B01F4EC6C7A53BD55284ACA /* TopoPlacementTests.swift */; };
-		7BAC7D2798BB548AB8789E45 /* TopoTools in Frameworks */ = {isa = PBXBuildFile; productRef = BB73810E9B665A5E11E8B57B /* TopoTools */; };
+		7BAC7D2798BB548AB8789E45 /* TopoProxy in Frameworks */ = {isa = PBXBuildFile; productRef = F62F043A4758AE7705F44F5A /* TopoProxy */; };
 		7BDA9DB9966A795F063C0FB0 /* smartturn-mel-chirp.bin in Resources */ = {isa = PBXBuildFile; fileRef = 27FF7B408897A4CE4190E33E /* smartturn-mel-chirp.bin */; };
 		7C378AC1792F1B90CA47F507 /* WatchRelevance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88A745D155637B885D24CB95 /* WatchRelevance.swift */; };
 		7C46879F024D724EE00472E2 /* topo-mark.svg in Resources */ = {isa = PBXBuildFile; fileRef = DA2F71250BCF75762D3A1DB2 /* topo-mark.svg */; };
@@ -436,6 +437,7 @@
 		8D68671CC764D16A596405E9 /* SurfaceProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 297C1A9489C88545BA87293C /* SurfaceProvider.swift */; };
 		8DC7F6A8F29EFF59088C1EA9 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C7C2958D09B9089742987F04 /* PrivacyInfo.xcprivacy */; };
 		8EA97D2374B9441BEDDBF412 /* GuestImageStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A59DF2E6CA52A566C59FA66 /* GuestImageStoreTests.swift */; };
+		8EFB5CCA427AB6AD8D872B21 /* TopoIdentity in Frameworks */ = {isa = PBXBuildFile; productRef = 245DBE5D2512C5B6CB6F7E33 /* TopoIdentity */; };
 		8EFF69F6AEB8325BA0231FD0 /* topo-mark.svg in Resources */ = {isa = PBXBuildFile; fileRef = DA2F71250BCF75762D3A1DB2 /* topo-mark.svg */; };
 		8F23C4CC1D002938AB5A7F2F /* THIRD-PARTY in Resources */ = {isa = PBXBuildFile; fileRef = 2FD4079560A6CA3A8CDC3922 /* THIRD-PARTY */; };
 		8F774C342A06BCBA1B0B8662 /* Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A383104A833CDB1DFF33D305 /* Composer.swift */; };
@@ -446,12 +448,12 @@
 		90412876E1F0D1581FFC9035 /* WidgetActionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4194F7FA1505EC3F8CCC30FE /* WidgetActionTests.swift */; };
 		9042225CF24CEB3D2F096531 /* TrackerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000D0D9322C088B22C4A18C6 /* TrackerView.swift */; };
 		909D97B2000E6CF9BA698B35 /* ControlDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE2D998B2B0A1A14F93BC1BD /* ControlDocument.swift */; };
-		90CA9B8114D8BD5357E9988A /* TopoMascot in Frameworks */ = {isa = PBXBuildFile; productRef = CBD2D6444E070604419558E1 /* TopoMascot */; };
+		90CA9B8114D8BD5357E9988A /* TopoTools in Frameworks */ = {isa = PBXBuildFile; productRef = BB73810E9B665A5E11E8B57B /* TopoTools */; };
 		9107FEAD3FE82BD92D841883 /* LookDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B5ACB9C8CE65EA4689A78C9 /* LookDocument.swift */; };
 		9159730FA383EFB432E87A8E /* WidgetDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B7CF6CF5796598AF8B0437D /* WidgetDocument.swift */; };
 		9185FD30E27D8022710A1232 /* ScreenWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 996EA9E8F3A45CAAB86EE482 /* ScreenWatch.swift */; };
 		91912996EBBBE820B6F41056 /* systemSmall-dark.png in Resources */ = {isa = PBXBuildFile; fileRef = A4C46F5E525959D03B1E4F61 /* systemSmall-dark.png */; };
-		91F97D9F0C5CE7E3FDC78845 /* TopoMascot in Frameworks */ = {isa = PBXBuildFile; productRef = DE995C34BD989EFC03D1C76C /* TopoMascot */; };
+		91F97D9F0C5CE7E3FDC78845 /* TopoIdentity in Frameworks */ = {isa = PBXBuildFile; productRef = 457272CEDC4B17DBA206667B /* TopoIdentity */; };
 		92D2EA266F120A32F38C3889 /* ScreenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A69B83668827B1468B16F8E0 /* ScreenStore.swift */; };
 		92D72F78C88069649826EF12 /* ChatPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA5AD67E0C708EB43AEB33FA /* ChatPreviews.swift */; };
 		92EA6FB1DF056931BFB93F3F /* PhoneTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7F3C57DD9D5B11B0AF660D3 /* PhoneTool.swift */; };
@@ -515,6 +517,7 @@
 		A4F4D7EB74FBFD3E7B78FC44 /* ScreenSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = E23900C549F79062FA7DB56B /* ScreenSampler.swift */; };
 		A56C590D71541D09A430FDF9 /* MemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34ADA43B0BBA13AF3327AD59 /* MemoryView.swift */; };
 		A5C08588714126ACE17E504A /* LogToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01E2AA2FBC22C4A180D4E383 /* LogToolTests.swift */; };
+		A5D68CAF4C5671AEED241DFB /* TopoMascot in Frameworks */ = {isa = PBXBuildFile; productRef = CBD2D6444E070604419558E1 /* TopoMascot */; };
 		A68A33D087A975DCF766B663 /* TopoWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 806C5B7DBD88E2CC3F7E98BE /* TopoWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A7449D2490511BC9F38C88CC /* tracker-lock-light.png in Resources */ = {isa = PBXBuildFile; fileRef = CE34285C3C661F67595D06C9 /* tracker-lock-light.png */; };
 		A74A8742AFEEED48C78667D2 /* ActivityDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 833FF800AF0B74BA2F57AC39 /* ActivityDocument.swift */; };
@@ -564,6 +567,7 @@
 		B0D200AEF5BD31A4AFD5B092 /* tracker-expanded-dark.png in Resources */ = {isa = PBXBuildFile; fileRef = C1D6CD240513C20BBE4EC29E /* tracker-expanded-dark.png */; };
 		B0F2F082982133C9C13D50E7 /* TopoAlarmMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = F54B18265182AC56C06E8B76 /* TopoAlarmMetadata.swift */; };
 		B106BEB8C12E88B983DCB512 /* EnergyPulseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 893F3E3722F73D5670BE74E7 /* EnergyPulseTests.swift */; };
+		B1237600FC7F75A83BE60D71 /* TopoCore in Frameworks */ = {isa = PBXBuildFile; productRef = 783E689C1554D54D945E0F11 /* TopoCore */; };
 		B12BFB923BAD7447CF7FB88F /* WatchCueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7FF54A6D05E5954E13EE7E2 /* WatchCueTests.swift */; };
 		B15EA92763AE1DC3A0B80DA0 /* Tuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2692590D1320E8D8078ECB31 /* Tuning.swift */; };
 		B16823C950B580D616761BB3 /* purple-elephants.wav in Resources */ = {isa = PBXBuildFile; fileRef = D9BDDB4560950858CA3F4314 /* purple-elephants.wav */; };
@@ -573,9 +577,10 @@
 		B3943DDC6AC07591190127ED /* VoiceToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BD6F008FEF0A72909C70901 /* VoiceToolTests.swift */; };
 		B3B84E525F90B0060529D896 /* GuestClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 771746CA069BC2B3B60EC32C /* GuestClock.swift */; };
 		B498E850916A3AB35E26B4DB /* MusicToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A157CDB225E83113D566E6A /* MusicToolTests.swift */; };
+		B4E8ACBD15DF4D8ABC6C3127 /* TopoMascot in Frameworks */ = {isa = PBXBuildFile; productRef = DE995C34BD989EFC03D1C76C /* TopoMascot */; };
 		B4F9B93DE9603D8CA5C352EA /* VoiceInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 175EA8671E9C84024DDB99D4 /* VoiceInput.swift */; };
 		B630AF198CFBDA95BC965D15 /* ConnectedGlyph.swift in Sources */ = {isa = PBXBuildFile; fileRef = E50B079C5145D2763C1CD2C4 /* ConnectedGlyph.swift */; };
-		B63B6F52C265588ADE976B9B /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = B3BA0E084B64DA5739DA87CC /* FluidAudio */; };
+		B63B6F52C265588ADE976B9B /* TopoLink in Frameworks */ = {isa = PBXBuildFile; productRef = B4CE6500B8E3EE51A150BA5D /* TopoLink */; };
 		B650B323C06D6D4EFA8D3C24 /* systemLarge-light.png in Resources */ = {isa = PBXBuildFile; fileRef = A5B071283503C21838482589 /* systemLarge-light.png */; };
 		B6628F0EE4CA108FE40D386A /* ReplyLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 117E875DA4060ECD83F0D66E /* ReplyLinkTests.swift */; };
 		B671F1F9F691342A9216792C /* ComposerRenderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 327323DA10D8649D7ED7A137 /* ComposerRenderTests.swift */; };
@@ -740,7 +745,7 @@
 		EAE76D18E221DDE86E6B8E9F /* NextTurn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 168BFCB3EC9C31AD43D68959 /* NextTurn.swift */; };
 		EB5D170F823BF4964F6331DB /* ModelDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7466F6405C441DA4BCC1538 /* ModelDownloads.swift */; };
 		EC6D775DF6222966553B11BA /* Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A383104A833CDB1DFF33D305 /* Composer.swift */; };
-		ED4CDA293925E13031A2D073 /* PhononTTS in Frameworks */ = {isa = PBXBuildFile; productRef = 95E782B5900703B64F828B86 /* PhononTTS */; };
+		ED4CDA293925E13031A2D073 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = B3BA0E084B64DA5739DA87CC /* FluidAudio */; };
 		EE1815E88BB3116D66FAEB4D /* DebugRunTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3D543E552C5A46713503953 /* DebugRunTests.swift */; };
 		EE82005C7787EDB04FD4ECF3 /* accessoryInline-light.png in Resources */ = {isa = PBXBuildFile; fileRef = ABF59DEA104844F9AB750862 /* accessoryInline-light.png */; };
 		EF23C14B8F6255EC51290452 /* ScreenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A69B83668827B1468B16F8E0 /* ScreenStore.swift */; };
@@ -769,7 +774,7 @@
 		F75D792DC2DD86483B13581A /* TopoMoment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EA598B0990C965B7E3F0F6A /* TopoMoment.swift */; };
 		F7A2D32DD219158416C6EA76 /* systemSmall-light.png in Resources */ = {isa = PBXBuildFile; fileRef = 34907CBDA60D55F46C514383 /* systemSmall-light.png */; };
 		F8EB6D537210F1DEC0867F61 /* bloop_error.wav in Resources */ = {isa = PBXBuildFile; fileRef = 79516B161850167DD385786F /* bloop_error.wav */; };
-		F9E31DDC84CCFFF526FA5044 /* TopoCore in Frameworks */ = {isa = PBXBuildFile; productRef = 783E689C1554D54D945E0F11 /* TopoCore */; };
+		F9E31DDC84CCFFF526FA5044 /* TopoAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 7C22D3C31068651AA320F6FC /* TopoAuth */; };
 		FB2A7CDECF4A7336695E92D1 /* TopoProxy in Frameworks */ = {isa = PBXBuildFile; productRef = 1E0520175AF5BA83DF7E9611 /* TopoProxy */; };
 		FB33D9C39D7E7024A557760D /* ShareIntake.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40819CF6083939579F503702 /* ShareIntake.swift */; };
 		FBA9410F54F2A098BAF3B9C6 /* VaultMount.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6BCB70D375EC37F314FCB10 /* VaultMount.swift */; };
@@ -781,6 +786,7 @@
 		FE66D8B31DDB83EEF3F5FAD2 /* HarnessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE4AF028080DB70F273DBCD0 /* HarnessTests.swift */; };
 		FE71C1814F37E1695BD6264D /* TopoAssets.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = CD2A8759BF432F8F965DBC95 /* TopoAssets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		FE745A9CB521962888D1B9E4 /* ShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32589879904BE38084A9C102 /* ShareSheet.swift */; };
+		FEC8316CDF4FAA63B6158094 /* TopoIdentity in Frameworks */ = {isa = PBXBuildFile; productRef = 18C461F7DD6C58E4AF393ABC /* TopoIdentity */; };
 		FEE6786314BBF06C3CF8A7B8 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5D9DE746B7D268AD71B7A2 /* Theme.swift */; };
 		FEE8ACFFA1125F4E7EE68BFA /* TurnPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80D8ACCA9AB1382E8130057F /* TurnPush.swift */; };
 		FEF98A7854966F010F9E489E /* DownloadWatchdogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12186D9EBEA1B85E2443994B /* DownloadWatchdogTests.swift */; };
@@ -1426,7 +1432,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				91F97D9F0C5CE7E3FDC78845 /* TopoMascot in Frameworks */,
+				91F97D9F0C5CE7E3FDC78845 /* TopoIdentity in Frameworks */,
+				B4E8ACBD15DF4D8ABC6C3127 /* TopoMascot in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1434,8 +1441,33 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				76BB1BDBDC4DD21349653397 /* TopoAuth in Frameworks */,
-				F9E31DDC84CCFFF526FA5044 /* TopoCore in Frameworks */,
+				76BB1BDBDC4DD21349653397 /* TopoIdentity in Frameworks */,
+				F9E31DDC84CCFFF526FA5044 /* TopoAuth in Frameworks */,
+				B1237600FC7F75A83BE60D71 /* TopoCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		572E2E0BC702D46B325037EF /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FEC8316CDF4FAA63B6158094 /* TopoIdentity in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A003BC937CF40F28B6FE0CA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8EFB5CCA427AB6AD8D872B21 /* TopoIdentity in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		638A6A39B3131E10BA04DD3F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				58DAC7FDD5CED6A38FA2EC3B /* TopoIdentity in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1495,15 +1527,16 @@
 			files = (
 				F0BA3D90910C9AD803840F86 /* TopoCore in Frameworks */,
 				B9EBA98B256F61BC975CEB51 /* TopoCoreTesting in Frameworks */,
-				3FD6601DD9ABAC3CC53FD7B5 /* TopoAuth in Frameworks */,
-				1B7B2F193C4455E96A95552E /* TopoTurn in Frameworks */,
-				250B656BBEC3CA81673470FE /* TopoLink in Frameworks */,
-				B63B6F52C265588ADE976B9B /* FluidAudio in Frameworks */,
-				ED4CDA293925E13031A2D073 /* PhononTTS in Frameworks */,
-				3D5D0CF7EF60B0276E25FCCB /* TopoUserland in Frameworks */,
-				096E17824B3DE752BA9DFFB9 /* TopoProxy in Frameworks */,
-				7BAC7D2798BB548AB8789E45 /* TopoTools in Frameworks */,
-				90CA9B8114D8BD5357E9988A /* TopoMascot in Frameworks */,
+				3FD6601DD9ABAC3CC53FD7B5 /* TopoIdentity in Frameworks */,
+				1B7B2F193C4455E96A95552E /* TopoAuth in Frameworks */,
+				250B656BBEC3CA81673470FE /* TopoTurn in Frameworks */,
+				B63B6F52C265588ADE976B9B /* TopoLink in Frameworks */,
+				ED4CDA293925E13031A2D073 /* FluidAudio in Frameworks */,
+				3D5D0CF7EF60B0276E25FCCB /* PhononTTS in Frameworks */,
+				096E17824B3DE752BA9DFFB9 /* TopoUserland in Frameworks */,
+				7BAC7D2798BB548AB8789E45 /* TopoProxy in Frameworks */,
+				90CA9B8114D8BD5357E9988A /* TopoTools in Frameworks */,
+				A5D68CAF4C5671AEED241DFB /* TopoMascot in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2397,6 +2430,7 @@
 			buildConfigurationList = 1820A1BE7E1016390279EA8C /* Build configuration list for PBXNativeTarget "TopoShare" */;
 			buildPhases = (
 				CE32137D725A1D0E4FB04D3D /* Sources */,
+				572E2E0BC702D46B325037EF /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -2404,6 +2438,7 @@
 			);
 			name = TopoShare;
 			packageProductDependencies = (
+				18C461F7DD6C58E4AF393ABC /* TopoIdentity */,
 			);
 			productName = TopoShare;
 			productReference = 763F7701774B073308C078FE /* TopoShare.appex */;
@@ -2414,6 +2449,7 @@
 			buildConfigurationList = F7DC2A89D6A19111AB978F81 /* Build configuration list for PBXNativeTarget "TopoBroadcast" */;
 			buildPhases = (
 				3F190D52F70B3277BE059DA6 /* Sources */,
+				5A003BC937CF40F28B6FE0CA /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -2421,6 +2457,7 @@
 			);
 			name = TopoBroadcast;
 			packageProductDependencies = (
+				245DBE5D2512C5B6CB6F7E33 /* TopoIdentity */,
 			);
 			productName = TopoBroadcast;
 			productReference = 594F7C6A041FCD7F623CEA79 /* TopoBroadcast.appex */;
@@ -2451,6 +2488,7 @@
 			packageProductDependencies = (
 				3F87D19718887EBA98EA56FA /* TopoCore */,
 				888EB21C6035A4B70F99A527 /* TopoCoreTesting */,
+				28FE632EE02054BB28657619 /* TopoIdentity */,
 				45B7067577746DC49D3FFD8F /* TopoAuth */,
 				FE39E35328B7F68962D1C4D7 /* TopoTurn */,
 				B4CE6500B8E3EE51A150BA5D /* TopoLink */,
@@ -2496,6 +2534,7 @@
 			);
 			name = TopoWidgets;
 			packageProductDependencies = (
+				457272CEDC4B17DBA206667B /* TopoIdentity */,
 				DE995C34BD989EFC03D1C76C /* TopoMascot */,
 			);
 			productName = TopoWidgets;
@@ -2518,6 +2557,7 @@
 			);
 			name = TopoWatch;
 			packageProductDependencies = (
+				CB6872276431D2973096649B /* TopoIdentity */,
 				7C22D3C31068651AA320F6FC /* TopoAuth */,
 				783E689C1554D54D945E0F11 /* TopoCore */,
 			);
@@ -2550,6 +2590,7 @@
 			buildPhases = (
 				8A3CED123D6754FDEE7D2DEE /* Sources */,
 				702A0D82B3570E36192977AB /* Resources */,
+				638A6A39B3131E10BA04DD3F /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -2557,6 +2598,7 @@
 			);
 			name = TopoWatchWidgets;
 			packageProductDependencies = (
+				8339B8DB02D79D144F7CE392 /* TopoIdentity */,
 			);
 			productName = TopoWatchWidgets;
 			productReference = 738BC8AD7B6AE57B9135A057 /* TopoWatchWidgets.appex */;
@@ -3775,7 +3817,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.share;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).share";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -3837,12 +3879,12 @@
 		37C8183007F784BB2FCAE2B2 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "$(TOPO_ICON)";
 				CODE_SIGN_ENTITLEMENTS = Apps/TopoWatch.entitlements;
 				INFOPLIST_FILE = Apps/TopoWatch/Info.plist;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_WKApplication = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.watch;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).watch";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = 4;
@@ -3861,7 +3903,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.broadcast;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).broadcast";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -3870,7 +3912,7 @@
 		40AFCC42EF1D6DDF5026E9D3 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "$(TOPO_ICON)";
 				CODE_SIGN_ENTITLEMENTS = Apps/TopoiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -3895,7 +3937,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID)";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -3920,7 +3962,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).widgets";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -3969,7 +4011,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).widgets";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -4003,7 +4045,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.assets;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).assets";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -4076,7 +4118,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Topo;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(TOPO_NAME)";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 0.1;
@@ -4087,6 +4129,10 @@
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
+				TOPO_ICON = AppIcon;
+				TOPO_ID = zone.hexagon.topo;
+				TOPO_NAME = Topo;
+				TOPO_SCHEME = topo;
 				TVOS_DEPLOYMENT_TARGET = 17.0;
 				WATCHOS_DEPLOYMENT_TARGET = 10.0;
 			};
@@ -4103,7 +4149,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.watch.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).watch.widgets";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = 4;
@@ -4122,7 +4168,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.share;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).share";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -4155,7 +4201,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.broadcast;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).broadcast";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -4215,7 +4261,7 @@
 		A990BFE2342E0CF64AF71842 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "$(TOPO_ICON)";
 				CODE_SIGN_ENTITLEMENTS = Apps/TopoiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -4240,7 +4286,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID)";
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -4331,7 +4377,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.assets;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).assets";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -4377,12 +4423,12 @@
 		F423F580A5DF08BE57EC1D31 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "$(TOPO_ICON)";
 				CODE_SIGN_ENTITLEMENTS = Apps/TopoWatch.entitlements;
 				INFOPLIST_FILE = Apps/TopoWatch/Info.plist;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_WKApplication = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.watch;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).watch";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = 4;
@@ -4445,7 +4491,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Topo;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(TOPO_NAME)";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 0.1;
@@ -4457,6 +4503,10 @@
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
+				TOPO_ICON = AppIcon;
+				TOPO_ID = zone.hexagon.topo;
+				TOPO_NAME = Topo;
+				TOPO_SCHEME = topo;
 				TVOS_DEPLOYMENT_TARGET = 17.0;
 				WATCHOS_DEPLOYMENT_TARGET = 10.0;
 			};
@@ -4473,7 +4523,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.watch.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TOPO_ID).watch.widgets";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = 4;
@@ -4725,9 +4775,21 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = TopoCore;
 		};
+		18C461F7DD6C58E4AF393ABC /* TopoIdentity */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TopoIdentity;
+		};
 		1E0520175AF5BA83DF7E9611 /* TopoProxy */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = TopoProxy;
+		};
+		245DBE5D2512C5B6CB6F7E33 /* TopoIdentity */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TopoIdentity;
+		};
+		28FE632EE02054BB28657619 /* TopoIdentity */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TopoIdentity;
 		};
 		3F4F449C8FB0A054DAD1B18D /* TopoUserland */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -4740,6 +4802,10 @@
 		456A652A469857DACC9DA2C9 /* TopoCoreTesting */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = TopoCoreTesting;
+		};
+		457272CEDC4B17DBA206667B /* TopoIdentity */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TopoIdentity;
 		};
 		45B7067577746DC49D3FFD8F /* TopoAuth */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -4777,6 +4843,10 @@
 		7C767439B30ED0E6848AC6D4 /* TopoTools */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = TopoTools;
+		};
+		8339B8DB02D79D144F7CE392 /* TopoIdentity */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TopoIdentity;
 		};
 		888EB21C6035A4B70F99A527 /* TopoCoreTesting */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -4818,6 +4888,10 @@
 		C397A5056727C7C66CD989BC /* TopoUserland */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = TopoUserland;
+		};
+		CB6872276431D2973096649B /* TopoIdentity */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TopoIdentity;
 		};
 		CBD2D6444E070604419558E1 /* TopoMascot */ = {
 			isa = XCSwiftPackageProductDependency;
