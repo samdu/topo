@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 keys=(NSRemindersFullAccessUsageDescription NSCalendarsFullAccessUsageDescription
       NSContactsUsageDescription NSLocationWhenInUseUsageDescription NSHomeKitUsageDescription
       NSLocalNetworkUsageDescription NSPhotoLibraryUsageDescription NSPhotoLibraryAddUsageDescription
-      NSAlarmKitUsageDescription)
+      NSAppleMusicUsageDescription NSAlarmKitUsageDescription)
 
 # What every bundle says of which Topo it is (scripts/check-identity.py): its ID's suffix, then the
 # file. The keys a fixture has already are left as they are.
