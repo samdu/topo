@@ -144,9 +144,9 @@ enum Speakable {
             .joined(separator: "\n")
     }
 
-    /// Prose by the rules for bare text, a line at a time.
+    /// Prose by the rules for bare text, a line at a time, at every break the voice cuts a line at.
     private static func saidByLine(_ prose: String) -> String {
-        prose.split(separator: "\n", omittingEmptySubsequences: false)
+        prose.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map { outsideAddresses(String($0), Self.bare) }
             .joined(separator: "\n")
     }

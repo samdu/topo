@@ -322,6 +322,8 @@ final class SpeakableTests: XCTestCase {
             "Flight level [35000](https://example.com/fl)\nfeet is cruising. Done.",
             "At 25000&nbsp;\nfeet up. Done.",
             "Front desk: 555 0123\nCode for the gate: 4821. Done.",
+            "At 25000\u{2028}feet up. Done.",
+            "Up 12345\u{0B}%. Done.",
         ]
         for reply in replies {
             let whole = Speaker.spoken(reply).map(\.text)
