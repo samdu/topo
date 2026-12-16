@@ -2,6 +2,7 @@ import BackgroundTasks
 import Foundation
 import TopoAuth
 import TopoCore
+import TopoIdentity
 
 /// The phone's copy of the person's slots: every `Surface` record, whoever saved it — the hub's
 /// mind, another phone, this phone's own write come back, a toggle tapped anywhere — kept in the
@@ -20,7 +21,7 @@ import TopoCore
 @MainActor
 enum PhoneSurfaces {
     /// The background refresh's task, permitted in the Info.plist.
-    nonisolated static let refreshIdentifier = "zone.hexagon.topo.surfaces"
+    nonisolated static let refreshIdentifier = TopoIdentity.current.surfacesTask
 
     static let fetches = SurfaceFetches(fetch: { await fetch() }, schedule: { date in
         // A signed-out phone's group is empty and stays so: no refresh is asked for it.

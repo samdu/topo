@@ -1,5 +1,6 @@
 import ReplayKit
 import SwiftUI
+import TopoIdentity
 
 /// The settings row a screen share is started from: the system's own broadcast button, set to
 /// Topo's extension, which puts up the system's sheet. The person presses it and the sheet's
@@ -45,7 +46,7 @@ struct BroadcastButton: UIViewRepresentable {
     var tint: Color
     var side: CGFloat
 
-    static let broadcast = "zone.hexagon.topo.broadcast"
+    static let broadcast = TopoIdentity.current.broadcast
 
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
         // The picker sizes its button from the frame it is made with and stretches it from there;

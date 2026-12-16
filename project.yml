@@ -21,7 +21,15 @@ settings:
     CURRENT_PROJECT_VERSION: 1
     MARKETING_VERSION: 0.1
     GENERATE_INFOPLIST_FILE: true
-    INFOPLIST_KEY_CFBundleDisplayName: Topo
+    # Which Topo this is: the bundle IDs, the app groups, the keychain groups, the plist keys and
+    # the icon below are written in terms of these four, and Swift reads them back off the bundle
+    # (`TopoIdentity`). These are the released app's; Distribution/TopoTest.xcconfig is Topo Test's,
+    # which installs beside it (docs/install.md).
+    TOPO_ID: zone.hexagon.topo
+    TOPO_NAME: Topo
+    TOPO_SCHEME: topo
+    TOPO_ICON: AppIcon
+    INFOPLIST_KEY_CFBundleDisplayName: $(TOPO_NAME)
     ENABLE_USER_SCRIPT_SANDBOXING: true
 packages:
   TopoCore:
@@ -117,6 +125,8 @@ targets:
       # imported only behind DEBUG.
       - package: TopoCore
         product: TopoCoreTesting
+      - package: TopoCore
+        product: TopoIdentity
       - package: TopoAuth
       - package: TopoTurn
       # The nudge to the hub that holds the lease (`HubNudge`), over the LAN.
@@ -182,7 +192,7 @@ targets:
         # that reads the person's widget slots behind Topo (Apps/Topo/PhoneSurfaces.swift), under the
         # `fetch` mode above. Not a key Xcode generates, so it is here, and
         # `scripts/check-built-plist.sh` reads it off the product.
-        BGTaskSchedulerPermittedIdentifiers: [zone.hexagon.topo.turn.*, zone.hexagon.topo.surfaces]
+        BGTaskSchedulerPermittedIdentifiers: [$(TOPO_ID).turn.*, $(TOPO_ID).surfaces]
         # The memory is an Obsidian vault, and the folder it mirrors is `<Documents>/Vault` in
         # this container. These two keys are what put that folder in Files under On My iPhone ›
         # Topo and let an editor open it in place, which is how the person reads and writes the
@@ -195,6 +205,11 @@ targets:
         # and every TestFlight upload would carry the same build number (docs/testflight.md).
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Which Topo this is, which Swift reads (`TopoIdentity`) and `scripts/check-built-plist.sh`
+        # reads off every bundle that has code of Topo's.
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         # The commit this build's source is, which the About screen names as the corresponding
         # source the GPL asks for; `scripts/archive-upload.sh` and the ota experiment's
         # `publish-topo.sh` pass it, and it is empty in a build from Xcode. The channel is the
@@ -205,8 +220,8 @@ targets:
         # `topo://open` and `topo://cue?…`, which the widgets open (Apps/Widgets/WidgetIntents.swift).
         # No setting generates this key, so it is here, and `scripts/check-built-plist.sh` reads it.
         CFBundleURLTypes:
-          - CFBundleURLName: zone.hexagon.topo
-            CFBundleURLSchemes: [topo]
+          - CFBundleURLName: $(TOPO_ID)
+            CFBundleURLSchemes: [$(TOPO_SCHEME)]
         # A control's `request` reaches any URL the mind names, plain `http` on the home network
         # included (Apps/Topo/ControlRequest.swift). No setting generates this key either.
         NSAppTransportSecurity:
@@ -226,12 +241,12 @@ targets:
         # The voice's model is an Apple-hosted Background Assets pack (`phonon-40m-en`, essential,
         # docs/voice.md), fetched by TopoAssets into the app group these name. None is a key Xcode
         # generates, and `scripts/check-built-plist.sh` reads all three off the product.
-        BAAppGroupID: group.zone.hexagon.topo
+        BAAppGroupID: group.$(TOPO_ID)
         BAHasManagedAssetPacks: true
         BAUsesAppleHosting: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID)
         # The bundles' embed writes into the product's resources folder (postBuildScripts above).
         ENABLE_USER_SCRIPT_SANDBOXING: false
         TOPO_SOURCE_COMMIT: ""
@@ -243,7 +258,7 @@ targets:
         # no x86_64 one, so a generic simulator build of this target is arm64 only.
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: $(TOPO_ICON)
         CODE_SIGN_ENTITLEMENTS: Apps/TopoiOS.entitlements
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Topo listens when you press the microphone, so it can hear what you forgot.
         # The phone's own tools (`topo` in the guest): each asked for by the first call that needs it,
@@ -284,22 +299,27 @@ targets:
       - path: Design/topo-mark.svg
         buildPhase: resources
     dependencies:
+      - package: TopoCore
+        product: TopoIdentity
       - package: TopoMascot
     info:
       path: Apps/Widgets/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: Apps/Widgets/TopoWidgets.entitlements
       properties:
-        com.apple.security.application-groups: [group.zone.hexagon.topo]
+        com.apple.security.application-groups: [group.$(TOPO_ID)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.widgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).widgets
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # The voice's downloader (docs/voice.md): Background Assets' own managed extension for the
@@ -313,7 +333,7 @@ targets:
     info:
       path: Apps/Assets/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         EXAppExtensionAttributes:
@@ -321,10 +341,10 @@ targets:
     entitlements:
       path: Apps/Assets/TopoAssets.entitlements
       properties:
-        com.apple.security.application-groups: [group.zone.hexagon.topo]
+        com.apple.security.application-groups: [group.$(TOPO_ID)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.assets
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).assets
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # Topo's screen share (docs/guest.md, `topo screen`): a ReplayKit broadcast upload extension the
@@ -338,12 +358,18 @@ targets:
       - Apps/Shared/ScreenStore.swift
       - Apps/Shared/ScreenSampler.swift
       - Apps/Shared/ScreenWatch.swift
+    dependencies:
+      - package: TopoCore
+        product: TopoIdentity
     info:
       path: Apps/Broadcast/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.broadcast-services-upload
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
@@ -351,10 +377,10 @@ targets:
     entitlements:
       path: Apps/Broadcast/TopoBroadcast.entitlements
       properties:
-        com.apple.security.application-groups: [group.zone.hexagon.topo]
+        com.apple.security.application-groups: [group.$(TOPO_ID)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.broadcast
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).broadcast
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # Topo in another app's share sheet (docs/harness.md, *The share sheet*): it keeps the one thing
@@ -369,12 +395,18 @@ targets:
       - Apps/Shared/ShareIntake.swift
       - Apps/Shared/ShareSheetModel.swift
       - Apps/Shared/ShareSheet.swift
+    dependencies:
+      - package: TopoCore
+        product: TopoIdentity
     info:
       path: Apps/Share/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
@@ -387,10 +419,10 @@ targets:
     entitlements:
       path: Apps/Share/TopoShare.entitlements
       properties:
-        com.apple.security.application-groups: [group.zone.hexagon.topo]
+        com.apple.security.application-groups: [group.$(TOPO_ID)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.share
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).share
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # A notice's buttons on the phone (docs/plans/notifications.md): a notification content
@@ -407,9 +439,12 @@ targets:
     info:
       path: Apps/Notice/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NoticeViewController
@@ -419,7 +454,7 @@ targets:
             UNNotificationExtensionDefaultContentHidden: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.notice
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).notice
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   TopoWatch:
@@ -442,6 +477,8 @@ targets:
       - path: Design/topo-mark.svg
         buildPhase: resources
     dependencies:
+      - package: TopoCore
+        product: TopoIdentity
       - package: TopoAuth
       - package: TopoCore
       # The complications and the Smart Stack's cards, embedded in the watch app.
@@ -454,24 +491,27 @@ targets:
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         # `topo://open` and `topo://cue?…`, which a whole watch widget's `tap` opens; no setting
         # generates this key, and `scripts/check-built-plist.sh --watch` reads it.
         CFBundleURLTypes:
-          - CFBundleURLName: zone.hexagon.topo.watch
-            CFBundleURLSchemes: [topo]
+          - CFBundleURLName: $(TOPO_ID).watch
+            CFBundleURLSchemes: [$(TOPO_SCHEME)]
         # The phone app this one is the companion of, which is what installs it from the phone;
         # it still runs on its own, since it reads CloudKit itself and never asks the phone.
         # Neither key is one Xcode generates from a setting, and `scripts/check-built-plist.sh`
         # reads both off the phone's product.
-        WKCompanionAppBundleIdentifier: zone.hexagon.topo
+        WKCompanionAppBundleIdentifier: $(TOPO_ID)
         WKRunsIndependentlyOfCompanionApp: true
         # The name under the icon on the watch and in the Watch app, not the target's.
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.watch
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).watch
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: $(TOPO_ICON)
         # The container, the watch's own app group (app groups do not cross devices) and the push.
         CODE_SIGN_ENTITLEMENTS: Apps/TopoWatch.entitlements
         INFOPLIST_KEY_WKApplication: true
@@ -495,21 +535,27 @@ targets:
       - Apps/Shared/OctopusMark.swift
       - path: Design/topo-mark.svg
         buildPhase: resources
+    dependencies:
+      - package: TopoCore
+        product: TopoIdentity
     info:
       path: Apps/TopoWatchWidgets/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: Apps/TopoWatchWidgets/TopoWatchWidgets.entitlements
       properties:
-        com.apple.security.application-groups: [group.zone.hexagon.topo.watch]
+        com.apple.security.application-groups: [group.$(TOPO_ID).watch]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.watch.widgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).watch.widgets
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
   # The watch's own logic — the slots' cache and fetch, the cue drain, the watch's default — and
   # the shared reader built for watchOS, against the in-memory database. Hosted by the watch app,

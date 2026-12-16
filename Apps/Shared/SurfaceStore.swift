@@ -1,5 +1,8 @@
 #if os(iOS) || os(watchOS) || os(macOS)
 import Foundation
+#if os(iOS) || os(watchOS)
+import TopoIdentity
+#endif
 
 /// The mind's widgets on disk: the `Surfaces` folder in the app group `group.zone.hexagon.topo`,
 /// which the app writes and the widget extension reads. On the watch the same layout is kept in
@@ -32,9 +35,9 @@ import Foundation
 /// `completeUntilFirstUserAuthentication`: a lock-screen widget draws after the first unlock.
 struct SurfaceStore: Sendable {
     #if os(watchOS)
-    static let appGroup = "group.zone.hexagon.topo.watch"
+    static let appGroup = TopoIdentity.current.watchAppGroup
     #elseif os(iOS)
-    static let appGroup = "group.zone.hexagon.topo"
+    static let appGroup = TopoIdentity.current.appGroup
     #endif
     /// The placeable widget kind, `TopoSurface`, which `SurfaceReloader` reloads.
     static let kind = "TopoSurface"

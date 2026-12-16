@@ -85,6 +85,16 @@ final class ActivityDocumentTests: XCTestCase {
         XCTAssertFalse(read(#"{"version": 2, "tracker": \#(TrackerFixtures.wiki)}"#).readable)
     }
 
+    /// An activity has no timeline to redraw `minutes` by, so the number would stand still.
+    func testMinutesInARegionAreDrawnRelative() throws {
+        let reading = read(#"{"families": {"lockScreen": {"kind": "text", "date": "2026-11-01T06:00:00Z", "dateStyle": "minutes", "past": "gone"}}}"#)
+        XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.first?.contains("dateStyle is minutes") == true, "\(reading.notes)")
+        guard case .text(let text)? = reading.document.layout.regions[.lockScreen] else { return XCTFail("not a text") }
+        XCTAssertEqual(text.dateStyle, .relative)
+        XCTAssertNil(text.past)
+    }
+
     func testTheLayoutRoundTripsThroughTheState() throws {
         let reading = read(##"{"families": {"lockScreen": {"kind": "text", "text": "Tea", "style": "headline"}, "islandCompactTrailing": {"kind": "text", "date": "2026-11-01T06:00:00Z", "dateStyle": "timer"}}, "tint": ["#112233", "#445566"]}"##)
         let state = ActivityState(reading.document, tracker: nil)

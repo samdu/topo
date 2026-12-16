@@ -44,8 +44,12 @@ struct WidgetContext: Sendable {
     var failed: Set<String> = []
     /// The drawn document's `relevance`, handed to WidgetKit for the Smart Stack's order.
     var relevance: Double?
-    /// The moment the entry stands for, where a progress bar's caret is drawn in its window.
+    /// The moment the entry stands for: where a progress bar's caret is drawn in its window, and
+    /// what a text's `minutes` are counted from.
     var now = Date()
+    /// No entry comes after this one (the watch's Smart Stack card), so `minutes` would stand still:
+    /// to a time still ahead it is drawn `relative`, which the system ticks.
+    var standsAlone = false
 }
 
 /// The one switch from a node to what draws it, the same on the home screen, on the lock screen
@@ -123,7 +127,9 @@ struct WidgetNodeView: View {
 
     private func words(_ text: WidgetNode.Text) -> Text {
         guard let date = text.date else { return Text(verbatim: text.text) }
-        let drawn = Text(date, style: Self.dateStyles[text.dateStyle] ?? .relative)
+        let drawn = text.dateStyle == .minutes && !(context.standsAlone && date > context.now)
+            ? Text(verbatim: text.minutes(to: date, at: context.now))
+            : Text(date, style: Self.dateStyles[text.dateStyle] ?? .relative)
         return text.text.isEmpty ? drawn : Text(verbatim: text.text + " ") + drawn
     }
 
@@ -139,6 +145,7 @@ struct WidgetNodeView: View {
     static let designs: [WidgetNode.Text.Design: Font.Design] = [
         .default: .default, .rounded: .rounded, .monospaced: .monospaced, .serif: .serif,
     ]
+    /// The styles the system draws and ticks; `minutes` is drawn from the entry's moment.
     static let dateStyles: [WidgetNode.Text.DateStyle: Text.DateStyle] = [
         .relative: .relative, .timer: .timer, .time: .time, .date: .date,
     ]

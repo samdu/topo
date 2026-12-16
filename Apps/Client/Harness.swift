@@ -483,6 +483,7 @@ final class Harness {
         log = TurnLog(database: self.database)
         relay.writing = { [weak self] in self?.follow($0) }
         relay.heard = { [weak self] in self?.follow($0) }
+        relay.spoken = { [weak self] in self?.spokenNonces.contains($0) ?? false }
         spokenNonces = defaults.stringArray(forKey: Self.spokenKey) ?? []
         if let data = defaults.data(forKey: Self.outboxKey),
            let saved = try? JSONDecoder().decode([Outgoing].self, from: data) {
@@ -511,7 +512,8 @@ final class Harness {
         let relay = GuestRelay()
         let bridge = GuestBridge(conversation: conversation, ledger: ledger,
                                  observe: { activity in await relay.tell(activity) },
-                                 heard: { heard in await relay.tell(heard) })
+                                 heard: { heard in await relay.tell(heard) },
+                                 spoken: { nonce in await relay.isSpoken(nonce) })
         return (bridge, relay)
     }
 
@@ -2280,7 +2282,11 @@ final class GuestRelay {
     var writing: (@MainActor (GuestActivity) -> Void)?
     /// And for what became of words given to the guest ahead of their turn.
     var heard: (@MainActor (GuestHeard) -> Void)?
+    /// Whether the turn said under a nonce is marked spoken (`Harness.markSpoken`), which the
+    /// guest is told beside its words (`SpokenTurn`).
+    var spoken: (@MainActor (String) -> Bool)?
     nonisolated init() {}
+    func isSpoken(_ nonce: String) -> Bool { spoken?(nonce) ?? false }
     func tell(_ what: GuestHeard) { heard?(what) }
     func tell(_ activity: GuestActivity) {
         writing?(activity)
