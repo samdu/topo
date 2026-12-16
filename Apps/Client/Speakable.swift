@@ -181,7 +181,7 @@ enum Speakable {
     /// and digit after them (`£4.505`, `$2.50m`), and no letter, `$` or dash against either end
     /// (`US$4.50`, `$4.50-$5.00`, which would read as "fifty-5").
     private static let amount = try! NSRegularExpression(
-        pattern: #"(?<![\w$\-–])([$£€])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\.([0-9]{2})(?![[0-9]\p{L}\-–]|[.,][0-9])"#)
+        pattern: #"(?<![\w$\-–—])([$£€])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\.([0-9]{2})(?![[0-9]\p{L}\-–—]|[.,][0-9])"#)
 
     /// A currency's major unit, one and many, and its minor unit, one and many.
     private static let units: [String: (major: (String, String), minor: (String, String))] = [
@@ -252,7 +252,7 @@ enum Speakable {
     /// (`25000 feet`, `86400 seconds`, `873000 people`). Four digits or fewer are a year or a
     /// quantity.
     private static let code = try! NSRegularExpression(
-        pattern: #"(?<![\w$£€.,/:@#=?&\-])[0-9]{5,}(?![\w]|\s?%|[.,/:\-]\S|\s?(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?)\b|\s?°)"#)
+        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[0-9]{5,}(?![\w]|\h*%|[.,/:\-–—]\S|\h*(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?)\b|\h*°)"#)
 
     /// Every bare run of five digits or more said a digit at a time, as words ("four eight two
     /// nine one three"): Phonon reads such a run as a quantity ("482 thousand 913"). Phone numbers

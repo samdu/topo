@@ -147,6 +147,8 @@ final class SpeakableTests: XCTestCase {
             ("It raised £1.25bn.", "It raised £1.25bn."),
             ("It costs US$4.50.", "It costs US$4.50."),
             ("It costs $4.50-$5.00.", "It costs $4.50-$5.00."),
+            ("It costs $4.50–$5.00.", "It costs $4.50–$5.00."),
+            ("It costs $4.50—$5.00.", "It costs $4.50—$5.00."),
             ("It costs $4.50 to $5.00.", "It costs 4 dollars fifty to 5 dollars."),
         ])
     }
@@ -232,10 +234,15 @@ final class SpeakableTests: XCTestCase {
             ("Ticket ABC-12345.", "Ticket ABC-12345."),
             ("Ticket #12345.", "Ticket #12345."),
             ("Order 12345-678.", "Order 12345-678."),
+            ("Rows 10000–20000.", "Rows 10000–20000."),
             ("It is 1987.", "It is 1987."),
             ("Run `echo 12345`.", "Run echo one two three four five."),
             ("Open `IMG_12345.jpg`.", "Open IMG_12345 dot jpg."),
             ("At 25000 feet, for 86400 seconds.", "At 25000 feet, for 86400 seconds."),
+            // However much space stands between a quantity and its unit (`words` collapses it after).
+            ("At 25000  feet.", "At 25000 feet."),
+            ("About 873000\t people.", "About 873000 people."),
+            ("Up 12345  %.", "Up 12345 %."),
             ("About 873000 people and 1000000 users.", "About 873000 people and 1000000 users."),
             // Digits of another script are not read out as a code.
             ("Code ١٢٣٤٥ now.", "Code ١٢٣٤٥ now."),
