@@ -9,6 +9,7 @@
     {"kind": "text", "text": "Due", "style": "caption", "date": "2030-06-15T12:00:00Z", "dateStyle": "date"},
     {"kind": "progress", "value": 0.7},
     {"kind": "divider"},
+    {"kind": "chart", "series": [{"points": [[0, 2], [1, 5], [2, 3], [3, 6]], "colour": "secondary"}], "band": {"points": [[0, 1, 4], [3, 4, 7]]}},
     {"kind": "hstack", "spacing": 6, "children": [
       {"kind": "glyph", "symbol": "trash", "colour": "primary", "size": 16},
       {"kind": "shape", "colour": ["#8D5B86", "#CD96C4"], "width": 16, "height": 16, "corner": 4},

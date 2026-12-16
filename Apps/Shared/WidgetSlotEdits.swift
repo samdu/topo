@@ -266,7 +266,7 @@ struct WidgetSlotEdits: Sendable {
     Families: \(WidgetFamilyName.allCases.filter { $0 != .accessoryCorner }.map(\.rawValue).joined(separator: ", ")).
     A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
     Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them.
-    Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, topo, spacer, divider, button, toggle, link.
+    Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, chart, topo, spacer, divider, button, toggle, link.
     A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
     that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say. Its
     "thickness" (1 to 32 points) and "track" (the colour of the part not filled) style the bar; make the track
@@ -279,6 +279,14 @@ struct WidgetSlotEdits: Sendable {
     the whole minutes until it, rounded down, a bare number counting down by itself with no set, then 0, or
     the text's "past" ("gone", say) once it has come. A number a text: three departures are three texts. The watch's Smart
     Stack card cannot count, and draws a time ahead as relative.
+    A chart draws lines: "series": up to \(WidgetDocument.seriesLimit) of {"points": [[x, y], …], "colour", "width" (0.5 to 8), "dashed": true}, with
+    "band": {"points": [[x, low, high], …], "colour"} shaded behind them, "markers": up to \(WidgetDocument.markLimit) of
+    {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}]}.
+    x and y are plain numbers within a billion of 0 (an hour, a degree; not seconds since 1970), at most \(WidgetDocument.pointLimit) points a line; a range left out is the points' own.
+    A marker's or a label's text is at most \(WidgetDocument.markTextLimit) characters, and a label wider than its room (an x label the plot's width, a y label four tenths of the chart's) is cut short.
+    A marker's words need about 14 points past its dot, so give y a "max" above the highest one's, and a "min" below the lowest one's that is "below". A chart shares the
+    room with what is beside it, words included, which may wrap or be cut: give it a row of its own. It has no height of
+    its own and takes what the rows above and below it leave, so a column of fixed rows can leave its words too little room to stand apart.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
@@ -335,7 +343,14 @@ struct WidgetSlotEdits: Sendable {
                "label": [{"kind": "glyph", "symbol": "lightbulb"}, {"kind": "text", "text": "Lamp"}],
                "action": {"kind": "run", "topo": ["home", "set", "ACCESSORY-ID", "power"]}},
               {"kind": "link", "id": "open", "label": [{"kind": "text", "text": "Open"}], "action": {"kind": "open"}}
-            ]}
+            ]},
+            {"kind": "chart",
+             "series": [{"points": [[6, 12], [12, 19], [18, 16], [24, 11]], "colour": "primary"},
+                        {"points": [[6, 10], [12, 16], [18, 15], [24, 12]], "colour": "secondary", "width": 1, "dashed": true}],
+             "band": {"points": [[6, 9, 14], [12, 14, 21], [18, 12, 19], [24, 8, 13]]},
+             "markers": [{"x": 12, "y": 19, "text": "19°", "colour": "signal"}],
+             "x": {"labels": [{"at": 6, "text": "06"}, {"at": 12, "text": "12"}, {"at": 18, "text": "18"}, {"at": 24, "text": "24"}]},
+             "y": {"min": 5, "max": 25}}
           ]
         },
         "systemSmall": {

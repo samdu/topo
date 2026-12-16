@@ -105,6 +105,18 @@ struct WidgetDocument: Equatable, Sendable {
     static let sayLimit = 200
     static let labelLimit = 60
     static let relevantLimit = 4
+    static let seriesLimit = 4
+    /// A series' points, or a band's.
+    static let pointLimit = 100
+    /// A chart's markers, and the labels of one of its axes.
+    static let markLimit = 8
+    /// The largest number a chart draws either way, so its ranges are finite and a kept one reads
+    /// back the same: a billion, which seconds since 1970 are past.
+    static let chartBound = 1e9
+    static let markTextLimit = 16
+    /// The narrowest range a chart's axis keeps; one narrower is widened to 1 about its middle,
+    /// or at the bound to the 1 that ends there.
+    static let chartLeastSpan = 1e-6
 
     /// A slot's name and a control's id: `[a-z0-9-]{1,32}`.
     static func isName(_ text: String) -> Bool {
@@ -571,6 +583,7 @@ indirect enum WidgetNode: Equatable, Sendable {
     case gauge(Gauge)
     case progress(Progress)
     case shape(Shape)
+    case chart(Chart)
     case topo(Pose)
     case spacer(min: Double)
     case divider
@@ -687,6 +700,59 @@ indirect enum WidgetNode: Equatable, Sendable {
         }
     }
 
+    /// A line chart: series over a shared x, over a shaded band, with marked points and labelled
+    /// axes. Every number is the document's own unit (an hour of the day, a degree).
+    struct Chart: Equatable, Sendable {
+        struct Point: Equatable, Sendable {
+            var x: Double
+            var y: Double
+        }
+
+        struct Series: Equatable, Sendable {
+            /// In order of x, each x once.
+            var points: [Point]
+            var colour: WidgetColour?
+            var width: Double = 2
+            var dashed = false
+        }
+
+        struct Band: Equatable, Sendable {
+            struct Span: Equatable, Sendable {
+                var x: Double
+                var low: Double
+                var high: Double
+            }
+            /// In order of x, each x once.
+            var spans: [Span]
+            var colour: WidgetColour?
+        }
+
+        struct Marker: Equatable, Sendable {
+            enum Side: String, CaseIterable, Sendable { case above, below }
+            var at: Point
+            var text: String?
+            var side: Side = .above
+            var colour: WidgetColour?
+        }
+
+        struct Axis: Equatable, Sendable {
+            struct Label: Equatable, Sendable {
+                var at: Double
+                var text: String
+            }
+            /// The range drawn, which holds everything the chart draws. `min` is below `max`.
+            var min: Double
+            var max: Double
+            var labels: [Label] = []
+        }
+
+        var series: [Series] = []
+        var band: Band?
+        var markers: [Marker] = []
+        var x = Axis(min: 0, max: 1)
+        var y = Axis(min: 0, max: 1)
+    }
+
     /// A filled shape: a rule, a swatch, a bar, or with both sides given a badge's ground. A side
     /// given is fixed, and one not given takes the room there is.
     struct Shape: Equatable, Sendable {
@@ -713,6 +779,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         case .gauge: "gauge"
         case .progress: "progress"
         case .shape: "shape"
+        case .chart: "chart"
         case .topo: "topo"
         case .spacer: "spacer"
         case .divider: "divider"
@@ -858,6 +925,8 @@ extension WidgetNode {
             if let width = shape.width { object["width"] = width }
             if let height = shape.height { object["height"] = height }
             if shape.form == .rectangle { object["corner"] = shape.corner }
+        case .chart(let chart):
+            object.merge(chart.json) { $1 }
         case .topo(let pose):
             object["pose"] = pose.rawValue
         case .spacer(let min):
@@ -870,6 +939,32 @@ extension WidgetNode {
             object["action"] = control.action.json
             if control.kind == .toggle { object["on"] = control.on }
             if control.unlock { object["unlock"] = true }
+        }
+        return object
+    }
+}
+
+extension WidgetNode.Chart {
+    var json: [String: Any] {
+        func axis(_ axis: Axis) -> [String: Any] {
+            ["min": axis.min, "max": axis.max, "labels": axis.labels.map { ["at": $0.at, "text": $0.text] as [String: Any] }]
+        }
+        var object: [String: Any] = ["x": axis(x), "y": axis(y)]
+        object["series"] = series.map { series in
+            var each: [String: Any] = ["points": series.points.map { [$0.x, $0.y] }, "width": series.width, "dashed": series.dashed]
+            if let colour = series.colour { each["colour"] = colour.json }
+            return each
+        }
+        if let band {
+            var each: [String: Any] = ["points": band.spans.map { [$0.x, $0.low, $0.high] }]
+            if let colour = band.colour { each["colour"] = colour.json }
+            object["band"] = each
+        }
+        object["markers"] = markers.map { marker in
+            var each: [String: Any] = ["x": marker.at.x, "y": marker.at.y, "side": marker.side.rawValue]
+            if let text = marker.text { each["text"] = text }
+            if let colour = marker.colour { each["colour"] = colour.json }
+            return each
         }
         return object
     }
@@ -1066,7 +1161,7 @@ final class WidgetReader {
 
     // MARK: A node
 
-    private static let kinds = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape",
+    private static let kinds = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart",
                                 "topo", "spacer", "divider", "button", "toggle", "link"]
 
     /// One node at `path`, or nil when it is dropped: a kind nothing reads, a control past the
@@ -1102,6 +1197,7 @@ final class WidgetReader {
         case "gauge": made = .gauge(gauge(fields))
         case "progress": made = .progress(progress(fields))
         case "shape": made = .shape(shape(fields))
+        case "chart": made = chart(fields)
         case "topo": made = .topo(fields.named("pose", WidgetNode.Pose.self) ?? .idle)
         case "spacer": made = .spacer(min: fields.number("min", in: 0...64, "a length in points between 0 and 64") ?? 0)
         case "divider": made = .divider
@@ -1258,6 +1354,145 @@ final class WidgetReader {
             else { fields.note("corner", "is a rectangle's, and a capsule's ends are round already, so it was not read") }
         }
         return shape
+    }
+
+    // MARK: A chart
+
+    /// A chart, or nil when no series or band of it can be drawn. What is wrong with one point, one
+    /// marker or one label costs that one; an axis holds everything kept, so nothing is drawn off it.
+    private func chart(_ fields: Fields) -> WidgetNode? {
+        var chart = WidgetNode.Chart()
+        for item in objects(fields, "series", limit: WidgetDocument.seriesLimit) {
+            let points = self.points(item, count: 2, "[x, y]").map { WidgetNode.Chart.Point(x: $0[0], y: $0[1]) }
+            let series = WidgetNode.Chart.Series(points: points, colour: item.colour("colour"),
+                                                 width: item.number("width", in: 0.5...8, "a width in points between 0.5 and 8") ?? 2,
+                                                 dashed: item.bool("dashed") ?? false)
+            item.finish()
+            if points.count > 1 { chart.series.append(series) }
+            else { item.note("points", "has fewer than the two points a line needs, so the series was dropped") }
+        }
+        if let raw = fields.take("band") {
+            if let object = raw as? [String: Any] {
+                let item = Fields(object, "\(fields.path).band", self)
+                let spans = self.points(item, count: 3, "[x, low, high] with low no higher than high") { $0[1] <= $0[2] }
+                    .map { WidgetNode.Chart.Band.Span(x: $0[0], low: $0[1], high: $0[2]) }
+                let band = WidgetNode.Chart.Band(spans: spans, colour: item.colour("colour"))
+                item.finish()
+                if spans.count > 1 { chart.band = band }
+                else { item.note("points", "has fewer than the two points a band needs, so it was dropped") }
+            } else {
+                fields.note("band", "is not an object of points, so no band is drawn")
+            }
+        }
+        for item in objects(fields, "markers", limit: WidgetDocument.markLimit) {
+            let x = item.take("x").flatMap(charted), y = item.take("y").flatMap(charted)
+            let marker = (text: markText(item), side: item.named("side", WidgetNode.Chart.Marker.Side.self) ?? .above, colour: item.colour("colour"))
+            item.finish()
+            guard let x, let y else {
+                note(item.path, "has an x or a y that is not a number within a billion of 0, so the marker was dropped")
+                continue
+            }
+            chart.markers.append(.init(at: .init(x: x, y: y), text: marker.text, side: marker.side, colour: marker.colour))
+        }
+        let spans = chart.band?.spans ?? []
+        let points = chart.series.flatMap(\.points) + chart.markers.map(\.at)
+        chart.x = axis(fields, "x", holding: points.map(\.x) + spans.map(\.x))
+        chart.y = axis(fields, "y", holding: points.map(\.y) + spans.flatMap { [$0.low, $0.high] })
+        guard !chart.series.isEmpty || chart.band != nil else {
+            note(fields.path, "is a chart with no series and no band to draw, and was dropped")
+            return nil
+        }
+        return .chart(chart)
+    }
+
+    /// The objects of a list, at most `limit`, one that is not an object dropped alone.
+    private func objects(_ fields: Fields, _ key: String, limit: Int) -> [Fields] {
+        guard let list = fields.list(key) else { return [] }
+        if list.count > limit { fields.note(key, "has \(list.count), and a chart takes \(limit); the rest were dropped") }
+        return list.prefix(limit).enumerated().compactMap { index, item in
+            let path = "\(fields.path).\(key)[\(index)]"
+            guard let object = item as? [String: Any] else { note(path, "is not an object, and was dropped"); return nil }
+            return Fields(object, path, self)
+        }
+    }
+
+    /// A number a chart draws: bounded, so a range of them is finite.
+    private func charted(_ raw: Any) -> Double? { finite(raw).flatMap { abs($0) <= WidgetDocument.chartBound ? $0 : nil } }
+
+    /// `points` as rows of `count` numbers in order of their x, the first of an x kept. The rows
+    /// refused are one note, since a list of them can be long.
+    private func points(_ fields: Fields, count: Int, _ what: String, where holds: ([Double]) -> Bool = { _ in true }) -> [[Double]] {
+        guard let list = fields.list("points") else { return [] }
+        if list.count > WidgetDocument.pointLimit {
+            fields.note("points", "has \(list.count), over the \(WidgetDocument.pointLimit) a line or a band holds; the rest were dropped")
+        }
+        var seen: Set<Double> = []
+        var refused: [Int] = []
+        var rows: [[Double]] = []
+        for (index, raw) in list.prefix(WidgetDocument.pointLimit).enumerated() {
+            let row = (raw as? [Any])?.compactMap(charted) ?? []
+            if row.count == count, (raw as? [Any])?.count == count, holds(row), seen.insert(row[0]).inserted { rows.append(row) }
+            else { refused.append(index) }
+        }
+        if let first = refused.first {
+            fields.note("points", "has \(refused.count) that \(refused.count == 1 ? "is" : "are") not \(what), of numbers within a billion of 0, each x once, the first at \(first), and dropped")
+        }
+        return rows.sorted { $0[0] < $1[0] }
+    }
+
+    private func markText(_ fields: Fields) -> String? {
+        guard let text = fields.string("text") else { return nil }
+        let limit = WidgetDocument.markTextLimit
+        guard text.count > limit else { return text }
+        fields.note("text", "is \(text.count) characters, and a chart's text holds \(limit), so it was cut")
+        return String(text.prefix(limit))
+    }
+
+    /// One axis: the range asked for, widened with a note to hold `values`, or theirs when none was.
+    private func axis(_ fields: Fields, _ key: String, holding values: [Double]) -> WidgetNode.Chart.Axis {
+        var axis = WidgetNode.Chart.Axis(min: values.min() ?? 0, max: values.max() ?? 1)
+        var item: Fields?
+        if let raw = fields.take(key) {
+            if let object = raw as? [String: Any] { item = Fields(object, "\(fields.path).\(key)", self) }
+            else { fields.note(key, "is not an object of min, max and labels, so the axis is the points' own") }
+        }
+        if let item {
+            let bounds = -WidgetDocument.chartBound...WidgetDocument.chartBound
+            let low = item.number("min", in: bounds, "a number"), high = item.number("max", in: bounds, "a number")
+            if let low, let high, low >= high {
+                item.note("max", "is not above min, so the axis is the points' own")
+            } else {
+                if let low {
+                    if low > axis.min { item.note("min", "is \(low), above a point at \(axis.min), and the axis starts there") }
+                    axis.min = min(low, axis.min)
+                }
+                if let high {
+                    if high < axis.max { item.note("max", "is \(high), below a point at \(axis.max), and the axis ends there") }
+                    axis.max = max(high, axis.max)
+                }
+            }
+        }
+        // One value has no range, and one narrower than a millionth is too narrow to hand a chart's
+        // scale: either is drawn in a range of 1, centred on it, or at the bound a kept range is
+        // read back within, the range of 1 that ends there.
+        if axis.max - axis.min < WidgetDocument.chartLeastSpan {
+            let bound = WidgetDocument.chartBound, middle = axis.min / 2 + axis.max / 2
+            (axis.min, axis.max) = middle + 0.5 > bound ? (bound - 1, bound)
+                : middle - 0.5 < -bound ? (-bound, -bound + 1) : (middle - 0.5, middle + 0.5)
+        }
+        if let item {
+            for label in objects(item, "labels", limit: WidgetDocument.markLimit) {
+                let at = label.take("at").flatMap(charted), text = markText(label)
+                label.finish()
+                guard let at, let text, at >= axis.min, at <= axis.max else {
+                    note(label.path, "is not {\"at\": a number on the axis, \"text\": words}, and was dropped")
+                    continue
+                }
+                axis.labels.append(.init(at: at, text: text))
+            }
+            item.finish()
+        }
+        return axis
     }
 
     private static func clamp(_ value: Double, _ low: Double, _ high: Double, _ fields: Fields, _ key: String) -> Double {
