@@ -100,7 +100,7 @@ final class SignOutTests: XCTestCase {
         try await SurfaceRecords(database: records).save(SurfaceRecord(slot: "demo", document: kept.text, revision: kept.revision,
                                                                        updated: Date(), runner: "phone"), over: .none)
         let signOut = SignOut(moveEpoch: { login.moveEpoch() }, stopSpeaking: {}, forgetShares: {}, forgetHarness: {}, forgetMemory: {},
-                              runTeardowns: { login.runTeardowns() }, forgetSurfaces: { reloader.forget(store) },
+                              runTeardowns: { login.runTeardowns() }, forgetSurfaces: { reloader.forget(store, because: .signOut) },
                               forgetConnections: {}, forgetLogin: {})
         await signOut.act()
         await sync.flush()
