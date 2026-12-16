@@ -307,6 +307,11 @@ final class SpeakableTests: XCTestCase {
             "Done. At 25000\nfeet up. Then more.",
             "At 25000\nCode 48291\nkm away. Done.",
             "Code 48291\n\nMinutes later. Done.",
+            "At **25000**\nfeet up. Done.",
+            "Up *12345*\n%. Done.",
+            "At _25000_\nkm. Done.",
+            "At 25000\\\nfeet. Done.",
+            "A 12345. \nNext. Done.",
         ]
         for reply in replies {
             let whole = Speaker.spoken(reply).map(\.text)
