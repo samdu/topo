@@ -397,8 +397,9 @@ final class Harness {
         /// The words as they go to the log and to the guest ahead of their turn: the text, with
         /// the spoken mark ahead of it when it was said and its reply will be read aloud
         /// (`SpokenMark`), which is how every device that answers it knows. The row, the line's
-        /// readers and the outbox keep the text alone.
-        var logged: String { spoken == true ? SpokenMark.marked(text) : text }
+        /// readers and the outbox keep the text alone. A typed turn's text that begins with the
+        /// mark's form goes escaped (`SpokenMark.typed`).
+        var logged: String { spoken == true ? SpokenMark.marked(text) : SpokenMark.typed(text) }
     }
     private static let outboxKey = "topo.harness.outbox"
     /// Where this device stood with the lease when it last asked (`TurnRunner.Standing`), kept

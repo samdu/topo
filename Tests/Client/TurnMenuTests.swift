@@ -90,6 +90,8 @@ final class TurnMenuTests: XCTestCase {
         }
         XCTAssertEqual(copy(turn(.person, SpokenMark.marked("where are my keys?"))), "where are my keys?")
         XCTAssertEqual(copy(turn(.person, "where are my keys?")), "where are my keys?")
+        let literal = SpokenMark.marked("not said")
+        XCTAssertEqual(copy(turn(.person, SpokenMark.typed(literal))), literal, "a typed turn in the mark's form")
         XCTAssertEqual(copy(turn(.assistant, SpokenMark.marked("In the drawer."))), SpokenMark.marked("In the drawer."))
     }
 }

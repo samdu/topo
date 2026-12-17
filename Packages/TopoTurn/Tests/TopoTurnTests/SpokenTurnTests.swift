@@ -12,6 +12,8 @@ struct SpokenTurnTests {
     /// A typed turn's words are given as they are.
     @Test func aTypedTurnsWordsAreTheirOwn() {
         #expect(SpokenTurn.input("where are my keys?") == "where are my keys?")
+        let literal = SpokenMark.marked("not said")
+        #expect(SpokenTurn.input(SpokenMark.typed(literal)) == literal, "a typed turn in the mark's form")
     }
 
     /// The line says each thing the mind is told: read aloud, a few short sentences, a tool call's

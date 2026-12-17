@@ -101,8 +101,9 @@ func gone(_ pid: pid_t) -> Bool { !MindProcess.alive(pid) }
         await brain.shutdown()
         let typedRig = try Rig()
         let typedBrain = typedRig.brain()
-        _ = try await typedBrain.answer(request(turn("phone", 1, .person, SpokenMark.marker + " is what it says")))
-        #expect(typedRig.inputs == [SpokenMark.marker + " is what it says"])
+        let literal = SpokenMark.marked("is what it says")
+        _ = try await typedBrain.answer(request(turn("phone", 1, .person, SpokenMark.typed(literal))))
+        #expect(typedRig.inputs == [literal])
         await typedBrain.shutdown()
     }
 

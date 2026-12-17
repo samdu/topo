@@ -22,6 +22,34 @@ import Testing
         }
     }
 
+    /// A typed turn that begins with the mark's form is written escaped, as the fixture holds it,
+    /// and reads back as typed, as its own words.
+    @Test func aTypedTurnInTheMarksFormIsWrittenEscaped() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/spoken-turn.json")
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: String])
+        let (text, words) = (try #require(json["typedText"]), try #require(json["typedWords"]))
+        #expect(SpokenMark.typed(words) == text)
+        #expect(!SpokenMark.isSpoken(text))
+        #expect(SpokenMark.words(in: text) == words)
+    }
+
+    /// Every typed string comes back as typed, and every spoken one as said, escapes and all; only
+    /// a string that reaches the mark's form through escapes gains one.
+    @Test func everyStringRoundTrips() {
+        let form = SpokenMark.marker + "\n\n"
+        for words in ["where are my keys?", "", form, form + "x", "\\" + form + "x", "\\\\" + form, "\\x",
+                      "\\", " " + form, SpokenMark.marker, String(form.dropLast()) + "x"] {
+            let typed = SpokenMark.typed(words)
+            #expect(!SpokenMark.isSpoken(typed), "\(words.debugDescription) typed reads as spoken")
+            #expect(SpokenMark.words(in: typed) == words, "\(words.debugDescription) typed")
+            #expect(SpokenMark.isSpoken(SpokenMark.marked(words)))
+            #expect(SpokenMark.words(in: SpokenMark.marked(words)) == words, "\(words.debugDescription) said")
+        }
+        #expect(SpokenMark.typed("where are my keys?") == "where are my keys?", "text not in the form is written as it is")
+        #expect(SpokenMark.typed("\\x") == "\\x")
+    }
+
     /// The words under the mark are given back exactly, whitespace and later lines included.
     @Test func theWordsUnderTheMarkAreUntouched() {
         let words = "  first line\n\n[Said aloud]\n\nsecond\n"

@@ -11,6 +11,15 @@ final class SpokenTurnFixtureTests: XCTestCase {
         XCTAssertEqual(try turn(role: "assistant", text: text).words, text, "only a person's turn carries the mark")
     }
 
+    /// A typed turn in the mark's form is logged escaped and drawn as typed.
+    func testATypedTurnInTheMarksFormIsDrawnAsTyped() throws {
+        let url = try XCTUnwrap(Bundle(for: Marker.self).url(forResource: "spoken-turn", withExtension: "json"))
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: String])
+        let (text, words) = (try XCTUnwrap(json["typedText"]), try XCTUnwrap(json["typedWords"]))
+        XCTAssertEqual(try turn(role: "person", text: text).words, words)
+        XCTAssertEqual(try turn(role: "assistant", text: text).words, text)
+    }
+
     private func turn(role: String, text: String) throws -> Turn {
         let fields: [String: Any] = ["device": "phone", "sequence": NSNumber(value: 3), "role": role,
                                      "text": text, "at": Date(timeIntervalSince1970: 1_793_000_000)]

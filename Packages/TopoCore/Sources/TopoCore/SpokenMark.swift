@@ -9,24 +9,46 @@ import Foundation
 /// words takes them without it (`words(in:)`). A build that predates the mark shows it as written.
 /// `Tests/Fixtures/spoken-turn.json` holds the form, and Womble, which reads the log without
 /// TopoCore, is held to the same file.
+///
+/// A typed turn whose text itself begins with the mark's form is written with `escape` ahead of
+/// it (`typed`), and its words are read back without that one escape, so a person's text never
+/// reads as the app's mark and every string a person types comes back as typed. A turn written
+/// before the escape, or by a build that predates it, that begins with the form reads as spoken.
 public enum SpokenMark {
     /// Readable as it stands, to a person on a build that predates the mark and to a mind given
     /// the log's text as it is.
     public static let marker = "[Said aloud]"
 
+    /// Ahead of a typed turn's text that begins with the form, any escapes already there included.
+    public static let escape = "\\"
+
+    private static let form = marker + "\n\n"
+
     /// The text a spoken turn is written to the log with.
     public static func marked(_ words: String) -> String {
-        marker + "\n\n" + words
+        form + words
+    }
+
+    /// The text a typed turn is written to the log with: the words, with one `escape` ahead of
+    /// them when they begin, after any escapes, with the mark's form.
+    public static func typed(_ words: String) -> String {
+        reachesForm(words) ? escape + words : words
     }
 
     /// Whether `text` is a spoken turn's.
     public static func isSpoken(_ text: String) -> Bool {
-        text.hasPrefix(marker + "\n\n")
+        text.hasPrefix(form)
     }
 
-    /// The person's words in `text`: the text without the mark, or the text itself when it has
-    /// none.
+    /// The person's words in `text`: the text without the mark, a typed turn's without the one
+    /// escape `typed` put ahead of it, or the text itself.
     public static func words(in text: String) -> String {
-        isSpoken(text) ? String(text.dropFirst(marker.count + 2)) : text
+        if isSpoken(text) { return String(text.dropFirst(form.count)) }
+        if text.hasPrefix(escape), reachesForm(text) { return String(text.dropFirst(escape.count)) }
+        return text
+    }
+
+    private static func reachesForm(_ text: String) -> Bool {
+        text.drop(while: { String($0) == escape }).hasPrefix(form)
     }
 }

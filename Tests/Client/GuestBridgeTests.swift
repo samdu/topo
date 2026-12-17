@@ -113,10 +113,11 @@ final class GuestBridgeTests: XCTestCase {
     }
 
     /// Through the harness: a turn `markSpoken` marked is logged with the mark and reaches the guest
-    /// with the line, a typed one after it without either, and the row holds the words alone.
+    /// with the line, a typed one after it without either, and the row holds the words alone. A
+    /// typed turn whose words are the mark's form is logged escaped and given as typed.
     func testTheHarnessMarkReachesTheLogAndTheGuest() async throws {
         let db = InMemoryRecordDatabase()
-        let guest = ScriptedGuest(home: home, script: [.reply("In the drawer."), .reply("You're welcome.")])
+        let guest = ScriptedGuest(home: home, script: [.reply("In the drawer."), .reply("You're welcome."), .reply("Noted.")])
         let harness = harness(db, guest)
         let said = harness.willSend("where are my keys?")
         harness.markSpoken(said)
@@ -126,8 +127,13 @@ final class GuestBridgeTests: XCTestCase {
         await harness.retry()
         XCTAssertEqual(guest.inputs.first, "where are my keys?\n\n" + SpokenTurn.line)
         XCTAssertFalse(guest.inputs.last?.contains(SpokenTurn.line) ?? true, "a typed turn was given the line")
+        let literal = SpokenMark.marked("not said")
+        harness.willSend(literal)
+        await harness.retry()
+        XCTAssertEqual(guest.inputs.last, literal, "a typed turn in the mark's form was not given as typed")
         let logged = try await log(db)
-        XCTAssertEqual(logged.filter { $0.role == .person }.map(\.text), [SpokenMark.marked("where are my keys?"), "thanks"])
+        XCTAssertEqual(logged.filter { $0.role == .person }.map(\.text),
+                       [SpokenMark.marked("where are my keys?"), "thanks", SpokenMark.typed(literal)])
     }
 
     // MARK: - Compaction

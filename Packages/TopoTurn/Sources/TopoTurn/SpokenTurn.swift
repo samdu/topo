@@ -25,6 +25,6 @@ public enum SpokenTurn {
     /// The words the mind is given for a turn it answers, from the turn's text in the log: the
     /// person's own, then the line when the text carries the spoken mark.
     public static func input(_ text: String) -> String {
-        SpokenMark.isSpoken(text) ? SpokenMark.words(in: text) + "\n\n" + line : text
+        SpokenMark.isSpoken(text) ? SpokenMark.words(in: text) + "\n\n" + line : SpokenMark.words(in: text)
     }
 }
