@@ -719,8 +719,12 @@ final class MediaServicesResetTests: XCTestCase {
                                  deactivate: seams.deactivate, isActive: { true })
         try audio.ensureActive()
         slow.arm()
+        let posted = ContinuousClock.now
         center.post(name: reset, object: nil)
         await settle("the reset's configure to begin") { slow.entered }
+        // Seen begun by the main actor's own polls within a second: a configure made on the main
+        // thread holds every poll until it is released, five seconds on.
+        XCTAssertLessThan(ContinuousClock.now - posted, .seconds(1), "the main actor was held while the reset's configure ran")
         let took = await tick()
         XCTAssertLessThan(took, .milliseconds(500), "the main actor turned while the reset's configure ran")
         XCTAssertEqual(slow.onMain, [false], "the reset's configure ran off the main thread")
@@ -746,9 +750,13 @@ final class MediaServicesResetTests: XCTestCase {
 
         seams.forget()
         slow.arm()
+        let posted = ContinuousClock.now
         center.post(name: AVAudioSession.interruptionNotification, object: nil,
                     userInfo: [AVAudioSessionInterruptionTypeKey: ended])
         await settle("the end's configure to begin") { slow.entered }
+        // Seen begun by the main actor's own polls within a second: a configure made on the main
+        // thread holds every poll until it is released, five seconds on.
+        XCTAssertLessThan(ContinuousClock.now - posted, .seconds(1), "the main actor was held while the interruption end's configure ran")
         let took = await tick()
         XCTAssertLessThan(took, .milliseconds(500), "the main actor turned while the end's configure ran")
         XCTAssertEqual(slow.onMain, [false], "the end's configure ran off the main thread")
