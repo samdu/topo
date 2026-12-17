@@ -27,11 +27,15 @@ final class HubModel {
 
     typealias Store = HubLaunch.Store
 
-    /// This Mac's device ID, read from the keychain at launch and, while it
-    /// cannot be, at every try of `bringUp`; nothing registers, claims or
-    /// serves until it is read.
-    private(set) var device: DeviceID
-    private var identityRead: Bool
+    /// This Mac's device ID and public key, read from the keychain off the main actor (`keychain`),
+    /// started at `start` and awaited by every try of `bringUp`; nothing registers, claims or serves
+    /// until they are read.
+    private(set) var device = DeviceID("")
+    private var publicKey = ""
+    private var identityRead = false
+    /// The read of the hub's own keychain items, whose `line` the menu shows while it waits on the
+    /// keychain's approval prompt or has failed.
+    let keychain = KeychainWait(read: HubIdentity.items)
     let name: String
     let store: Store
     private(set) var status: Status = .starting
@@ -121,14 +125,6 @@ final class HubModel {
     /// testing package's in-memory store: an unsigned build runs, shows every
     /// screen and takes the lease against itself, and says which it is.
     init() {
-        do {
-            device = try HubIdentity.deviceID()
-            identityRead = true
-        } catch {
-            device = DeviceID("")
-            identityRead = false
-            Self.log.error("hub identity unreadable: \(String(describing: error), privacy: .public)")
-        }
         name = Host.current().localizedName ?? "Mac"
         launch = HubLaunch(environment: ProcessInfo.processInfo.environment, entitled: HubIdentity.hasCloudKitEntitlement)
         store = launch.store
@@ -196,6 +192,7 @@ final class HubModel {
 
     func start() {
         guard loop == nil else { return }
+        keychain.begin()
         watchSleep()
         listenForSignals()
         writeStatus()
@@ -267,7 +264,8 @@ final class HubModel {
     /// logged and left: the next change writes it again.
     private func writeStatus() {
         let status = HubStatus(pid: getpid(), store: store, on: mindOn, snapshot: mind, leaseHolder: leaseHolder?.rawValue,
-                               nudgeKey: nudgeKeyState, handshakesFailed: nudgeKey == nil ? nil : handshakesFailed)
+                               nudgeKey: nudgeKeyState, handshakesFailed: nudgeKey == nil ? nil : handshakesFailed,
+                               keychain: keychain.line)
         do {
             try status.write(in: mindRoot)
         } catch {
@@ -371,6 +369,7 @@ final class HubModel {
             } catch {
                 Self.log.error("hub start failed, retrying in \(delay)s: \(String(describing: error), privacy: .public)")
                 status = .failed("\(error)")
+                writeStatus()
                 try? await Task.sleep(for: .seconds(delay))
                 delay = min(delay * 2, 60)
             }
@@ -404,7 +403,16 @@ final class HubModel {
     /// failure picks up where it stopped.
     private func bringUp() async throws {
         if !identityRead {
-            device = try HubIdentity.deviceID()
+            let items: HubIdentity.Items
+            do {
+                items = try await keychain.value()
+            } catch {
+                Self.log.error("hub identity unreadable: \(String(describing: error), privacy: .public)")
+                throw error
+            }
+            device = items.device
+            publicKey = items.publicKey
+            pages.keychainRead(items.surfaceTokens)
             identityRead = true
         }
         if let ck = database as? CloudKitRecordDatabase { try await ck.ensureZone() }
@@ -442,7 +450,7 @@ final class HubModel {
         await saveNudgeKey()
         let endpoints = HubIdentity.addresses().map { "\($0):\(port ?? 0)" }
         let record = try await directory.register(Device(
-            id: device, name: name, kind: .mac, publicKey: try HubIdentity.publicKey(),
+            id: device, name: name, kind: .mac, publicKey: publicKey,
             endpoints: endpoints, registeredAt: Date(), seenAt: Date()))
         pairingCode = PairingCode(record)
         if tools == nil, store == .cloudKit {
@@ -696,6 +704,20 @@ enum HubIdentity {
 
     struct Unreadable: Error, CustomStringConvertible {
         let description: String
+    }
+
+    /// The hub's own items, read together off the main actor (`KeychainWait`): each may wait on the
+    /// keychain's approval prompt, so none is read on the main actor.
+    struct Items: Sendable {
+        let device: DeviceID
+        let publicKey: String
+        /// The screens' tokens as the keychain holds them; nil for none kept.
+        let surfaceTokens: Data?
+    }
+
+    @Sendable static func items() throws -> Items {
+        Items(device: try deviceID(), publicKey: try publicKey(),
+              surfaceTokens: try KeychainItem(service: service, account: "surface-tokens").read())
     }
 
     static func deviceID() throws -> DeviceID {
