@@ -678,16 +678,20 @@ final class MediaServicesResetTests: XCTestCase {
     // MARK: An event's activation, off the main actor
 
     /// A configure that takes as long as an activation can while a route settles: once armed, it
-    /// says it has begun and on which thread, and waits to be released, five seconds at most so a
-    /// configure made on the main actor holds it that long rather than for ever.
+    /// says it has begun and on which thread, and waits for the suite to release it, five seconds
+    /// at most. The suite releases it from the main actor once it sees it begun, so one made on
+    /// the main thread is never released — the suite cannot run while it waits — and runs out.
     final class SlowConfigure: @unchecked Sendable {
         private let lock = NSLock()
         private let gate = DispatchSemaphore(value: 0)
         private var armed = false
         private var began: [Bool] = []
+        private var ranOut = false
         /// Whether each armed configure ran on the main thread, in the order they began.
         var onMain: [Bool] { lock.withLock { began } }
         var entered: Bool { lock.withLock { !began.isEmpty } }
+        /// Whether the armed configure waited out its five seconds rather than being released.
+        var timedOut: Bool { lock.withLock { ranOut } }
 
         func arm() { lock.withLock { armed = true } }
         func release() { gate.signal() }
@@ -699,16 +703,9 @@ final class MediaServicesResetTests: XCTestCase {
                 began.append(Thread.isMainThread)
                 return true
             }
-            if wait { _ = gate.wait(timeout: .now() + 5) }
+            if wait, gate.wait(timeout: .now() + 5) == .timedOut { lock.withLock { ranOut = true } }
             try seams.configure(record, processed)
         }
-    }
-
-    /// How long the main actor took to turn once, from a task of its own.
-    private func tick() async -> Duration {
-        let start = ContinuousClock.now
-        await Task { @MainActor in }.value
-        return ContinuousClock.now - start
     }
 
     func testAResetsActivationHoldsNoMainActorTick() async throws {
@@ -719,18 +716,13 @@ final class MediaServicesResetTests: XCTestCase {
                                  deactivate: seams.deactivate, isActive: { true })
         try audio.ensureActive()
         slow.arm()
-        let posted = ContinuousClock.now
         center.post(name: reset, object: nil)
         await settle("the reset's configure to begin") { slow.entered }
-        // Seen begun by the main actor's own polls within a second: a configure made on the main
-        // thread holds every poll until it is released, five seconds on.
-        XCTAssertLessThan(ContinuousClock.now - posted, .seconds(1), "the main actor was held while the reset's configure ran")
-        let took = await tick()
-        XCTAssertLessThan(took, .milliseconds(500), "the main actor turned while the reset's configure ran")
         XCTAssertEqual(slow.onMain, [false], "the reset's configure ran off the main thread")
         XCTAssertThrowsError(try audio.ensureLive(), "the session is not live while its activation is out")
         slow.release()
         await audio.settled()
+        XCTAssertFalse(slow.timedOut, "the main actor was held while the reset's configure ran")
         XCTAssertNoThrow(try audio.ensureLive(), "the session is live once its activation has come back")
         XCTAssertEqual(seams.lines, ["activate ok", "activate ok"])
     }
@@ -750,24 +742,68 @@ final class MediaServicesResetTests: XCTestCase {
 
         seams.forget()
         slow.arm()
-        let posted = ContinuousClock.now
         center.post(name: AVAudioSession.interruptionNotification, object: nil,
                     userInfo: [AVAudioSessionInterruptionTypeKey: ended])
         await settle("the end's configure to begin") { slow.entered }
-        // Seen begun by the main actor's own polls within a second: a configure made on the main
-        // thread holds every poll until it is released, five seconds on.
-        XCTAssertLessThan(ContinuousClock.now - posted, .seconds(1), "the main actor was held while the interruption end's configure ran")
-        let took = await tick()
-        XCTAssertLessThan(took, .milliseconds(500), "the main actor turned while the end's configure ran")
         XCTAssertEqual(slow.onMain, [false], "the end's configure ran off the main thread")
         XCTAssertFalse(speaker.keeping, "nothing is rebuilt before the session is back")
         XCTAssertEqual(seams.lines, [], "no engine is made under a session still activating")
 
         slow.release()
         await settle("the keeper to come back") { speaker.keeping }
+        XCTAssertFalse(slow.timedOut, "the main actor was held while the interruption end's configure ran")
         XCTAssertEqual(seams.lines, ["activate ok", "engine made"],
                        "the session is active before the engine that was rebuilt for it")
         speaker.stop()
+    }
+
+    func testAConfigurationChangeAfterAnInterruptionsStartActivatesOffTheMainActor() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        speaker.speak("Hello there.")
+        await settle { speaker.report.started }
+        let engine = try XCTUnwrap(seams.engines.last)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        slow.arm()
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        await settle("the change's configure to begin") { slow.entered }
+        XCTAssertEqual(slow.onMain, [false], "the change's configure ran off the main thread")
+        XCTAssertEqual(seams.lines, [], "no engine is made under a session still activating")
+        slow.release()
+        await settle("the keeper to come back") { speaker.keeping }
+        XCTAssertFalse(slow.timedOut, "the main actor was held while the change's configure ran")
+        XCTAssertEqual(seams.lines, ["activate ok", "engine made"],
+                       "the session is active before the engine that was rebuilt for it")
+        speaker.stop()
+    }
+
+    func testASecondResetWhileTheFirstsActivationRunsActivatesAgain() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        slow.arm()
+        center.post(name: reset, object: nil)
+        await settle("the first reset's configure to begin") { slow.entered }
+        // The second reset kills what the first one's activation is making.
+        center.post(name: reset, object: nil)
+        await drain()
+        slow.release()
+        await settle("a configure made after the second reset") { seams.lines.count == 3 }
+        await audio.settled()
+        XCTAssertNoThrow(try audio.ensureLive(), "the session is live from the activation made after the second reset")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok", "activate ok"])
     }
 
     func testAnActivationTheSessionMovedPastIsNotTakenAsLive() async throws {

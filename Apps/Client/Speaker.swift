@@ -180,6 +180,7 @@ final class Speaker {
         // session that is not active is the crash rather than the silence, so the session is the
         // queue's first call there as it is everywhere else.
         queue.ensureActive = { [weak self] in try self?.audio.ensureActive() }
+        queue.activate = { [weak self] in await self?.audio.activate() ?? false }
         queue.sessionFailed = { [weak self] in self?.audio.invalidate() }
         audio.onHoldChanged = { [weak self] held in
             guard let self else { return }
@@ -1223,6 +1224,10 @@ final class PlayQueue: @unchecked Sendable {
     /// The session, before anything here touches a handle into mediaserverd. `Speaker` sets it;
     /// a rebuild that cannot activate the session builds nothing.
     var ensureActive: (@MainActor () throws -> Void)?
+    /// The session made live off the main actor, for the configuration change's handler
+    /// (`AudioSession.activate()`), so a session an interruption's start left invalid is not
+    /// activated on the main thread there. `Speaker` sets it.
+    var activate: (@MainActor () async -> Bool)?
     /// Says the session is not what this object believed it was, after a refusal here. `Speaker`
     /// sets it; the next path activates rather than trusting what last worked.
     var sessionFailed: (@MainActor () -> Void)?
@@ -1436,7 +1441,11 @@ final class PlayQueue: @unchecked Sendable {
                 // The engine this observer was registered for, and not one dropped since: a
                 // notification already on the queue when it went reaches nothing.
                 guard let self, let engine = self.engine, ObjectIdentifier(engine) == mine else { return }
-                self.rebuild()
+                // The session first, off the main actor; then asked again whether this is still
+                // the engine, since a reset or another rebuild may have come meanwhile.
+                let live = await self.activate?() ?? true
+                guard let engine = self.engine, ObjectIdentifier(engine) == mine else { return }
+                if live { self.rebuild() } else { self.rebuild(refusing: AudioSession.NotLive()) }
             }
         }
     }

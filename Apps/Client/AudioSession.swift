@@ -85,7 +85,10 @@ final class AudioSession {
     private var generation = 0
     /// The activation an event put on `sessionQueue`, which every caller of `activate()`
     /// arriving while it runs waits for rather than starting another.
-    private var activating: Task<Bool, Never>?
+    private var activating: Task<Activation, Never>?
+    /// How an activation off the main actor came back: its answer taken (`settled`), or dropped
+    /// because the session moved on while it ran (`stale`).
+    private enum Activation { case settled, stale }
     /// The answer of the activation on `sessionQueue`, put there as it finishes and taken once,
     /// by whichever comes first: the activation's own return to the main actor, or an
     /// `ensureActive` that waited on the queue for it.
@@ -203,24 +206,25 @@ final class AudioSession {
     /// `sessionQueue`, and the answer is taken back on the main actor only if nothing has
     /// happened to the session since it was asked for (a reset, an invalidation, a hand-back or a
     /// configure of the main actor's own, each of which moves `generation`). A caller arriving
-    /// while one runs waits for it rather than starting another. An answer made stale is not
-    /// asked again here: whatever moved the session on has its own path to the audio. True when
-    /// the session is live once it returns, so the caller does what it would have done after
-    /// `ensureActive`, whose own call is then free; false leaves the session invalid for the next
-    /// path to try afresh.
+    /// while one runs waits for it rather than starting another, and starts its own once that
+    /// one's answer was dropped as stale, since the event it came for (a second reset, an
+    /// interruption's end after a start) is after whatever moved the session on. The caller whose
+    /// own activation was dropped asks nothing more: what moved the session on has its own path
+    /// to the audio. True when the session is live once it returns, so the caller does what it
+    /// would have done after `ensureActive`, whose own call is then free; false leaves the session
+    /// invalid for the next path to try afresh.
     @discardableResult
     func activate() async -> Bool {
         if valid { return true }
-        if let running = activating {
-            _ = await running.value
-            return valid
+        while let running = activating {
+            if await running.value == .settled || valid { return valid }
         }
         applied = true
         generation += 1
         let mine = generation
         let record = recordMode, processed = self.processed, handBack = handsBack
         let configure = configure, deactivate = deactivate, queue = sessionQueue, landed = landed
-        let running = Task { @MainActor [weak self] () -> Bool in
+        let running = Task { @MainActor [weak self] () -> Activation in
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 queue.async {
                     landed.put(Landed.Answer(generation: mine, record: record, processed: processed,
@@ -229,20 +233,21 @@ final class AudioSession {
                     done.resume()
                 }
             }
-            guard let self else { return false }
+            guard let self else { return .stale }
             self.activating = nil
-            // Taken already by an `ensureActive` that waited for it, or moved past.
-            guard let answer = landed.take() else { return self.valid }
+            // Taken already by an `ensureActive` that waited for it, which settled it or found it
+            // stale and configured itself.
+            guard let answer = landed.take() else { return .settled }
             guard answer.generation == self.generation else {
                 AudioLog.say("an activation off the main actor came back after the session moved on; its answer is dropped")
-                return self.valid
+                return .stale
             }
             do {
                 try self.settle(answer.outcome, record: record, processed: processed)
             } catch {
                 AudioLog.say("the session did not configure for record \(record): \(error)")
             }
-            return self.valid
+            return .settled
         }
         activating = running
         _ = await running.value
