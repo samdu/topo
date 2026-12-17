@@ -923,11 +923,55 @@ final class MediaServicesResetTests: XCTestCase {
         slow.arm()
         center.post(name: reset, object: nil)
         await settle("the reset's configure to begin") { slow.entered }
-        // An interruption began while it ran: whoever interrupted has the session now.
+        // A path found the session dead while it ran.
         audio.invalidate()
         slow.release()
         await audio.settled()
-        XCTAssertThrowsError(try audio.ensureLive(), "an answer from before the interruption is not taken")
+        await drain()
+        XCTAssertThrowsError(try audio.ensureLive(), "an answer from before the invalidation is not taken")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "the reset asked nothing again")
+    }
+
+    func testAnActivationInvalidatedWhileItRanEndsRefusedAndAsksNothingAgain() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        audio.invalidate()
+        slow.arm()
+        let event = Task { @MainActor in await audio.activate() }
+        await settle("the event's configure to begin") { slow.entered }
+        // A path finds the session dead while the event's activation runs.
+        audio.invalidate()
+        slow.release()
+        let answer = await event.value
+        XCTAssertEqual(answer, .refused, "the handler ends refused rather than asking again")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "one configure for the event, none after it")
+        XCTAssertThrowsError(try audio.ensureLive())
+    }
+
+    func testAHandlerJoiningAnActivationInvalidatedWhileItRanEndsRefusedToo() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        audio.invalidate()
+        slow.arm()
+        let first = Task { @MainActor in await audio.activate() }
+        await settle("the first event's configure to begin") { slow.entered }
+        let joined = Task { @MainActor in await audio.activate() }
+        await drain()
+        audio.invalidate()
+        slow.release()
+        let firstAnswer = await first.value
+        let joinedAnswer = await joined.value
+        XCTAssertEqual([firstAnswer, joinedAnswer], [.refused, .refused], "neither handler asks again after the invalidation")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "one configure for both events, none after it")
+        XCTAssertThrowsError(try audio.ensureLive())
     }
 
     func testAnAudioPathUnderAHoldTakesAnEventsAnswerOverAClaimChangeTheHoldDeferred() async throws {
