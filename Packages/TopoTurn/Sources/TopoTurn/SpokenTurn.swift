@@ -1,12 +1,14 @@
 import Foundation
+import TopoCore
 
 /// What the mind is told of a turn said into the microphone whose reply will be read aloud: a
-/// line given after the person's words in the input, never written into the log, whose text
-/// stays as it was heard. The voice says a code block as "See code block N." and a table as
-/// "A table with N rows." by itself (`Speakable`, N the block's `Markdown.Block.codeNumber`,
-/// which the transcript captions it with), so the line tells the mind what the listener hears:
-/// write them as usual, do not introduce them, which would have each heard twice, and name a
-/// block as the voice and the caption do.
+/// line given after the person's words in the input in place of the turn's `SpokenMark`, which
+/// is all the log holds of it. Every mind renders its input through `input(_:)`, the phone's
+/// guest (`GuestBridge`) and the hub's (`NativeBrain`) alike. The voice says a code block as
+/// "See code block N." and a table as "A table with N rows." by itself (`Speakable`, N the
+/// block's `Markdown.Block.codeNumber`, which the transcript captions it with), so the line
+/// tells the mind what the listener hears: write them as usual, do not introduce them, which
+/// would have each heard twice, and name a block as the voice and the caption do.
 public enum SpokenTurn {
     /// The line. Bracketed as the harness's other lines to the mind are, so it reads as Topo's
     /// and not as the person's.
@@ -20,8 +22,9 @@ public enum SpokenTurn {
         + "Write a date with its month's name. "
         + "Delegate multi-step work, so you stay responsive over the voice.]"
 
-    /// The words the mind is given for a turn: the person's own, then the line when it was spoken.
-    public static func words(_ text: String, spoken: Bool) -> String {
-        spoken ? text + "\n\n" + line : text
+    /// The words the mind is given for a turn it answers, from the turn's text in the log: the
+    /// person's own, then the line when the text carries the spoken mark.
+    public static func input(_ text: String) -> String {
+        SpokenMark.isSpoken(text) ? SpokenMark.words(in: text) + "\n\n" + line : SpokenMark.words(in: text)
     }
 }

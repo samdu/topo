@@ -115,10 +115,12 @@ enum TurnImages {
 }
 
 /// The person's words as the bubble draws them: as typed, except that the line an attached or
-/// shared image leaves is drawn as the picture, where this device has it. Until the picture is
-/// read, and wherever it cannot be, the line is drawn as written, so no word of the turn is ever
-/// missing from the screen.
+/// shared image leaves is drawn as the picture, where this device has it, and a spoken turn's mark
+/// is not drawn (`SpokenMark`), since it is what the mind is told and not what was said. Until the
+/// picture is read, and wherever it cannot be, the line is drawn as written, so no word of the turn
+/// is ever missing from the screen.
 struct PersonWords: View {
+    /// The turn's text as the log holds it.
     let text: String
     /// Whether the words are drawn with nothing around them, so Topo stands clear of each line.
     var bare = false
@@ -126,7 +128,10 @@ struct PersonWords: View {
     @Environment(\.turnImageFiles) private var files
     @State private var loaded: (path: String, image: CGImage)?
 
-    private var image: TurnImage? { files == nil ? nil : TurnImage.find(in: text) }
+    /// The words as said: the text without the spoken mark.
+    private var said: String { SpokenMark.words(in: text) }
+
+    private var image: TurnImage? { files == nil ? nil : TurnImage.find(in: said) }
 
     var body: some View {
         if let image, let picture = picture(image) {
@@ -144,7 +149,7 @@ struct PersonWords: View {
                 if !image.after.isEmpty { words(image.after) }
             }
         } else {
-            words(text)
+            words(said)
                 .task(id: image?.path) {
                     guard let image, let files, let picture = await TurnImages.load(image, from: files) else { return }
                     loaded = (image.path, picture)

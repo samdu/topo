@@ -97,6 +97,37 @@ final class Recorded<Value: Sendable>: @unchecked Sendable {
         await brain.shutdown()
     }
 
+    /// The hub's mind is given a spoken turn as the phone's guest is (`SpokenTurn.input`): its
+    /// words then `SpokenTurn.line`, never the mark; a typed turn its words alone, though they say
+    /// what the mark says.
+    @Test func aSpokenTurnIsGivenTheLineAndATypedTurnItsWords() async throws {
+        let rig = try Rig()
+        let brain = rig.brain()
+        let spoken = turn("phone", 1, .person, SpokenMark.marked("where are my keys?"))
+        _ = try await brain.answer(request(spoken))
+        #expect(rig.inputs == ["where are my keys?\n\n" + SpokenTurn.line])
+        await brain.shutdown()
+        let typedRig = try Rig()
+        let typedBrain = typedRig.brain()
+        let literal = SpokenMark.marked("is what it says")
+        _ = try await typedBrain.answer(request(turn("phone", 1, .person, SpokenMark.typed(literal))))
+        #expect(typedRig.inputs == [literal])
+        await typedBrain.shutdown()
+    }
+
+    /// A spoken turn told as context is told as its words, with neither the mark nor the line,
+    /// and only the turns answered carry the line.
+    @Test func aSpokenTurnToldAsContextIsItsWordsAlone() {
+        let input = NativeBrain.render(unseen: [turn("pad", 1, .person, SpokenMark.marked("earlier"))],
+                                       answering: [turn("phone", 2, .person, "typed"),
+                                                   turn("phone", 3, .person, SpokenMark.marked("said"))],
+                                       fresh: false)
+        #expect(input.contains("Them: earlier\n"))
+        #expect(!input.contains(SpokenMark.marker))
+        #expect(input.hasSuffix("typed\n\nsaid\n\n" + SpokenTurn.line))
+        #expect(input.components(separatedBy: SpokenTurn.line).count == 2)
+    }
+
     @Test func theEnvironmentIsTheFewInheritedAndTheConfigs() {
         let parent = ["HOME": "/Users/x", "PATH": "/bin", "CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli",
                       "ANTHROPIC_API_KEY": "k", "CLAUDE_CONFIG_DIR": "/Users/x/.claude", "SECRET": "s"]

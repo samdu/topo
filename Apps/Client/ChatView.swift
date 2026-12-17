@@ -187,10 +187,10 @@ struct ChatView: View {
                                                           : "Send \(harness.waiting.count) waiting") {
                         await harness.retry()
                     }
-                } else if let unfinished = harness.unfinished, !harness.busy {
+                } else if let unfinished = harness.unfinishedWords, !harness.busy {
                     // The guest was cut off answering this turn. It may have run tools, so it is
                     // never asked again by itself: only this, which the person chooses.
-                    lineButton("Unfinished: ask \"\(unfinished.text)\" again") {
+                    lineButton("Unfinished: ask \"\(unfinished)\" again") {
                         await harness.askAgain()
                     }
                 } else if asking {
