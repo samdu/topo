@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/check-built-plist.sh against hand-made products: one carrying everything passes, and one
 # missing, or carrying an empty, usage string for each permission the phone's tools ask for fails,
-# naming the key; so does one without the topo URL scheme, the turn's continued-processing identifier, the key that keeps the limited photo library's sheet down, NSAllowsArbitraryLoads, the widget extension, the broadcast extension as one that takes sample buffers and has a program and a principal class, or the share extension with its program, its principal class and its rule of four things, one of each; nor one whose share extension is signed without the app group, nor one carrying FluidAudio's LuxTTS lexicon in any bundle, nor one without the Background Assets keys or the asset-pack downloader. A product signed (ad hoc) without the HomeKit entitlement fails, one signed with
+# naming the key; so does one without the topo URL scheme, the turn's continued-processing identifier, the key that keeps the limited photo library's sheet down, NSAllowsArbitraryLoads, the widget extension, the broadcast extension as one that takes sample buffers and has a program and a principal class, or the share extension with its program, its principal class and its rule of four things, one of each, or the notices' extension for topo.notice with its program and principal class; nor one whose share extension is signed without the app group, nor one carrying FluidAudio's LuxTTS lexicon in any bundle, nor one without the Background Assets keys or the asset-pack downloader. A product signed (ad hoc) without the HomeKit entitlement fails, one signed with
 # it passes, and an unsigned one passes saying its entitlements were not read. macOS only
 # (plutil, codesign).
 #
@@ -93,10 +93,19 @@ make_app() {
     plutil -insert CFBundleExecutable -string TopoShare "$app/PlugIns/TopoShare.appex/Info.plist"
     plutil -insert CFBundleIdentifier -string zone.hexagon.topo.share "$app/PlugIns/TopoShare.appex/Info.plist"
     plutil -insert NSExtension -json '{"NSExtensionPointIdentifier":"com.apple.share-services","NSExtensionPrincipalClass":"TopoShare.ShareViewController","NSExtensionAttributes":{"NSExtensionActivationRule":{"NSExtensionActivationSupportsText":true,"NSExtensionActivationSupportsWebURLWithMaxCount":1,"NSExtensionActivationSupportsImageWithMaxCount":1,"NSExtensionActivationSupportsFileWithMaxCount":1}}}' "$app/PlugIns/TopoShare.appex/Info.plist"
+    mkdir -p "$app/PlugIns/TopoNotice.appex"
+    plutil -create xml1 "$app/PlugIns/TopoNotice.appex/Info.plist"
+    # A program with no signature: a copy of a system one carries Apple's.
+    cp /usr/bin/true "$app/PlugIns/TopoNotice.appex/TopoNotice"
+    codesign --remove-signature "$app/PlugIns/TopoNotice.appex/TopoNotice"
+    plutil -insert CFBundleExecutable -string TopoNotice "$app/PlugIns/TopoNotice.appex/Info.plist"
+    plutil -insert CFBundleIdentifier -string zone.hexagon.topo.notice "$app/PlugIns/TopoNotice.appex/Info.plist"
+    plutil -insert NSExtension -json '{"NSExtensionPointIdentifier":"com.apple.usernotifications.content-extension","NSExtensionPrincipalClass":"TopoNotice.NoticeViewController","NSExtensionAttributes":{"UNNotificationExtensionCategory":"topo.notice","UNNotificationExtensionInitialContentSizeRatio":0.01}}' "$app/PlugIns/TopoNotice.appex/Info.plist"
     identify "" "$app/Info.plist"
     identify .widgets "$app/PlugIns/TopoWidgets.appex/Info.plist"
     identify .broadcast "$app/PlugIns/TopoBroadcast.appex/Info.plist"
     identify .share "$app/PlugIns/TopoShare.appex/Info.plist"
+    identify .notice "$app/PlugIns/TopoNotice.appex/Info.plist"
     identify .assets "$app/Extensions/TopoAssets.appex/Info.plist"
     mkdir -p "$app/Metadata.appintents"
     printf '%s' '{"actions":{"AskTopoIntent":{"identifier":"AskTopoIntent","openAppWhenRun":true,"authenticationPolicy":1},"FollowUpIntent":{"identifier":"FollowUpIntent","openAppWhenRun":false,"authenticationPolicy":1},"QuickTaskIntent":{"identifier":"QuickTaskIntent","openAppWhenRun":false,"authenticationPolicy":1},"TimerPressIntent":{"identifier":"TimerPressIntent"},"TimerControlIntent":{"identifier":"TimerControlIntent"}},"autoShortcuts":[{"actionIdentifier":"AskTopoIntent"},{"actionIdentifier":"FollowUpIntent"},{"actionIdentifier":"QuickTaskIntent"}]}' \
@@ -270,6 +279,27 @@ if errors="$("$check" "$work/no-share/Topo.app" 2>&1 >/dev/null)"; then
 elif [[ "$errors" != *"TopoShare.appex"* ]]; then
     fail "the refusal of a product without TopoShare.appex does not name it: $errors"
 fi
+
+# The notices' extension missing, of another kind, with no program or principal class, or for
+# another category: a notice pressed open would show no buttons.
+make_app "$work/notice-none/Topo.app"
+rm -rf "$work/notice-none/Topo.app/PlugIns/TopoNotice.appex"
+make_app "$work/notice-kind/Topo.app"
+plutil -replace NSExtension.NSExtensionPointIdentifier -string com.apple.usernotifications.service "$work/notice-kind/Topo.app/PlugIns/TopoNotice.appex/Info.plist"
+make_app "$work/notice-no-program/Topo.app"
+rm "$work/notice-no-program/Topo.app/PlugIns/TopoNotice.appex/TopoNotice"
+make_app "$work/notice-no-principal/Topo.app"
+plutil -remove NSExtension.NSExtensionPrincipalClass "$work/notice-no-principal/Topo.app/PlugIns/TopoNotice.appex/Info.plist"
+make_app "$work/notice-category/Topo.app"
+plutil -replace NSExtension.NSExtensionAttributes.UNNotificationExtensionCategory -string topo.other "$work/notice-category/Topo.app/PlugIns/TopoNotice.appex/Info.plist"
+for case in notice-none notice-kind notice-no-program notice-no-principal notice-category; do
+    if errors="$("$check" "$work/$case/Topo.app" 2>&1 >/dev/null)"; then
+        fail "a product whose notices' extension is wrong ($case) passed"
+    elif [[ "$errors" != *"TopoNotice.appex"* ]]; then
+        fail "the refusal of $case does not name TopoNotice.appex: $errors"
+    fi
+    rm -rf "${work:?}/$case"
+done
 
 # A share extension that takes everything, by a predicate or by a key the four do not name, or
 # more than one of a thing.
@@ -473,13 +503,13 @@ out="$("$check" --identity "$settings" "$work/test/Topo.app" 7 2>&1)" || fail "a
 "$check" "$work/test/Topo.app" 7 >/dev/null 2>&1 && fail "a Topo Test passed as Topo"
 "$check" --identity "$settings" "$work/whole/Topo.app" 7 >/dev/null 2>&1 && fail "a Topo passed as Topo Test"
 "$check" --identity "$settings" --signed "$work/test/Topo.app" 7 >/dev/null 2>&1 && fail "an unsigned product passed a check of a signed one"
-# Signed ad hoc in all seven bundles, inside out, with the entitlements a development build has.
+# Signed ad hoc in all eight bundles, inside out, with the entitlements a development build has.
 # <app> <CloudKit environment, or none> <the phone app's keychain group>
 sign_test() {
     local app="$1" path bundle
     for path in .watch.widgets:Watch/TopoWatch.app/PlugIns/TopoWatchWidgets.appex .watch:Watch/TopoWatch.app \
         .widgets:PlugIns/TopoWidgets.appex .share:PlugIns/TopoShare.appex .broadcast:PlugIns/TopoBroadcast.appex \
-        .assets:Extensions/TopoAssets.appex :; do
+        .notice:PlugIns/TopoNotice.appex .assets:Extensions/TopoAssets.appex :; do
         bundle="$app/${path#*:}"; bundle="${bundle%/}"
         if ! plutil -extract CFBundleExecutable raw -o - -- "$bundle/Info.plist" >/dev/null 2>&1; then
             cp /usr/bin/true "$bundle/program"
@@ -489,8 +519,9 @@ sign_test() {
 import plistlib, sys
 out, suffix, environment, keychain = sys.argv[1:]
 team, topo = "4A5NSJ6Y3G", "zone.hexagon.topo.test"
-said = {"application-identifier": f"{team}.{topo}{suffix}", "get-task-allow": True,
-        "com.apple.security.application-groups": [f"group.{topo}.watch" if suffix.startswith(".watch") else f"group.{topo}"]}
+said = {"application-identifier": f"{team}.{topo}{suffix}", "get-task-allow": True}
+if suffix != ".notice":
+    said["com.apple.security.application-groups"] = [f"group.{topo}.watch" if suffix.startswith(".watch") else f"group.{topo}"]
 if suffix in ("", ".watch"):
     said["com.apple.developer.icloud-services"] = ["CloudKit"]
     said["com.apple.developer.icloud-container-identifiers"] = ["iCloud.zone.hexagon.topo", "iCloud.zone.hexagon.topo.board"]
@@ -519,6 +550,21 @@ for signed in "Development|zone.hexagon.topo.test.connections|" "none|zone.hexag
         fail "the refusal of a Topo Test with environment $environment and $keychain does not say '$refusal': $out"
     fi
 done
+# The notices' extension is in no app group, and one signed into the phone's is refused.
+rm -rf "$work/notice-group"
+make_test "$work/notice-group/Topo.app"
+sign_test "$work/notice-group/Topo.app" Development zone.hexagon.topo.test.connections
+python3 - "$work/notice.entitlements" <<'PY'
+import plistlib, sys
+plistlib.dump({"application-identifier": "4A5NSJ6Y3G.zone.hexagon.topo.test.notice", "get-task-allow": True,
+               "com.apple.security.application-groups": ["group.zone.hexagon.topo.test"]}, open(sys.argv[1], "wb"))
+PY
+codesign --force --sign - --entitlements "$work/notice.entitlements" "$work/notice-group/Topo.app/PlugIns/TopoNotice.appex" 2>/dev/null \
+    || fail "could not sign TopoNotice.appex for the test"
+out="$("$check" --identity "$settings" --signed "$work/notice-group/Topo.app" 7 2>&1)" \
+    && fail "a Topo Test whose notices' extension is in the app group passed"
+[[ "$out" == *"TopoNotice.appex is signed with com.apple.security.application-groups"* ]] \
+    || fail "the refusal of a notices' extension in the app group does not name it: $out"
 for left in 'BAAppGroupID|"group.zone.hexagon.topo"|Info.plist' \
     'BGTaskSchedulerPermittedIdentifiers|["zone.hexagon.topo.turn.*","zone.hexagon.topo.test.surfaces"]|Info.plist' \
     'BGTaskSchedulerPermittedIdentifiers|["zone.hexagon.topo.test.turn.*","zone.hexagon.topo.surfaces"]|Info.plist' \
@@ -555,4 +601,4 @@ if [ "$failures" -gt 0 ]; then
     exit 1
 fi
 
-echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio or fetch background mode, without the surfaces' refresh identifier, or declaring the voip mode, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex or TopoShare.appex fails, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; a whole Topo Test passes as itself alone, signed or not, and one with a name of the released app's left in it, or signed for Production or for the released app's connections, fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"
+echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio or fetch background mode, without the surfaces' refresh identifier, or declaring the voip mode, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex, TopoShare.appex or TopoNotice.appex fails, as does a notices' extension of another kind, for another category, or with no program or principal class, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; a whole Topo Test passes as itself alone, signed or not, and one with a name of the released app's left in it, signed for Production or for the released app's connections, or whose notices' extension is in the app group, fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"

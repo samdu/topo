@@ -15,7 +15,20 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         // Being the delegate asks for nothing; it is what shows a notification that comes due
         // while the app is in front, which iOS would otherwise drop.
         UNUserNotificationCenter.current().delegate = self
+        // The notices' one category, which asks for nothing: a notice's buttons are its own
+        // notification's, set where it is drawn (`NoticeButtons`).
+        UNUserNotificationCenter.current().setNotificationCategories([NoticeButtons.registeredCategory()])
         return true
+    }
+
+    /// A notice's button pressed or the notice dismissed, as the system hands it to the app: one
+    /// line in the notices' taps (`NoticeTaps`), and nothing more. Any other response, a tap on a
+    /// notification itself among them, writes nothing, and the system opens Topo for it.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let request = response.notification.request
+        guard let tap = NoticeTaps.line(category: request.content.categoryIdentifier, notification: request.identifier,
+                                        action: response.actionIdentifier, userInfo: request.content.userInfo, at: Date()) else { return }
+        try? SurfaceStore.shared()?.appendNoticeTap(tap)
     }
 
     /// A notification `topo notify` scheduled, come due with the app in front: shown as it would

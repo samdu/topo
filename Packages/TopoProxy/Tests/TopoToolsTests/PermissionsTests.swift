@@ -168,6 +168,16 @@ final class FakeAuthorizer: Authorizer, @unchecked Sendable {
         #expect(inline.flags.isEmpty)
     }
 
+    /// An option given more than once keeps every value in `values`, in order, and its last in
+    /// `options`.
+    @Test func repeatedOptionKeepsEveryValue() throws {
+        let parsed = try Arguments(["Start?", "--action", "ok:OK", "--action=no:Not now", "--at", "x"], options: ["action", "at"])
+        #expect(parsed.values["action"] == ["ok:OK", "no:Not now"])
+        #expect(parsed.options["action"] == "no:Not now")
+        #expect(parsed.values["at"] == ["x"])
+        #expect(parsed.words == ["Start?"])
+    }
+
     /// Codex on #214: an option one form takes, given to another, is refused rather than ignored.
     @Test func onlyRefusesAnOptionTheFormDoesNotTake() throws {
         let parsed = try Arguments(["add", "Milk", "--due-before", "2026-09-28", "--done"], options: ["due-before"], flags: ["done"])

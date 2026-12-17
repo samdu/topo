@@ -67,7 +67,7 @@ import json, sys
 path, topo = sys.argv[1:]
 GROUPS, CLOUD, PUSH, HOME = "APP_GROUPS", "ICLOUD", "PUSH_NOTIFICATIONS", "HOMEKIT"
 needs = {"": {GROUPS, CLOUD, PUSH, HOME}, ".widgets": {GROUPS}, ".share": {GROUPS}, ".broadcast": {GROUPS},
-         ".assets": {GROUPS}, ".watch": {GROUPS, CLOUD, PUSH}, ".watch.widgets": {GROUPS}}
+         ".assets": {GROUPS}, ".notice": set(), ".watch": {GROUPS, CLOUD, PUSH}, ".watch.widgets": {GROUPS}}
 try:
     answer = json.load(open(path))
     if answer.get("links", {}).get("next"):

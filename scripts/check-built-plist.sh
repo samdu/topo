@@ -37,7 +37,9 @@
 # widget extension is read off the product too: `PlugIns/TopoWidgets.appex`, the one the widgets
 # are, embedded in the app.
 # The share extension likewise: `PlugIns/TopoShare.appex`, a share-services extension whose
-# activation rule is the dictionary of the four things Topo takes, one of each.
+# activation rule is the dictionary of the four things Topo takes, one of each. And the notices'
+# extension: `PlugIns/TopoNotice.appex`, a notification content extension for `topo.notice`, the
+# one category every notice is in, with a program and a principal class.
 #
 # `BGTaskSchedulerPermittedIdentifiers` is read the same way and for the same reason: no setting
 # generates it, and without `zone.hexagon.topo.turn.*` in it the continued-processing task a turn
@@ -340,6 +342,31 @@ else
     done
 fi
 
+# The notices' extension: without it, or for another category, a notice pressed open shows no
+# buttons at all, since the category carries none of its own.
+notice="$app/PlugIns/TopoNotice.appex/Info.plist"
+point="$(plutil -extract NSExtension.NSExtensionPointIdentifier raw -o - -- "$notice" 2>/dev/null || true)"
+if [ "$point" != "com.apple.usernotifications.content-extension" ]; then
+    echo "$app does not embed PlugIns/TopoNotice.appex as a notification content extension (${point:-no extension}); a notice would show no buttons" >&2
+    status=1
+else
+    program="$(plutil -extract CFBundleExecutable raw -o - -- "$notice" 2>/dev/null || true)"
+    if [ -z "$program" ] || [ ! -x "$app/PlugIns/TopoNotice.appex/$program" ]; then
+        echo "TopoNotice.appex has no executable named by its CFBundleExecutable ('${program:-absent}'); a notice would show no buttons" >&2
+        status=1
+    fi
+    principal="$(plutil -extract NSExtension.NSExtensionPrincipalClass raw -o - -- "$notice" 2>/dev/null || true)"
+    if [ -z "$principal" ]; then
+        echo "TopoNotice.appex names no NSExtensionPrincipalClass; a notice would have no interface to set its buttons" >&2
+        status=1
+    fi
+    category="$(plutil -extract NSExtension.NSExtensionAttributes.UNNotificationExtensionCategory raw -o - -- "$notice" 2>/dev/null || true)"
+    if [ "$category" != "topo.notice" ]; then
+        echo "TopoNotice.appex's UNNotificationExtensionCategory is '${category:-absent}', not topo.notice; a notice would show no buttons" >&2
+        status=1
+    fi
+fi
+
 # The Shortcuts actions, which reach the Shortcuts app only through the metadata the build
 # extracts: an intent the extraction skipped compiles and is offered nowhere.
 actions="$app/Metadata.appintents/extract.actionsdata"
@@ -440,5 +467,5 @@ if [ -n "$build" ]; then
     fi
 fi
 
-[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' nine usage strings, the $scheme URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task and the surfaces' refresh, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
+[ "$status" -eq 0 ] && echo "$app declares UIBackgroundModes $modes, UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, the tools' nine usage strings, the $scheme URL scheme, NSAllowsArbitraryLoads, the turn's continued-processing task and the surfaces' refresh, the voice's asset-pack keys, $entitlements, embeds TopoWidgets.appex, TopoShare.appex, TopoNotice.appex for topo.notice, TopoAssets.appex and TopoWatch.app as its companion, carries the GPL's text${build:+, CFBundleVersion $build}"
 exit "$status"
