@@ -823,6 +823,52 @@ final class MediaServicesResetTests: XCTestCase {
         XCTAssertThrowsError(try audio.ensureLive(), "an answer from before the interruption is not taken")
     }
 
+    func testAHandlerWaitingOnAnActivationAsksNothingAfterAnInterruptionBeganMeanwhile() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        slow.arm()
+        center.post(name: reset, object: nil)
+        await settle("the reset's configure to begin") { slow.entered }
+        // A configuration change's or an interruption end's handler, waiting on the reset's.
+        let waiting = Task { @MainActor in await audio.activate() }
+        await drain()
+        // Then an interruption begins: whoever interrupted has the session now.
+        audio.invalidate()
+        slow.release()
+        let live = await waiting.value
+        await audio.settled()
+        XCTAssertFalse(live, "the waiting handler is not told the session is live")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "no activation asked for under the new interruption")
+        XCTAssertThrowsError(try audio.ensureLive())
+    }
+
+    func testAnAudioPathBeforeAnActivationsTaskHasRunConfiguresBehindItAndNotAhead() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        audio.invalidate()
+        slow.arm()
+        // The event's handler runs to its first suspension, and this path runs straight after it,
+        // ahead of anything that handler scheduled on the main actor.
+        let event = Task { @MainActor in await audio.activate() }
+        await Task.yield()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { slow.release() }
+        try audio.ensureActive()
+        XCTAssertEqual(slow.onMain, [false], "the event's configure was on the session's queue before the path asked")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "the path took the event's answer")
+        _ = await event.value
+        await audio.settled()
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "no older configure made after the path's")
+        XCTAssertNoThrow(try audio.ensureLive())
+    }
+
     func testAnAudioPathDuringAnEventsActivationTakesItsAnswerRatherThanConfiguringAgain() async throws {
         let seams = Seams()
         let center = NotificationCenter()

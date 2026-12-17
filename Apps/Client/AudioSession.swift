@@ -83,6 +83,11 @@ final class AudioSession {
     /// Moves at every configure, hand-back, invalidation and reset, so an activation that ran off
     /// the main actor counts only if nothing has happened to the session since it was asked for.
     private var generation = 0
+    /// Moves at an invalidation (an interruption's start) and a hand-back alone: what a caller of
+    /// `activate()` that waited on another's activation reads to know whether it may still ask for
+    /// its own once that one came back stale. A reset or another caller's activation leaves the
+    /// event it came for owed; these end it.
+    private var standDowns = 0
     /// The activation an event put on `sessionQueue`, which every caller of `activate()`
     /// arriving while it runs waits for rather than starting another.
     private var activating: Task<Activation, Never>?
@@ -208,30 +213,36 @@ final class AudioSession {
     /// configure of the main actor's own, each of which moves `generation`). A caller arriving
     /// while one runs waits for it rather than starting another, and starts its own once that
     /// one's answer was dropped as stale, since the event it came for (a second reset, an
-    /// interruption's end after a start) is after whatever moved the session on. The caller whose
-    /// own activation was dropped asks nothing more: what moved the session on has its own path
-    /// to the audio. True when the session is live once it returns, so the caller does what it
+    /// interruption's end after a start) is after whatever moved the session on, unless an
+    /// invalidation or a hand-back came since it asked (`standDowns`): an interruption begun while
+    /// it waited has the session, and its end is what asks again. The caller whose own activation
+    /// was dropped asks nothing more: what moved the session on has its own path to the audio.
+    /// The configure is on `sessionQueue` before the first suspension, so a main-actor
+    /// `ensureActive` that runs before this caller resumes finds it there and waits behind it,
+    /// never configuring ahead of it. True when the session is live once it returns, so the caller does what it
     /// would have done after `ensureActive`, whose own call is then free; false leaves the session
     /// invalid for the next path to try afresh.
     @discardableResult
     func activate() async -> Bool {
         if valid { return true }
+        let asked = standDowns
         while let running = activating {
-            if await running.value == .settled || valid { return valid }
+            if await running.value == .settled || valid || standDowns != asked { return valid }
         }
         applied = true
         generation += 1
         let mine = generation
         let record = recordMode, processed = self.processed, handBack = handsBack
         let configure = configure, deactivate = deactivate, queue = sessionQueue, landed = landed
+        queue.async {
+            landed.put(Landed.Answer(generation: mine, record: record, processed: processed,
+                                     outcome: Self.run(handBack: handBack, record: record, processed: processed,
+                                                       configure: configure, deactivate: deactivate)))
+        }
         let running = Task { @MainActor [weak self] () -> Activation in
+            // Behind the configure on the serial queue, so this resumes once its answer is put.
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                queue.async {
-                    landed.put(Landed.Answer(generation: mine, record: record, processed: processed,
-                                             outcome: Self.run(handBack: handBack, record: record, processed: processed,
-                                                               configure: configure, deactivate: deactivate)))
-                    done.resume()
-                }
+                queue.async { done.resume() }
             }
             guard let self else { return .stale }
             self.activating = nil
@@ -298,6 +309,7 @@ final class AudioSession {
     /// under a session this object believed was live.
     func invalidate() {
         generation += 1
+        standDowns += 1
         valid = false
     }
 
@@ -461,6 +473,7 @@ final class AudioSession {
     /// logged and leaves the session where it was, marked as needing configuring.
     private func handBack(after what: String) {
         generation += 1
+        standDowns += 1
         valid = false
         // Marked invalid, the next audio path configures from the claims as they stand, so
         // nothing is owed to a later apply of what waited; and other audio has been told, so the
