@@ -161,7 +161,8 @@ final class ClaudeCodeGuestTests: XCTestCase {
             let status = pair.output.split(separator: "\n").first { $0.hasPrefix("\(name)=") }
                 .flatMap { Int($0.dropFirst(2)) }
             XCTAssertNotNil(status, "no status for \(name): \(pair.output)")
-            XCTAssertTrue((0..<128).contains(status ?? -1), "\(name) of the pair ended by a signal: \(pair.output)\n\(said)")
+            XCTAssertTrue((0..<128).contains(status ?? -1),
+                          "\(name) of the pair ended by a signal: \(pair.output)\n\(said)")
             XCTAssertFalse(said.localizedCaseInsensitiveContains("segmentation fault"), said)
             // Claude Code 2.1.316's words with no credential; a pin bump may change them.
             XCTAssertTrue(said.contains("Not logged in"), "\(name) of the pair should reach the auth check: \(said)")
