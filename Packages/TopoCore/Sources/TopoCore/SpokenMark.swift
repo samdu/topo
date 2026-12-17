@@ -12,8 +12,10 @@ import Foundation
 ///
 /// A typed turn whose text itself begins with the mark's form is written with `escape` ahead of
 /// it (`typed`), and its words are read back without that one escape, so a person's text never
-/// reads as the app's mark and every string a person types comes back as typed. A turn written
-/// before the escape, or by a build that predates it, that begins with the form reads as spoken.
+/// reads as the app's mark and every string a person types comes back as typed. The text alone
+/// cannot say who wrote it, so a person's turn written before the escape, or by a build that
+/// predates it, whose text is backslashes then the form is read as this writer's: with none it
+/// reads as spoken, and with one or more it reads with one backslash fewer.
 public enum SpokenMark {
     /// Readable as it stands, to a person on a build that predates the mark and to a mind given
     /// the log's text as it is.

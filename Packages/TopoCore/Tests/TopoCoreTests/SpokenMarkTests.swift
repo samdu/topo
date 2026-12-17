@@ -50,6 +50,17 @@ import Testing
         #expect(SpokenMark.typed("\\x") == "\\x")
     }
 
+    /// Text no writer of this build produced is read as if it had: a person's turn from before
+    /// the escape that is the form reads as spoken, and one that is backslashes then the form
+    /// reads with one backslash fewer.
+    @Test func aTurnFromBeforeTheEscapeIsReadAsThisWritersOwn() {
+        let form = SpokenMark.marker + "\n\n"
+        #expect(SpokenMark.isSpoken(form + "x"))
+        #expect(SpokenMark.words(in: "\\" + form + "x") == form + "x")
+        #expect(SpokenMark.words(in: "\\\\" + form + "x") == "\\" + form + "x")
+        #expect(SpokenMark.words(in: "\\ " + form) == "\\ " + form, "a backslash not reaching the form is the text's own")
+    }
+
     /// The words under the mark are given back exactly, whitespace and later lines included.
     @Test func theWordsUnderTheMarkAreUntouched() {
         let words = "  first line\n\n[Said aloud]\n\nsecond\n"

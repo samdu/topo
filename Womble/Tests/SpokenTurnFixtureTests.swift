@@ -20,6 +20,13 @@ final class SpokenTurnFixtureTests: XCTestCase {
         XCTAssertEqual(try turn(role: "assistant", text: text).words, text)
     }
 
+    /// As TopoCore reads it: text that is backslashes then the mark's form
+    /// reads with one backslash fewer, whoever wrote it.
+    func testBackslashesBeforeTheMarksFormLoseOne() throws {
+        XCTAssertEqual(try turn(role: "person", text: "\\\\" + Turn.spokenMark + "x").words, "\\" + Turn.spokenMark + "x")
+        XCTAssertEqual(try turn(role: "person", text: "\\ " + Turn.spokenMark).words, "\\ " + Turn.spokenMark)
+    }
+
     private func turn(role: String, text: String) throws -> Turn {
         let fields: [String: Any] = ["device": "phone", "sequence": NSNumber(value: 3), "role": role,
                                      "text": text, "at": Date(timeIntervalSince1970: 1_793_000_000)]
