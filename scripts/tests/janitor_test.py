@@ -134,6 +134,17 @@ class Decisions(unittest.TestCase):
         w = janitor.decide_pr(pr(body="- [x] suite\n- [ ] device: the phone"), run(), [], {}, NOW)
         self.assertEqual(kinds(w), ["report:boxes"])
 
+    def test_a_held_pr_is_not_said_for_its_unticked_box_or_for_sitting_at_any_head(self):
+        held = [{"name": janitor.HELD}]
+        for head in (HEAD, "fedcba9" + "1" * 33):
+            w = janitor.decide_pr(pr(headRefOid=head, labels=held, updatedAt=ago(timedelta(hours=5)),
+                                     body="- [x] suite\n- [ ] device: the phone"), run(), [], {}, NOW)
+            self.assertEqual(w, [], head)
+            w = janitor.decide_pr(pr(headRefOid=head, labels=held), run("failure"), jobs(select="success", test="failure"), {}, NOW)
+            self.assertEqual(w, [], head)
+        w = janitor.decide_pr(pr(labels=held), run(), jobs(test="success"), {}, NOW)
+        self.assertEqual(kinds(w), ["merge"], "a hold silences lines; the merge gate is the boxes'")
+
     def test_a_pr_that_changes_its_own_validation_is_reported_and_never_merged(self):
         for path in (".github/workflows/pr-validate.yaml", ".github/workflows/new.yaml",
                      "scripts/review-prompt.sh", "scripts/ci-select-suites.sh"):
@@ -4830,7 +4841,8 @@ class WholePass(unittest.TestCase):
         self.assertEqual(said(), 0, "a build being cut")
         os.rmdir(os.path.join(self.work, "github", "topo-ota-dev.pr", "pr-7.lock"))
         for kw in (dict(runs={HEAD: [run_at(timedelta(minutes=30))]}), dict(prs=[pr(isDraft=True, body="- [ ] device: the phone")]),
-                   dict(final={"7": 1}), dict(slots=[{"slot": "pr-7", "commit": HEAD[:7]}])):
+                   dict(final={"7": 1}), dict(slots=[{"slot": "pr-7", "commit": HEAD[:7]}]),
+                   dict(prs=[pr(labels=[{"name": "held"}], body="- [ ] device: the phone")])):
             if os.path.exists(self.state):
                 os.remove(self.state)
             Bridge.received = []
