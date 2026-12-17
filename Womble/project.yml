@@ -57,6 +57,8 @@ targets:
         buildPhase: resources
       - path: ../Packages/TopoCore/Tests/Fixtures/turn.json
         buildPhase: resources
+      - path: ../Packages/TopoCore/Tests/Fixtures/spoken-turn.json
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.womble.tests

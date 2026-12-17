@@ -517,7 +517,8 @@ struct QueuedTurnRow: View {
         let enclosure: Look.Enclosure = look.draft.onItsWay(stopped: turn.margin == .resend)
         return DraftInset(inset: look.transcript.personLeadingInset, keep: DraftRow.kept(look.draft)) {
             HStack(alignment: .bottom, spacing: look.draft.spacing) {
-                PersonWords(text: turn.text)
+                // The line's words as typed, put in the log's form so `PersonWords` gives them back whole.
+                PersonWords(text: SpokenMark.typed(turn.text))
                     .padding(.horizontal, enclosure.horizontalPadding)
                     .padding(.vertical, enclosure.verticalPadding)
                     .background { TurnShape.fill(enclosure) }
@@ -640,7 +641,8 @@ enum TurnMenu {
         if turn.role == .person, let edit = actions.edit {
             items.append(Item(title: "Edit", systemImage: "pencil", act: { edit(turn) }))
         }
-        let text = turn.text
+        // A person's words are copied as said, without a spoken turn's mark (`SpokenMark`).
+        let text = turn.role == .person ? SpokenMark.words(in: turn.text) : turn.text
         items.append(Item(title: "Copy", systemImage: "doc.on.doc", act: { copy(text) }))
         return items
     }

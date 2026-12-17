@@ -561,15 +561,17 @@ public actor NativeBrain: Brain {
     }
 
     /// The input: the turns the conversation has not seen, oldest first, then the person's words.
-    /// The phone's form (`GuestBridge.render`), so a conversation moved between the two reads alike.
+    /// The phone's form (`GuestBridge.render`), so a conversation moved between the two reads alike:
+    /// a turn answered that carries the spoken mark is given as its words then `SpokenTurn.line`,
+    /// and a turn told as context its words alone.
     static func render(unseen: [Turn], answering: [Turn], fresh: Bool) -> String {
-        let words = answering.map(\.text).joined(separator: "\n\n")
+        let words = answering.map { SpokenTurn.input($0.text) }.joined(separator: "\n\n")
         guard !unseen.isEmpty else { return words }
         let header = fresh
             ? "[The conversation so far, from the log on their devices — the last \(unseen.count) turns, oldest first:]"
             : "[Meanwhile, on their other devices — turns of this conversation you have not seen, oldest first:]"
         let lines = unseen.map { turn in
-            (turn.role == .person ? "Them: " : "You, answering on another device: ") + turn.text
+            turn.role == .person ? "Them: " + SpokenMark.words(in: turn.text) : "You, answering on another device: " + turn.text
         }
         return ([header] + lines + ["[They now say:]", words]).joined(separator: "\n\n")
     }
