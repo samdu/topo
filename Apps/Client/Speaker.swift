@@ -1455,9 +1455,16 @@ final class PlayQueue: @unchecked Sendable {
                 // The session first, off the main actor; then asked again whether this is still
                 // the engine, since a reset or another rebuild may have come meanwhile.
                 // An interruption begun meanwhile leaves the engine and this observer as they are,
-                // for its end.
+                // for its end. A refusal meanwhile (an interruption's end refused) dropped the
+                // engine and kept the queue dead with what it owes: a live answer here rebuilds
+                // it, since no engine is left for a later change to reach. A reset clears `dead`.
                 let answer = await self.activate?() ?? .live
-                guard answer != .stoodDown, let engine = self.engine, ObjectIdentifier(engine) == mine else { return }
+                guard answer != .stoodDown else { return }
+                if let engine = self.engine {
+                    guard ObjectIdentifier(engine) == mine else { return }
+                } else {
+                    guard self.dead, answer == .live else { return }
+                }
                 if answer == .live { self.rebuild() } else { self.rebuild(refusing: AudioSession.NotLive()) }
             }
         }

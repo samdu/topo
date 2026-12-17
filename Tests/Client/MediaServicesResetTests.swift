@@ -831,6 +831,38 @@ final class MediaServicesResetTests: XCTestCase {
         speaker.stop()
     }
 
+    func testAChangeThatJoinsAnEndsRefusedActivationRebuildsTheQueueTheRefusalDropped() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        speaker.speak("Hello there.")
+        await settle { speaker.report.started }
+        let engine = try XCTUnwrap(seams.engines.last)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        // The call ends and the end's activation is refused, as one right at a call's end is;
+        // a configuration change for the dead engine joins it while it is out. Whichever
+        // handler resumes first, the end's refusal drops the engine, and the change asks afresh.
+        slow.arm(refusing: true)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await settle("the end's configure to begin") { slow.entered }
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        await drain()
+        slow.release()
+        await settle("the keeper to come back after the change's activation") { speaker.keeping }
+        XCTAssertEqual(seams.lines, ["activate failed", "activate ok", "engine made"],
+                       "the change's live answer rebuilt the queue the end's refusal dropped")
+        speaker.stop()
+    }
+
     func testAnEndThatStoodDownLeavesTheNextEndsActivationStanding() async {
         let seams = Seams()
         let center = NotificationCenter()
@@ -2076,6 +2108,9 @@ final class MediaServicesResetTests: XCTestCase {
         center.post(name: AVAudioSession.interruptionNotification, object: nil,
                     userInfo: [AVAudioSessionInterruptionTypeKey: ended])
         await settle("the refused activation") { seams.lines.contains("activate failed") }
+        // The line is written on the session's queue; the end's handler acts on it after.
+        await audio.settled()
+        await drain()
         XCTAssertFalse(speaker.keeping, "nothing is built under a session that will not activate")
         XCTAssertTrue(speaker.holding, "and the refusal is not the reply's end")
 
@@ -2202,6 +2237,9 @@ final class MediaServicesResetTests: XCTestCase {
         center.post(name: AVAudioSession.interruptionNotification, object: nil,
                     userInfo: [AVAudioSessionInterruptionTypeKey: ended])
         await settle("the refusal") { seams.lines.contains("activate failed") }
+        // The line is written on the session's queue; the end's handler acts on it after.
+        await audio.settled()
+        await drain()
         XCTAssertFalse(speaker.keeping, "no engine, and the frame still owed")
         XCTAssertEqual(CapturingPlayerNode.scheduled, owed)
         XCTAssertTrue(speaker.holding)
@@ -2297,6 +2335,9 @@ final class MediaServicesResetTests: XCTestCase {
         center.post(name: AVAudioSession.interruptionNotification, object: nil,
                     userInfo: [AVAudioSessionInterruptionTypeKey: ended])
         await settle("the refusal") { seams.lines.contains("activate failed") }
+        // The line is written on the session's queue; the end's handler acts on it after.
+        await audio.settled()
+        await drain()
 
         // Pocket yields the rest of the sentence into a queue with no engine and no session.
         voice.releaseTheRest()
