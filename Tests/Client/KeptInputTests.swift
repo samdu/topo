@@ -32,7 +32,9 @@ final class CountingEar: SpeechEngine, @unchecked Sendable {
 final class KeptInputTests: XCTestCase {
     /// Whether the microphone's engine was running at each thing done to the session: a
     /// configure, a hand-back. Every entry must be false.
-    /// Called from the session's seams, which run on the main actor.
+    /// Called from the session's seams, which run on the main actor for every call the main actor
+    /// makes, and on the session's queue for an event's activation (`AudioSession.activate()`),
+    /// which reads nothing of the main actor's and is counted apart.
     final class Watch: @unchecked Sendable {
         weak var voice: VoiceInput?
         weak var speaker: Speaker?
@@ -40,8 +42,13 @@ final class KeptInputTests: XCTestCase {
         /// What was done to the session while the speaker's keeper was rendering.
         private(set) var underKeeper: [String] = []
         private(set) var atHandBack: [Bool] = []
+        private let lock = NSLock()
+        private var offMainSeen: [String] = []
+        /// What an event's activation did to the session, off the main actor.
+        var offMain: [String] { lock.withLock { offMainSeen } }
 
         func saw(_ what: String) {
+            guard Thread.isMainThread else { return lock.withLock { offMainSeen.append(what) } }
             let running = MainActor.assumeIsolated { voice?.inputRunning ?? false }
             if what == "hand-back" { atHandBack.append(running) }
             if running { underInput.append(what) }
