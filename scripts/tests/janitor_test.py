@@ -11,6 +11,8 @@ import os
 import re
 import shutil
 import signal
+import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -2006,10 +2008,42 @@ class Bridge(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class LoopbackHTTPServer(http.server.HTTPServer):
+    """An HTTPServer named by the address it is bound to. The stock server_bind
+    asks socket.getfqdn for its name, a reverse lookup that on macOS likely goes
+    through mDNS and raises the local-network prompt on the Mac's screen."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class Loopback(unittest.TestCase):
+    def test_the_bridge_binds_with_no_name_lookup(self):
+        from unittest import mock
+
+        def looked_up(*a):
+            raise AssertionError(f"a name lookup on bind: {a}")
+
+        with mock.patch.object(socket, "getfqdn", looked_up), mock.patch.object(socket, "gethostbyaddr", looked_up):
+            server = LoopbackHTTPServer(("127.0.0.1", 0), Bridge)
+        self.addCleanup(server.server_close)
+        self.assertEqual(server.server_name, "127.0.0.1")
+        self.assertEqual(server.server_port, server.socket.getsockname()[1])
+        self.assertNotEqual(server.server_port, 0)
+
+    def test_no_script_builds_a_stock_http_server(self):
+        found = subprocess.run(
+            ["git", "grep", "-nE", r"(^|[^A-Za-z_])(Threading)?HTTPServer\(|-m +http\.server", "--", "scripts"],
+            cwd=os.path.join(HERE, "..", ".."), capture_output=True, text=True,
+        )
+        self.assertEqual(found.returncode, 1, found.stdout + found.stderr)
+
+
 class WholePass(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = http.server.HTTPServer(("127.0.0.1", 0), Bridge)
+        cls.server = LoopbackHTTPServer(("127.0.0.1", 0), Bridge)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.url = f"http://127.0.0.1:{cls.server.server_port}/mesh/daphne/deliver"
 

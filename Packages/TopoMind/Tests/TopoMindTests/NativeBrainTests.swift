@@ -57,6 +57,14 @@ func request(_ person: Turn, context: [Turn] = []) -> BrainRequest {
 
 func gone(_ pid: pid_t) -> Bool { !MindProcess.alive(pid) }
 
+/// What a brain's hook was handed, in order, from whatever thread handed it.
+final class Recorded<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Value] = []
+    func add(_ value: Value) { lock.withLock { values.append(value) } }
+    var all: [Value] { lock.withLock { values } }
+}
+
 @Suite(.serialized, .timeLimit(.minutes(1))) struct NativeBrainTests {
     @Test func oneTurnIsAnsweredByTheResidentInItsOwnHome() async throws {
         let rig = try Rig()
@@ -226,11 +234,22 @@ func gone(_ pid: pid_t) -> Bool { !MindProcess.alive(pid) }
         await brain.shutdown()
     }
 
+    /// A turn of Claude Code's own ends before the input's echo, a thought among it: none of it is
+    /// the reply's words, and its thought is neither kept nor told, where the reply's own is both.
     @Test func aTurnOfClaudeCodesOwnBeforeTheEchoIsNotTheReply() async throws {
         let rig = try Rig(["FAKE_STRAY": "1"])
         let brain = rig.brain()
+        let kept = Recorded<ReplyCast.Kept>(), written = Recorded<ReplyFrame>()
+        await brain.keeps(to: { kept.add($0) })
+        await brain.writes(to: { written.add($0) })
         let reply = try await brain.answer(request(turn("mac", 1, .person, "hello")))
         #expect(reply.text == "echo: hello")
+        let thoughts = kept.all.compactMap { if case .thought(let id, let text) = $0 { (id, text) } else { nil } }
+        #expect(thoughts.count == 1, "the reply's own thought alone: \(thoughts)")
+        #expect(!thoughts.contains { $0.1.contains("STRAY") })
+        // The reply's whole block, told begun and then by its id; nothing for the stray's.
+        #expect(written.all.filter { if case .thinking = $0 { true } else { false } } == [.thinking(), .thinking(id: thoughts.first?.0)],
+                "\(written.all)")
         await brain.shutdown()
     }
 

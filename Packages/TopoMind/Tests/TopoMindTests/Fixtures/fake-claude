@@ -5,7 +5,7 @@
 #
 # FAKE_SIGNED_OUT=1  every turn fails as Claude Code's does with no login
 # FAKE_LOGIN_SIGNED_OUT=1  `auth status` says signed out
-# FAKE_STRAY=1       a turn of its own (a background task's notice) ends before each input's echo
+# FAKE_STRAY=1       a turn of its own (a background task's notice, with a thought) ends before each input's echo
 # FAKE_CHILD=1       starts two children at launch: one in its group, one in a session of its own
 # FAKE_IGNORE_TERM=1 ignores SIGTERM, and stays after its stdin closes
 # FAKE_DIE=1         exits at launch, saying FAKE_DIE_SAYS (or "it died") on stderr
@@ -43,10 +43,18 @@ if args[:2] == ["auth", "status"]:
                       "configDirectory": config}, indent=2))
     sys.exit(0 if signed_in else 1)
 record("launches.jsonl", {"pid": os.getpid(), "args": args, "cwd": os.getcwd(), "env": dict(os.environ)})
-# FAKE_UNKNOWN_OPTION names an option this claude does not know, refused as Commander refuses one.
+# FAKE_UNKNOWN_OPTION names an option this claude does not know, refused as Commander refuses one;
+# with FAKE_UNKNOWN_STAYS=1 the refusing process closes its output and stays until it is ended.
 unknown = os.environ.get("FAKE_UNKNOWN_OPTION")
 if unknown and unknown in args:
     sys.stderr.write("error: unknown option '" + unknown + "'\n")
+    sys.stderr.flush()
+    if os.environ.get("FAKE_UNKNOWN_STAYS") == "1":
+        # sys.stdout does not own fd 1 (closefd is off for the standard streams): the fd itself.
+        sys.stdout.flush()
+        os.close(1)
+        while True:
+            time.sleep(60)
     sys.exit(1)
 if os.environ.get("FAKE_DIE") == "1":
     sys.stderr.write(os.environ.get("FAKE_DIE_SAYS", "it died") + "\n")
@@ -89,8 +97,11 @@ def turn(line):
     record("inputs.jsonl", {"session": session, "content": content, "uuid": input_id, "pid": os.getpid()})
     if os.environ.get("FAKE_STRAY") == "1":
         emit({"type": "system", "subtype": "init", "session_id": session, "model": model})
+        emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0,
+              "content_block": {"type": "thinking", "thinking": ""}}, "session_id": session, "parent_tool_use_id": None})
         emit({"type": "assistant", "message": {"id": "stray", "model": model, "role": "assistant",
-              "content": [{"type": "text", "text": "a background notice, not the reply"}]},
+              "content": [{"type": "thinking", "thinking": "STRAY-THOUGHT"},
+                          {"type": "text", "text": "a background notice, not the reply"}]},
               "session_id": session, "parent_tool_use_id": None})
         emit({"type": "result", "subtype": "success", "is_error": False, "result": "stray",
               "session_id": session})

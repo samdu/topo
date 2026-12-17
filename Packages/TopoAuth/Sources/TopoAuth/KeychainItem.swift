@@ -28,6 +28,10 @@ public struct KeychainItem: Sendable {
     public var keychainPath: String?
     #endif
 
+    /// The Security calls the item makes: Security's own, unless a suite scripts the answers a
+    /// runner not entitled to the group never gets (`KeychainItemSecurityTests`).
+    var calls = SecurityCalls.system
+
     public init(service: String, account: String, syncGroup: String? = nil) {
         self.service = service
         self.account = account
@@ -90,7 +94,7 @@ public struct KeychainItem: Sendable {
             q[kSecReturnData as String] = true
             q[kSecMatchLimit as String] = kSecMatchLimitOne
             var result: CFTypeRef?
-            let status = SecItemCopyMatching(q as CFDictionary, &result)
+            let status = calls.copy(q, &result)
             if status == errSecSuccess, let data = result as? Data { return data }
             // Not there, or a build the group is refused to: the copy on this device is the item.
             guard status == errSecItemNotFound || status == errSecMissingEntitlement else { throw Error(status: status) }
@@ -99,7 +103,7 @@ public struct KeychainItem: Sendable {
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        let status = calls.copy(q, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else { throw Error(status: status) }
         return data
@@ -120,13 +124,13 @@ public struct KeychainItem: Sendable {
             var add = syncedQuery(group)
             add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            var status = SecItemAdd(add as CFDictionary, nil)
+            var status = calls.add(add)
             if status == errSecDuplicateItem {
-                status = SecItemUpdate(syncedQuery(group) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+                status = calls.update(syncedQuery(group), [kSecValueData as String: data])
             }
             if status == errSecSuccess {
                 // The synced copy is written, so a copy on this device alone, from before, goes.
-                let local = SecItemDelete(try query() as CFDictionary)
+                let local = calls.delete(try query())
                 guard local == errSecSuccess || local == errSecItemNotFound else { throw Error(status: local) }
                 return
             }
@@ -134,7 +138,7 @@ public struct KeychainItem: Sendable {
         }
         let query = try query()
         let update: [String: Any] = [kSecValueData as String: data]
-        var status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        var status = calls.update(query, update)
         if status == errSecItemNotFound {
             var add = query
             add[kSecValueData as String] = data
@@ -145,7 +149,7 @@ public struct KeychainItem: Sendable {
                 add[kSecUseKeychain as String] = list[0]
             }
             #endif
-            status = SecItemAdd(add as CFDictionary, nil)
+            status = calls.add(add)
         }
         guard status == errSecSuccess else { throw Error(status: status) }
     }
@@ -159,15 +163,15 @@ public struct KeychainItem: Sendable {
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        let status = calls.copy(q, &result)
         if status == errSecItemNotFound { return }
         guard status == errSecSuccess, let data = result as? Data else { throw Error(status: status) }
         // A synced copy already there is the newer: another device wrote it after this one's.
         var synced = syncedQuery(group)
         synced[kSecMatchLimit as String] = kSecMatchLimitOne
-        switch SecItemCopyMatching(synced as CFDictionary, nil) {
+        switch calls.copy(synced, nil) {
         case errSecSuccess:
-            let local = SecItemDelete(try query() as CFDictionary)
+            let local = calls.delete(try query())
             guard local == errSecSuccess || local == errSecItemNotFound else { throw Error(status: local) }
         case errSecItemNotFound:
             // Added and never updated: a synced copy that arrived since the check above is the
@@ -175,10 +179,10 @@ public struct KeychainItem: Sendable {
             var add = syncedQuery(group)
             add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            let added = SecItemAdd(add as CFDictionary, nil)
+            let added = calls.add(add)
             if added == errSecMissingEntitlement { return }
             guard added == errSecSuccess || added == errSecDuplicateItem else { throw Error(status: added) }
-            let local = SecItemDelete(try query() as CFDictionary)
+            let local = calls.delete(try query())
             guard local == errSecSuccess || local == errSecItemNotFound else { throw Error(status: local) }
         case errSecMissingEntitlement:
             return
@@ -190,7 +194,7 @@ public struct KeychainItem: Sendable {
     /// Deletes this device's own copy and leaves a synced one, which is every other device's
     /// too: what a device that stops using an item does, as against one removing it.
     public func deleteHere() throws {
-        let status = SecItemDelete(try query() as CFDictionary)
+        let status = calls.delete(try query())
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Error(status: status) }
     }
 
@@ -202,14 +206,28 @@ public struct KeychainItem: Sendable {
     public func deleteIfPresent() throws -> Bool {
         var deleted = false
         if let group {
-            let status = SecItemDelete(syncedQuery(group) as CFDictionary)
+            let status = calls.delete(syncedQuery(group))
             guard status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement else {
                 throw Error(status: status)
             }
             deleted = status == errSecSuccess
         }
-        let status = SecItemDelete(try query() as CFDictionary)
+        let status = calls.delete(try query())
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Error(status: status) }
         return deleted || status == errSecSuccess
     }
+}
+
+/// `SecItemCopyMatching`, `SecItemAdd`, `SecItemUpdate` and `SecItemDelete`, as the item calls them.
+struct SecurityCalls: Sendable {
+    var copy: @Sendable (_ query: [String: Any], _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    var add: @Sendable (_ attributes: [String: Any]) -> OSStatus
+    var update: @Sendable (_ query: [String: Any], _ changes: [String: Any]) -> OSStatus
+    var delete: @Sendable (_ query: [String: Any]) -> OSStatus
+
+    static let system = SecurityCalls(
+        copy: { SecItemCopyMatching($0 as CFDictionary, $1) },
+        add: { SecItemAdd($0 as CFDictionary, nil) },
+        update: { SecItemUpdate($0 as CFDictionary, $1 as CFDictionary) },
+        delete: { SecItemDelete($0 as CFDictionary) })
 }
