@@ -41,14 +41,71 @@ final class ProgressTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.fraction, 1.0 / 3.0, accuracy: 1e-9)
         XCTAssertEqual(tracker.focus.label, "Download")
         XCTAssertTrue(tracker.isRunning)
+        // A stepped tracker gives none of the live fields, and their absence costs nothing.
+        XCTAssertEqual(tracker.phase, "")
+        XCTAssertNil(tracker.phaseFraction)
+        XCTAssertNil(tracker.phaseEta)
+        XCTAssertNil(tracker.staleAfter)
+    }
+
+    func testReadsAReporterGoneStaleAsEnded() throws {
+        let reading = read(TrackerFixtures.stale)
+        XCTAssertEqual(reading.notes, [])
+        let tracker = try XCTUnwrap(reading.tracker)
+        XCTAssertEqual(tracker.state, .stale)
+        XCTAssertFalse(tracker.isRunning, "a tracker gone quiet is not one still going")
+        XCTAssertEqual(tracker.ended, Date(timeIntervalSince1970: 1_797_375_316.9092095))
+        XCTAssertEqual(tracker.phase, "[4/5] app build · starting")
+        XCTAssertNil(tracker.phaseFraction, "the pane's null: a phase that cannot be counted")
+        XCTAssertNil(tracker.phaseEta)
+        XCTAssertEqual(tracker.staleAfter, 300)
+        XCTAssertEqual(tracker.focus.label, "app build")
+    }
+
+    func testReadsAReportersLiveFields() throws {
+        let reading = read(TrackerFixtures.live)
+        XCTAssertEqual(reading.notes, [])
+        let tracker = try XCTUnwrap(reading.tracker)
+        XCTAssertEqual(tracker.state, .running)
+        XCTAssertEqual(tracker.phase, "[5/5] package · packing")
+        XCTAssertEqual(try XCTUnwrap(tracker.phaseFraction), 0.4077, accuracy: 1e-9)
+        XCTAssertEqual(tracker.phaseEta, Date(timeIntervalSince1970: 1_797_375_420))
+        XCTAssertEqual(tracker.staleAfter, 300)
+        XCTAssertEqual(tracker.fraction, 4.0 / 5.0, accuracy: 1e-9, "the steps' share stands apart from the phase's")
+    }
+
+    func testEachBadLiveFieldCostsItself() throws {
+        let long = String(repeating: "p", count: 90)
+        for (fields, field) in [(#""phase": 3"#, "phase"), (#""phase": "\#(long)""#, "phase"), (#""phase": "a\nb""#, "phase"),
+                                (#""fraction": 1.5"#, "fraction"), (#""fraction": -0.1"#, "fraction"), (#""fraction": true"#, "fraction"),
+                                (#""fraction": "half""#, "fraction"), (#""phase_eta": "soon""#, "phase_eta"), (#""phase_eta": 5"#, "phase_eta"),
+                                (#""stale_after": 5"#, "stale_after"), (#""stale_after": 100000"#, "stale_after"), (#""stale_after": false"#, "stale_after")] {
+            let reading = read(#"{"title": "t", "steps": [{"label": "a", "state": "running"}], "state": "running", \#(fields)}"#)
+            let tracker = try XCTUnwrap(reading.tracker, fields)
+            XCTAssertEqual(tracker.state, .running, fields)
+            XCTAssertEqual(tracker.steps.count, 1, fields)
+            XCTAssertTrue(reading.notes.contains { $0.hasPrefix("tracker.\(field) ") }, "no note for \(fields): \(reading.notes)")
+            XCTAssertLessThanOrEqual(tracker.phase.count, ProgressTracker.phaseLimit, fields)
+            XCTAssertFalse(tracker.phase.contains("\n"), fields)
+            XCTAssertNil(tracker.phaseFraction, fields)
+            XCTAssertNil(tracker.phaseEta, fields)
+            XCTAssertNil(tracker.staleAfter, fields)
+        }
+        XCTAssertEqual(read(#"{"title": "t", "steps": ["a"], "phase": "a\nb"}"#).tracker?.phase, "a")
+        XCTAssertEqual(read(#"{"title": "t", "steps": ["a"], "phase": "\#(long)"}"#).tracker?.phase.count, ProgressTracker.phaseLimit)
     }
 
     func testRoundTripsThroughCodable() throws {
-        let tracker = try XCTUnwrap(read(TrackerFixtures.wiki).tracker)
-        let data = try ProgressTracker.encoder.encode(tracker)
-        XCTAssertEqual(try ProgressTracker.decoder.decode(ProgressTracker.self, from: data), tracker)
-        // The encoded form reads back through the judge too, with nothing to note.
-        XCTAssertEqual(ProgressTracker.read(data).notes, [])
+        for json in [TrackerFixtures.wiki, TrackerFixtures.stale, TrackerFixtures.live] {
+            let tracker = try XCTUnwrap(read(json).tracker)
+            let data = try ProgressTracker.encoder.encode(tracker)
+            XCTAssertEqual(try ProgressTracker.decoder.decode(ProgressTracker.self, from: data), tracker)
+            // The encoded form reads back through the judge too, whole and with nothing to note:
+            // it carries the pane's own names for the live fields.
+            let again = ProgressTracker.read(data)
+            XCTAssertEqual(again.notes, [])
+            XCTAssertEqual(again.tracker, tracker)
+        }
     }
 
     func testNoStepsIsUnreadable() {
