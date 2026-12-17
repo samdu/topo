@@ -236,11 +236,13 @@ final class AudioSession {
             if standDowns != stands { return .stoodDown }
             if let running = activating {
                 let answer = await running.task.value
-                if answer == .refused, running.serial > asked, !valid { return .refused }
+                if answer == .refused, running.serial > asked, !valid {
+                    return standDowns != stands ? .stoodDown : .refused
+                }
                 continue
             }
             let answer = await begin()
-            if answer == .refused, !valid { return .refused }
+            if answer == .refused, !valid { return standDowns != stands ? .stoodDown : .refused }
         }
     }
 
@@ -299,13 +301,16 @@ final class AudioSession {
     func ensureActive() throws {
         guard !valid else { return }
         // An event's activation still running off the main actor is waited for and its answer
-        // taken, when it made the session live for the claims as they stand and nothing has moved
-        // since, rather than a second configure made behind it. A refusal there was asked before
-        // this path, of the session as it was then, so this path asks afresh.
+        // taken, when it made the session live and nothing has moved since, rather than a second
+        // configure made behind it: for the claims as they stand, or for those a hold kept while
+        // a change to them waits (`deferredClaims`), which is no reconfigure under the hold. A
+        // refusal there was asked before this path, of the session as it was then, so this path
+        // asks afresh.
         if activating != nil {
             sessionQueue.sync {}
             if let answer = landed.take(), case .success = answer.outcome.configured,
-               answer.generation == generation, answer.record == recordMode, answer.processed == processed {
+               answer.generation == generation,
+               (answer.record == recordMode && answer.processed == processed) || (kept && deferredClaims) {
                 return try settle(answer.outcome, record: answer.record, processed: answer.processed)
             }
         }
@@ -529,7 +534,7 @@ final class AudioSession {
             AudioLog.say("\(what); the claims are applied (record \(recordMode))")
             applyOrRemember()
         } else {
-            valid = false
+            invalidate()
             AudioLog.say("\(what) with the app away; the claims wait for the next audio path (record \(recordMode))")
         }
     }
