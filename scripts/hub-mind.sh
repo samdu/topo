@@ -14,7 +14,8 @@
 # status prints what the menu's mind section says, from the status the hub writes at every change
 # and refresh (hub-status.json in the mind's root): the switch, whether Claude Code is signed in,
 # who holds the lease, the mind's state by kind, the mind's own line (process, model, session),
-# the last pass, and whether the nudge's channel's key is saved and how many handshakes on it failed.
+# the last pass, and whether the nudge's channel's key is saved and how many handshakes on it failed;
+# and, until the hub's own keychain items are read, what that read waits on or failed with.
 # No word of a turn is in it, and no key. A status whose pid is not a running TopoHub is said to
 # be a stopped hub's.
 #
@@ -73,6 +74,7 @@ show() {
   if [ -n "$(field nudgeKey)" ]; then
     echo "channel: key $(field nudgeKey), $(field handshakesFailed) handshakes failed since launch"
   fi
+  if [ -n "$(field keychain)" ]; then echo "keychain: $(field keychain)"; fi
 }
 
 kept() {
