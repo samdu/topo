@@ -952,6 +952,39 @@ final class MediaServicesResetTests: XCTestCase {
         XCTAssertThrowsError(try audio.ensureLive())
     }
 
+    func testAHandlerWhoseActivationAMainActorConfigureRefusedAfterItEndsRefused() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let third = FailAt(3)
+        let audio = AudioSession(center: center, configure: { try third.check(); try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        audio.invalidate()
+        slow.arm()
+        let event = Task { @MainActor in await audio.activate() }
+        await settle("the event's configure to begin") { slow.entered }
+        // A claim change with nothing kept configures from the main actor behind the event's
+        // configure, and the session refuses it.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { slow.release() }
+        audio.wantRecord(true, for: .warm)
+        let answer = await event.value
+        XCTAssertEqual(answer, .refused, "the handler takes the main actor's fresher refusal")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "nothing configured after the refusal")
+        XCTAssertThrowsError(try audio.ensureLive())
+    }
+
+    /// Refuses the configure with this number, counting from one.
+    final class FailAt: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls = 0
+        private let at: Int
+        init(_ at: Int) { self.at = at }
+        func check() throws {
+            if lock.withLock({ calls += 1; return calls }) == at { throw Seams.Refused() }
+        }
+    }
+
     func testAHandlerJoiningAnActivationInvalidatedWhileItRanEndsRefusedToo() async throws {
         let seams = Seams()
         let center = NotificationCenter()

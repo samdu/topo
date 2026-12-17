@@ -87,10 +87,11 @@ final class AudioSession {
     /// `activate()` that sees it move since it asked stands down. A reset, a configure or another
     /// caller's activation leaves the event it came for owed; these end it.
     private var standDowns = 0
-    /// Moves at an invalidation (`invalidate()`, so an interruption's start too) and a reset: a
-    /// caller of `activate()` that sees it move since it asked ends refused rather than asking
-    /// again, since something found the session dead after its event and no end is coming to
-    /// answer for it; the next audio path configures. A reset's own handler asks after the move.
+    /// Moves at an invalidation (`invalidate()`, so an interruption's start too), a reset and a
+    /// refused configure of the main actor's own (`apply()`): a caller of `activate()` that sees
+    /// it move since it asked ends refused rather than asking again, since the session was found
+    /// dead or refused after its event and no end is coming to answer for it; the next audio path
+    /// configures. A reset's own handler asks after the move.
     private var invalidations = 0
     /// The activation an event put on `sessionQueue`, which every caller of `activate()`
     /// arriving while it runs waits for rather than starting another, and its number in the order
@@ -228,11 +229,12 @@ final class AudioSession {
     /// before its event was asked of the session as it was then (a call still up, a route not yet
     /// settled), so a refusal or a stale answer from it sends the caller round to ask afresh. An
     /// interruption's start or a hand-back since it asked ends that (`stoodDown`): the session is
-    /// the interruption's, and its end is what asks next. An invalidation or a reset since it asked
-    /// ends it refused, whether its own activation or a joined one was dropped for it: the session
-    /// stays invalid and the next audio path configures, and a reset's handler asks for itself.
-    /// Each round needs a configure of the main actor's own or another caller's activation that
-    /// moved `generation`, or a refusal of its own, so the loop ends.
+    /// the interruption's, and its end is what asks next. An invalidation, a reset or a refused
+    /// configure of the main actor's own since it asked ends it refused, whether its own
+    /// activation or a joined one was dropped for it: the session stays invalid and the next audio
+    /// path configures, and a reset's handler asks for itself. A configure of the main actor's own
+    /// that made the session live ends it live. Each further round needs another caller's
+    /// activation that moved `generation`, or a refusal of its own, so the loop ends.
     ///
     /// The configure is on `sessionQueue` before the first suspension, so a main-actor
     /// `ensureActive` that runs before this caller resumes finds it there and waits behind it,
@@ -596,7 +598,14 @@ final class AudioSession {
         let outcome = sessionQueue.sync {
             Self.run(handBack: handBack, record: record, processed: processed, configure: configure, deactivate: deactivate)
         }
-        try settle(outcome, record: record, processed: processed)
+        do {
+            try settle(outcome, record: record, processed: processed)
+        } catch {
+            // Refused after any event's activation running now was asked for, and so the
+            // fresher answer: its caller ends refused rather than asking again (`activate()`).
+            invalidations += 1
+            throw error
+        }
     }
 
     /// Leaving the record configuration for the quiet one with nothing held is the exchange's
