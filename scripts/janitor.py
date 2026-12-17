@@ -258,7 +258,7 @@ SUITE_OVER = 4
 SUITE_FLOOR = timedelta(minutes=30)
 SLOT_WAIT = timedelta(hours=2)     # a final PR's missing dev build, or a closed PR's slot, before it is said
 UNVALIDATED = timedelta(hours=24)  # a head's first validate run with no suite's status on the head, before it is said
-SIGNED_IN_SIMULATOR = "B2A3C283-54BE-4AB2-825F-2E507EFF8739"   # the iCloud-signed-in iPhone 17 (docs/simulator.md)
+SIGNED_IN_SIMULATOR = "56847E2E-5DEE-43E0-AD26-D2E775444BC3"   # the iCloud-signed-in iPhone 17 (docs/simulator.md)
 # CoreML's compiled bundles under the Topo app's Caches in a simulator: a new one per build, never evicted.
 COMPILE_CACHE = re.compile(r"com\.apple\.e5rt\.e5bundlecache(\.old)?")   # exactly these names, in `zone.hexagon.topo`
 COMPILE_CACHE_MIN = 3 * 1024 ** 3   # a shut-down simulator's caches are emptied once they hold this much

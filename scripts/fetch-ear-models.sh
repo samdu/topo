@@ -5,11 +5,11 @@
 # through scripts/ear-bundle.sh, the rest in Apps/Topo/Resources/models.json — and admits each only
 # when its size and sha256 match its pin. A file already there and
 # matching is kept, so a restored cache costs only the hashing. The directory is what
-# `TOPO_DEBUG_EAR` and the UI test's `TOPO_UITEST_EAR_MODELS` take, and, with the detector and
-# Smart Turn named, the unit suite's `TOPO_UNIT_EAR_MODELS`, which `SileroLoadTests` and
-# `SmartTurnRealTests` read. Those two are fetched only when named: the unit suite and the
-# microphone's part can run at once, and two fetches of one file into one cache collide on its
-# `.part`.
+# `TOPO_DEBUG_EAR` and the UI test's `TOPO_UITEST_EAR_MODELS` take, and, with the models it names,
+# the unit suite's `TOPO_UNIT_EAR_MODELS`, which `SileroLoadTests`, `SmartTurnRealTests` and
+# `HeadRepairRealTests` read. The unit suite and the microphone's part can run at once and both
+# fetch Ultra into one cache, so each fetch downloads into a partial of its own process's
+# (`<file>.part.<pid>`), verifies it and renames it into place: a file is whole whenever it is there.
 #
 #   scripts/fetch-ear-models.sh <directory> [<id>...]
 set -euo pipefail
@@ -39,14 +39,15 @@ while IFS=$'\t' read -r id repo revision path size sha; do
     continue
   fi
   mkdir -p "$(dirname "$file")"
-  curl -fsSL --retry 3 -o "$file.part" "https://huggingface.co/$repo/resolve/$revision/$path"
-  got_size="$(stat -f %z "$file.part")"
-  got_sha="$(shasum -a 256 "$file.part" | cut -d' ' -f1)"
+  part="$file.part.$$"
+  curl -fsSL --retry 3 -o "$part" "https://huggingface.co/$repo/resolve/$revision/$path" || { rm -f "$part"; exit 1; }
+  got_size="$(stat -f %z "$part")"
+  got_sha="$(shasum -a 256 "$part" | cut -d' ' -f1)"
   if [ "$got_size" != "$size" ] || [ "$got_sha" != "$sha" ]; then
     echo "error: $id/$path: $got_size bytes, sha256 $got_sha; the manifest says $size bytes, $sha" >&2
-    rm -f "$file.part"
+    rm -f "$part"
     exit 1
   fi
-  mv "$file.part" "$file"
+  mv "$part" "$file"
 done
 echo "ear models ($(jq -rn --argjson w "$wanted" '$w | join(", ")')) verified in $dest"
