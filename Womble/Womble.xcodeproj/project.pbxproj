@@ -11,6 +11,7 @@
 		038EEDCF1B2E68687F7A2ADF /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 2009FC0A36DA82B14D905089 /* LaunchScreen.storyboard */; };
 		04338085250191A563052482 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB06961D48F9F45BEE99967 /* Palette.swift */; };
 		09E32462E20E2C4A29E723CA /* SelfTestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D64B42B45759F5B86CA5400 /* SelfTestTests.swift */; };
+		0A0333FF09D006B585260D80 /* turn.json in Resources */ = {isa = PBXBuildFile; fileRef = 511724126D1774EE6BDBD406 /* turn.json */; };
 		0A8747356B5D64B1232EA414 /* MarkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1652C6F95C537ACB77E0ADF0 /* MarkView.swift */; };
 		0B13E70BAEF61D59860FC881 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CB06961D48F9F45BEE99967 /* Palette.swift */; };
 		11BC08D2AEE261CB92A87E4C /* CloudKitSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47960BD5FEA67BA9D4DF49B3 /* CloudKitSelfTest.swift */; };
@@ -23,11 +24,12 @@
 		2D04F8011E3EDA9BE3DC3D00 /* TurnRecordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21D0403F87C1400C900C9C12 /* TurnRecordStore.swift */; };
 		3004D73B3E876AA70B6A3D38 /* CardRecordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01DD0765C99B7ED1DC0C9587 /* CardRecordStore.swift */; };
 		36E486D6CD73262470839430 /* MarkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1652C6F95C537ACB77E0ADF0 /* MarkView.swift */; };
-		39EE7193980E54681C893319 /* turn.json in Resources */ = {isa = PBXBuildFile; fileRef = 87EC430E4107D4403E7E1A5A /* turn.json */; };
 		41E35F8D4C8CF6B7067C1A2D /* ContainerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D38177C4FE7D70FB9BBD18BD /* ContainerTests.swift */; };
 		4643BD9E2EFE4A2F2A533C90 /* TurnRecordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21D0403F87C1400C900C9C12 /* TurnRecordStore.swift */; };
 		4C3514F4821860ABBE17A614 /* CloudKitStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B12D642EEEAF71258E3BEED /* CloudKitStore.swift */; };
 		4EA29722D6F5C8029AAEE085 /* HouseViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EE41AD574BBB3BE1DD0AE04 /* HouseViewController.swift */; };
+		4EF0332836875D0BE437E9DC /* THIRD-PARTY in Resources */ = {isa = PBXBuildFile; fileRef = 594D569DB6348BFB4DCD1AAA /* THIRD-PARTY */; };
+		54598FE25468DBDEAFE1A1E6 /* SpokenTurnFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A6AEF11E87E2DC834B28ECD /* SpokenTurnFixtureTests.swift */; };
 		576BC7C264A760E8518C3DA7 /* BoardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B773F0A669EE44E303925A99 /* BoardViewController.swift */; };
 		5D01AB8709887163CB4A666C /* RegistrationPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 346428FF911D05ADE616F69A /* RegistrationPrompt.swift */; };
 		606AFEEAB30388BFF3EFAF3A /* BoardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E49138AA24D7674A61ECA858 /* BoardTests.swift */; };
@@ -42,13 +44,12 @@
 		712D1863F7B01745A86CF83E /* SurfaceWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = A85B830A70869453DA00D5FE /* SurfaceWire.swift */; };
 		71E03E6B3ACB28530D0E54A6 /* TranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E27481F3E2A2DF1C49627B83 /* TranscriptTests.swift */; };
 		74977312DCE230B73FEA5F18 /* StatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78857B23BF7A8661B0206455 /* StatusView.swift */; };
-		75A86DB8F023A0F9A8B431D4 /* THIRD-PARTY in Resources */ = {isa = PBXBuildFile; fileRef = 37A5E93351B95AD0417F9D7C /* THIRD-PARTY */; };
-		797F2C503D97C62C9E00E8E2 /* topo-mark.svg in Resources */ = {isa = PBXBuildFile; fileRef = 29011307D8BF271A2EE1B2BA /* topo-mark.svg */; };
 		7A887AE16A43B5321DC1C114 /* CloudKitTranscriptSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78121A6685CF17F377B827DD /* CloudKitTranscriptSourceTests.swift */; };
 		7BE0FA76DAFA74043E193FDF /* SelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BAB6F017CE5AEECCCB01411 /* SelfTest.swift */; };
 		82AD7CDB17E8FBE2CC08089B /* SurfaceServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAD194E2BF8AD31EBC9C64AD /* SurfaceServer.swift */; };
 		860F29EFDC88FB8B63592D04 /* TranscriptViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E4B330AEA3DC1EE4AA4CA7E /* TranscriptViewController.swift */; };
 		867EB7F85E731C61D53DA9DB /* BoardReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69561B7392EDFB1E11E6B9E5 /* BoardReader.swift */; };
+		92769E3BDF649D5CF50ECF40 /* spoken-turn.json in Resources */ = {isa = PBXBuildFile; fileRef = 23EF41CDF28AD26A40748FDE /* spoken-turn.json */; };
 		96E8A194B8A989CEA39E3724 /* SelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BAB6F017CE5AEECCCB01411 /* SelfTest.swift */; };
 		987A899803A8559FD242936E /* CloudKitSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47960BD5FEA67BA9D4DF49B3 /* CloudKitSelfTest.swift */; };
 		995123BC99460EBF7979DDC5 /* SurfaceWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = A85B830A70869453DA00D5FE /* SurfaceWire.swift */; };
@@ -63,9 +64,8 @@
 		BEC9BFAED4CDF1B35DEE4CE7 /* Acknowledgements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33D18756C31A1919B5DD759E /* Acknowledgements.swift */; };
 		C6B4060A7AC76E3D551F8DC5 /* Board.swift in Sources */ = {isa = PBXBuildFile; fileRef = 350EC4607F61ED4EDC76582D /* Board.swift */; };
 		C8BE2F20E5F012BC74E53539 /* CloudKitTranscriptSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7870CCBCF060FE7C06CC9A6 /* CloudKitTranscriptSource.swift */; };
-		CFBBEB5A1BA5885896A362C4 /* THIRD-PARTY in Resources */ = {isa = PBXBuildFile; fileRef = 37A5E93351B95AD0417F9D7C /* THIRD-PARTY */; };
-		CFDD22B12FC2D80E0A33721D /* topo-mark.svg in Resources */ = {isa = PBXBuildFile; fileRef = 29011307D8BF271A2EE1B2BA /* topo-mark.svg */; };
 		D6A54D9DF11938DA6D5644BA /* AboutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E47032225853F962F39F27D8 /* AboutTests.swift */; };
+		D836574A9B1D0A692F881C5B /* topo-mark.svg in Resources */ = {isa = PBXBuildFile; fileRef = 96B717B9227C3096A020BA0C /* topo-mark.svg */; };
 		DABA259792C1B174B86DB948 /* CloudKitTranscriptSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7870CCBCF060FE7C06CC9A6 /* CloudKitTranscriptSource.swift */; };
 		DBF79EB9513943C208538DA0 /* HouseViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EE41AD574BBB3BE1DD0AE04 /* HouseViewController.swift */; };
 		DCE98B574416BD1DBFB55B68 /* TranscriptViewControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48FA51F824EE74606F5CA5AB /* TranscriptViewControllerTests.swift */; };
@@ -75,6 +75,8 @@
 		E5CBB41F4101A23135761371 /* TurnCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BAD143A809737C056F8A769 /* TurnCell.swift */; };
 		EC9DF7B6C3BD74836E681391 /* TailProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5E6F4009385466E9B7C778D /* TailProbeTests.swift */; };
 		F117CCC2389BEC532E925481 /* Board.swift in Sources */ = {isa = PBXBuildFile; fileRef = 350EC4607F61ED4EDC76582D /* Board.swift */; };
+		F32AECC7688D409E90D39F6F /* topo-mark.svg in Resources */ = {isa = PBXBuildFile; fileRef = 96B717B9227C3096A020BA0C /* topo-mark.svg */; };
+		F3FAB6061BE6377C13B5645F /* THIRD-PARTY in Resources */ = {isa = PBXBuildFile; fileRef = 594D569DB6348BFB4DCD1AAA /* THIRD-PARTY */; };
 		F4DEC9820F5CE33EFEEC4956 /* Transcript.swift in Sources */ = {isa = PBXBuildFile; fileRef = E05346CE35DD4762D47A90FB /* Transcript.swift */; };
 		FDC00186CA794607BD922311 /* AboutViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C488D1B14FCED5D0A640261 /* AboutViewController.swift */; };
 		FFAFAE2F1994B116DA29FB44 /* SelfTestViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C5D80798C82A0AAEED0763E /* SelfTestViewController.swift */; };
@@ -82,6 +84,7 @@
 
 /* Begin PBXFileReference section */
 		01DD0765C99B7ED1DC0C9587 /* CardRecordStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardRecordStore.swift; sourceTree = "<group>"; };
+		0A6AEF11E87E2DC834B28ECD /* SpokenTurnFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpokenTurnFixtureTests.swift; sourceTree = "<group>"; };
 		0C488D1B14FCED5D0A640261 /* AboutViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutViewController.swift; sourceTree = "<group>"; };
 		10EAE8FDAFA34998F5532EF7 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		1652C6F95C537ACB77E0ADF0 /* MarkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkView.swift; sourceTree = "<group>"; };
@@ -90,27 +93,28 @@
 		21D0403F87C1400C900C9C12 /* TurnRecordStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnRecordStore.swift; sourceTree = "<group>"; };
 		223DC632AF8144E3E6A9AAB1 /* SurfaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfaceTests.swift; sourceTree = "<group>"; };
 		22A98385806B4D4CD4094F70 /* Turn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Turn.swift; sourceTree = "<group>"; };
-		29011307D8BF271A2EE1B2BA /* topo-mark.svg */ = {isa = PBXFileReference; path = "topo-mark.svg"; sourceTree = "<group>"; };
+		23EF41CDF28AD26A40748FDE /* spoken-turn.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "spoken-turn.json"; sourceTree = "<group>"; };
 		2CB06961D48F9F45BEE99967 /* Palette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Palette.swift; sourceTree = "<group>"; };
 		301A0C29AA9C1C1BF798DEBF /* TurnFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnFixtureTests.swift; sourceTree = "<group>"; };
 		33D18756C31A1919B5DD759E /* Acknowledgements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Acknowledgements.swift; sourceTree = "<group>"; };
 		33D45A57D3160FC642BB3767 /* SurfaceRoster.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfaceRoster.swift; sourceTree = "<group>"; };
 		346428FF911D05ADE616F69A /* RegistrationPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegistrationPrompt.swift; sourceTree = "<group>"; };
 		350EC4607F61ED4EDC76582D /* Board.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Board.swift; sourceTree = "<group>"; };
-		37A5E93351B95AD0417F9D7C /* THIRD-PARTY */ = {isa = PBXFileReference; path = "THIRD-PARTY"; sourceTree = "<group>"; };
 		47960BD5FEA67BA9D4DF49B3 /* CloudKitSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitSelfTest.swift; sourceTree = "<group>"; };
 		48FA51F824EE74606F5CA5AB /* TranscriptViewControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptViewControllerTests.swift; sourceTree = "<group>"; };
 		4A5B60FAF28BBB04A6817E55 /* WombleTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = WombleTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		4C5D80798C82A0AAEED0763E /* SelfTestViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfTestViewController.swift; sourceTree = "<group>"; };
+		511724126D1774EE6BDBD406 /* turn.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = turn.json; sourceTree = "<group>"; };
+		594D569DB6348BFB4DCD1AAA /* THIRD-PARTY */ = {isa = PBXFileReference; path = "THIRD-PARTY"; sourceTree = "<group>"; };
 		5BAD143A809737C056F8A769 /* TurnCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnCell.swift; sourceTree = "<group>"; };
 		69561B7392EDFB1E11E6B9E5 /* BoardReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardReader.swift; sourceTree = "<group>"; };
 		78121A6685CF17F377B827DD /* CloudKitTranscriptSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitTranscriptSourceTests.swift; sourceTree = "<group>"; };
 		78857B23BF7A8661B0206455 /* StatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusView.swift; sourceTree = "<group>"; };
 		7B12D642EEEAF71258E3BEED /* CloudKitStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitStore.swift; sourceTree = "<group>"; };
 		7F601428A08F331085635FF0 /* Womble.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Womble.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		87EC430E4107D4403E7E1A5A /* turn.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = turn.json; sourceTree = "<group>"; };
 		8D64B42B45759F5B86CA5400 /* SelfTestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfTestTests.swift; sourceTree = "<group>"; };
 		8E4B330AEA3DC1EE4AA4CA7E /* TranscriptViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptViewController.swift; sourceTree = "<group>"; };
+		96B717B9227C3096A020BA0C /* topo-mark.svg */ = {isa = PBXFileReference; path = "topo-mark.svg"; sourceTree = "<group>"; };
 		9BAB6F017CE5AEECCCB01411 /* SelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfTest.swift; sourceTree = "<group>"; };
 		9EE41AD574BBB3BE1DD0AE04 /* HouseViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseViewController.swift; sourceTree = "<group>"; };
 		A85B830A70869453DA00D5FE /* SurfaceWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfaceWire.swift; sourceTree = "<group>"; };
@@ -131,33 +135,6 @@
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
-		0EB7E0FB94BF0B57C69EB377 /* topo-one-container */ = {
-			isa = PBXGroup;
-			children = (
-				37A5E93351B95AD0417F9D7C /* THIRD-PARTY */,
-				A2D852C47F9D384CC5600ACE /* Design */,
-				C4D978A1C9EBAD17297E703D /* Packages */,
-			);
-			name = "topo-one-container";
-			path = ..;
-			sourceTree = "<group>";
-		};
-		1437BF4D9A56EB982A840046 /* Fixtures */ = {
-			isa = PBXGroup;
-			children = (
-				87EC430E4107D4403E7E1A5A /* turn.json */,
-			);
-			path = Fixtures;
-			sourceTree = "<group>";
-		};
-		158EF981DE1A5C7678C38F2E /* TopoCore */ = {
-			isa = PBXGroup;
-			children = (
-				E06ED5A9CFC55055BE53856C /* Tests */,
-			);
-			path = TopoCore;
-			sourceTree = "<group>";
-		};
 		200F2A24EA24D2B6B4D02DE8 /* Board */ = {
 			isa = PBXGroup;
 			children = (
@@ -166,6 +143,14 @@
 				01DD0765C99B7ED1DC0C9587 /* CardRecordStore.swift */,
 			);
 			path = Board;
+			sourceTree = "<group>";
+		};
+		2C35C74FA9E6CC86EB06B5A5 /* TopoCore */ = {
+			isa = PBXGroup;
+			children = (
+				71F27FD9936D469CEC595EC2 /* Tests */,
+			);
+			path = TopoCore;
 			sourceTree = "<group>";
 		};
 		343D6B014DCEC56B96E9F2EE /* Net */ = {
@@ -178,12 +163,21 @@
 			path = Net;
 			sourceTree = "<group>";
 		};
+		36B20E28D05C3CEAD1FA1EAC /* Fixtures */ = {
+			isa = PBXGroup;
+			children = (
+				23EF41CDF28AD26A40748FDE /* spoken-turn.json */,
+				511724126D1774EE6BDBD406 /* turn.json */,
+			);
+			path = Fixtures;
+			sourceTree = "<group>";
+		};
 		3C7B66B15931E89A489D54E0 = {
 			isa = PBXGroup;
 			children = (
 				4461BF3DD27CF248162E72CF /* Sources */,
 				8B66FBE30453CDD50EA9A1E4 /* Tests */,
-				0EB7E0FB94BF0B57C69EB377 /* topo-one-container */,
+				9D837468A65267EEE9A8C558 /* topo-spoken-marker-regen */,
 				FBE076CCC5654326979BA3BE /* Products */,
 			);
 			sourceTree = "<group>";
@@ -223,6 +217,14 @@
 			path = Resources;
 			sourceTree = "<group>";
 		};
+		71F27FD9936D469CEC595EC2 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				36B20E28D05C3CEAD1FA1EAC /* Fixtures */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
 		767B03BE532C5C8FBE21FFB7 /* App */ = {
 			isa = PBXGroup;
 			children = (
@@ -243,6 +245,7 @@
 				78121A6685CF17F377B827DD /* CloudKitTranscriptSourceTests.swift */,
 				D38177C4FE7D70FB9BBD18BD /* ContainerTests.swift */,
 				8D64B42B45759F5B86CA5400 /* SelfTestTests.swift */,
+				0A6AEF11E87E2DC834B28ECD /* SpokenTurnFixtureTests.swift */,
 				223DC632AF8144E3E6A9AAB1 /* SurfaceTests.swift */,
 				F5E6F4009385466E9B7C778D /* TailProbeTests.swift */,
 				E27481F3E2A2DF1C49627B83 /* TranscriptTests.swift */,
@@ -253,18 +256,29 @@
 			path = Tests;
 			sourceTree = "<group>";
 		};
-		A2D852C47F9D384CC5600ACE /* Design */ = {
+		8BB5C6473F07E5EC2B8B17C9 /* Design */ = {
 			isa = PBXGroup;
 			children = (
-				29011307D8BF271A2EE1B2BA /* topo-mark.svg */,
+				96B717B9227C3096A020BA0C /* topo-mark.svg */,
 			);
 			path = Design;
 			sourceTree = "<group>";
 		};
-		C4D978A1C9EBAD17297E703D /* Packages */ = {
+		9D837468A65267EEE9A8C558 /* topo-spoken-marker-regen */ = {
 			isa = PBXGroup;
 			children = (
-				158EF981DE1A5C7678C38F2E /* TopoCore */,
+				594D569DB6348BFB4DCD1AAA /* THIRD-PARTY */,
+				8BB5C6473F07E5EC2B8B17C9 /* Design */,
+				BBE3353995882244548CE0C3 /* Packages */,
+			);
+			name = "topo-spoken-marker-regen";
+			path = ..;
+			sourceTree = "<group>";
+		};
+		BBE3353995882244548CE0C3 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				2C35C74FA9E6CC86EB06B5A5 /* TopoCore */,
 			);
 			path = Packages;
 			sourceTree = "<group>";
@@ -276,14 +290,6 @@
 				9BAB6F017CE5AEECCCB01411 /* SelfTest.swift */,
 			);
 			path = Diagnostics;
-			sourceTree = "<group>";
-		};
-		E06ED5A9CFC55055BE53856C /* Tests */ = {
-			isa = PBXGroup;
-			children = (
-				1437BF4D9A56EB982A840046 /* Fixtures */,
-			);
-			path = Tests;
 			sourceTree = "<group>";
 		};
 		F0CFB8442ED08A7ED777DC60 /* UI */ = {
@@ -396,9 +402,10 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				75A86DB8F023A0F9A8B431D4 /* THIRD-PARTY in Resources */,
-				797F2C503D97C62C9E00E8E2 /* topo-mark.svg in Resources */,
-				39EE7193980E54681C893319 /* turn.json in Resources */,
+				4EF0332836875D0BE437E9DC /* THIRD-PARTY in Resources */,
+				92769E3BDF649D5CF50ECF40 /* spoken-turn.json in Resources */,
+				D836574A9B1D0A692F881C5B /* topo-mark.svg in Resources */,
+				0A0333FF09D006B585260D80 /* turn.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -408,8 +415,8 @@
 			files = (
 				038EEDCF1B2E68687F7A2ADF /* LaunchScreen.storyboard in Resources */,
 				E584455B3576E05D78371A23 /* PrivacyInfo.xcprivacy in Resources */,
-				CFBBEB5A1BA5885896A362C4 /* THIRD-PARTY in Resources */,
-				CFDD22B12FC2D80E0A33721D /* topo-mark.svg in Resources */,
+				F3FAB6061BE6377C13B5645F /* THIRD-PARTY in Resources */,
+				F32AECC7688D409E90D39F6F /* topo-mark.svg in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -474,6 +481,7 @@
 				7BE0FA76DAFA74043E193FDF /* SelfTest.swift in Sources */,
 				09E32462E20E2C4A29E723CA /* SelfTestTests.swift in Sources */,
 				E2CCDF0304991B0FCD555E3F /* SelfTestViewController.swift in Sources */,
+				54598FE25468DBDEAFE1A1E6 /* SpokenTurnFixtureTests.swift in Sources */,
 				74977312DCE230B73FEA5F18 /* StatusView.swift in Sources */,
 				A492664235E85F487BE91A60 /* SurfaceRoster.swift in Sources */,
 				66F2C9760AB17FDF767DCBAF /* SurfaceServer.swift in Sources */,
