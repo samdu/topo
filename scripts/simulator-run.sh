@@ -574,7 +574,7 @@ if [ "$leakcheck" = yes ]; then
   pagefile="$derived/leak-check.$$.port"
   rm -f "$pagefile"
   /usr/bin/python3 -c '
-import http.server, sys
+import http.server, socketserver, sys
 page = b"""<!doctype html><meta name=viewport content="width=device-width">
 <form><input type=password aria-label="leak-check" autocomplete=off oninput="shown(this.value)"></form><p id=h>sha none</p>
 <script>
@@ -588,7 +588,13 @@ class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers(); self.wfile.write(page)
     def log_message(self, *_): pass
-server = http.server.HTTPServer(("127.0.0.1", 0), Page)
+# Named by its address: the stock server_bind asks socket.getfqdn, a reverse lookup that on macOS
+# goes through mDNS and raises the local-network prompt on the screen of the Mac.
+class Loopback(http.server.HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+server = Loopback(("127.0.0.1", 0), Page)
 open(sys.argv[1], "w").write(str(server.server_address[1]))
 server.timeout = 1800
 server.serve_forever()' "$pagefile" &
