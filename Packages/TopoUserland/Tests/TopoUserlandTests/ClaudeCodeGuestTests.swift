@@ -153,18 +153,18 @@ final class ClaudeCodeGuestTests: XCTestCase {
         let pair = try await run("""
             claude -p ok </dev/null >/tmp/pair-a 2>&1 & a=$!
             claude -p ok </dev/null >/tmp/pair-b 2>&1 & b=$!
-            wait $a; echo "a=$?"; wait $b; echo "b=$?"; cat /tmp/pair-a /tmp/pair-b
+            wait $a; echo "a=$?"; wait $b; echo "b=$?"
             """)
         XCTAssertEqual(pair.status, 0, pair.errors)
-        let statuses = pair.output.split(separator: "\n").filter { $0.hasPrefix("a=") || $0.hasPrefix("b=") }
-        XCTAssertEqual(statuses.count, 2, pair.output)
-        for line in statuses {
-            let status = Int(line.dropFirst(2)) ?? -1
-            XCTAssertTrue((0..<128).contains(status), "a claude of the pair ended by a signal: \(line)\n\(pair.output)")
+        for name in ["a", "b"] {
+            let said = try await run("cat /tmp/pair-\(name)").output
+            let status = pair.output.split(separator: "\n").first { $0.hasPrefix("\(name)=") }
+                .flatMap { Int($0.dropFirst(2)) }
+            XCTAssertNotNil(status, "no status for \(name): \(pair.output)")
+            XCTAssertTrue((0..<128).contains(status ?? -1), "\(name) of the pair ended by a signal: \(pair.output)\n\(said)")
+            XCTAssertFalse(said.localizedCaseInsensitiveContains("segmentation fault"), said)
+            // Claude Code 2.1.316's words with no credential; a pin bump may change them.
+            XCTAssertTrue(said.contains("Not logged in"), "\(name) of the pair should reach the auth check: \(said)")
         }
-        XCTAssertFalse(pair.output.localizedCaseInsensitiveContains("segmentation fault"), pair.output)
-        // Claude Code 2.1.316's words with no credential; a pin bump may change them.
-        XCTAssertEqual(pair.output.components(separatedBy: "Not logged in").count - 1, 2,
-                       "both of the pair should reach the auth check: \(pair.output)")
     }
 }
