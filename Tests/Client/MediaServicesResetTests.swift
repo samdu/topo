@@ -883,11 +883,15 @@ final class MediaServicesResetTests: XCTestCase {
         center.post(name: .AVAudioEngineConfigurationChange, object: engine)
         await settle("the change's configure to begin") { slow.entered }
         // The media server resets while it is out: the queue is dropped and nothing is owed.
+        // An audio path then makes the session live from the main actor (behind the held
+        // configure), so the change is answered live, with no engine and nothing dead.
         center.post(name: reset, object: nil)
         await drain()
-        slow.release()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { slow.release() }
+        try audio.ensureActive()
         await audio.settled()
         await drain()
+        XCTAssertNoThrow(try audio.ensureLive())
         XCTAssertFalse(seams.lines.contains("engine made"), "nothing built for a queue the reset dropped")
         XCTAssertFalse(speaker.keeping)
         speaker.stop()
