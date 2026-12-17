@@ -285,10 +285,7 @@ public enum StreamJSON {
                 }
             case "thinking", "redacted_thinking":
                 events.append(.thinking)
-                if replies {
-                    let text = (block["thinking"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                    events.append(.thought(text.map { ToolStep.cap($0, ToolStep.resultMax).text }))
-                }
+                if replies { events.append(.thought(ToolStep.thought(block))) }
             default:
                 break
             }

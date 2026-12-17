@@ -582,19 +582,23 @@ final class ConnectionsTests: XCTestCase {
     }
 
     /// A Disconnect that first gets a clear refused before through still removes the token
-    /// everywhere: the retry's clear of this device alone leaves a synced copy standing.
+    /// everywhere: the retry's clear of this device alone leaves a synced copy standing. Each
+    /// service's Disconnect meets a refusal of its own still standing.
     func testADisconnectAfterARefusedClearStillRemovesASyncedToken() throws {
         let leftBehind = ConnectionsLeftBehind.isolated()
+        let refused = "the connections' tokens could not be removed from this phone's keychain: refused"
         store = InMemoryConnectionStore([.github: Connection(token: "t", account: "samdu"),
                                          .onePassword: Connection(token: "ops_t", account: "Homelab")],
                                         synced: [.github, .onePassword])
         let connections = Connections(store: store, flow: github, copy: { _ in }, browser: browser, leftBehind: leftBehind)
-        leftBehind.words = "the connections' tokens could not be removed from this phone's keychain: refused"
+        leftBehind.words = refused
         connections.disconnectGitHub()
         XCTAssertNil(leftBehind.words)
         XCTAssertNil(try store.load(.github))
         XCTAssertEqual(connections.github, .disconnected)
+        leftBehind.words = refused
         connections.disconnectOnePassword()
+        XCTAssertNil(leftBehind.words)
         XCTAssertNil(try store.load(.onePassword))
         XCTAssertEqual(connections.onePassword, .disconnected)
     }
@@ -652,6 +656,20 @@ private final class StubbornStore: ConnectionStore, @unchecked Sendable {
             held = nil
         }
     }
+}
+
+/// The in-memory store, keeping the order of its calls.
+private final class OrderedStore: ConnectionStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private let inner: InMemoryConnectionStore
+    private var made: [String] = []
+    init(_ connections: [ConnectionService: Connection]) { inner = InMemoryConnectionStore(connections) }
+    var calls: [String] { lock.withLock { made } }
+    private func note(_ call: String) { lock.withLock { made.append(call) } }
+    func load(_ service: ConnectionService) throws -> Connection? { note("load \(service)"); return try inner.load(service) }
+    func save(_ connection: Connection, for service: ConnectionService) throws { note("save \(service)"); try inner.save(connection, for: service) }
+    func clear(_ service: ConnectionService) throws { note("clear \(service)"); try inner.clear(service) }
+    func clearHere(_ service: ConnectionService) throws { note("clearHere \(service)"); try inner.clearHere(service) }
 }
 
 /// A keychain whose clear of the control secrets the test refuses or lets through.
@@ -716,6 +734,21 @@ final class ConnectionsLeftBehindTests: XCTestCase {
         let refused = await GitHubTool(store: stubborn, leftBehind: again).run(["token"])
         XCTAssertEqual(refused.status, ToolReply.failed)
         XCTAssertFalse(refused.text.contains("gho_first"))
+    }
+
+    /// The first launch's clear comes before any read: a read first would be the keychain's
+    /// promotion of an earlier install's copy into the sync group, beyond any clear of this
+    /// device's.
+    func testTheFirstLaunchClearsBeforeAnythingReads() {
+        let store = OrderedStore([.github: Connection(token: "gho_first", account: "first")])
+        let fresh = ConnectionsLeftBehind.isolated(installed: false)
+        let connections = Connections(store: store, flow: HeldGitHub(), copy: { _ in }, browser: RecordingBrowser(),
+                                      leftBehind: fresh)
+        XCTAssertEqual(connections.github, .disconnected)
+        let clears = ConnectionService.allCases.map { "clearHere \($0)" }
+        XCTAssertEqual(Array(store.calls.prefix(clears.count)), clears, "\(store.calls)")
+        XCTAssertFalse(store.calls.dropFirst(clears.count).contains { $0.hasPrefix("clear") }, "\(store.calls)")
+        XCTAssertTrue(store.calls.contains { $0.hasPrefix("load") }, "the rows are read, after the clear")
     }
 
     /// While the clear still fails, a connect is refused rather than saved beside the old token.
@@ -1045,6 +1078,28 @@ final class ConnectionsScreenshots: XCTestCase {
     }
 
     private struct Missed: Error { let what: String }
+
+    /// Opening Connections reads the rows again (`ConnectionsView`'s appearance): a token another
+    /// device connected after the rows were read is shown, and nothing here asks for the read.
+    func testOpeningTheScreenShowsATokenThatArrivedFromAnotherDevice() async throws {
+        let store = InMemoryConnectionStore()
+        let connections = Connections(store: store, flow: HeldGitHub(), copy: { _ in }, browser: RecordingBrowser(),
+                                      leftBehind: .isolated())
+        XCTAssertEqual(connections.github, .disconnected)
+        try store.save(Connection(token: "gho_t", account: "samdu"), for: .github)
+        XCTAssertEqual(connections.github, .disconnected, "nothing has read the store again yet")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: ConnectionsView().environment(connections).environment(Mascot()))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let deadline = Date().addingTimeInterval(5)
+        while connections.github != .connected(login: "samdu"), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(connections.github, .connected(login: "samdu"))
+    }
+
 
     func testTheScreenInEachState() async throws {
         let store = InMemoryConnectionStore()

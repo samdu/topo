@@ -141,11 +141,15 @@ public struct HubStatus: Codable, Sendable, Equatable {
     public var nudgeKey: String?
     /// Connections to the channel whose handshake failed since launch: a count alone.
     public var handshakesFailed: Int?
+    /// What the hub's read of its own keychain items waits on or failed with (`KeychainWait.line`);
+    /// nil once read. Until they are read the hub registers, claims and serves nothing.
+    public var keychain: String?
 
     public static let fileName = "hub-status.json"
 
     public init(pid: Int32, store: HubLaunch.Store, on: Bool, snapshot: HubMind.Snapshot?, leaseHolder: String?,
-                nudgeKey: String? = nil, handshakesFailed: Int? = nil, at: Date = Date()) {
+                nudgeKey: String? = nil, handshakesFailed: Int? = nil, keychain: String? = nil, at: Date = Date()) {
+        self.keychain = keychain
         self.nudgeKey = nudgeKey
         self.handshakesFailed = handshakesFailed
         self.pid = pid

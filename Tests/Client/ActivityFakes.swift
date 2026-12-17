@@ -187,6 +187,21 @@ enum TrackerFixtures {
      "history": [{"event": "posted"}], "delivery": {"status": "none"}}
     """
 
+    /// A reporter's tracker in the shape the pane answered `GET /progress/<id>` with (2026-12-16),
+    /// its numbers, nulls and states as given and its words neutral (the title, labels, notes,
+    /// phase and owner replaced, the link shortened, `history` trimmed): its reporter killed four
+    /// steps in, so it went stale at `stale_after`.
+    static let stale = """
+    {"id": "045aaff5", "kind": "progress", "title": "Nightly build (reporter killed)", "steps": [{"label": "fetch", "state": "done", "note": "3 sources, reused (inputs unchanged)", "at": 1797375014.0554247}, {"label": "unpack", "state": "done", "note": "1,200 files, reused (inputs unchanged)", "at": 1797375015.773005}, {"label": "assets", "state": "done", "note": "1,200 of 1,200 assets ready, reused (inputs unchanged)", "at": 1797375016.9092095}, {"label": "app build", "state": "running", "note": "", "at": 1797375016.9092095}, {"label": "Stage 5", "state": "waiting", "note": "", "at": null}], "current": 3, "eta": null, "phase": "[4/5] app build \\u00b7 starting", "fraction": null, "phase_eta": null, "stale_after": 300.0, "owner": {"session": "reporter", "address": "build-host", "link": "https://claude.ai/code/x"}, "started": 1797375011.5446727, "updated": 1797375016.9092095, "ended": 1797375316.9092095, "state": "stale", "delivery": {"status": "none"}, "history": [{"event": "posted", "by": "build-host", "at": 1797375011.5446727}, {"event": "stale", "at": 1797375319.4691355}]}
+    """
+
+    /// A second reporter's tracker in the pane's shape, adapted the same way and taken back to
+    /// before its last step failed: running, with a counted phase, and an `eta` and `phase_eta`
+    /// added, which that reporter gave none of.
+    static let live = """
+    {"id": "48d15850", "kind": "progress", "title": "Nightly build (job killed)", "steps": [{"label": "fetch", "state": "done", "note": "3 sources, reused (inputs unchanged)", "at": 1797375335.9433413}, {"label": "unpack", "state": "done", "note": "1,200 files, reused (inputs unchanged)", "at": 1797375337.445572}, {"label": "assets", "state": "done", "note": "1,200 of 1,200 assets ready, reused (inputs unchanged)", "at": 1797375338.679115}, {"label": "app build", "state": "done", "note": "1 file compiled", "at": 1797375351.3193388}, {"label": "package", "state": "running", "note": "", "at": 1797375351.3193388}], "current": 4, "eta": 1797375420.0, "phase": "[5/5] package \\u00b7 packing", "fraction": 0.4077, "phase_eta": 1797375420.0, "stale_after": 300.0, "owner": {"session": "reporter", "address": "build-host", "link": "https://claude.ai/code/x"}, "started": 1797375332.6748068, "updated": 1797375398.7523806, "ended": null, "state": "running", "delivery": {"status": "none"}, "history": []}
+    """
+
     static func tracker(steps: [(String, String)], current: Int = 0, state: String = "running", ended: Bool = false) -> String {
         let list = steps.map { #"{"label": "\#($0.0)", "state": "\#($0.1)", "note": "", "at": 1793580000.0}"# }.joined(separator: ",")
         return #"{"id": "t1", "title": "A tracker", "steps": [\#(list)], "current": \#(current), "state": "\#(state)", "eta": null, "started": 1793580000.0, "updated": 1793580100.0, "ended": \#(ended ? "1793580100.0" : "null"), "owner": {"session": "s", "address": "a", "link": ""}}"#
