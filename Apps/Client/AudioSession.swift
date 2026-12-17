@@ -83,7 +83,7 @@ final class AudioSession {
     /// Moves at every configure, hand-back, invalidation and reset, so an activation that ran off
     /// the main actor counts only if nothing has happened to the session since it was asked for.
     private var generation = 0
-    /// Moves at an invalidation (an interruption's start) and a hand-back alone: what a caller of
+    /// Moves at an interruption's start (`interruptionBegan()`) and a hand-back alone: what a caller of
     /// `activate()` that waited on another's activation reads to know whether it may still ask for
     /// its own once that one came back stale. A reset or another caller's activation leaves the
     /// event it came for owed; these end it.
@@ -214,7 +214,7 @@ final class AudioSession {
     /// while one runs waits for it rather than starting another, and starts its own once that
     /// one's answer was dropped as stale, since the event it came for (a second reset, an
     /// interruption's end after a start) is after whatever moved the session on, unless an
-    /// invalidation or a hand-back came since it asked (`standDowns`): an interruption begun while
+    /// interruption's start or a hand-back came since it asked (`standDowns`): an interruption begun while
     /// it waited has the session, and its end is what asks again. The caller whose own activation
     /// was dropped asks nothing more: what moved the session on has its own path to the audio.
     /// The configure is on `sessionQueue` before the first suspension, so a main-actor
@@ -309,8 +309,15 @@ final class AudioSession {
     /// under a session this object believed was live.
     func invalidate() {
         generation += 1
-        standDowns += 1
         valid = false
+    }
+
+    /// An interruption began: the session is the interruption's, so it is invalid, and a handler
+    /// waiting on an activation asked for before it stands down rather than asking again
+    /// (`activate()`); the interruption's end is what asks.
+    func interruptionBegan() {
+        invalidate()
+        standDowns += 1
     }
 
     /// Claims or drops the record configuration for one surface. The session is touched only

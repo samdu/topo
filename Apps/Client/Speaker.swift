@@ -251,7 +251,7 @@ final class Speaker {
         AudioLog.say("interruption began: \(described); the engine is dead, the hold stands")
         // Whoever interrupted took the session with the engine, so the next path configures and
         // activates it again rather than trusting the one this object last saw work.
-        audio.invalidate()
+        audio.interruptionBegan()
         queue.interrupted()
     }
 

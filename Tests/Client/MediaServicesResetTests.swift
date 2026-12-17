@@ -757,6 +757,41 @@ final class MediaServicesResetTests: XCTestCase {
         speaker.stop()
     }
 
+    func testAnInterruptionBegunWhileAnEndsActivationRunsLeavesTheNextEndToBringTheKeeperBack() async {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        slow.arm()
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await settle("the end's configure to begin") { slow.entered }
+        // A second interruption begins while the first one's end is still activating.
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await drain()
+        slow.release()
+        await audio.settled()
+        await drain()
+        XCTAssertFalse(speaker.keeping, "nothing is rebuilt under the second interruption")
+        XCTAssertEqual(seams.lines, ["activate ok"], "no engine made and nothing activated again under it")
+        XCTAssertThrowsError(try audio.ensureLive())
+
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await settle("the keeper to come back at the second end") { speaker.keeping }
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok", "engine made"])
+        speaker.stop()
+    }
+
     func testAConfigurationChangeAfterAnInterruptionsStartActivatesOffTheMainActor() async throws {
         let seams = Seams()
         let center = NotificationCenter()
@@ -837,7 +872,7 @@ final class MediaServicesResetTests: XCTestCase {
         let waiting = Task { @MainActor in await audio.activate() }
         await drain()
         // Then an interruption begins: whoever interrupted has the session now.
-        audio.invalidate()
+        audio.interruptionBegan()
         slow.release()
         let live = await waiting.value
         await audio.settled()
