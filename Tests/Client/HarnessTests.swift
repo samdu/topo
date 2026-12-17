@@ -3208,6 +3208,30 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(heard.texts, ["Paris."], "and it is owed no second reading")
     }
 
+    /// An outbox written before the mark carries no `spoken`: a turn on it whose nonce was kept
+    /// as spoken still goes to the log with the mark, and a typed one beside it without.
+    func testAnOutboxWithoutTheMarkTakesItFromTheSpokenNonces() async throws {
+        let db = InMemoryRecordDatabase()
+        let defaults = makeDefaults()
+        let before = harness(db, defaults: defaults, transport: ScriptedTransport())
+        before.markSpoken(before.willSend("what is the capital of France"))
+        before.willSend("and of Spain")
+        let key = "topo.harness.outbox"
+        let saved = try XCTUnwrap(defaults.data(forKey: key))
+        var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [[String: Any]])
+        XCTAssertEqual(entries.compactMap { $0["spoken"] as? Bool }, [true], "the outbox as this build writes it")
+        entries = entries.map { $0.filter { $0.key != "spoken" } }
+        defaults.set(try JSONSerialization.data(withJSONObject: entries), forKey: key)
+
+        let after = harness(db, defaults: defaults,
+                            transport: ScriptedTransport((200, reply("Paris.")), (200, reply("Madrid."))))
+        await after.retry()
+        let landed = try await log(db).map(\.text)
+        XCTAssertEqual(Array(landed.prefix(2)), [SpokenMark.marked("what is the capital of France"), "Paris."])
+        XCTAssertTrue(landed.contains("and of Spain"), "the typed turn is sent as typed")
+        XCTAssertFalse(landed.contains(SpokenMark.marked("and of Spain")))
+    }
+
     /// A turn that ends in a failure says so as it ends, naming itself: the screen's error line
     /// cannot say whose turn stopped, and a wait that reads it would hold the phone awake to its
     /// ceiling for a reply nothing is bringing. A turn still going is not named.

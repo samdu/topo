@@ -498,7 +498,13 @@ final class Harness {
         spokenNonces = defaults.stringArray(forKey: Self.spokenKey) ?? []
         if let data = defaults.data(forKey: Self.outboxKey),
            let saved = try? JSONDecoder().decode([Outgoing].self, from: data) {
-            pending = saved
+            // An outbox written before the mark has no `spoken`; its spoken turns are the ones
+            // whose nonces were kept as spoken.
+            pending = saved.map { entry in
+                var entry = entry
+                if entry.spoken == nil, spokenNonces.contains(entry.nonce) { entry.spoken = true }
+                return entry
+            }
         }
     }
 
