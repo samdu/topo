@@ -1210,8 +1210,8 @@ else
 fi
 
 # The leak check's page binds with no name lookup: the stock HTTPServer asks socket.getfqdn for its
-# name, a reverse lookup that on macOS goes through mDNS and raises the local-network prompt on the
-# screen of the Mac. The page's program, cut from the script, runs with every lookup raising.
+# name, a reverse lookup that on macOS likely goes through mDNS and raises the local-network prompt
+# on the screen of the Mac. The page's program, cut from the script, runs with every lookup raising.
 awk '/pagefile=/ { seen = 1 } on && /serve_forever\(\)/ { sub(/\047 "\$pagefile" &$/, ""); print; exit }
      on { print } seen && /\/usr\/bin\/python3 -c \047$/ { on = 1 }' "$script" >"$work/leak-page.py"
 mkdir -p "$work/nolookup"

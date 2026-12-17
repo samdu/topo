@@ -2010,8 +2010,8 @@ class Bridge(http.server.BaseHTTPRequestHandler):
 
 class LoopbackHTTPServer(http.server.HTTPServer):
     """An HTTPServer named by the address it is bound to. The stock server_bind
-    asks socket.getfqdn for its name, a reverse lookup that on macOS goes through
-    mDNS and raises the local-network prompt on the Mac's screen."""
+    asks socket.getfqdn for its name, a reverse lookup that on macOS likely goes
+    through mDNS and raises the local-network prompt on the Mac's screen."""
 
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
@@ -2034,7 +2034,7 @@ class Loopback(unittest.TestCase):
 
     def test_no_script_builds_a_stock_http_server(self):
         found = subprocess.run(
-            ["git", "grep", "-nE", r"http\.server\.(Threading)?HTTPServer\(|-m +http\.server", "--", "scripts"],
+            ["git", "grep", "-nE", r"(^|[^A-Za-z_])(Threading)?HTTPServer\(|-m +http\.server", "--", "scripts"],
             cwd=os.path.join(HERE, "..", ".."), capture_output=True, text=True,
         )
         self.assertEqual(found.returncode, 1, found.stdout + found.stderr)

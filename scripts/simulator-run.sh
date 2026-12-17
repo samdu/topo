@@ -589,7 +589,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers(); self.wfile.write(page)
     def log_message(self, *_): pass
 # Named by its address: the stock server_bind asks socket.getfqdn, a reverse lookup that on macOS
-# goes through mDNS and raises the local-network prompt on the screen of the Mac.
+# likely goes through mDNS and raises the local-network prompt on the screen of the Mac.
 class Loopback(http.server.HTTPServer):
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
