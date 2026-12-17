@@ -19,7 +19,8 @@ final class BlockedKeychain: @unchecked Sendable {
             asked += 1
             return answers.isEmpty ? .success("mac-late") : answers.removeFirst()
         }
-        gate.wait()
+        // Bounded, so a read put back on the main actor fails the suite rather than hanging it.
+        guard gate.wait(timeout: .now() + 5) == .success else { throw StillBlocked() }
         return try answer.get()
     }
 
@@ -27,13 +28,14 @@ final class BlockedKeychain: @unchecked Sendable {
     func letGo(_ count: Int = 1) { for _ in 0..<count { gate.signal() } }
 }
 
+struct StillBlocked: Error {}
+
 struct Refused: Error, CustomStringConvertible {
     var description: String { "refused (-25293)" }
 }
 
 @MainActor
-// A read put back on the main actor hangs the suite rather than failing it: the limit makes it red.
-@Suite(.timeLimit(.minutes(1))) struct KeychainWaitTests {
+@Suite struct KeychainWaitTests {
     @Test func aReadBlockedOnThePromptLeavesTheMainActorFreeAndTheMenuSaysWhatItWaitsOn() async throws {
         let keychain = BlockedKeychain(answers: [.success("mac-1")])
         defer { keychain.letGo(4) }
