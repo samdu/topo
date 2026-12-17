@@ -21,7 +21,7 @@ enum MindEvent: Sendable, Equatable {
     /// A thinking block begun or written: that the model thought, and nothing of what.
     case thinking
     /// A thinking block of the turn's own, whole: the summary of what the model thought, within
-    /// `ToolStep.inputMax` (`--thinking-display summarized`), or nothing for a block that carries
+    /// `ToolStep.thoughtMax` (`--thinking-display summarized`), or nothing for a block that carries
     /// none (`redacted_thinking`, or a launch that asked for none).
     case thought(String)
     /// A tool call of the turn's own, whole: its name and, for a tool that writes a file, the
@@ -94,7 +94,7 @@ enum MindStream {
                 case "thinking", "redacted_thinking":
                     events.append(.thinking)
                     if replies {
-                        events.append(.thought(ToolStep.cap(block["thinking"] as? String ?? "", ToolStep.inputMax).text))
+                        events.append(.thought(ToolStep.thought(block) ?? ""))
                     }
                 case "tool_use":
                     guard let name = block["name"] as? String else { continue }

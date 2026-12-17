@@ -6,7 +6,9 @@ import TopoUserland
 /// and an fd link that did not resolve a moment ago resolves once the fd is open. The fork's path
 /// cache is shared by every process, and a walk that looks anything up on procfs is kept out of
 /// it (`patches/ish/0016-path-cache-procfs-links.patch`); the lookups here follow one another
-/// well inside the cache's 100 ms.
+/// well inside the cache's 100 ms. And a procfs file is ready to read as soon as it is open, as
+/// Linux answers `poll(2)` for it, so the shell's `read` builtin, which polls before each byte,
+/// reads one at once (`patches/ish/0019-procfs-tmpfs-poll-ready.patch`).
 final class GuestProcLinksTests: XCTestCase {
     override func setUpWithError() throws {
         _ = try SharedGuest.booted()
@@ -27,6 +29,23 @@ final class GuestProcLinksTests: XCTestCase {
             """)
         XCTAssertEqual(run.output, String(repeating: "ok\n", count: 20), run.errors)
         XCTAssertEqual(run.status, 0, run.errors)
+    }
+
+    func testTheReadBuiltinReadsProcSelfStatAtOnce() async throws {
+        // `read` is the shell's own, so /proc/self is the shell and the first field is its $$.
+        // Each read is bounded at 5 s, where a poll that never answers would hold it for good.
+        let clock = ContinuousClock()
+        let began = clock.now
+        let run = try await sh("""
+            for i in $(seq 5); do
+              timeout 5 sh -c 'read pid rest < /proc/self/stat; [ "$pid" = "$$" ] && echo ok || echo "other: $$ $pid"' \
+                || echo "status $?"
+            done
+            """)
+        let took = clock.now - began
+        XCTAssertEqual(run.output, String(repeating: "ok\n", count: 5), run.errors)
+        XCTAssertEqual(run.status, 0, run.errors)
+        XCTAssertLessThan(took, .seconds(15), "five reads of /proc/self/stat took \(took)")
     }
 
     func testProcSelfFdIsTheProcessesOwnFile() async throws {

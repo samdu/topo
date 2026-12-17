@@ -69,7 +69,7 @@ Sam tests a PR once, when it is all ready. So a PR's device build is cut only on
 - its Codex round passed: ready, and its newest verdict not blocking;
 - no further push planned, every finding it will take already taken.
 
-`publish-topo.sh --dev` refuses a draft, a PR that conflicts with main, one with no Codex verdict or a blocking newest one, and a head whose suites have not all passed; what GitHub cannot show — main moving on what a box tests without a conflict, a push still planned — is the engineer's to hold. Once Sam has ticked the box, the PR merges at the janitor's next pass (step 1).
+`publish-topo.sh --dev` refuses a draft, a PR that conflicts with main, one with no Codex verdict or a blocking newest one, and a head whose suites have not all passed; what GitHub cannot show — main moving on what a box tests without a conflict, a push still planned — is the engineer's to hold. Once Sam has ticked the box, the PR merges at the janitor's next pass (step 1). A ready PR with a device box whose build the PM holds back on purpose (a batch to cut together, a device test not yet due) carries the `held` label, put on by the PM in place of a comment, and taken off when the hold ends: the janitor then says nothing of its unticked boxes, its uncut build or its sitting (`docs/janitor.md`).
 
 When a PR, or several PRs at once, are final with device boxes to run:
 

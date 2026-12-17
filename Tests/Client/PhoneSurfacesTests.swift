@@ -1,9 +1,53 @@
+import CloudKit
 import TopoCore
 import TopoCoreTesting
 import TopoTools
 import XCTest
 
 @testable import Topo
+
+/// The zone as a read can answer it on a phone: through to the in-memory database, or with the
+/// feed or a fetch by name failing as CloudKit's do (`RecordDatabaseError.unavailable` around the
+/// `CKError`, `operationCancelled` among them, or Swift's own cancellation), or answering empty: a
+/// feed from the start that lists nothing, and a fetch by name whose answer lacks the id, which
+/// `CloudKitRecordDatabase.fetch` reads as no record.
+actor ReadingZone: ZoneDatabase, ForwardingDatabase {
+    let wrapped: InMemoryRecordDatabase
+    nonisolated var base: any RecordDatabase { wrapped }
+    var feedThrows: (any Error)?
+    var fetchThrows: (any Error)?
+    var feedEmpty = false
+    var fetchEmpty = false
+    var omitted: Set<String> = []
+    /// The tokens the feed was asked from, in order.
+    private(set) var asked: [Data?] = []
+
+    init(_ wrapped: InMemoryRecordDatabase) { self.wrapped = wrapped }
+
+    func set(feedThrows: (any Error)? = nil, fetchThrows: (any Error)? = nil, feedEmpty: Bool = false, fetchEmpty: Bool = false,
+             omitted: Set<String> = []) {
+        self.feedThrows = feedThrows
+        self.fetchThrows = fetchThrows
+        self.feedEmpty = feedEmpty
+        self.fetchEmpty = fetchEmpty
+        self.omitted = omitted
+    }
+
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+        if let fetchThrows { throw fetchThrows }
+        if fetchEmpty { return [:] }
+        return try await base.fetch(ids)
+    }
+    func delete(_ ids: [RecordID]) async throws { try await wrapped.delete(ids) }
+    func changes(ofType type: String, since token: Data?) async throws -> RecordChanges {
+        asked.append(token)
+        if let feedThrows { throw feedThrows }
+        var changes = try await wrapped.changes(ofType: type, since: token)
+        if feedEmpty { changes.changed = []; changes.deleted = [] }
+        changes.changed.removeAll { SurfaceRecord.slot(of: $0.id).map(omitted.contains) ?? false }
+        return changes
+    }
+}
 
 /// The phone following every `Surface` record into its own group (`PhoneSurfaces`, the watch's
 /// `SurfaceCache` with the phone as a writer): any device's slot is kept at the record's revision,
@@ -386,5 +430,186 @@ final class PhoneSurfacesTests: XCTestCase {
         // Signed out, nothing is fetched at all.
         await cache().fetch()
         XCTAssertEqual(store.slots(), [])
+    }
+
+    // MARK: A read that fails, is cancelled or sees nothing (#958)
+
+    /// CloudKit's cancellation as the follower sees it, through `CloudKitRecordDatabase.mapped`.
+    nonisolated static let cancelled = RecordDatabaseError.unavailable(underlying: CKError(.operationCancelled))
+
+    private func cache(over zone: ReadingZone) -> SurfaceCache {
+        let writer = PhoneSurfaces.writer(me: "phone-1", sync: sync, login: login, signedIn: { [unowned self] in signedIn })
+        return SurfaceCache(records: SurfaceRecords(database: zone), store: store, defaults: defaults,
+                            environment: .development, writer: writer, changed: { [unowned self] in reloads += 1 })
+    }
+
+    /// The four slots the hub wrote, followed into the phone's copy.
+    private func followsFourSlots(over zone: ReadingZone) async throws {
+        for slot in ["bus", "buttons", "claude-usage", "weather"] { try await saves(slot, "the hub's \(slot)") }
+        await cache(over: zone).fetch()
+        XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"])
+    }
+
+    /// A read from the start (a relaunch with no token kept) whose feed lists no slot and whose
+    /// fetches by name answer nothing confirms no removal: every slot stays, the line says why,
+    /// and a later write of the hub's still lands.
+    func testAReadFromTheStartThatSeesNothingRemovesNothing() async throws {
+        let zone = ReadingZone(database)
+        try await followsFourSlots(over: zone)
+        defaults.removeObject(forKey: SurfaceCache.feedKey)
+        await zone.set(feedEmpty: true, fetchEmpty: true)
+        let follower = cache(over: zone)
+        let read = await follower.fetch()
+        XCTAssertTrue(read)
+        XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"], "an empty read took the slots: \(follower.said)")
+        XCTAssertTrue(follower.said.contains("the feed from the start listed no slot; the 4 slots this copy held asked for by name"), follower.said)
+        XCTAssertFalse(follower.said.contains("removed"), follower.said)
+        XCTAssertNil(defaults.object(forKey: SurfaceCache.feedKey), "an empty read's token was kept")
+
+        // The next fetch reads from the start again, and takes what it lists.
+        await zone.set()
+        try await saves("bus", "the hub's again")
+        await cache(over: zone).fetch()
+        XCTAssertTrue(says("bus", "the hub's again"))
+        XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"])
+    }
+
+    /// A slot left behind by an empty read leaves once a tombstone for it comes, said with its cause.
+    func testASlotKeptThroughAnEmptyReadGoesAtItsTombstone() async throws {
+        let zone = ReadingZone(database)
+        try await followsFourSlots(over: zone)
+        defaults.removeObject(forKey: SurfaceCache.feedKey)
+        await zone.set(feedEmpty: true, fetchEmpty: true)
+        await cache(over: zone).fetch()
+        await zone.set()
+        try await clears("weather")
+        let follower = cache(over: zone)
+        await follower.fetch()
+        XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage"])
+        XCTAssertTrue(follower.said.contains("weather removed: cleared or deleted in the feed"), follower.said)
+    }
+
+    /// A read from the start whose feed lists nothing still asks each cached slot by name: a record
+    /// there is taken and a tombstone removes the slot, and the token is held back.
+    func testAnEmptyFeedStillTakesWhatEachSlotsReadByNameFinds() async throws {
+        let zone = ReadingZone(database)
+        try await followsFourSlots(over: zone)
+        try await clears("weather")
+        try await saves("bus", "the hub's again")
+        await database.expireChangeTokens()
+        await zone.set(feedEmpty: true)
+        let follower = cache(over: zone)
+        await follower.fetch()
+        XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage"])
+        XCTAssertTrue(says("bus", "the hub's again"))
+        XCTAssertTrue(follower.said.contains("weather removed: a tombstone by name"), follower.said)
+        XCTAssertTrue(follower.said.contains("the token kept back"), follower.said)
+        await zone.set()
+        await cache(over: zone).fetch()
+        let next = await zone.asked
+        XCTAssertEqual(next.last, .some(nil), "the fetch after an empty read did not read from the start")
+    }
+
+    /// A read from the start that lists other slots still takes one whose record is gone by name,
+    /// and says how the removal was confirmed.
+    func testARemovalSaysHowItWasConfirmed() async throws {
+        let zone = ReadingZone(database)
+        try await followsFourSlots(over: zone)
+        try await database.delete([SurfaceRecord.id(slot: "bus")])
+        await database.expireChangeTokens()
+        let follower = cache(over: zone)
+        await follower.fetch()
+        XCTAssertEqual(store.slots(), ["buttons", "claude-usage", "weather"])
+        XCTAssertTrue(follower.said.contains("bus removed: not in the feed from the start and no record by name"), follower.said)
+    }
+
+    /// A read cancelled or failed, at the feed or by name, keeps every slot and the token where it
+    /// was: CloudKit's `operationCancelled` and Swift's cancellation alike.
+    func testACancelledOrFailedReadRemovesNothing() async throws {
+        for failure in [Self.cancelled, CancellationError(), RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet))] as [any Error] {
+            try await setUp()
+            let zone = ReadingZone(database)
+            try await followsFourSlots(over: zone)
+            let token = defaults.dictionary(forKey: SurfaceCache.feedKey)?["token"] as? Data
+            XCTAssertNotNil(token)
+
+            // The feed.
+            await zone.set(feedThrows: failure)
+            let read = await cache(over: zone).fetch()
+            XCTAssertFalse(read)
+            XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"], "\(failure)")
+            XCTAssertEqual(defaults.dictionary(forKey: SurfaceCache.feedKey)?["token"] as? Data, token, "\(failure)")
+
+            // The fetch by name, under a read from the start that leaves a slot out.
+            await database.expireChangeTokens()
+            await zone.set(fetchThrows: failure, omitted: ["weather"])
+            let follower = cache(over: zone)
+            await follower.fetch()
+            XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"], "\(failure): \(follower.said)")
+            XCTAssertTrue(follower.said.contains("the token kept back"), follower.said)
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    /// The copy emptied at a login's end, which forgets the token, and the sign-in's fetch failing
+    /// (iCloud away): the next fetch, which coming to the front makes, reads from the start and
+    /// fills the copy again with no record having changed.
+    func testACopyEmptiedAtALoginsEndRefillsAtTheNextFetch() async throws {
+        let zone = ReadingZone(database)
+        PhoneSurfaces.install(login: login, defaults: defaults)
+        try await followsFourSlots(over: zone)
+        SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, reloadControlKind: { _ in }, reloadEveryControl: {},
+                        schedule: { _, _ in }).forget(store, because: .loginGone)
+        login.end()
+        XCTAssertEqual(store.slots(), [])
+        login = LoginLife()
+
+        await zone.set(feedThrows: Self.cancelled)
+        await cache(over: zone).fetch()
+        XCTAssertEqual(store.slots(), [])
+        await zone.set()
+        await cache(over: zone).fetch()
+        XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"])
+        let asked = await zone.asked
+        XCTAssertEqual(asked.suffix(2), [nil, nil], "a fetch after the login's end was offered the old token")
+    }
+
+    /// The copy emptied at a login's end and the next read from the start answering empty: it keeps
+    /// no token, so the fetch after it reads from the start and fills the copy again.
+    func testAnEmptyReadOverAnEmptiedCopyKeepsNoToken() async throws {
+        let zone = ReadingZone(database)
+        PhoneSurfaces.install(login: login, defaults: defaults)
+        try await followsFourSlots(over: zone)
+        SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, reloadControlKind: { _ in }, reloadEveryControl: {},
+                        schedule: { _, _ in }).forget(store, because: .loginGone)
+        login.end()
+        login = LoginLife()
+
+        await zone.set(feedEmpty: true)
+        let follower = cache(over: zone)
+        await follower.fetch()
+        XCTAssertEqual(store.slots(), [])
+        XCTAssertNil(defaults.object(forKey: SurfaceCache.feedKey), "an empty read's token was kept: \(follower.said)")
+        await zone.set()
+        await cache(over: zone).fetch()
+        XCTAssertEqual(store.slots(), ["bus", "buttons", "claude-usage", "weather"])
+    }
+
+    /// The widget's picker: the app's default first, then the slots in the group, so it always has
+    /// something to list.
+    func testThePickerOffersTheDefaultWhenThereAreNoSlots() throws {
+        XCTAssertEqual(SlotOptions.entries(store).map { "\($0.slot)=\($0.title)" }, ["_default=Topo"])
+        XCTAssertEqual(SlotOptions.entries(nil).map(\.slot), [SurfaceStore.defaultSlot])
+        try store.write(WidgetDocument.read(Self.document("on")).document, slot: "lamp")
+        try store.write(WidgetDocument.read(Self.document("rain")).document, slot: "agenda")
+        XCTAssertEqual(SlotOptions.entries(store).map { "\($0.slot)=\($0.title)" }, ["_default=Topo", "agenda=agenda", "lamp=lamp"])
+        // The default the picker offers is drawn as an unpicked widget's is: the app's default.
+        _ = try store.writeDefault(DefaultSurface.document(nil))
+        for picked in [SurfaceStore.defaultSlot, nil] as [String?] {
+            guard case .drawn(_, let context, _, _) = SurfaceProvider.surface(slot: picked, family: .systemSmall, at: Date(), store: store) else {
+                return XCTFail("\(picked ?? "unpicked") drew nothing")
+            }
+            XCTAssertEqual(context.slot, SurfaceStore.defaultSlot)
+        }
     }
 }

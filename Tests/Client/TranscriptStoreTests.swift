@@ -69,6 +69,20 @@ final class TranscriptStoreTests: XCTestCase {
         XCTAssertNil(store.notice)
     }
 
+    /// A limb's typed turn in the spoken mark's form is written escaped (`SpokenMark.typed`), so
+    /// no mind reads it as spoken, and its words read back whole.
+    func testATypedTurnInTheSpokenMarksFormIsWrittenEscaped() async throws {
+        let database = InMemoryRecordDatabase()
+        let store = store(database)
+        await store.refresh()
+        let literal = SpokenMark.marked("not said")
+        await store.send(literal)
+        let last = try XCTUnwrap(store.turns.last)
+        XCTAssertEqual(last.text, SpokenMark.typed(literal))
+        XCTAssertFalse(SpokenMark.isSpoken(last.text))
+        XCTAssertEqual(SpokenMark.words(in: last.text), literal)
+    }
+
     func testSendingNothingWritesNothing() async {
         let database = InMemoryRecordDatabase()
         let store = store(database)

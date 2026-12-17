@@ -1,5 +1,6 @@
 #if os(iOS) || os(watchOS)
 import AppIntents
+import Charts
 import SwiftUI
 #if canImport(TopoMascot)
 import TopoMascot
@@ -73,6 +74,9 @@ struct WidgetNodeView: View {
         case .progress(let progress):
             progressView(progress)
         case .shape(let shape): shapeView(shape)
+        // Not a picture's priority: a row that holds one would take the room first, and the chart
+        // would be drawn flat.
+        case .chart(let chart): WidgetChartView(chart: chart)
         case .topo(let pose):
             // Pictures take the room the words and the controls leave.
             WidgetMascotView(pose: pose).layoutPriority(-1)
@@ -349,6 +353,159 @@ struct WidgetNodeView: View {
             }
         }
 #endif
+    }
+}
+
+/// A line chart, drawn by Swift Charts: the band, the series over it in the document's order, then
+/// the markers. The ranges are the document's, which hold everything it draws, so nothing is
+/// rounded out to a tidier scale.
+struct WidgetChartView: View {
+    let chart: WidgetNode.Chart
+
+    /// A marker's dot covers this many square points, which is how Swift Charts sizes one.
+    static let markerArea: CGFloat = 36
+    static let markerText = Font.system(size: 10, weight: .semibold)
+    static let axisText = Font.system(size: 9)
+
+    private var plot: some View {
+        Chart {
+            if let band = chart.band {
+                ForEach(band.spans, id: \.x) { span in
+                    AreaMark(x: .value("x", span.x), yStart: .value("low", span.low), yEnd: .value("high", span.high))
+                        .foregroundStyle(band.colour?.color ?? Theme.textMuted.opacity(0.25))
+                }
+            }
+            ForEach(Array(chart.series.enumerated()), id: \.offset) { index, series in
+                ForEach(series.points, id: \.x) { point in
+                    LineMark(x: .value("x", point.x), y: .value("y", point.y), series: .value("series", index))
+                        .foregroundStyle(series.colour?.color ?? Theme.highlight)
+                        .lineStyle(Self.stroke(series))
+                }
+            }
+            ForEach(Array(chart.markers.enumerated()), id: \.offset) { _, marker in
+                PointMark(x: .value("x", marker.at.x), y: .value("y", marker.at.y))
+                    .symbolSize(Self.markerArea)
+                    .foregroundStyle(marker.colour?.color ?? Theme.text)
+                    .annotation(position: marker.side == .above ? .top : .bottom, spacing: 1,
+                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                        if let text = marker.text {
+                            Text(verbatim: text).font(Self.markerText).foregroundStyle(marker.colour?.color ?? Theme.text)
+                        }
+                    }
+            }
+        }
+        .chartXScale(domain: chart.x.min...chart.x.max)
+        .chartYScale(domain: chart.y.min...chart.y.max)
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartLegend(.hidden)
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let anchor = proxy.plotFrame {
+                    labels(in: geometry[anchor])
+                }
+            }
+        }
+    }
+
+    /// The chart, with the room its labels are drawn in: a column as wide as the widest y label,
+    /// up to `yLabelShare` of the chart's width, beside the plot, and a line of x labels under it,
+    /// each held by the labels themselves, hidden. A label wider than its room is cut short, so
+    /// words never take the plot's room or reach past the chart.
+    var body: some View {
+        VStack(spacing: Self.labelGap) {
+            LabelledRow {
+                if !chart.y.labels.isEmpty {
+                    ZStack { ForEach(Array(chart.y.labels.enumerated()), id: \.offset) { label($0.element) } }.hidden()
+                }
+                plot
+            }
+            if let first = chart.x.labels.first { label(first).hidden() }
+        }
+    }
+
+    nonisolated static let labelGap: CGFloat = 2
+    /// The most of the chart's width its y labels take; the plot has the rest.
+    nonisolated static let yLabelShare: CGFloat = 0.4
+
+    /// Each label at its number on the plot's edge, pinned at the same fraction of its own width or
+    /// height as its number is of the axis: an end's label is flush with that end, a middle one
+    /// centred on it. An x label is at most the plot's width and a y label its column's, so none
+    /// is drawn past the plot's ends.
+    private func labels(in plot: CGRect) -> some View {
+        let x = chart.x, y = chart.y, yLabelWidth = LabelledRow.column(beside: plot.width)
+        let spots = x.labels.map { label -> Pinned.Spot in
+            let along = (label.at - x.min) / (x.max - x.min)
+            return .init(point: CGPoint(x: plot.minX + plot.width * along, y: plot.maxY + Self.labelGap),
+                         anchor: UnitPoint(x: along, y: 0), width: plot.width)
+        } + y.labels.map { label -> Pinned.Spot in
+            let down = (y.max - label.at) / (y.max - y.min)
+            return .init(point: CGPoint(x: plot.minX - Self.labelGap, y: plot.minY + plot.height * down),
+                         anchor: UnitPoint(x: 1, y: down), width: yLabelWidth)
+        }
+        return Pinned(spots: spots) {
+            ForEach(Array((x.labels + y.labels).enumerated()), id: \.offset) { label($0.element) }
+        }
+    }
+
+    private func label(_ label: WidgetNode.Chart.Axis.Label) -> some View {
+        Text(verbatim: label.text).font(Self.axisText).foregroundStyle(Theme.textMuted).lineLimit(1)
+    }
+
+    /// A dashed line is dots, so it reads as one beside a thinner solid line in a single ink.
+    private static func stroke(_ series: WidgetNode.Chart.Series) -> StrokeStyle {
+        StrokeStyle(lineWidth: series.width, lineCap: .round, lineJoin: .round, dash: series.dashed ? [0.1, series.width * 2] : [])
+    }
+}
+
+/// A chart's y labels' column and its plot, side by side: the column as wide as its widest label,
+/// up to `WidgetChartView.yLabelShare` of the row, and the plot the rest. A plot alone has the row.
+private struct LabelledRow: Layout {
+    static let share = WidgetChartView.yLabelShare, gap = WidgetChartView.labelGap
+
+    /// The most a column takes beside a plot this wide: the share of the row the two make.
+    static func column(beside plot: CGFloat) -> CGFloat { max(0, (plot + gap) * share / (1 - share)) }
+
+    private func column(_ subviews: Subviews, in width: CGFloat, height: CGFloat?) -> CGFloat {
+        guard subviews.count > 1 else { return 0 }
+        return min(subviews[0].sizeThatFits(ProposedViewSize(width: nil, height: height)).width, max(0, width * Self.share))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let column = column(subviews, in: bounds.width, height: bounds.height)
+        if subviews.count > 1 {
+            subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: column, height: bounds.height))
+        }
+        let left = subviews.count > 1 ? column + Self.gap : 0
+        subviews.last?.place(at: CGPoint(x: bounds.minX + left, y: bounds.minY),
+                             proposal: ProposedViewSize(width: max(0, bounds.width - left), height: bounds.height))
+    }
+}
+
+/// Views placed each at its point, by the anchor given with it, at their own size up to the width
+/// given with it.
+private struct Pinned: Layout {
+    struct Spot {
+        let point: CGPoint
+        let anchor: UnitPoint
+        let width: CGFloat
+    }
+
+    let spots: [Spot]
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, spot) in zip(subviews, spots) {
+            subview.place(at: CGPoint(x: bounds.minX + spot.point.x, y: bounds.minY + spot.point.y), anchor: spot.anchor,
+                          proposal: ProposedViewSize(width: max(0, spot.width), height: nil))
+        }
     }
 }
 

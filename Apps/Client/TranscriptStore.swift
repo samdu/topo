@@ -170,7 +170,7 @@ final class TranscriptStore {
                     writer = try await log.writer(for: device)
                     self.writer = writer
                 }
-                _ = try await writer.append(.person, next.text, continuing: transcript, nonce: next.nonce)
+                _ = try await writer.append(.person, SpokenMark.typed(next.text), continuing: transcript, nonce: next.nonce)
                 pending.removeFirst()
                 save(pending)
             } catch TurnLogError.incompleteTranscript {

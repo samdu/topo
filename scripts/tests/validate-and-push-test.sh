@@ -142,7 +142,7 @@ mkdir -p "$FAKE_SIMS/devices"
 echo "$*" >> "$FAKE_SIMS/calls"
 case "$*" in
   "list devices available --json")
-    printf '{"devices":{"%s":[{"name":"iPhone 17 Pro","udid":"11111111-1111-1111-1111-111111111111","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"},{"name":"iPhone 17","udid":"22222222-2222-2222-2222-222222222222","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}],"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"name":"iPhone 16","udid":"33333333-3333-3333-3333-333333333333","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16"}]}}\n' "${FAKE_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-2}" ;;
+    printf '{"devices":{"%s":[{"name":"iPhone 17 Pro","udid":"11111111-1111-1111-1111-111111111111","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"},{"name":"iPhone 17","udid":"22222222-2222-2222-2222-222222222222","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}],"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"name":"iPhone 16","udid":"33333333-3333-3333-3333-333333333333","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16"}]}}\n' "${FAKE_SIM_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-3}" ;;
   "list devices --json")
     if [ -n "${FAKE_SIM_LIST-}" ] && [ -e "$FAKE_SIM_LIST" ]; then
       case "$(cat "$FAKE_SIM_LIST")" in hang) exec /bin/sleep 600 ;; *) echo "CoreSimulatorService connection became invalid" >&2; exit 1 ;; esac
@@ -2185,10 +2185,10 @@ held_out="$(cd "$work" && PATH="$work/bin:$PATH" "$repo/scripts/validate-and-pus
 udid="$(sed -n 1p <<< "$held_out")"
 is "a hold's simulator: the command ran" "$status" 0
 [[ "$udid" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$ ]] && ok "a hold's simulator: TOPO_HOLD_UDID is a udid" || fail "a hold's simulator: TOPO_HOLD_UDID is '$udid': $(cat "$work/hold/sim.err")"
-is "a hold's simulator: an iPhone of the pinned runtime, named for the hold" "$(sed 1d <<< "$held_out" | jq -r '"\(.type) \(.runtime) \(.name | sub("[0-9]+$"; "<pid>"))"' 2>/dev/null)" "com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-2 topo-validate-hold-<pid>"
+is "a hold's simulator: an iPhone of the pinned runtime, named for the hold" "$(sed 1d <<< "$held_out" | jq -r '"\(.type) \(.runtime) \(.name | sub("[0-9]+$"; "<pid>"))"' 2>/dev/null)" "com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-3 topo-validate-hold-<pid>"
 is "a hold's simulator: deleted as the hold ends" "$(sims_left)" ""
 grep -qx "delete $udid" "$FAKE_SIMS/calls" && ok "a hold's simulator: that device is the one deleted" || fail "a hold's simulator: $(cat "$FAKE_SIMS/calls")"
-for refusal in "FAKE_SIM_CREATE=fail:could not make the hold's simulator" "FAKE_SIM_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-0:no iPhone simulator of com.apple.CoreSimulator.SimRuntime.iOS-27-2" "FAKE_SIM_CREATE=hang:could not make the hold's simulator (com.apple.CoreSimulator.SimDeviceType.iPhone-17, com.apple.CoreSimulator.SimRuntime.iOS-27-2) within 2s"; do
+for refusal in "FAKE_SIM_CREATE=fail:could not make the hold's simulator" "FAKE_SIM_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-0:no iPhone simulator of com.apple.CoreSimulator.SimRuntime.iOS-27-3" "FAKE_SIM_CREATE=hang:could not make the hold's simulator (com.apple.CoreSimulator.SimDeviceType.iPhone-17, com.apple.CoreSimulator.SimRuntime.iOS-27-3) within 2s"; do
   : > "$work/hold/marker"; : > "$FAKE_SIMS/calls"
   out="$(cd "$work" && bounded 60 env PATH="$work/bin:$PATH" HOLD_SIM_BOUND=2 "${refusal%%:*}" "$repo/scripts/validate-and-push.sh" --hold -- sh -c "echo ran > '$work/hold/marker'" 2>&1)" && status=0 || status=$?
   is "a hold whose simulator is refused (${refusal%%:*}): exits 70" "$status" 70

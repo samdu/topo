@@ -322,10 +322,19 @@ struct SurfaceConfiguration: WidgetConfigurationIntent {
     }
 }
 
-/// The slots in the app group, listed as the person places a widget.
+/// The options as the person places a widget: the app's default first, listed as "Topo", then the
+/// slots in the app group. The default is always there, so the picker has an option when the group
+/// holds no slot (none written yet, or a copy emptied or not readable just now), and a widget
+/// placed on it draws what an unpicked one does and keeps a value the list still offers.
 struct SlotOptions: DynamicOptionsProvider {
-    func results() async throws -> [String] {
-        SurfaceStore.shared()?.slots() ?? []
+    func results() async throws -> IntentItemCollection<String> {
+        let items = Self.entries(SurfaceStore.shared()).map { IntentItem<String>($0.slot, title: LocalizedStringResource(stringLiteral: $0.title)) }
+        return IntentItemCollection(sections: [IntentItemSection(items: items)])
+    }
+
+    /// Each option's stored value and the title it is listed under.
+    static func entries(_ store: SurfaceStore?) -> [(slot: String, title: String)] {
+        [(SurfaceStore.defaultSlot, "Topo")] + (store?.slots() ?? []).map { ($0, $0) }
     }
 }
 
