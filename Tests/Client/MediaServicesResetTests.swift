@@ -930,6 +930,33 @@ final class MediaServicesResetTests: XCTestCase {
         XCTAssertThrowsError(try audio.ensureLive(), "an answer from before the interruption is not taken")
     }
 
+    func testAnAudioPathUnderAHoldTakesAnEventsAnswerOverAClaimChangeTheHoldDeferred() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        audio.wantRecord(true, for: .warm)
+        audio.wantAlive(true, for: .awaitingReply("n1"))
+        audio.interruptionBegan()
+        seams.forget()
+        // The interruption's end activates for the record claim; while it is out the warm claim
+        // goes, which the hold defers.
+        slow.arm()
+        let event = Task { @MainActor in await audio.activate() }
+        await settle("the end's configure to begin") { slow.entered }
+        audio.wantRecord(false, for: .warm)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { slow.release() }
+        try audio.ensureActive()
+        XCTAssertEqual(seams.records, [true], "the path took the end's answer and reconfigured nothing under the hold")
+        let answer = await event.value
+        XCTAssertEqual(answer, .live)
+        await audio.settled()
+        XCTAssertEqual(seams.lines, ["activate ok"])
+        XCTAssertNoThrow(try audio.ensureLive())
+        audio.wantAlive(false, for: .awaitingReply("n1"))
+    }
+
     func testAHandlerWaitingOnAnActivationAsksNothingAfterAnInterruptionBeganMeanwhile() async throws {
         let seams = Seams()
         let center = NotificationCenter()
