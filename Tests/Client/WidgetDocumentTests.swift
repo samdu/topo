@@ -34,12 +34,17 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(WidgetDocument.read(reading.document.text).document.tint, .token(.clear), "the kept copy keeps it")
     }
 
-    /// A colour refused says every form a colour may take, the eight-digit hex among them.
+    /// A colour refused says every form a colour may take: each token by name, both hexes and
+    /// the light and dark pair.
     func testARefusedColourNamesEveryForm() {
         let reading = WidgetDocument.read(#"{"version": 1, "tint": "see-through", "families": {"systemSmall": {"kind": "divider"}}}"#)
         let note = reading.notes.first { $0.contains("tint") } ?? ""
-        XCTAssertTrue(note.contains("#RRGGBBAA"), note)
-        XCTAssertTrue(note.contains("clear"), note)
+        for token in WidgetColour.Token.allCases {
+            XCTAssertTrue(note.range(of: "\\b\(token.rawValue)\\b", options: .regularExpression) != nil, "\(token.rawValue): \(note)")
+        }
+        XCTAssertTrue(note.contains("\"#RRGGBB\""), note)
+        XCTAssertTrue(note.contains("\"#RRGGBBAA\""), note)
+        XCTAssertTrue(note.contains("light and dark"), note)
     }
 
     // MARK: A progress bar's caret

@@ -39,6 +39,20 @@ func defaults(_ arguments: String...) throws -> Int32 {
     return process.terminationStatus
 }
 
+/// Every holder a save of the lease named, in order: what a final read of the lease cannot show.
+final class LeaseSaves: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
+    private let lock = NSLock()
+    private var saved: [DeviceID] = []
+    init(_ base: any RecordDatabase) { self.base = base }
+    var holders: [DeviceID] { lock.withLock { saved } }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        let leases = records.filter { $0.id == Lease.recordID }.compactMap(Lease.init(record:))
+        lock.withLock { saved += leases.map(\.holder) }
+        return try await base.save(records)
+    }
+}
+
 @Suite(.serialized) struct HubStallTests {
     @Test func aSilentMindIsGivenUpOnAtTheBoundAndThePhoneAnswersTheTurnOnce() async throws {
         let silence = Duration.seconds(1)
@@ -291,16 +305,33 @@ func defaults(_ arguments: String...) throws -> Int32 {
     }
 
     /// A Claude Code on the Mac too old for an argument the mind launches with refuses to start:
-    /// the mind stops before it takes the lease, so the phone answers, and says why.
+    /// the mind stops before it takes the lease, so the phone answers, and says why. The refusing
+    /// process closes its output and stays, so only the mind's own end of it ends it; it is
+    /// launched once, and no save of the lease names the hub at any moment, not only at the last.
     @Test func aClaudeCodeThatRefusesTheThinkingFlagStopsTheMindAndTakesNoLease() async throws {
-        let h = try HubRig(["FAKE_UNKNOWN_OPTION": "--thinking-display"])
-        let hub = h.hub()
+        let h = try HubRig(["FAKE_UNKNOWN_OPTION": "--thinking-display", "FAKE_UNKNOWN_STAYS": "1"])
+        let saves = LeaseSaves(h.db)
+        let hub = h.hub(over: saves)
         await hub.turnOn()
         #expect(await eventually { if case .stopped(.notStarted) = await hub.snapshot().phase { true } else { false } })
         #expect(await hub.snapshot().mind.contains("unknown option '--thinking-display'"))
         #expect(await hub.snapshot().holds == false)
+        let pids = h.rig.lines("launches.jsonl").compactMap { $0["pid"] as? Int }.map { pid_t($0) }
+        #expect(pids.count == 1, "one launch, not a retry per refusal: \(pids)")
+        #expect(await eventually { pids.allSatisfy(gone) }, "the refusing process is ended, not left running")
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(h.rig.launches.count == 1, "stopped, the mind launches nothing more")
+        #expect(!saves.holders.contains(h.hubID), "no save of the lease named the hub: \(saves.holders)")
         #expect(await h.lease()?.holder != h.hubID, "a mind that never started holds no lease")
         await hub.turnOff()
+        // The control: a mind that does start, over the same wrapper, is seen saving its claim.
+        let started = try HubRig()
+        let seen = LeaseSaves(started.db)
+        let running = started.hub(over: seen)
+        await running.turnOn()
+        #expect(await eventually { await running.snapshot().holds })
+        #expect(seen.holders.contains(started.hubID), "the wrapper sees a claim: \(seen.holders)")
+        await running.turnOff()
     }
 
     @Test func theStatusSaysNoReasonClaudeCodeGave() async throws {

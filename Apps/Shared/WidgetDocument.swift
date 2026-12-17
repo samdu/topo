@@ -235,9 +235,11 @@ enum WidgetColour: Equatable, Sendable {
     enum Token: String, CaseIterable, Sendable {
         case primary, secondary, highlight, signal, onPrimary, onSecondary
         case background, surface, border, text, textMuted
-        /// Nothing: as a document's `tint`, the widget's background drawn clear, so the wallpaper
-        /// shows through it (`containerBackground` over `Color.clear`, iOS 17 on). Widgets are
-        /// not given the wallpaper to blur, so there is no frosted one.
+        /// Nothing: as a document's `tint`, no background of Topo's own (`containerBackground`
+        /// over `Color.clear`, iOS 17 on). What shows behind it is WidgetKit's, which can keep a
+        /// backing of its own (black in dark appearance on a full-colour Home Screen), so the
+        /// wallpaper is not promised. Widgets are not given the wallpaper to blur, so there is no
+        /// frosted one.
         case clear
     }
 

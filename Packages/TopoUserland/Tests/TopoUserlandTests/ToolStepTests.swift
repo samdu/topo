@@ -40,6 +40,19 @@ final class ToolStepTests: XCTestCase {
         XCTAssertEqual(StreamJSON.events(in: line), [.thinking, .thought(nil), .thinking, .thought("weigh it")])
     }
 
+    /// The guest keeps a thought to `ToolStep.thoughtMax`, as the hub's mind does
+    /// (`MindStreamActivityTests`): one reader for both, so a step reads the same from either.
+    func testAThoughtIsKeptWithinTheSameCapAsTheHubs() {
+        let long = String(repeating: "w", count: ToolStep.thoughtMax + 50)
+        let line = #"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"\#(long)"}]}}"#
+        guard case .thought(let text?)? = StreamJSON.events(in: line).last else { return XCTFail("no thought") }
+        XCTAssertLessThanOrEqual(text.count, ToolStep.thoughtMax)
+        XCTAssertGreaterThan(text.count, ToolStep.thoughtMax - 50)
+        XCTAssertEqual(ToolStep.thought(["thinking": long]), text)
+        XCTAssertNil(ToolStep.thought(["thinking": ""]))
+        XCTAssertNil(ToolStep.thought(["data": "x"]))
+    }
+
     func testSummariesAreOneShortLine() {
         XCTAssertEqual(ToolStep.summary(name: "mcp__homeclaw__set", input: [:]), "homeclaw · set")
         XCTAssertEqual(ToolStep.summary(name: "WebFetch", input: ["url": "https://example.com/a?k=secret"]), "example.com")
