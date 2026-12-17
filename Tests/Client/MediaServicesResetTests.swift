@@ -863,6 +863,36 @@ final class MediaServicesResetTests: XCTestCase {
         speaker.stop()
     }
 
+    func testAChangeWhoseActivationAResetOvertookBuildsNothing() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        speaker.speak("Hello there.")
+        await settle { speaker.report.started }
+        let engine = try XCTUnwrap(seams.engines.last)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        slow.arm()
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        await settle("the change's configure to begin") { slow.entered }
+        // The media server resets while it is out: the queue is dropped and nothing is owed.
+        center.post(name: reset, object: nil)
+        await drain()
+        slow.release()
+        await audio.settled()
+        await drain()
+        XCTAssertFalse(seams.lines.contains("engine made"), "nothing built for a queue the reset dropped")
+        XCTAssertFalse(speaker.keeping)
+        speaker.stop()
+    }
+
     func testAnEndThatStoodDownLeavesTheNextEndsActivationStanding() async {
         let seams = Seams()
         let center = NotificationCenter()

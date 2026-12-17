@@ -258,8 +258,9 @@ final class Speaker {
     /// Something says the audio can run again. The queue puts back what it owed on a fresh engine
     /// over a session activated first; a hold with no engine at all — a rebuild that was refused
     /// earlier — gets one for its keeper. A refusal here leaves the hold
-    /// standing and the keeper down, and the next `.ended`, configuration change or the ceiling
-    /// is what answers for it. The session is activated off the main actor first
+    /// standing and the keeper down, and the next `.ended`, a configuration change already waiting
+    /// on the activation, or the ceiling is what answers for it: the refusal drops the engine, so
+    /// no later change reaches the queue. The session is activated off the main actor first
     /// (`AudioSession.activate()`), and only when something here would use it, so the handler
     /// holds no main-thread tick for the activation; the rebuild and the keeper then find it live.
     /// An interruption begun while it activated stands this end down (`stoodDown`): nothing is
