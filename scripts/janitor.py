@@ -241,6 +241,7 @@ IDLE = timedelta(minutes=45)       # nothing moving, nothing running
 REPEAT = timedelta(hours=24)       # a failed read, a refusal, a worktree left: said again after this
 POOL_WAIT = timedelta(minutes=30)  # a runnable vm-linux job waiting this long is a pool that is not serving
 POOL_LABEL = "vm-linux"
+HELD = "held"                     # a PR the PM holds on purpose: no unticked-box, never-cut or idle line
 POOL_PAGE = 100   # per_page of the pool reads; a full page is refused as maybe not whole
 DIGEST = timedelta(hours=24)       # one line naming what still stands, no oftener than this
 DIGEST_NAMES = 40                  # PRs, and issues, the digest names before it counts the rest
@@ -485,6 +486,11 @@ def allowance_back(log, failed):
     return None
 
 
+def pm_holds(pr):
+    """Whether the PM holds the PR on purpose (its `held` label)."""
+    return HELD in {l["name"] for l in pr.get("labels") or []}
+
+
 def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, files=(), occupied=frozenset(),
               behind=0, revalidating=False):
     """What one open PR wants from this pass.
@@ -565,7 +571,7 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
     if conclusion == "success":
         boxes = unchecked_boxes(pr.get("body"))
         if boxes:
-            if since > GRACE:
+            if since > GRACE and not pm_holds(pr):
                 report("boxes", f"{title}: validate green for {minutes(since)}, {boxes} Proof box{'es' if boxes > 1 else ''} unticked; the merge waits on them.")
             return out
         labels = {l["name"] for l in pr.get("labels") or []}
@@ -695,7 +701,7 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
                + ("" if coming else " The janitor reruns it no more: hand it to an engineer, or card Sam if it needs him."))
         return out
 
-    if age > IDLE and not revalidating:
+    if age > IDLE and not revalidating and not pm_holds(pr):
         detail = ", ".join(red_names) or conclusion
         report("idle", f"{title}: nothing has moved for {minutes(age)}; validate is {conclusion} ({detail}).")
     return out
@@ -3255,7 +3261,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             # and passed, and no build in its slot: the build was never cut. Once per head.
             for pr in prs:
                 n, head, run = pr["number"], pr["headRefOid"], runs_by.get(pr["number"])
-                if n in served_by or pr.get("isDraft") or not device_boxes(pr.get("body")):
+                if n in served_by or pr.get("isDraft") or pm_holds(pr) or not device_boxes(pr.get("body")):
                     continue
                 # The gates judge it; a run red only at the review cap (final-at-cap) is final too.
                 green_at = parse_time((run or {}).get("updated_at"))
