@@ -32,7 +32,8 @@ struct Refused: Error, CustomStringConvertible {
 }
 
 @MainActor
-@Suite struct KeychainWaitTests {
+// A read put back on the main actor hangs the suite rather than failing it: the limit makes it red.
+@Suite(.timeLimit(.minutes(1))) struct KeychainWaitTests {
     @Test func aReadBlockedOnThePromptLeavesTheMainActorFreeAndTheMenuSaysWhatItWaitsOn() async throws {
         let keychain = BlockedKeychain(answers: [.success("mac-1")])
         defer { keychain.letGo(4) }

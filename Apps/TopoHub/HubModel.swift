@@ -414,6 +414,8 @@ final class HubModel {
             publicKey = items.publicKey
             pages.keychainRead(items.surfaceTokens)
             identityRead = true
+            // The status said the read waits on the keychain until now.
+            writeStatus()
         }
         if let ck = database as? CloudKitRecordDatabase { try await ck.ensureZone() }
         if server == nil {
