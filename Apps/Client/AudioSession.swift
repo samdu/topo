@@ -83,17 +83,22 @@ final class AudioSession {
     /// Moves at every configure, hand-back, invalidation and reset, so an activation that ran off
     /// the main actor counts only if nothing has happened to the session since it was asked for.
     private var generation = 0
-    /// Moves at an interruption's start (`interruptionBegan()`) and a hand-back alone: what a caller of
-    /// `activate()` that waited on another's activation reads to know whether it may still ask for
-    /// its own once that one came back stale. A reset or another caller's activation leaves the
-    /// event it came for owed; these end it.
+    /// Moves at an interruption's start (`interruptionBegan()`) and a hand-back alone: a caller of
+    /// `activate()` that sees it move since it asked stands down. A reset, a configure or another
+    /// caller's activation leaves the event it came for owed; these end it.
     private var standDowns = 0
     /// The activation an event put on `sessionQueue`, which every caller of `activate()`
-    /// arriving while it runs waits for rather than starting another.
-    private var activating: Task<Activation, Never>?
-    /// How an activation off the main actor came back: its answer taken (`settled`), or dropped
-    /// because the session moved on while it ran (`stale`).
-    private enum Activation { case settled, stale }
+    /// arriving while it runs waits for rather than starting another, and its number in the order
+    /// they were started (`started`), so a caller tells one asked after it from one asked before.
+    private var activating: (serial: Int, task: Task<Activation, Never>)?
+    private var started = 0
+    /// How an activation off the main actor came back: its answer taken, live or refused, or
+    /// dropped because the session moved on while it ran (`stale`).
+    private enum Activation { case live, refused, stale }
+    /// What `activate()` answers its caller: the session is live; it was refused by an activation
+    /// asked after the caller's event; or an interruption's start or a hand-back came while it
+    /// waited (`stoodDown`), whose own end or path is what asks next, so the caller does nothing.
+    enum Activated { case live, refused, stoodDown }
     /// The answer of the activation on `sessionQueue`, put there as it finishes and taken once,
     /// by whichever comes first: the activation's own return to the main actor, or an
     /// `ensureActive` that waited on the queue for it.
@@ -203,34 +208,48 @@ final class AudioSession {
         // Remembered rather than swallowed: a failure here leaves the session invalid and the
         // next `ensureActive` tries again, from the path that actually wants the audio. Logged
         // by `activate()`, so a run says when a configure failed and with what.
-        await activate()
+        _ = await activate()
     }
 
     /// Makes the session live again for an event's handler (a media services reset, an
-    /// interruption's end) without holding the main thread: the configure and activation run on
-    /// `sessionQueue`, and the answer is taken back on the main actor only if nothing has
-    /// happened to the session since it was asked for (a reset, an invalidation, a hand-back or a
-    /// configure of the main actor's own, each of which moves `generation`). A caller arriving
-    /// while one runs waits for it rather than starting another, and starts its own once that
-    /// one's answer was dropped as stale, since the event it came for (a second reset, an
-    /// interruption's end after a start) is after whatever moved the session on, unless an
-    /// interruption's start or a hand-back came since it asked (`standDowns`): an interruption begun while
-    /// it waited has the session, and its end is what asks again. The caller whose own activation
-    /// was dropped asks nothing more: what moved the session on has its own path to the audio.
+    /// interruption's end, a configuration change) without holding the main thread: the configure
+    /// and activation run on `sessionQueue`, and the answer is taken back on the main actor only
+    /// if nothing has happened to the session since it was asked for (a reset, an invalidation, a
+    /// hand-back or a configure of the main actor's own, each of which moves `generation`).
+    ///
+    /// A caller arriving while one runs waits for it rather than starting another. It takes that
+    /// one's live answer, but a refusal only from an activation started after it asked: one asked
+    /// before its event was asked of the session as it was then (a call still up, a route not yet
+    /// settled), so a refusal or a stale answer from it sends the caller round to ask afresh. An
+    /// interruption's start or a hand-back since it asked ends that (`stoodDown`): the session is
+    /// the interruption's, and its end is what asks next. Each round needs an event that moved
+    /// `generation` or a refusal of its own, so the loop ends.
+    ///
     /// The configure is on `sessionQueue` before the first suspension, so a main-actor
     /// `ensureActive` that runs before this caller resumes finds it there and waits behind it,
-    /// never configuring ahead of it. True when the session is live once it returns, so the caller does what it
-    /// would have done after `ensureActive`, whose own call is then free; false leaves the session
-    /// invalid for the next path to try afresh.
-    @discardableResult
-    func activate() async -> Bool {
-        if valid { return true }
-        let asked = standDowns
-        while let running = activating {
-            if await running.value == .settled || valid || standDowns != asked { return valid }
+    /// never configuring ahead of it.
+    func activate() async -> Activated {
+        let asked = started
+        let stands = standDowns
+        while true {
+            if valid { return .live }
+            if standDowns != stands { return .stoodDown }
+            if let running = activating {
+                let answer = await running.task.value
+                if answer == .refused, running.serial > asked, !valid { return .refused }
+                continue
+            }
+            let answer = await begin()
+            if answer == .refused, !valid { return .refused }
         }
+    }
+
+    /// Puts one configure and activation on `sessionQueue` and waits for its answer, which only
+    /// the main actor takes.
+    private func begin() async -> Activation {
         applied = true
         generation += 1
+        started += 1
         let mine = generation
         let record = recordMode, processed = self.processed, handBack = handsBack
         let configure = configure, deactivate = deactivate, queue = sessionQueue, landed = landed
@@ -246,29 +265,29 @@ final class AudioSession {
             }
             guard let self else { return .stale }
             self.activating = nil
-            // Taken already by an `ensureActive` that waited for it, which settled it or found it
-            // stale and configured itself.
-            guard let answer = landed.take() else { return .settled }
+            // Taken already by an `ensureActive` that waited for it, which settled it live or
+            // configured itself.
+            guard let answer = landed.take() else { return self.valid ? .live : .stale }
             guard answer.generation == self.generation else {
                 AudioLog.say("an activation off the main actor came back after the session moved on; its answer is dropped")
                 return .stale
             }
             do {
                 try self.settle(answer.outcome, record: record, processed: processed)
+                return .live
             } catch {
                 AudioLog.say("the session did not configure for record \(record): \(error)")
+                return .refused
             }
-            return .settled
         }
-        activating = running
-        _ = await running.value
-        return valid
+        activating = (started, running)
+        return await running.value
     }
 
     /// Waits for an activation running off the main actor to come back, for a suite that reads
     /// the session once an event's handler has done with it.
     func settled() async {
-        while let running = activating { _ = await running.value }
+        while let running = activating { _ = await running.task.value }
     }
 
     /// The first call of every audio path. Free on a session that is already active; otherwise it
@@ -280,14 +299,14 @@ final class AudioSession {
     func ensureActive() throws {
         guard !valid else { return }
         // An event's activation still running off the main actor is waited for and its answer
-        // taken, when it was made for the claims as they stand and nothing has moved since,
-        // rather than a second configure made behind it; a refusal there is this path's refusal.
+        // taken, when it made the session live for the claims as they stand and nothing has moved
+        // since, rather than a second configure made behind it. A refusal there was asked before
+        // this path, of the session as it was then, so this path asks afresh.
         if activating != nil {
             sessionQueue.sync {}
-            if let answer = landed.take() {
-                if answer.generation == generation, answer.record == recordMode, answer.processed == processed {
-                    return try settle(answer.outcome, record: answer.record, processed: answer.processed)
-                }
+            if let answer = landed.take(), case .success = answer.outcome.configured,
+               answer.generation == generation, answer.record == recordMode, answer.processed == processed {
+                return try settle(answer.outcome, record: answer.record, processed: answer.processed)
             }
         }
         try apply()

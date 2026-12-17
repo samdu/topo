@@ -180,7 +180,7 @@ final class Speaker {
         // session that is not active is the crash rather than the silence, so the session is the
         // queue's first call there as it is everywhere else.
         queue.ensureActive = { [weak self] in try self?.audio.ensureActive() }
-        queue.activate = { [weak self] in await self?.audio.activate() ?? false }
+        queue.activate = { [weak self] in await self?.audio.activate() ?? .refused }
         queue.sessionFailed = { [weak self] in self?.audio.invalidate() }
         audio.onHoldChanged = { [weak self] held in
             guard let self else { return }
@@ -261,26 +261,37 @@ final class Speaker {
     /// standing and the keeper down, and the next `.ended`, configuration change or the ceiling
     /// is what answers for it. The session is activated off the main actor first
     /// (`AudioSession.activate()`), and only when something here would use it, so the handler
-    /// holds no main-thread tick for the activation and an interruption's end with nothing owed
-    /// takes the session from nobody; the rebuild and the keeper then find it live.
+    /// holds no main-thread tick for the activation; the rebuild and the keeper then find it live.
+    /// An interruption begun while it activated stands this end down (`stoodDown`): nothing is
+    /// dropped or refused, and that interruption's end resumes.
     private func resumeAudio(_ why: String) async {
         AudioLog.say(why)
-        if queue.needsRebuild || (audio.holding && !queue.keeping), !(await audio.activate()) {
-            // Refused as the rebuild and the keeper would have refused, without asking the
-            // session a second time from the main actor: the owed frames and the dead mark are
-            // kept, the hold stands with its keeper down, and the next event or path tries again.
-            if queue.needsRebuild { queue.rebuild(refusing: AudioSession.NotLive()) }
-            if audio.holding, !queue.keeping {
-                AudioLog.say("the play queue refused: the hold's session did not activate at \(why)")
+        if queue.needsRebuild || (audio.holding && !queue.keeping) {
+            switch await audio.activate() {
+            case .live: break
+            case .stoodDown:
+                AudioLog.say("the play queue waits: an interruption began while the session activated at \(why)")
+                return
+            case .refused: return refused(why)
             }
-            sounds?.resume()
-            return
         }
         // Whether an engine exists is not the question: a rebuild refused earlier left none, and
         // what it owed is owed still. Anything owed or dead is rebuilt from nothing if need be.
         if queue.needsRebuild { queue.rebuild() }
         if audio.holding, !queue.keeping { hold(true) }
         // The interruption stopped the bed too, and nothing else puts it back.
+        sounds?.resume()
+    }
+
+    /// The session refused the activation an interruption's end asked for.
+    private func refused(_ why: String) {
+        // Refused as the rebuild and the keeper would have refused, without asking the
+        // session a second time from the main actor: the owed frames and the dead mark are
+        // kept, the hold stands with its keeper down, and the next event or path tries again.
+        if queue.needsRebuild { queue.rebuild(refusing: AudioSession.NotLive()) }
+        if audio.holding, !queue.keeping {
+            AudioLog.say("the play queue refused: the hold's session did not activate at \(why)")
+        }
         sounds?.resume()
     }
 
@@ -1227,7 +1238,7 @@ final class PlayQueue: @unchecked Sendable {
     /// The session made live off the main actor, for the configuration change's handler
     /// (`AudioSession.activate()`), so a session an interruption's start left invalid is not
     /// activated on the main thread there. `Speaker` sets it.
-    var activate: (@MainActor () async -> Bool)?
+    var activate: (@MainActor () async -> AudioSession.Activated)?
     /// Says the session is not what this object believed it was, after a refusal here. `Speaker`
     /// sets it; the next path activates rather than trusting what last worked.
     var sessionFailed: (@MainActor () -> Void)?
@@ -1380,11 +1391,11 @@ final class PlayQueue: @unchecked Sendable {
     /// the frames still owed, the queue still dead, and the session marked as needing activating
     /// again. The next `.ended`, configuration change or reply tries the whole thing afresh.
     @MainActor
-    private func refuse(_ why: String) {
+    private func refuse(_ why: String, sessionFailed failed: Bool = true) {
         AudioLog.say("the play queue refused: \(why)")
         drop()
         dead = true
-        sessionFailed?()
+        if failed { sessionFailed?() }
     }
 
     private func schedule(_ buffer: AVAudioPCMBuffer, era: Int) {
@@ -1443,9 +1454,11 @@ final class PlayQueue: @unchecked Sendable {
                 guard let self, let engine = self.engine, ObjectIdentifier(engine) == mine else { return }
                 // The session first, off the main actor; then asked again whether this is still
                 // the engine, since a reset or another rebuild may have come meanwhile.
-                let live = await self.activate?() ?? true
-                guard let engine = self.engine, ObjectIdentifier(engine) == mine else { return }
-                if live { self.rebuild() } else { self.rebuild(refusing: AudioSession.NotLive()) }
+                // An interruption begun meanwhile leaves the engine and this observer as they are,
+                // for its end.
+                let answer = await self.activate?() ?? .live
+                guard answer != .stoodDown, let engine = self.engine, ObjectIdentifier(engine) == mine else { return }
+                if answer == .live { self.rebuild() } else { self.rebuild(refusing: AudioSession.NotLive()) }
             }
         }
     }
@@ -1517,7 +1530,9 @@ final class PlayQueue: @unchecked Sendable {
     /// not happen yet — the next `.ended`, configuration change or reply tries again. Says whether
     /// it happened, so a caller with a reply in its hands refuses rather than speaking to nothing.
     /// `refusing` is a session its caller already found would not activate: the rebuild ends at
-    /// `refuse` with that, building nothing and asking the session nothing.
+    /// `refuse` with that, building nothing, asking the session nothing and leaving it as the
+    /// refusal left it (no `sessionFailed`, which would invalidate an activation another handler
+    /// has started since).
     @MainActor
     @discardableResult
     func rebuild(refusing refusal: (any Error)? = nil) -> Bool {
@@ -1541,7 +1556,7 @@ final class PlayQueue: @unchecked Sendable {
             }
             if holding { try startKeeper() }
         } catch {
-            refuse("\(again.count) owed: \(error)")
+            refuse("\(again.count) owed: \(error)", sessionFailed: refusal == nil)
             return false
         }
         #if DEBUG
