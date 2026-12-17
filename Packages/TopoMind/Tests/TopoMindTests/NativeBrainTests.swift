@@ -98,10 +98,12 @@ func gone(_ pid: pid_t) -> Bool { !MindProcess.alive(pid) }
         let spoken = turn("phone", 1, .person, SpokenMark.marked("where are my keys?"))
         _ = try await brain.answer(request(spoken))
         #expect(rig.inputs == ["where are my keys?\n\n" + SpokenTurn.line])
-        let typed = turn("phone", 3, .person, SpokenMark.marker + " is what it says")
-        _ = try await brain.answer(request(typed))
-        #expect(rig.inputs.last == SpokenMark.marker + " is what it says")
         await brain.shutdown()
+        let typedRig = try Rig()
+        let typedBrain = typedRig.brain()
+        _ = try await typedBrain.answer(request(turn("phone", 1, .person, SpokenMark.marker + " is what it says")))
+        #expect(typedRig.inputs == [SpokenMark.marker + " is what it says"])
+        await typedBrain.shutdown()
     }
 
     /// A spoken turn told as context is told as its words, with neither the mark nor the line,
