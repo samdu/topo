@@ -161,22 +161,44 @@ final class HubReplyImagesTests: XCTestCase {
         guard case .picture = drawn?.drawn else { return XCTFail("the picture was not drawn") }
     }
 
+    func testTheGuestsOwnRowsReadTheGuestAndAStreamReadsNothing() {
+        // The guest's reply being written and one it wrote unsaved have no origin: the guest reads them.
+        let writing = Turn(ref: TurnRef(device: DeviceID("writing"), sequence: 0), parents: [], role: .assistant,
+                           text: "![a](a.png)", at: Date(), nonce: TranscriptView.writingNonce)
+        XCTAssertNil(ReplyOrigin.of(writing))
+        XCTAssertNil(ReplyOrigin.of(UnsavedReply.turn("![a](a.png)", place: 0)))
+        // A hub's stream's row is on its way, and a turn of the log's has its writer.
+        let streaming = Turn(ref: TurnRef(device: ReplyOrigin.streaming, sequence: 0), parents: [], role: .assistant,
+                             text: "![a](a.png)", at: Date(), nonce: TranscriptView.writingNonce)
+        XCTAssertEqual(ReplyOrigin.of(streaming)?.isStreaming, true)
+        XCTAssertFalse(origin(mac).isStreaming)
+    }
+
+    func testStillAskingMarksNothing() {
+        let images = images(over: db)
+        XCTAssertTrue(images.stillAsking(nonce: nonce, path: "a.png"))
+        XCTAssertTrue(images.stillAsking(nonce: nonce, path: "a.png"))
+        XCTAssertTrue(images.waiting(nonce: nonce, path: "a.png"))
+        clock += HubReplyImages.window + 1
+        XCTAssertFalse(images.stillAsking(nonce: nonce, path: "a.png"))
+    }
+
     func testALoginsEndKeepsNothing() async throws {
         try await save(Self.png(4), path: "a.png")
         let holding = HoldingDatabase(db)
         let images = images(over: holding)
+        _ = await images.writer(of: origin(mac).ref)
+        XCTAssertEqual(images.known(origin(mac).ref), .mac)
         _ = await images.fetch(nonce: nonce, path: "a.png")
         XCTAssertNotNil(images.kept(nonce: nonce, path: "a.png"))
-        login.end()
+        await SigningOut.now(login)
         XCTAssertNil(images.kept(nonce: nonce, path: "a.png"), "a picture outlived the login")
         XCTAssertNil(images.known(origin(mac).ref), "a writer's kind outlived the login")
         // A fetch under way when the login ends keeps nothing when it lands.
         login.began()
         holding.holdNextFetch()
         let fetching = Task { await images.fetch(nonce: nonce, path: "a.png") }
-        for _ in 0..<200 where !holding.holding { try await Task.sleep(for: .milliseconds(5)) }
-        login.end()
-        holding.release()
+        await SigningOut.midFlight(login, reached: { holding.holding }, release: { holding.release() })
         let landed = await fetching.value
         XCTAssertEqual(landed, .none)
         XCTAssertNil(images.kept(nonce: nonce, path: "a.png"), "a fetch that landed after the login's end was kept")

@@ -131,6 +131,13 @@ final class HubReplyImages {
     }
 
     /// Whether a reply made at `at` is past the time its pictures stand.
+    /// Whether a picture not there yet is asked for still, read without marking a first asking:
+    /// what a row draws before its first fetch answers.
+    func stillAsking(nonce: String, path: String) -> Bool {
+        guard let first = firstAsked[ReplyImageSources.recordID(nonce: nonce, path: path)] else { return true }
+        return now().timeIntervalSince(first) < Self.window
+    }
+
     func pastRetention(_ at: Date) -> Bool { now().timeIntervalSince(at) > Self.retention }
 
     /// A login has ended: nothing taken under it is kept.

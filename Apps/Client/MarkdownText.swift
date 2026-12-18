@@ -469,11 +469,17 @@ struct ReplyImage: View {
                 drawn = Self.settled(source, kept: images.kept)
                 return
             }
+            if origin.isStreaming {
+                drawn = .missing(.onItsWay)
+                return
+            }
             switch hub.known(origin.ref) {
             case .me: drawn = Self.settled(source, kept: images.kept)
             case .other: drawn = .missing(.notHere)
             case .mac:
-                drawn = hub.kept(nonce: origin.nonce, path: path).flatMap(Self.decoded).map(Drawn.picture) ?? .missing(.onItsWay)
+                drawn = hub.kept(nonce: origin.nonce, path: path).flatMap(Self.decoded).map(Drawn.picture)
+                    ?? .missing(hub.pastRetention(origin.at) ? .noLongerKept
+                                : hub.stillAsking(nonce: origin.nonce, path: path) ? .onItsWay : .notSent)
             // Not yet known to be a Mac: true until it is, and the words are drawn meanwhile.
             case .unknown, nil: drawn = .missing(.notHere)
             }
@@ -482,6 +488,8 @@ struct ReplyImage: View {
         // drawn before the guest has its home has no picture yet, and gets it then.
         .task(id: Asked(source: source, epoch: images.epoch)) {
             if let origin, let hub = images.hub, case .file(let path) = Markdown.place(ofImage: source) {
+                // A hub's reply still streaming: its record is asked for once it lands.
+                if origin.isStreaming { return }
                 while !Task.isCancelled {
                     guard let answer = await Self.fromWriter(path, origin: origin, hub: hub) else { break }
                     if Task.isCancelled { return }
@@ -686,6 +694,19 @@ struct ReplyOrigin: Hashable, Sendable {
     let ref: TurnRef
     let nonce: String
     let at: Date
+
+    /// The writer of the row a hub's reply is drawn in while it streams (`ChatView`), which is
+    /// no turn of the log's: its pictures are on their way, and nothing is read for them.
+    static let streaming = DeviceID("streaming")
+
+    /// Where `turn`'s pictures come from: nil for this device's guest's own reply that the log
+    /// does not hold, the one it is writing (`ChatView`'s `writing`) and one it wrote unsaved
+    /// (`UnsavedReply`), which the guest reads as the reply it wrote.
+    static func of(_ turn: Turn) -> ReplyOrigin? {
+        turn.ref.device == DeviceID("writing") || turn.ref.device == DeviceID("unsaved") ? nil : ReplyOrigin(turn)
+    }
+
+    var isStreaming: Bool { ref.device == Self.streaming }
 
     init(_ turn: Turn) {
         ref = turn.ref

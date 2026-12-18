@@ -358,7 +358,7 @@ struct TurnRow: View {
         } else if let between {
             parts(between)
         } else {
-            MarkdownText(source: turn.text, bare: bare, reply: turn.ref, cue: cue, origin: ReplyOrigin(turn))
+            MarkdownText(source: turn.text, bare: bare, reply: turn.ref, cue: cue, origin: ReplyOrigin.of(turn))
         }
     }
 
@@ -380,7 +380,7 @@ struct TurnRow: View {
         VStack(alignment: .leading, spacing: look.work.inlineSpacing) {
             ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
                 MarkdownText(source: part.text, bare: bare, reply: turn.ref, cue: cue, codeBefore: codes[..<i].reduce(0, +),
-                             origin: ReplyOrigin(turn))
+                             origin: ReplyOrigin.of(turn))
                     #if os(iOS)
                     .modifier(TurnHeld(items: items))
                     #endif

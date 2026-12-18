@@ -720,7 +720,9 @@ struct ChatView: View {
         let behind = row.behind(in: harness)
         // What is being written for words not in the log yet is drawn under those words.
         guard let writing = harness.writing, !writing.isEmpty, !harness.writingAhead else { return harness.turns + behind }
-        return harness.turns + behind + [Turn(ref: Self.writingRef, parents: [], role: .assistant, text: writing, at: Date(),
+        // The guest's own reply's row reads its pictures from the guest; a hub's stream's row reads none.
+        let ref = harness.guestWriting == nil ? Self.streamingRef : Self.writingRef
+        return harness.turns + behind + [Turn(ref: ref, parents: [], role: .assistant, text: writing, at: Date(),
                                               nonce: TranscriptView.writingNonce)]
     }
 
@@ -751,6 +753,8 @@ struct ChatView: View {
     /// The row the reply is drawn in while the guest writes it (`Harness.writing`): no turn of
     /// the log's, so no device's sequence can name it.
     private static let writingRef = TurnRef(device: DeviceID("writing"), sequence: 0)
+    /// The row a hub's reply is drawn in while it streams (`Harness.streamedWriting`).
+    private static let streamingRef = TurnRef(device: ReplyOrigin.streaming, sequence: 0)
 
     /// Where Topo stands, into the badge's debug report, off the view update it arrives in. Nil in
     /// a release build, which reports nothing.
