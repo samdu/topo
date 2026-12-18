@@ -1400,11 +1400,29 @@ final class WidgetReader {
         let points = chart.series.flatMap(\.points) + chart.markers.map(\.at)
         chart.x = axis(fields, "x", holding: points.map(\.x) + spans.map(\.x))
         chart.y = axis(fields, "y", holding: points.map(\.y) + spans.flatMap { [$0.low, $0.high] })
+        stretched(fields, chart)
         guard !chart.series.isEmpty || chart.band != nil else {
             note(fields.path, "is a chart with no series and no band to draw, and was dropped")
             return nil
         }
         return .chart(chart)
+    }
+
+    /// A note when the x axis runs past the series' own x, for the band, a marker or the
+    /// document's `min` or `max`: the lines then stop short of the chart's sides, by as much as
+    /// the axis runs past them, and the note gives the range that has them reach both sides. The y
+    /// axis is not noted, since room above and below the lines is what marker words and a band need.
+    /// The mind is told when it sets the document; a kept copy is read without it.
+    private func stretched(_ fields: Fields, _ chart: WidgetNode.Chart) {
+        let line = chart.series.flatMap(\.points).map(\.x), band = chart.band?.spans.map(\.x) ?? [], marks = chart.markers.map(\.at.x)
+        guard source == .mind, let low = line.min(), let high = line.max(), chart.x.min < low || chart.x.max > high else { return }
+        let drawn = line + band + marks
+        guard let first = drawn.min(), let last = drawn.max(), last - first >= WidgetDocument.chartLeastSpan else { return }
+        let past = { (values: [Double]) in values.contains { $0 < low || $0 > high } }
+        let causes = [past(band) ? "the band" : nil, past(marks) ? "a marker" : nil,
+                      chart.x.min < first ? "x.min" : nil, chart.x.max > last ? "x.max" : nil].compactMap { $0 }
+        fields.note("x", "runs \(chart.x.min) to \(chart.x.max) for \(causes.joined(separator: " and ")), past the series' \(low) to "
+                    + "\(high), so the lines stop short of the chart's sides; within \(low) to \(high) they reach them")
     }
 
     /// The objects of a list, at most `limit`, one that is not an object dropped alone.
