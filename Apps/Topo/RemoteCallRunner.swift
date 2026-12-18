@@ -172,6 +172,31 @@ enum AlertPush {
     }
 }
 
+/// A notice the hub sent (`Notice`): an alert the system draws from the record's `title` and `body`
+/// in the notices' category, carrying the three desired keys its buttons are read from
+/// (`NoticeButtons.read(pushFields:)`), with no code of Topo's run to show it. It wakes nothing:
+/// a tap is handed to the app as any notice's is.
+enum NoticePush {
+    static let subscriptionID = NoticeButtons.hubSubscription
+
+    static func subscription() -> CKQuerySubscription {
+        let subscription = CKQuerySubscription(
+            recordType: Notice.recordType, predicate: NSPredicate(format: "sequence > 0"),
+            subscriptionID: subscriptionID, options: [.firesOnRecordCreation])
+        subscription.zoneID = TopoCloudKit.zoneID
+        let info = CKSubscription.NotificationInfo()
+        info.titleLocalizationKey = "%1$@"
+        info.titleLocalizationArgs = ["title"]
+        info.alertLocalizationKey = "%1$@"
+        info.alertLocalizationArgs = ["body"]
+        info.soundName = "default"
+        info.category = NoticeButtons.category
+        info.desiredKeys = NoticeButtons.pushKeys
+        subscription.notificationInfo = info
+        return subscription
+    }
+}
+
 /// A reply the hub's mind saved, shown by the system as an alert on every device of the Apple ID
 /// that has Topo away from the front; with Topo in front the reply is on the screen and the
 /// alert is not presented (`TopoAppDelegate`'s `willPresent`).
@@ -207,7 +232,7 @@ enum RemotePushes {
         guard await AppRecords.isCloudKit() else { return }
         let database = CKContainer(identifier: TopoCloudKit.containerIdentifier).privateCloudDatabase
         for (id, make) in [(CallPush.subscriptionID, CallPush.subscription), (AlertPush.subscriptionID, AlertPush.subscription),
-                           (ReplyPush.subscriptionID, ReplyPush.subscription)] {
+                           (ReplyPush.subscriptionID, ReplyPush.subscription), (NoticePush.subscriptionID, NoticePush.subscription)] {
             do {
                 _ = try await database.subscription(for: id)
             } catch let error as CKError where error.code == .unknownItem {

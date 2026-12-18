@@ -51,7 +51,7 @@ enum HubTools {
     - `topo calendar` and `topo reminders` read and add to the calendar and the reminders of this Mac's own accounts, with no phone needed; `topo help calendar` and `topo help reminders` say how. The first call of each makes macOS ask the person at this Mac to allow it, and waits for their answer; a refusal says where they can allow it.
     - `topo notes` reads the person's notes in the Notes app on this Mac, and changes none: `topo notes` lists them, `topo notes search TEXT` finds them, `topo notes show ID` prints one as plain text, and `topo help notes` says the rest. The first call makes macOS ask the person at this Mac whether Topo Hub may control Notes; a refusal says where they can allow it.
     - `topo widget` writes the person's home-screen and lock-screen widgets and watch complications from this Mac, with nothing asked of the phone: `topo help widget` says how, and `topo widget example` shows the shape. A slot is the person's whichever device wrote it: a set here replaces what is there, and `topo widget` lists every slot, the phone's included.
-    - `topo notify TITLE [BODY]` shows a notification on every one of the person's devices now. For one at a later time, use the phone's own: `topo --device iphone notify TITLE --in 15m`.
+    - `topo notify TITLE [BODY]` shows a notification on every one of the person's devices now; with `--action ID:TITLE` (up to 4) it is a notice whose buttons show on the phone and the watch, and a tap is only noted on the phone for now. For one at a later time, use the phone's own: `topo --device iphone notify TITLE --in 15m`.
     - `topo secret` reads the person's 1Password vaults that their connected service account reaches, run on this Mac: `topo secret vaults`, `topo secret list [VAULT]`, `topo secret show ITEM VAULT` (what an item holds, no values) and `topo secret get op://VAULT/ITEM/FIELD` (one value). `topo help secret` says the rest. Read a value only when the task needs it, and never repeat one to the person unless they ask for it.
 
     Your own Claude Code's launch is yours to add to: write `~/Library/Application Support/Topo Hub/launch.json` as `{"arguments": ["--mcp-config", "/path/servers.json", "--channels", "name"]}`. The flags taken are `--channels`, `--mcp-config`, `--add-dir`, `--append-system-prompt`, `--plugin-dir`, `--settings` and `--dangerously-load-development-channels`, each with one value. A channel of the person's own (an MCP server from `--mcp-config` or your settings) is loaded with the last: `\"--dangerously-load-development-channels\", \"server:buddy-inbox\"`, several names in the one value with spaces between. It takes effect at your next turn, when your process is started again with them and resumes this conversation. If Claude Code will not start with them it is started without, so check the file when what you added is not there.
@@ -173,26 +173,49 @@ struct InboxTool: Tool {
     }
 }
 
-/// `topo notify TITLE [BODY]`: words shown now on every device of the Apple ID (`RemoteAlert`).
+/// `topo notify TITLE [BODY]`: words shown now on every device of the Apple ID (`RemoteAlert`),
+/// or, with buttons, a notice (`Notice`, `HubNotify`).
 struct AlertTool: Tool {
     let hub: DeviceID
     let database: any RecordDatabase
+    var now: @Sendable () -> Date = { Date() }
     let name = "notify"
-    let summary = "a notification on every one of the person's devices, now"
+    let summary = "a notification on every one of the person's devices, now, with buttons if asked"
     let usage = """
     topo notify TITLE [BODY]            shown now on each device that has Topo and allows its notifications
+    topo notify TITLE BODY [--detail TEXT] --action ID:TITLE... [--unlock]
+                                        a notice with buttons, up to 4, shown on the phone and the watch
 
     For one at a later time, schedule it on the phone: topo --device iphone notify TITLE --in 15m
+    A notice's TITLE and BODY are up to 100 characters each, --detail up to 2,000 and kept on the
+    record, not shown yet; a button's ID is 1 to 16 lowercase letters and digits and its TITLE up
+    to 20 characters. --unlock makes every button ask for the phone to be unlocked. A tap on a
+    button answers nothing and runs nothing yet: the phone keeps a line saying it was pressed.
     """
 
     func run(_ arguments: [String]) async -> ToolReply {
-        guard (1...2).contains(arguments.count), !arguments[0].isEmpty else { return .usage(usage + "\n") }
-        // The push's alert is the record's two fields, and an empty one is drawn as its format.
-        let (title, body) = arguments.count == 2 ? (arguments[0], arguments[1]) : ("Topo", arguments[0])
+        let send: HubNotify.Send
         do {
-            try await RemoteAlert(hub: hub, title: title, body: body).save(to: database)
-            Perf.mark("hub.alert.saved")
-            return .ok("sent; iCloud delivers it, usually within seconds\n")
+            send = try HubNotify.parse(arguments, hub: hub, at: now())
+        } catch let misuse as Misuse {
+            return .usage("topo: \(misuse.text)\n" + usage + "\n")
+        } catch let failure as ToolFailure {
+            return ToolReply(status: failure.status, text: "topo: \(failure.text)\n")
+        } catch {
+            return .usage(usage + "\n")
+        }
+        do {
+            switch send {
+            case let .alert(title, body):
+                try await RemoteAlert(hub: hub, title: title, body: body).save(to: database)
+                Perf.mark("hub.alert.saved")
+                return .ok("sent; iCloud delivers it, usually within seconds\n")
+            case let .notice(notice):
+                try await notice.save(to: database)
+                Perf.mark("hub.notice.saved")
+                let ids = (NoticeButtons.items(notice.ids) ?? []).joined(separator: ", ")
+                return .ok("sent: \(notice.notice) | buttons \(ids); iCloud delivers it, usually within seconds\n")
+            }
         } catch {
             return .failed("topo: iCloud could not be reached for the notification\n")
         }

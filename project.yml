@@ -439,8 +439,11 @@ targets:
       - Apps/Shared/NoticeButtons.swift
     # A content extension's context class is UserNotificationsUI's, and `import` alone does not
     # link it: without it the extension is stopped as it starts (`scripts/check-built-plist.sh`).
+    # CloudKit reads a hub notice's push (`NoticeButtons.read(hubPush:)`): parsing only, with no
+    # container, so the extension still holds no iCloud entitlement.
     dependencies:
       - sdk: UserNotificationsUI.framework
+      - sdk: CloudKit.framework
     info:
       path: Apps/Notice/Info.plist
       properties:

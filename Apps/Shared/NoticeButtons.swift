@@ -1,5 +1,6 @@
 import Foundation
 #if os(iOS) || os(watchOS)
+import CloudKit
 import UserNotifications
 #endif
 
@@ -77,6 +78,13 @@ struct NoticeButtons: Sendable, Equatable {
         return Character(UnicodeScalar(UInt8(ascii: "a") + UInt8(bits)))
     }
 
+    /// The button `--action ID:TITLE` names, or nil where it names none: the id is what comes
+    /// before the first colon. Whether it can travel is `refusal`'s to say.
+    static func button(_ action: String, unlock: Bool = false) -> Button? {
+        guard let colon = action.firstIndex(of: ":") else { return nil }
+        return Button(id: String(action[..<colon]), title: String(action[action.index(after: colon)...]), unlock: unlock)
+    }
+
     static func list(_ items: [String]) -> String { items.map { $0 + String(separator) }.joined() }
 
     /// The items of a list each ended by the separator, or nil where the last end is missing.
@@ -123,6 +131,56 @@ struct NoticeButtons: Sendable, Equatable {
         return read(notice: notification, ids: ids, titles: titles, flags: flags)
     }
 
+    // MARK: The hub's push
+
+    /// The subscription whose push is a hub notice's (`NoticePush`), and the desired keys it carries.
+    static let hubSubscription = "notice-said"
+    static let pushKeys = ["head", "titles", "flags"]
+    /// A hub notice's button title: four of them, each ended, fit the 100 characters CloudKit carries
+    /// of a desired key.
+    static let hubTitleLimit = 20
+
+    /// Why these buttons cannot travel in a hub notice's push, or nil when they can: as a phone
+    /// notice's, with titles of up to `hubTitleLimit` and no button that opens something.
+    static func hubRefusal(_ buttons: [Button]) -> String? {
+        if let refusal = refusal(buttons) { return refusal }
+        for button in buttons {
+            guard button.title.count <= hubTitleLimit else { return "button \(button.id)'s title is 1 to \(hubTitleLimit) characters in a hub's notice" }
+            guard !button.foreground else { return "button \(button.id) opens something, which a hub's notice cannot" }
+        }
+        return nil
+    }
+
+    /// The push's first desired key: the notice, its expiry and its default's position, either of
+    /// the last two empty where it has none.
+    static func head(notice: String, expires: String = "", fallback: String = "") -> String {
+        list([notice, expires, fallback])
+    }
+
+    /// The buttons a hub notice's push names, from its desired keys, or nil where they are not
+    /// whole: the notice is `head`'s first item, a hub's (`hub-…`), and the buttons are named by
+    /// their place.
+    static func read(pushFields fields: [String: Any]) -> NoticeButtons? {
+        guard let head = (fields["head"] as? String).flatMap(items), head.count == 3, let notice = head.first,
+              notice.hasPrefix("hub-"), let titles = fields["titles"] as? String, let flags = fields["flags"] as? String
+        else { return nil }
+        return read(notice: notice, ids: nil, titles: titles, flags: flags)
+    }
+
+    #if os(iOS) || os(watchOS)
+    /// The buttons a hub notice's push names, or nil for any other notification's `userInfo`.
+    static func read(hubPush userInfo: [AnyHashable: Any]) -> NoticeButtons? {
+        guard let push = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification,
+              push.subscriptionID == hubSubscription, let fields = push.recordFields else { return nil }
+        return read(pushFields: fields)
+    }
+
+    /// The buttons a notification names: a phone notice's payload, or a hub notice's push.
+    static func read(_ content: UNNotificationContent, notification: String) -> NoticeButtons? {
+        read(userInfo: content.userInfo, notification: notification) ?? read(hubPush: content.userInfo)
+    }
+    #endif
+
     // MARK: Where they are drawn
 
     enum Surface { case phone, watch }
@@ -165,7 +223,7 @@ struct NoticeButtons: Sendable, Equatable {
     /// The actions for a notification: its payload's, drawn on `surface`, or none where the
     /// payload is not whole.
     static func actions(for notification: UNNotification, on surface: Surface) -> [UNNotificationAction] {
-        read(userInfo: notification.request.content.userInfo, notification: notification.request.identifier)?.actions(on: surface) ?? []
+        read(notification.request.content, notification: notification.request.identifier)?.actions(on: surface) ?? []
     }
     #endif
 }
