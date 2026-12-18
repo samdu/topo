@@ -742,6 +742,51 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(four.status, ToolReply.ok, four.text)
     }
 
+    /// `--unlock` sets every button's unlock flag, which the payload carries to the surfaces as
+    /// `.authenticationRequired`, and nothing more; on a send with no button, or on a form that is
+    /// not a send, it is refused and nothing is scheduled.
+    func testNotifyUnlockSetsEveryButtonsFlag() async throws {
+        let scheduler = Scheduler()
+        let noon = noon
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                              now: { noon }, makeID: { "topo-abc" })
+        let reply = await tool.run(["Open the door?", "--action", "yes:Yes", "--action", "no:No", "--unlock"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let buttons = try XCTUnwrap(scheduler.buttons["topo-abc"])
+        XCTAssertEqual(buttons.buttons.map(\.unlock), [true, true])
+        let read = try XCTUnwrap(NoticeButtons.read(userInfo: buttons.userInfo, notification: "topo-abc"))
+        XCTAssertEqual(read.buttons.map(\.unlock), [true, true])
+        XCTAssertEqual(read.actions(on: .phone).map { $0.options.contains(.authenticationRequired) }, [true, true])
+        let plain = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                               now: { noon }, makeID: { "topo-def" })
+        _ = await plain.run(["x", "--action", "ok:OK"])
+        XCTAssertEqual(scheduler.buttons["topo-def"]?.buttons.map(\.unlock), [false])
+        let count = scheduler.scheduled.count
+        for arguments in [["x", "--unlock"], ["list", "--unlock"], ["taps", "--unlock"]] {
+            let refused = await tool.run(arguments)
+            XCTAssertEqual(refused.status, ToolReply.usage, "\(arguments): \(refused.text)")
+        }
+        XCTAssertEqual(scheduler.scheduled.count, count)
+    }
+
+    /// `topo notify taps` lists the notices' taps the app kept, newest first, as ids and statuses
+    /// only, and asks for no permission.
+    func testNotifyTapsListsThemNewestFirstAndAsksForNothing() async {
+        let now = noon
+        let kept = [SurfaceStore.NoticeTap(time: now.addingTimeInterval(-60), notice: "topo-abc", button: "ok", kind: "answer", status: "tapped"),
+                    SurfaceStore.NoticeTap(time: now, notice: "topo-def", button: nil, kind: "dismiss", status: "dismissed")]
+        let permission = Permission("Notifications", .undetermined)
+        let tool = NotifyTool(scheduler: Scheduler(), authorizer: permission, broker: PermissionBroker(), taps: { kept })
+        let reply = await tool.run(["taps"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertEqual(reply.text, "topo-def | - | dismiss | dismissed | at \(ToolDates.write(now))\n"
+            + "topo-abc | ok | answer | tapped | at \(ToolDates.write(now.addingTimeInterval(-60)))\n")
+        XCTAssertEqual(permission.prompts, 0)
+        let none = NotifyTool(scheduler: Scheduler(), authorizer: permission, broker: PermissionBroker(), taps: { [] })
+        let empty = await none.run(["taps"])
+        XCTAssertEqual(empty.text, "no notice's button has been pressed or swiped away\n")
+    }
+
     /// What has been shown and is still in Notification Center is listed newest first, the
     /// ones iCloud delivered (a reply's, the hub's) among them, whose ids Topo did not choose.
     func testNotifyDeliveredListsEveryOneNewestFirst() async {
@@ -1158,7 +1203,7 @@ final class PhoneToolsTests: XCTestCase {
         let permission = Permission("Notifications", .undetermined)
         let tool = NotifyTool(scheduler: scheduler, authorizer: permission, broker: PermissionBroker())
         for arguments in [["cancel"], ["list", "extra"], ["cancel", "topo-a", "topo-b"], ["cancel", "--in", "5m"], ["list", "Stretch", "--in", "5m"],
-                          ["delivered", "extra"], ["settings", "extra"], ["delivered", "--in", "5m"], ["settings", "--at", "2026-09-27T10:00"]] {
+                          ["delivered", "extra"], ["settings", "extra"], ["taps", "extra"], ["taps", "--in", "5m"], ["delivered", "--in", "5m"], ["settings", "--at", "2026-09-27T10:00"]] {
             let reply = await tool.run(arguments)
             XCTAssertEqual(reply.status, ToolReply.usage, "\(arguments): \(reply.text)")
         }

@@ -346,6 +346,8 @@ Hours are an engineer's, and exclude the suites' wall time.
     - The hub's `topo notify --action` sending one.
     - The detail put in the app group when the phone reads the record.
     - The tap still writes only a tap line, on both kinds of notice.
+    - `topo notify taps`, which lists the tap lines (ids, kind and status), so the round can see where a tap landed.
+    - `--unlock` on both sends, setting each button's unlock flag and nothing more, so question 7 has a button to ask with; the judging stays in slice 4.
     - Device boxes: the seven questions of *The category and its buttons*, each worded for the person holding the phone and the watch.
     - The verdict goes to the PM before slice 4 starts, and the plan is amended if the fallback is taken.
 3. **The answer record** (about 6 h).
