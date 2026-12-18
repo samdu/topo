@@ -631,7 +631,7 @@ struct ChatView: View {
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 JumpToLatest.shown(content: geometry.contentSize.height, offset: geometry.contentOffset.y,
                                    top: geometry.contentInsets.top, bottom: geometry.contentInsets.bottom,
-                                   container: geometry.containerSize.height, screens: look.composer.jump.screens)
+                                   container: geometry.containerSize.height, screens: look.composer.jumpScreens)
             } action: { _, shown in
                 jumpShown = shown
                 #if DEBUG

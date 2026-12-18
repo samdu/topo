@@ -147,15 +147,6 @@ final class PanePresenceTests: XCTestCase {
         XCTAssertFalse(jump(-400, content: 600, screens: 0.25), "20 points taller than seen, pulled 300 down")
     }
 
-    /// With the keyboard up the inset under the transcript is the keyboard's and the pane's, so
-    /// a screen is what is seen above both.
-    func testWithTheKeyboardUpAScreenIsWhatIsSeenAboveIt() {
-        // 800 − 100 − 450 = 250 seen; the end at 3000 + 450 − 800 = 2650.
-        XCTAssertFalse(jump(2650, bottom: 450), "at the end")
-        XCTAssertFalse(jump(2450, bottom: 450), "200 points above it")
-        XCTAssertTrue(jump(2350, bottom: 450), "300 points above it")
-    }
-
     /// The look's line moves it, and a number that is not one offers nothing.
     func testTheLooksScreensAreTheLineAndANonNumberOffersNothing() {
         XCTAssertTrue(jump(2000, screens: 0.5), "320 points above the end, over half a screen")

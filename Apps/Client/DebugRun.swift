@@ -812,8 +812,9 @@ extension DebugRun {
         /// Where the transcript's content ends, measured down from its own top edge, which a
         /// scroll moves (nil before it is measured).
         var contentBottom: Double?
-        /// How many times the transcript's scroll has crossed the line the way back to the newest
-        /// turn is offered at (`JumpToLatest`): once each way, however many frames the scroll took.
+        /// How many times the transcript's scroll geometry has crossed the line the way back to the
+        /// newest turn is offered at (`JumpToLatest`): once each way, however many frames a scroll
+        /// took.
         var jumpCrossings = 0
         /// The addresses a tap on a reply's link asked to be opened, in order, over a fixture
         /// transcript (`TOPO_DEBUG_TRANSCRIPT`), where they are recorded and not opened.

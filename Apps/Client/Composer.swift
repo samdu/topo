@@ -493,10 +493,12 @@ struct ComposerRow: Layout {
             part(wanted, of: subviews)?.sizeThatFits(ProposedViewSize(width: slot, height: slot)).height ?? 0
         }
         let flank = composer.flank.slot
-        let marks = max(mark(.more, flank), row ? mark(.send, draft.slot) : max(mark(.keyboard, flank), mark(.jump, flank)))
+        // The way back is no part of either: it is held to the pane the others make, and its
+        // coming and going moves nothing else.
+        let marks = max(mark(.more, flank), row ? mark(.send, draft.slot) : mark(.keyboard, flank))
         guard row else {
             return .resting(composer, geometry: geometry, width: width, marks: marks, line: size(.line).height,
-                            wide: max(size(.more).width, size(.keyboard).width, size(.jump).width))
+                            wide: max(size(.more).width, size(.keyboard).width))
         }
         return .row(composer, draft: draft, geometry: geometry, width: width, marks: marks,
                     line: size(.line).height, most: most) { wide in
@@ -526,10 +528,11 @@ struct ComposerRow: Layout {
         part(.keyboard, of: subviews)?.place(at: at(plan.keyboard), anchor: .center,
                                              proposal: ProposedViewSize(width: plan.sendSlot, height: composer.flank.slot))
         // The way back has a slot only where the trailing flank holds it beside the way to the
-        // keyboard; elsewhere it is cut to nothing at the way to the keyboard's middle.
+        // keyboard, no taller than the pane; elsewhere it is cut to nothing at that mark's middle.
         part(.jump, of: subviews)?.place(at: at(plan.jump ?? plan.keyboard), anchor: .center,
                                          proposal: plan.jump == nil ? .zero
-                                             : ProposedViewSize(width: composer.flank.slot, height: composer.flank.slot))
+                                             : ProposedViewSize(width: composer.flank.slot,
+                                                                height: min(composer.flank.slot, plan.size.height)))
         part(.field, of: subviews)?.place(at: at(plan.field.origin), anchor: .topLeading,
                                           proposal: ProposedViewSize(plan.field.size))
         part(.line, of: subviews)?.place(at: at(plan.field.origin), anchor: .topLeading, proposal: .unspecified)
@@ -732,11 +735,12 @@ struct ComposerPlan: Equatable, Sendable {
     var moreSlot: CGFloat
     var sendSlot: CGFloat
     /// The middle of the way back to the newest turn: at rest, in the outer half of the trailing
-    /// flank, where the send would be, a whole flank slot clear of the way to the keyboard and
-    /// inside the pane; nil where the flank does not hold both, and in the row.
+    /// flank, where the send would be, its slot clear of the way to the keyboard as drawn (the
+    /// wider of its slot and the marks) and inside the pane; nil where the flank does not hold
+    /// both, and in the row.
     var jump: CGPoint?
 
-    /// `wide` is the wider of the two marks as drawn.
+    /// `wide` is the wider of the control and the way to the keyboard as drawn.
     static func resting(_ composer: Look.Composer, geometry: ComposerGeometry, width: CGFloat,
                         marks: CGFloat, line: CGFloat, wide: CGFloat = 0) -> ComposerPlan {
         let height = max(geometry.well, marks) + 2 * geometry.verticalInset
@@ -750,8 +754,9 @@ struct ComposerPlan: Equatable, Sendable {
         let half = min(max(composer.flank.slot, wide.isFinite ? wide : 0, 0), max(width, 0) / 2) / 2
         let keyboard = CGPoint(x: min(width - inner + flank / 4, width - half), y: middle.y)
         let slot = max(composer.flank.slot, 0)
+        let beside = max(slot, wide.isFinite ? wide : 0) / 2
         let outerX = width - outer - flank / 4
-        let jump = outerX - keyboard.x >= slot && outerX + slot / 2 <= width && keyboard.x + slot / 2 <= width
+        let jump = outerX - keyboard.x >= beside + slot / 2 && outerX + slot / 2 <= width
             ? CGPoint(x: outerX, y: middle.y) : nil
         return ComposerPlan(size: CGSize(width: width, height: height),
                             well: CGRect(x: middle.x - geometry.well / 2, y: middle.y - geometry.well / 2,

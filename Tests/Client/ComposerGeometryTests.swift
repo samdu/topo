@@ -738,52 +738,84 @@ final class ComposerGeometryTests: XCTestCase {
         }
     }
 
-    /// The way back to the newest turn, drawn: at rest on the smallest phone, inside the pane and
-    /// clear of the way to the keyboard, on the flank's line; in the row nowhere, since the row has
-    /// no room for it. Inside the pane it is inside what Topo is never drawn over.
+    /// The way back to the newest turn, drawn: at rest on a 375-point phone, inside the pane and
+    /// clear of the way to the keyboard as that is drawn, on its line; on the 320-point phone, whose
+    /// flank holds no slot beside that mark, cut to nothing; in the row, nowhere.
     func testTheWayBackIsDrawnInThePaneBesideTheWayToTheKeyboardAndNotInTheRow() throws {
-        let size = CGSize(width: 320, height: 568 - 20 - 44)
-        let resting = try column(look { _ in }, row: false, jump: true, size: size)
+        let phone = CGSize(width: 375, height: 667 - 20 - 44)
+        let resting = try column(look { _ in }, row: false, jump: true, size: phone)
         let pane = try XCTUnwrap(resting.pane)
         let jump = try XCTUnwrap(resting.parts[.jump], "no way back at rest")
         let keyboard = try XCTUnwrap(resting.parts[.keyboard])
-        XCTAssertGreaterThan(jump.width, 0, "the way back was cut to nothing on the smallest phone")
-        XCTAssertGreaterThanOrEqual(jump.minX, keyboard.maxX - 0.5, "the way back is over the way to the keyboard")
+        XCTAssertGreaterThan(jump.width, 0, "the way back was cut to nothing on a 375-point phone")
+        XCTAssertGreaterThanOrEqual(jump.minX, keyboard.maxX - 0.5, "the way back \(jump) is over the way to the keyboard \(keyboard)")
         XCTAssertEqual(jump.midY, keyboard.midY, accuracy: 0.5)
         XCTAssertTrue(pane.insetBy(dx: -0.5, dy: -0.5).contains(jump), "the way back \(jump) is outside the pane \(pane)")
-        let row = try column(look { _ in }, row: true, jump: true, size: size)
+        let small = try column(look { _ in }, row: false, jump: true, size: CGSize(width: 320, height: 568 - 20 - 44))
+        XCTAssertEqual(try XCTUnwrap(small.parts[.jump]).width, 0, "a way back drawn where the flank has no slot for it")
+        let row = try column(look { _ in }, row: true, jump: true, size: phone)
         XCTAssertNil(row.parts[.jump], "the way back is drawn in the row")
     }
 
-    /// At rest the way back stands in the trailing flank's outer half, a whole slot clear of the
-    /// way to the keyboard and inside the pane, on every phone; at each end of the look's ranges it
-    /// stands there or nowhere, and a flank too narrow for both leaves it out.
+    /// The way back coming moves nothing: the pane, the well, the control and the way to the
+    /// keyboard are where they were without it, at the default look and at a mark, a slot and a
+    /// symbol much larger than the others'.
+    func testTheWayBackComingMovesNothing() throws {
+        let looks: [(String, Look)] = [
+            ("the default", look { _ in }),
+            ("a large flank", look {
+                $0.composer.flank.font = .system(size: 100)
+                $0.composer.flank.slot = 120
+                $0.composer.flank.jump = "arrow.down.to.line"
+            }),
+        ]
+        for (name, look) in looks {
+            for size in [CGSize(width: 320, height: 504), CGSize(width: 402, height: 874 - 62 - 44)] {
+                let without = try column(look, row: false, size: size)
+                let with = try column(look, row: false, jump: true, size: size)
+                XCTAssertEqual(with.pane, without.pane, "\(name) at \(size.width): the pane moved")
+                XCTAssertEqual(with.named["well"], without.named["well"], "\(name) at \(size.width): the well moved")
+                XCTAssertEqual(with.parts[.more], without.parts[.more], "\(name) at \(size.width): the control moved")
+                XCTAssertEqual(with.parts[.keyboard], without.parts[.keyboard], "\(name) at \(size.width): the way to the keyboard moved")
+                if let jump = with.parts[.jump], jump.width > 0, let pane = with.pane, let keyboard = with.parts[.keyboard] {
+                    XCTAssertTrue(pane.insetBy(dx: -0.5, dy: -0.5).contains(jump), "\(name) at \(size.width): outside the pane")
+                    XCTAssertGreaterThanOrEqual(jump.minX, keyboard.maxX - 0.5, "\(name) at \(size.width): over the way to the keyboard")
+                }
+            }
+        }
+    }
+
+    /// At rest the way back stands in the trailing flank's outer half, its slot clear of the way
+    /// to the keyboard as drawn and inside the pane, on every phone from 375 points; at each end
+    /// of the look's ranges it stands there or nowhere, and a flank too narrow for both leaves it
+    /// out.
     func testTheWayBackHasASlotOnlyWhereTheFlankHoldsIt() throws {
         let marks = Look().composer.flank.slot
-        let plan = { (composer: Look.Composer, width: CGFloat) in
-            ComposerPlan.resting(composer, geometry: ComposerGeometry.of(composer, row: false), width: width, marks: marks, line: 20)
+        let plan = { (composer: Look.Composer, width: CGFloat, wide: CGFloat) in
+            ComposerPlan.resting(composer, geometry: ComposerGeometry.of(composer, row: false), width: width,
+                                 marks: marks, line: 20, wide: wide)
         }
-        for screen in [320, 375, 393, 402, 440] as [CGFloat] {
-            let width = screen * Look.Composer().widthFraction
-            XCTAssertNotNil(plan(Look.Composer(), width).jump, "no way back on a \(screen)-point phone")
+        // The way to the keyboard is drawn 34 points wide at the default type.
+        for screen in [375, 393, 402, 440] as [CGFloat] {
+            XCTAssertNotNil(plan(Look.Composer(), screen * Look.Composer().widthFraction, 34).jump, "no way back on a \(screen)-point phone")
         }
-        var cramped = Look.Composer()
-        cramped.spacing = 4000
-        XCTAssertNil(plan(cramped, 256).jump, "a way back in a flank with no room for it")
+        XCTAssertNil(plan(Look.Composer(), 320 * Look.Composer().widthFraction, 34).jump, "a way back over the way to the keyboard at 320")
         for spacing in [0, 25, 80, 4000] as [CGFloat] {
             for slot in [8, 24, 80, 4000] as [CGFloat] {
                 for inset in [0, 16, 4000] as [CGFloat] {
                     for width in [100, 256, 1093] as [CGFloat] {
-                        var composer = Look.Composer()
-                        composer.spacing = spacing
-                        composer.flank.slot = slot
-                        composer.horizontalInset = inset
-                        let laid = plan(composer, width)
-                        guard let jump = laid.jump else { continue }
-                        let what = "spacing \(spacing) slot \(slot) inset \(inset) width \(width)"
-                        XCTAssertGreaterThanOrEqual(jump.x - laid.keyboard.x, slot - 1e-6, "\(what): over the way to the keyboard")
-                        XCTAssertLessThanOrEqual(jump.x + slot / 2, width + 1e-6, "\(what): past the pane's end")
-                        XCTAssertEqual(jump.y, laid.keyboard.y, what)
+                        for wide in [0, 34, 400] as [CGFloat] {
+                            var composer = Look.Composer()
+                            composer.spacing = spacing
+                            composer.flank.slot = slot
+                            composer.horizontalInset = inset
+                            let laid = plan(composer, width, wide)
+                            guard let jump = laid.jump else { continue }
+                            let what = "spacing \(spacing) slot \(slot) inset \(inset) width \(width) wide \(wide)"
+                            XCTAssertGreaterThanOrEqual(jump.x - laid.keyboard.x, max(slot, wide) / 2 + slot / 2 - 1e-6,
+                                                        "\(what): over the way to the keyboard")
+                            XCTAssertLessThanOrEqual(jump.x + slot / 2, width + 1e-6, "\(what): past the pane's end")
+                        }
                     }
                 }
             }
