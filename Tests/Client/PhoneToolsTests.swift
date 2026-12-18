@@ -785,6 +785,11 @@ final class PhoneToolsTests: XCTestCase {
         let none = NotifyTool(scheduler: Scheduler(), authorizer: permission, broker: PermissionBroker(), taps: { [] })
         let empty = await none.run(["taps"])
         XCTAssertEqual(empty.text, "no notice's button has been pressed or swiped away\n")
+        // No app group is not no tap: it is said as a failure the mind can tell apart.
+        let unsigned = NotifyTool(scheduler: Scheduler(), authorizer: permission, broker: PermissionBroker(), taps: { nil })
+        let noGroup = await unsigned.run(["taps"])
+        XCTAssertEqual(noGroup.status, ToolReply.failed, noGroup.text)
+        XCTAssertTrue(noGroup.text.contains("no app group"), noGroup.text)
     }
 
     /// What has been shown and is still in Notification Center is listed newest first, the

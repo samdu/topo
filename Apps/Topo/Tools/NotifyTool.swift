@@ -48,8 +48,9 @@ struct NotifyTool: Tool {
     let broker: PermissionBroker
     var now: @Sendable () -> Date = { Date() }
     var makeID: @Sendable () -> String = { "topo-" + UUID().uuidString.prefix(8).lowercased() }
-    /// The notices' taps the app has kept (`NoticeTaps`), oldest first.
-    var taps: @Sendable () -> [SurfaceStore.NoticeTap] = { SurfaceStore.shared()?.noticeTaps() ?? [] }
+    /// The notices' taps the app has kept (`NoticeTaps`), oldest first; nil where the process has
+    /// no app group, which keeps none, so that is never said as no tap.
+    var taps: @Sendable () -> [SurfaceStore.NoticeTap]? = { SurfaceStore.shared()?.noticeTaps() }
 
     /// Every id Topo schedules starts with this, and only those are listed or cancelled.
     static let prefix = "topo-"
@@ -97,7 +98,10 @@ struct NotifyTool: Tool {
             case .settings:
                 return .ok(Self.lines(await scheduler.standing()).joined(separator: "\n") + "\n")
             case .taps:
-                let lines = taps().reversed().map {
+                guard let kept = taps() else {
+                    throw ToolFailure("this build has no app group, so it keeps no notice's taps")
+                }
+                let lines = kept.reversed().map {
                     PhoneTool.line([$0.notice, $0.button ?? "-", $0.kind, $0.status, "at " + ToolDates.write($0.time)])
                 }
                 return .ok(PhoneTool.lines(lines, none: "no notice's button has been pressed or swiped away"))
