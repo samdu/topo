@@ -437,6 +437,10 @@ targets:
     sources:
       - Apps/Notice
       - Apps/Shared/NoticeButtons.swift
+    # A content extension's context class is UserNotificationsUI's, and `import` alone does not
+    # link it: without it the extension is stopped as it starts (`scripts/check-built-plist.sh`).
+    dependencies:
+      - sdk: UserNotificationsUI.framework
     info:
       path: Apps/Notice/Info.plist
       properties:

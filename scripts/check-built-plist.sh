@@ -39,7 +39,8 @@
 # The share extension likewise: `PlugIns/TopoShare.appex`, a share-services extension whose
 # activation rule is the dictionary of the four things Topo takes, one of each. And the notices'
 # extension: `PlugIns/TopoNotice.appex`, a notification content extension for `topo.notice`, the
-# one category every notice is in, with a program and a principal class.
+# one category every notice is in, with a program that links UserNotificationsUI and a principal
+# class.
 #
 # `BGTaskSchedulerPermittedIdentifiers` is read the same way and for the same reason: no setting
 # generates it, and without `zone.hexagon.topo.turn.*` in it the continued-processing task a turn
@@ -353,6 +354,16 @@ else
     program="$(plutil -extract CFBundleExecutable raw -o - -- "$notice" 2>/dev/null || true)"
     if [ -z "$program" ] || [ ! -x "$app/PlugIns/TopoNotice.appex/$program" ]; then
         echo "TopoNotice.appex has no executable named by its CFBundleExecutable ('${program:-absent}'); a notice would show no buttons" >&2
+        status=1
+    # A content extension's context class is UserNotificationsUI's, and `import` alone does not
+    # link it: without it the system's extension host stops the extension as it starts, and a
+    # notice pressed open shows the plain notification with no buttons. A debug build's program
+    # is a stub whose libraries are its `.debug.dylib`'s.
+    elif ! { otool -L "$app/PlugIns/TopoNotice.appex/$program"
+             [ ! -f "$app/PlugIns/TopoNotice.appex/$program.debug.dylib" ] \
+                 || otool -L "$app/PlugIns/TopoNotice.appex/$program.debug.dylib"; } 2>/dev/null \
+        | grep -q '/UserNotificationsUI.framework/UserNotificationsUI '; then
+        echo "TopoNotice.appex's program does not link UserNotificationsUI; the extension would stop as it starts and a notice show no buttons" >&2
         status=1
     fi
     principal="$(plutil -extract NSExtension.NSExtensionPrincipalClass raw -o - -- "$notice" 2>/dev/null || true)"

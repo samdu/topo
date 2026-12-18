@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/check-built-plist.sh against hand-made products: one carrying everything passes, and one
 # missing, or carrying an empty, usage string for each permission the phone's tools ask for fails,
-# naming the key; so does one without the topo URL scheme, the turn's continued-processing identifier, the key that keeps the limited photo library's sheet down, NSAllowsArbitraryLoads, the widget extension, the broadcast extension as one that takes sample buffers and has a program and a principal class, or the share extension with its program, its principal class and its rule of four things, one of each, or the notices' extension for topo.notice with its program and principal class; nor one whose share extension is signed without the app group, nor one carrying FluidAudio's LuxTTS lexicon in any bundle, nor one without the Background Assets keys or the asset-pack downloader. A product signed (ad hoc) without the HomeKit entitlement fails, one signed with
+# naming the key; so does one without the topo URL scheme, the turn's continued-processing identifier, the key that keeps the limited photo library's sheet down, NSAllowsArbitraryLoads, the widget extension, the broadcast extension as one that takes sample buffers and has a program and a principal class, or the share extension with its program, its principal class and its rule of four things, one of each, or the notices' extension for topo.notice with its principal class and a program that links UserNotificationsUI; nor one whose share extension is signed without the app group, nor one carrying FluidAudio's LuxTTS lexicon in any bundle, nor one without the Background Assets keys or the asset-pack downloader. A product signed (ad hoc) without the HomeKit entitlement fails, one signed with
 # it passes, and an unsigned one passes saying its entitlements were not read. macOS only
 # (plutil, codesign).
 #
@@ -12,6 +12,14 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 check="$here/check-built-plist.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+
+# The notices' extension's program: one that does nothing and links a library under
+# UserNotificationsUI's install name, which is all the check reads of it (`otool -L`).
+mkdir "$work/notice-program"
+printf 'void topo_notice_stub(void) {}\n' | cc -x c -dynamiclib \
+    -install_name /System/Library/Frameworks/UserNotificationsUI.framework/UserNotificationsUI \
+    -o "$work/notice-program/UserNotificationsUI.dylib" -
+printf 'int main(void) { return 0; }\n' | cc -x c -o "$work/notice-program/TopoNotice" - -x none "$work/notice-program/UserNotificationsUI.dylib"
 
 keys=(NSRemindersFullAccessUsageDescription NSCalendarsFullAccessUsageDescription
       NSContactsUsageDescription NSLocationWhenInUseUsageDescription NSHomeKitUsageDescription
@@ -95,9 +103,8 @@ make_app() {
     plutil -insert NSExtension -json '{"NSExtensionPointIdentifier":"com.apple.share-services","NSExtensionPrincipalClass":"TopoShare.ShareViewController","NSExtensionAttributes":{"NSExtensionActivationRule":{"NSExtensionActivationSupportsText":true,"NSExtensionActivationSupportsWebURLWithMaxCount":1,"NSExtensionActivationSupportsImageWithMaxCount":1,"NSExtensionActivationSupportsFileWithMaxCount":1}}}' "$app/PlugIns/TopoShare.appex/Info.plist"
     mkdir -p "$app/PlugIns/TopoNotice.appex"
     plutil -create xml1 "$app/PlugIns/TopoNotice.appex/Info.plist"
-    # A program with no signature: a copy of a system one carries Apple's.
-    cp /usr/bin/true "$app/PlugIns/TopoNotice.appex/TopoNotice"
-    codesign --remove-signature "$app/PlugIns/TopoNotice.appex/TopoNotice"
+    # A program that links UserNotificationsUI, as the extension's must (`notice_program`).
+    cp "$work/notice-program/TopoNotice" "$app/PlugIns/TopoNotice.appex/TopoNotice"
     plutil -insert CFBundleExecutable -string TopoNotice "$app/PlugIns/TopoNotice.appex/Info.plist"
     plutil -insert CFBundleIdentifier -string zone.hexagon.topo.notice "$app/PlugIns/TopoNotice.appex/Info.plist"
     plutil -insert NSExtension -json '{"NSExtensionPointIdentifier":"com.apple.usernotifications.content-extension","NSExtensionPrincipalClass":"TopoNotice.NoticeViewController","NSExtensionAttributes":{"UNNotificationExtensionCategory":"topo.notice","UNNotificationExtensionInitialContentSizeRatio":0.01}}' "$app/PlugIns/TopoNotice.appex/Info.plist"
@@ -280,8 +287,9 @@ elif [[ "$errors" != *"TopoShare.appex"* ]]; then
     fail "the refusal of a product without TopoShare.appex does not name it: $errors"
 fi
 
-# The notices' extension missing, of another kind, with no program or principal class, or for
-# another category: a notice pressed open would show no buttons.
+# The notices' extension missing, of another kind, with no program or principal class, for another
+# category, or with a program that does not link UserNotificationsUI: a notice pressed open would
+# show no buttons.
 make_app "$work/notice-none/Topo.app"
 rm -rf "$work/notice-none/Topo.app/PlugIns/TopoNotice.appex"
 make_app "$work/notice-kind/Topo.app"
@@ -292,7 +300,12 @@ make_app "$work/notice-no-principal/Topo.app"
 plutil -remove NSExtension.NSExtensionPrincipalClass "$work/notice-no-principal/Topo.app/PlugIns/TopoNotice.appex/Info.plist"
 make_app "$work/notice-category/Topo.app"
 plutil -replace NSExtension.NSExtensionAttributes.UNNotificationExtensionCategory -string topo.other "$work/notice-category/Topo.app/PlugIns/TopoNotice.appex/Info.plist"
-for case in notice-none notice-kind notice-no-program notice-no-principal notice-category; do
+# A program that does not link UserNotificationsUI, as build 505332's did: the system stops the
+# extension as it starts.
+make_app "$work/notice-unlinked/Topo.app"
+cp /usr/bin/true "$work/notice-unlinked/Topo.app/PlugIns/TopoNotice.appex/TopoNotice"
+codesign --remove-signature "$work/notice-unlinked/Topo.app/PlugIns/TopoNotice.appex/TopoNotice"
+for case in notice-none notice-kind notice-no-program notice-no-principal notice-category notice-unlinked; do
     if errors="$("$check" "$work/$case/Topo.app" 2>&1 >/dev/null)"; then
         fail "a product whose notices' extension is wrong ($case) passed"
     elif [[ "$errors" != *"TopoNotice.appex"* ]]; then
@@ -601,4 +614,4 @@ if [ "$failures" -gt 0 ]; then
     exit 1
 fi
 
-echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio or fetch background mode, without the surfaces' refresh identifier, or declaring the voip mode, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex, TopoShare.appex or TopoNotice.appex fails, as does a notices' extension of another kind, for another category, or with no program or principal class, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; a whole Topo Test passes as itself alone, signed or not, and one with a name of the released app's left in it, signed for Production or for the released app's connections, or whose notices' extension is in the app group, fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"
+echo "check-built-plist.sh: a whole product passes; each of the tools' usage strings missing, empty or only whitespace fails; a product without the audio or fetch background mode, without the surfaces' refresh identifier, or declaring the voip mode, a product without the topo URL scheme, NSAllowsArbitraryLoads, TopoWidgets.appex, TopoBroadcast.appex, TopoShare.appex or TopoNotice.appex fails, as does a notices' extension of another kind, for another category, with no program or principal class, or with a program that does not link UserNotificationsUI, as does a broadcast extension of another kind, handed no sample buffers, with no program or principal class, or signed without the app group, as does a share extension whose rule is a predicate, names a fifth thing, does not take text or takes none or more than one of a thing, has no program or no principal class, or is signed without the app group; a product whose App Intents metadata is missing, leaves out one of the three Shortcuts actions, has Ask not opening Topo or Follow up opening it, lets one run on a locked phone, does not name the timer's two intents, or does not offer exactly one App Shortcut for each fails; a product signed without the HomeKit entitlement fails, and an unsigned one says its entitlements were not read; a watch product without TopoWatchWidgets.appex as a WidgetKit extension or the topo URL scheme, or declaring the remote-notification background mode, fails; a product carrying a luxtts_ file in any bundle fails; a whole Topo Test passes as itself alone, signed or not, and one with a name of the released app's left in it, signed for Production or for the released app's connections, or whose notices' extension is in the app group, fails; and a product that does not embed Watch/TopoWatch.app, or whose watch app names another companion, is watch-only, does not run on its own, has another version than the phone app's or fails the watch's own checks, fails"
