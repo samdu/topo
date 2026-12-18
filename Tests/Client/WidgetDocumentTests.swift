@@ -24,6 +24,97 @@ final class WidgetDocumentTests: XCTestCase {
         return stack.children
     }
 
+    // MARK: The archive
+
+    /// A row of nine gauges, the heaviest node short of a chart, as many rows as are asked for,
+    /// beside a bar whose `mark` gives the timeline `WidgetArchive.entryLimit` entries (or not).
+    private func gauges(rows: Int, mark: Bool, image: Bool = false) -> String {
+        let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
+        let row = #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#
+        var children = Array(repeating: row, count: rows)
+        if mark { children.append(#"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#) }
+        if image { children.append(#"{"kind": "image", "name": "photo"}"#) }
+        return #"{"kind": "vstack", "children": [\#(children.joined(separator: ", "))]}"#
+    }
+
+    private func count(_ tree: WidgetNode, _ kind: String) -> Int {
+        var count = 0
+        tree.walk { if $0.kind == kind { count += 1 } }
+        return count
+    }
+
+    /// 54 gauges beside a running mark fit the 16 KB and the 64 nodes, and on the simulator archive
+    /// at about 7.5 MB over 31 entries (242 KB an entry), past chronod's ceiling at the rate the
+    /// phone archives. The reader cuts the gauges past the family's budget, each with a note that
+    /// names the condition, and keeps the rest and the mark; the kept copy reads back whole, and an
+    /// earlier build's copy read from the store is cut the same way.
+    func testATimelinePastTheArchiveBudgetIsCut() throws {
+        let reading = read(gauges(rows: 6, mark: true), family: "systemLarge")
+        let kept = try tree(reading, .systemLarge)
+        let gauges = count(kept, "gauge")
+        XCTAssertGreaterThan(gauges, 0)
+        XCTAssertLessThan(gauges, 54)
+        XCTAssertEqual(count(kept, "progress"), 1, "the mark is kept")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+        XCTAssertGreaterThan(WidgetArchive.estimate(kept), WidgetArchive.budget - WidgetArchive.phoneFactor * WidgetArchive.entryLimit * WidgetArchive.cost(.gauge(.init(value: 0))),
+                             "cut at the budget, not short of it")
+        XCTAssertEqual(reading.notes.count, 54 - gauges, "one note a gauge cut: \(reading.notes)")
+        let note = try XCTUnwrap(reading.notes.first)
+        XCTAssertTrue(note.hasPrefix("families.systemLarge.children["), note)
+        XCTAssertTrue(note.contains("is cut: with it this family's timeline would archive at about "), note)
+        XCTAssertTrue(note.contains("(32 entries, for its mark or minutes, drawn in light and dark), past the 9.0 MB a widget is held to"), note)
+        XCTAssertTrue(note.contains("WidgetKit draws a widget past 10.0 MB as a blank box; fewer gauges, chart points or words fit, or no mark and no minutes"), note)
+        XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).notes, [], "the kept copy is within the budget")
+        let stored = WidgetDocument.read(#"{"version": 1, "revision": 3, "families": {"systemLarge": \#(self.gauges(rows: 6, mark: true))}}"#, from: .store)
+        XCTAssertEqual(stored.document.families[.systemLarge], kept, "a copy an earlier build kept is cut as the mind's is")
+    }
+
+    /// The same gauges with no mark are one entry, which the archive holds many times over.
+    func testOneEntryHoldsWhatATimelineCannot() throws {
+        let reading = read(gauges(rows: 6, mark: false), family: "systemLarge")
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(count(try tree(reading, .systemLarge), "gauge"), 54)
+    }
+
+    /// A tree that draws an image keeps `WidgetArchive.imageBudget` of the archive for it, so the
+    /// gauges a timeline holds beside one are fewer; a tree beside it in another family is counted
+    /// on its own.
+    func testAnImageKeepsItsShareOfTheArchive() throws {
+        let without = try tree(read(gauges(rows: 3, mark: true), family: "systemLarge"), .systemLarge)
+        XCTAssertEqual(count(without, "gauge"), 27, "27 gauges fit a timeline with no image")
+        let text = #"{"version": 1, "families": {"systemLarge": \#(gauges(rows: 3, mark: true, image: true)), "systemMedium": \#(gauges(rows: 3, mark: true))}}"#
+        let reading = WidgetDocument.read(text)
+        let large = try tree(reading, .systemLarge)
+        XCTAssertLessThan(count(large, "gauge"), 27)
+        XCTAssertEqual(count(large, "image"), 1)
+        XCTAssertTrue(reading.notes.allSatisfy { $0.contains("drawn in light and dark with 3.0 MB kept for its images)") }, "\(reading.notes)")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(large), WidgetArchive.budget)
+        XCTAssertEqual(count(try tree(reading, .systemMedium), "gauge"), 27)
+    }
+
+    /// Two charts of 500 points and 54 gauges beside a mark, 11 KB as the mind writes it: on the
+    /// simulator's own WidgetKit it archived at 9,787,928 bytes over 31 entries, under chronod's
+    /// ceiling there by 3% and past it at the rate the phone archives. The second chart and the
+    /// gauges are cut until the estimate is within the budget.
+    func testChartsAndGaugesBesideAMarkAreCutToTheBudget() throws {
+        func line(_ seed: Int) -> String {
+            "[" + (0..<100).map { "[\($0),\(($0 * 37 + seed * 11) % 100)]" }.joined(separator: ",") + "]"
+        }
+        let band = "[" + (0..<100).map { "[\($0),\($0 % 40),\(40 + ($0 * 13) % 60)]" }.joined(separator: ",") + "]"
+        let chart = #"{"kind": "chart", "series": [\#((0..<4).map { #"{"points": \#(line($0))}"# }.joined(separator: ", "))], "band": {"points": \#(band)}}"#
+        let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
+        let rows = Array(repeating: #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#, count: 6)
+        let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
+        let text = #"{"version": 1, "families": {"systemLarge": {"kind": "vstack", "children": [\#(([chart, chart] + rows + [mark]).joined(separator: ", "))]}}}"#
+        XCTAssertLessThanOrEqual(text.utf8.count, WidgetDocument.byteLimit)
+        let reading = WidgetDocument.read(text)
+        let kept = try tree(reading, .systemLarge)
+        XCTAssertEqual(count(kept, "chart"), 1)
+        XCTAssertLessThan(count(kept, "gauge"), 54)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("families.systemLarge.children[1] is cut: ") }, "\(reading.notes)")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+    }
+
     // MARK: A clear background
 
     /// `clear` is a tint, drawing the wallpaper through the widget's background (#282).
