@@ -69,9 +69,59 @@ final class AudioSession {
     /// configuration's mode for voice processing or without it, and activates it, throwing when
     /// either refuses: activation is commonly refused while another app is in front, which is
     /// exactly where a media services reset is asked for.
-    private let configure: (Bool, Bool) throws -> Void
+    /// Run on `sessionQueue` alone, which is why it is `@Sendable`: an event's activation runs
+    /// it off the main actor (`activate()`).
+    private let configure: @Sendable (Bool, Bool) throws -> Void
     /// Deactivates the session, telling other audio it may resume when asked to (the hand-back).
-    private let deactivate: (_ notifyingOthers: Bool) throws -> Void
+    /// Run on `sessionQueue` alone, as `configure` is.
+    private let deactivate: @Sendable (_ notifyingOthers: Bool) throws -> Void
+    /// Where every configure and deactivation runs, one at a time and in the order asked: a call
+    /// from the main actor waits on it (`sync`), and an event's activation is put on it
+    /// (`activate()`), so the main thread is never what waits out an activation an event asked
+    /// for, and a configure or a hand-back asked for meanwhile runs after it rather than beside it.
+    private let sessionQueue = DispatchQueue(label: "zone.hexagon.topo.audio-session")
+    /// Moves at every configure, hand-back, invalidation and reset, so an activation that ran off
+    /// the main actor counts only if nothing has happened to the session since it was asked for.
+    private var generation = 0
+    /// Moves at an interruption's start (`interruptionBegan()`) and a hand-back alone: a caller of
+    /// `activate()` that sees it move since it asked stands down. A reset, a configure or another
+    /// caller's activation leaves the event it came for owed; these end it.
+    private var standDowns = 0
+    /// Moves at an invalidation (`invalidate()`, so an interruption's start too), a reset and a
+    /// refused configure of the main actor's own (`apply()`): a caller of `activate()` that sees
+    /// it move since it asked ends refused rather than asking again, since the session was found
+    /// dead or refused after its event and no end is coming to answer for it; the next audio path
+    /// configures. A reset's own handler asks after the move.
+    private var invalidations = 0
+    /// The activation an event put on `sessionQueue`, which every caller of `activate()`
+    /// arriving while it runs waits for rather than starting another, and its number in the order
+    /// they were started (`started`), so a caller tells one asked after it from one asked before.
+    private var activating: (serial: Int, task: Task<Activation, Never>)?
+    private var started = 0
+    /// How an activation off the main actor came back: its answer taken, live or refused, or
+    /// dropped because the session moved on while it ran (`stale`).
+    private enum Activation { case live, refused, stale }
+    /// What `activate()` answers its caller: the session is live; it was refused by an activation
+    /// asked after the caller's event; or an interruption's start or a hand-back came while it
+    /// waited (`stoodDown`), whose own end or path is what asks next, so the caller does nothing.
+    enum Activated { case live, refused, stoodDown }
+    /// The answer of the activation on `sessionQueue`, put there as it finishes and taken once,
+    /// by whichever comes first: the activation's own return to the main actor, or an
+    /// `ensureActive` that waited on the queue for it.
+    private let landed = Landed()
+
+    private final class Landed: @unchecked Sendable {
+        struct Answer {
+            let generation: Int
+            let record: Bool
+            let processed: Bool
+            let outcome: Outcome
+        }
+        private let lock = NSLock()
+        private var answer: Answer?
+        func put(_ answer: Answer) { lock.withLock { self.answer = answer } }
+        func take() -> Answer? { lock.withLock { defer { answer = nil }; return answer } }
+    }
     /// The record flag of the last configuration that set the category, nil before one has:
     /// entering the quiet configuration from the record one is where the hand-back goes.
     private var configuredRecord: Bool?
@@ -122,8 +172,8 @@ final class AudioSession {
     /// the configuration the claims asked for is applied again; a session never configured is left
     /// alone, since activating it is not the reset's to decide.
     init(center: NotificationCenter = .default,
-         configure: @escaping (Bool, Bool) throws -> Void = AudioSession.configureSession(record:processed:),
-         deactivate: @escaping (Bool) throws -> Void = AudioSession.deactivate(notifyingOthers:),
+         configure: @escaping @Sendable (Bool, Bool) throws -> Void = AudioSession.configureSession(record:processed:),
+         deactivate: @escaping @Sendable (Bool) throws -> Void = AudioSession.deactivate(notifyingOthers:),
          isActive: @escaping @MainActor () -> Bool = AudioSession.appIsActive,
          otherAudioPlaying: @escaping @MainActor () -> Bool = { AVAudioSession.sharedInstance().isOtherAudioPlaying },
          recordPermitted: @escaping @MainActor () -> Bool = { AVAudioApplication.shared.recordPermission == .granted },
@@ -140,7 +190,7 @@ final class AudioSession {
             // Marked at the notification itself, before any handler's task runs: every handle
             // made before it is dead from this moment, whichever object's handler comes first.
             MainActor.assumeIsolated { self?.serverWasReset() }
-            Task { @MainActor in self?.mediaServicesWereReset() }
+            Task { @MainActor in await self?.mediaServicesWereReset() }
         }
     }
 
@@ -151,17 +201,110 @@ final class AudioSession {
 
     private func serverWasReset() {
         resets += 1
+        generation += 1
+        invalidations += 1
         valid = false
     }
 
-    private func mediaServicesWereReset() {
+    /// The configuration applied again off the main actor (`activate()`), so the reset's handler
+    /// holds no main-thread tick for the seconds an activation can take while the route settles.
+    private func mediaServicesWereReset() async {
         valid = false
         AudioLog.say("media services reset: audio session invalidated (record \(recordMode))")
         guard applied else { return }
         // Remembered rather than swallowed: a failure here leaves the session invalid and the
-        // next `ensureActive` tries again, from the path that actually wants the audio. Logged,
-        // so a run says when a configure failed and with what.
-        applyOrRemember()
+        // next `ensureActive` tries again, from the path that actually wants the audio. Logged
+        // by `activate()`, so a run says when a configure failed and with what.
+        _ = await activate()
+    }
+
+    /// Makes the session live again for an event's handler (a media services reset, an
+    /// interruption's end, a configuration change) without holding the main thread: the configure
+    /// and activation run on `sessionQueue`, and the answer is taken back on the main actor only
+    /// if nothing has happened to the session since it was asked for (a reset, an invalidation, a
+    /// hand-back or a configure of the main actor's own, each of which moves `generation`).
+    ///
+    /// A caller arriving while one runs waits for it rather than starting another. It takes that
+    /// one's live answer, but a refusal only from an activation started after it asked: one asked
+    /// before its event was asked of the session as it was then (a call still up, a route not yet
+    /// settled), so a refusal or a stale answer from it sends the caller round to ask afresh. An
+    /// interruption's start or a hand-back since it asked ends that (`stoodDown`): the session is
+    /// the interruption's, and its end is what asks next. An invalidation, a reset or a refused
+    /// configure of the main actor's own since it asked ends it refused, whether its own
+    /// activation or a joined one was dropped for it: the session stays invalid and the next audio
+    /// path configures, and a reset's handler asks for itself. A configure of the main actor's own
+    /// that made the session live ends it live. Each further round needs another caller's
+    /// activation that moved `generation`, or a refusal of its own, so the loop ends.
+    ///
+    /// The configure is on `sessionQueue` before the first suspension, so a main-actor
+    /// `ensureActive` that runs before this caller resumes finds it there and waits behind it,
+    /// never configuring ahead of it.
+    func activate() async -> Activated {
+        let asked = started
+        let stands = standDowns, marks = invalidations
+        while true {
+            if valid { return .live }
+            if standDowns != stands { return .stoodDown }
+            if invalidations != marks {
+                AudioLog.say("an activation off the main actor ends refused: the session was invalidated after its event")
+                return .refused
+            }
+            if let running = activating {
+                let answer = await running.task.value
+                if answer == .refused, running.serial > asked, !valid {
+                    return standDowns != stands ? .stoodDown : .refused
+                }
+                continue
+            }
+            let answer = await begin()
+            if answer == .refused, !valid { return standDowns != stands ? .stoodDown : .refused }
+        }
+    }
+
+    /// Puts one configure and activation on `sessionQueue` and waits for its answer, which only
+    /// the main actor takes.
+    private func begin() async -> Activation {
+        applied = true
+        generation += 1
+        started += 1
+        let mine = generation
+        let record = recordMode, processed = self.processed, handBack = handsBack
+        let configure = configure, deactivate = deactivate, queue = sessionQueue, landed = landed
+        queue.async {
+            landed.put(Landed.Answer(generation: mine, record: record, processed: processed,
+                                     outcome: Self.run(handBack: handBack, record: record, processed: processed,
+                                                       configure: configure, deactivate: deactivate)))
+        }
+        let running = Task { @MainActor [weak self] () -> Activation in
+            // Behind the configure on the serial queue, so this resumes once its answer is put.
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                queue.async { done.resume() }
+            }
+            guard let self else { return .stale }
+            self.activating = nil
+            // Taken already by an `ensureActive` that waited for it, which settled it live or
+            // configured itself.
+            guard let answer = landed.take() else { return self.valid ? .live : .stale }
+            guard answer.generation == self.generation else {
+                AudioLog.say("an activation off the main actor came back after the session moved on; its answer is dropped")
+                return .stale
+            }
+            do {
+                try self.settle(answer.outcome, record: record, processed: processed)
+                return .live
+            } catch {
+                AudioLog.say("the session did not configure for record \(record): \(error)")
+                return .refused
+            }
+        }
+        activating = (started, running)
+        return await running.value
+    }
+
+    /// Waits for an activation running off the main actor to come back, for a suite that reads
+    /// the session once an event's handler has done with it.
+    func settled() async {
+        while let running = activating { _ = await running.task.value }
     }
 
     /// The first call of every audio path. Free on a session that is already active; otherwise it
@@ -172,6 +315,20 @@ final class AudioSession {
     /// exactly when iOS allows the session back.
     func ensureActive() throws {
         guard !valid else { return }
+        // An event's activation still running off the main actor is waited for and its answer
+        // taken, when it made the session live and nothing has moved since, rather than a second
+        // configure made behind it: for the claims as they stand, or for those a hold kept while
+        // a change to them waits (`deferredClaims`), which is no reconfigure under the hold. A
+        // refusal there was asked before this path, of the session as it was then, so this path
+        // asks afresh.
+        if activating != nil {
+            sessionQueue.sync {}
+            if let answer = landed.take(), case .success = answer.outcome.configured,
+               answer.generation == generation,
+               (answer.record == recordMode && answer.processed == processed) || (kept && deferredClaims) {
+                return try settle(answer.outcome, record: answer.record, processed: answer.processed)
+            }
+        }
         try apply()
     }
 
@@ -190,7 +347,17 @@ final class AudioSession {
     /// Marks the session as needing configuring again, for a caller that found the audio dead
     /// under a session this object believed was live.
     func invalidate() {
+        generation += 1
+        invalidations += 1
         valid = false
+    }
+
+    /// An interruption began: the session is the interruption's, so it is invalid, and a handler
+    /// waiting on an activation asked for before it stands down rather than asking again
+    /// (`activate()`); the interruption's end is what asks.
+    func interruptionBegan() {
+        invalidate()
+        standDowns += 1
     }
 
     /// Claims or drops the record configuration for one surface. The session is touched only
@@ -352,13 +519,16 @@ final class AudioSession {
     /// which configures and activates afresh, and a refusal (an engine still rendering) is
     /// logged and leaves the session where it was, marked as needing configuring.
     private func handBack(after what: String) {
+        generation += 1
+        standDowns += 1
         valid = false
         // Marked invalid, the next audio path configures from the claims as they stand, so
         // nothing is owed to a later apply of what waited; and other audio has been told, so the
         // quiet configuration that next path may enter owes it nothing more.
         deferredClaims = false
         do {
-            try deactivate(true)
+            let deactivate = deactivate
+            try sessionQueue.sync { try deactivate(true) }
             configuredRecord = nil
             AudioLog.say("\(what) with the app away; the session is handed back and other audio told to resume (record \(recordMode), other audio playing \(otherAudioPlaying()))")
             noteOtherAudio(after: what)
@@ -380,7 +550,7 @@ final class AudioSession {
             AudioLog.say("\(what); the claims are applied (record \(recordMode))")
             applyOrRemember()
         } else {
-            valid = false
+            invalidate()
             AudioLog.say("\(what) with the app away; the claims wait for the next audio path (record \(recordMode))")
         }
     }
@@ -417,26 +587,62 @@ final class AudioSession {
         }
     }
 
+    /// Configures from the main actor and waits for it: on `sessionQueue`, behind an activation
+    /// an event put there, whose answer this one's moved `generation` makes stale.
     private func apply() throws {
         applied = true
         valid = false
-        // Leaving the record configuration for the quiet one with nothing held is the exchange's
-        // end: the hand-back goes first, so what the press paused is told to resume before the
-        // mixable session is activated beside it. Logged, not thrown: the quiet configuration is
-        // still wanted whether or not other audio was told. Under a hold or an open microphone
-        // the exchange is not over, and other audio is told at the last hold's drop instead.
-        if configuredRecord == true, !recordMode, !kept {
-            do {
-                try deactivate(true)
-                AudioLog.say("the record configuration is let go; other audio told to resume")
-                noteOtherAudio(after: "the record configuration let go")
-            } catch {
-                AudioLog.say("the record configuration is let go; other audio could not be told: \(error)")
-            }
+        generation += 1
+        let record = recordMode, processed = self.processed, handBack = handsBack
+        let configure = configure, deactivate = deactivate
+        let outcome = sessionQueue.sync {
+            Self.run(handBack: handBack, record: record, processed: processed, configure: configure, deactivate: deactivate)
         }
-        try configure(recordMode, processed)
-        configuredRecord = recordMode
-        voiceProcessed = recordMode && processed
+        do {
+            try settle(outcome, record: record, processed: processed)
+        } catch {
+            // Refused after any event's activation running now was asked for, and so the
+            // fresher answer: its caller ends refused rather than asking again (`activate()`).
+            invalidations += 1
+            throw error
+        }
+    }
+
+    /// Leaving the record configuration for the quiet one with nothing held is the exchange's
+    /// end: the hand-back goes first, so what the press paused is told to resume before the
+    /// mixable session is activated beside it. Under a hold or an open microphone the exchange is
+    /// not over, and other audio is told at the last hold's drop instead.
+    private var handsBack: Bool { configuredRecord == true && !recordMode && !kept }
+
+    /// What one configuration did, on `sessionQueue`: the hand-back before it, when there was
+    /// one, and the configure and activation.
+    private struct Outcome: Sendable {
+        var handedBack: Result<Void, any Error>?
+        var configured: Result<Void, any Error>
+    }
+
+    private nonisolated static func run(handBack: Bool, record: Bool, processed: Bool,
+                                        configure: @Sendable (Bool, Bool) throws -> Void,
+                                        deactivate: @Sendable (Bool) throws -> Void) -> Outcome {
+        let handedBack = handBack ? Result { try deactivate(true) } : nil
+        return Outcome(handedBack: handedBack, configured: Result { try configure(record, processed) })
+    }
+
+    /// Takes a configuration's outcome on the main actor. The hand-back is logged, not thrown:
+    /// the quiet configuration is still wanted whether or not other audio was told.
+    private func settle(_ outcome: Outcome, record: Bool, processed: Bool) throws {
+        switch outcome.handedBack {
+        case .success?:
+            AudioLog.say("the record configuration is let go; other audio told to resume")
+            noteOtherAudio(after: "the record configuration let go")
+        case .failure(let error)?:
+            AudioLog.say("the record configuration is let go; other audio could not be told: \(error)")
+        case nil:
+            break
+        }
+        try outcome.configured.get()
+        configuredRecord = record
+        voiceProcessed = record && processed
         valid = true
     }
 

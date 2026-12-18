@@ -341,11 +341,13 @@ final class ConversationTests: XCTestCase {
 
     /// The interruption's end behind the lock: the session may be configured while its handlers
     /// run — `Conversation`'s on the post, `Speaker`'s on the main actor's next turn, which a task
-    /// queued after it waits out — and is refused again from there.
+    /// queued after it waits out, with the activation it puts off the main actor — and is refused
+    /// again from there.
     private func endedAway() async {
         seams.resume(true)
         endedInterruption()
         await Task { @MainActor in }.value
+        await audio?.settled()
         seams.resume(false)
         await drain()
     }

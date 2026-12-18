@@ -19,9 +19,9 @@ final class Seams {
     /// The record flag each configure was asked for, which is how a released claim is seen.
     nonisolated(unsafe) private(set) var records: [Bool] = []
     /// Whether each configure was asked for the voice processing mode, beside `records`.
-    private(set) var modes: [Bool] = []
+    nonisolated(unsafe) private(set) var modes: [Bool] = []
     /// Set to make the configure step throw, as an activation refused behind Settings does.
-    var activationError: Error?
+    nonisolated(unsafe) var activationError: Error?
     /// What the format reader reports in place of the engine's own formats; nil leaves it
     /// reading the node, which is how a test that installs a tap gets a format the node accepts.
     nonisolated(unsafe) var stubFormats: (client: AVAudioFormat, hardware: AVAudioFormat)?
@@ -56,7 +56,7 @@ final class Seams {
 
     /// Called at each configure, before it answers: what a test reads of the moment the session
     /// is activated.
-    var onConfigure: (() -> Void)?
+    nonisolated(unsafe) var onConfigure: (@Sendable () -> Void)?
 
     /// The app away from the front, as iOS judges a session there: set by a test once it has left
     /// the front. A configure while away is refused, as a session activated or reconfigured from
@@ -76,7 +76,7 @@ final class Seams {
         resuming = open
     }
 
-    func configure(_ record: Bool, _ processed: Bool) throws {
+    nonisolated func configure(_ record: Bool, _ processed: Bool) throws {
         onConfigure?()
         lock.lock(); defer { lock.unlock() }
         if away, !resuming {
@@ -94,11 +94,11 @@ final class Seams {
     }
 
     /// Each hand-back: whether other audio was told it may resume.
-    private(set) var deactivations: [Bool] = []
+    nonisolated(unsafe) private(set) var deactivations: [Bool] = []
     /// Set to make a deactivation throw, as one with an engine still rendering is refused.
-    var deactivationError: Error?
+    nonisolated(unsafe) var deactivationError: Error?
 
-    func deactivate(_ notifyingOthers: Bool) throws {
+    nonisolated func deactivate(_ notifyingOthers: Bool) throws {
         lock.lock(); defer { lock.unlock() }
         if let deactivationError {
             lines.append("deactivate failed")
@@ -673,6 +673,495 @@ final class MediaServicesResetTests: XCTestCase {
         try audio.ensureActive()
         XCTAssertEqual(seams.lines, ["activate ok", "activate failed", "activate ok"],
                        "the next audio path retries rather than trusting the reset's attempt")
+    }
+
+    // MARK: An event's activation, off the main actor
+
+    /// A configure that takes as long as an activation can while a route settles: once armed, it
+    /// says it has begun and on which thread, and waits for the suite to release it, five seconds
+    /// at most. The suite releases it from the main actor once it sees it begun, so one made on
+    /// the main thread is never released — the suite cannot run while it waits — and runs out.
+    final class SlowConfigure: @unchecked Sendable {
+        private let lock = NSLock()
+        private let gate = DispatchSemaphore(value: 0)
+        private var armed = false
+        private var refusing = false
+        private var began: [Bool] = []
+        private var ranOut = false
+        /// Whether each armed configure ran on the main thread, in the order they began.
+        var onMain: [Bool] { lock.withLock { began } }
+        var entered: Bool { lock.withLock { !began.isEmpty } }
+        /// Whether the armed configure waited out its five seconds rather than being released.
+        var timedOut: Bool { lock.withLock { ranOut } }
+
+        /// `refusing`: the armed configure is refused, as a session a call still holds refuses.
+        func arm(refusing: Bool = false) { lock.withLock { armed = true; self.refusing = refusing } }
+        func release() { gate.signal() }
+
+        func configure(_ record: Bool, _ processed: Bool, _ seams: Seams) throws {
+            let (wait, refuse): (Bool, Bool) = lock.withLock {
+                guard armed else { return (false, false) }
+                armed = false
+                began.append(Thread.isMainThread)
+                return (true, refusing)
+            }
+            if wait, gate.wait(timeout: .now() + 5) == .timedOut { lock.withLock { ranOut = true } }
+            if refuse {
+                seams.activationError = Seams.Refused()
+                defer { seams.activationError = nil }
+                try seams.configure(record, processed)
+            } else {
+                try seams.configure(record, processed)
+            }
+        }
+    }
+
+    func testAResetsActivationHoldsNoMainActorTick() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        slow.arm()
+        center.post(name: reset, object: nil)
+        await settle("the reset's configure to begin") { slow.entered }
+        XCTAssertEqual(slow.onMain, [false], "the reset's configure ran off the main thread")
+        XCTAssertThrowsError(try audio.ensureLive(), "the session is not live while its activation is out")
+        slow.release()
+        await audio.settled()
+        XCTAssertFalse(slow.timedOut, "the main actor was held while the reset's configure ran")
+        XCTAssertNoThrow(try audio.ensureLive(), "the session is live once its activation has come back")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"])
+    }
+
+    func testAnInterruptionsEndActivatesOffTheMainActorAndRebuildsOnlyThen() async {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        XCTAssertTrue(speaker.keeping)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        slow.arm()
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await settle("the end's configure to begin") { slow.entered }
+        XCTAssertEqual(slow.onMain, [false], "the end's configure ran off the main thread")
+        XCTAssertFalse(speaker.keeping, "nothing is rebuilt before the session is back")
+        XCTAssertEqual(seams.lines, [], "no engine is made under a session still activating")
+
+        slow.release()
+        await settle("the keeper to come back") { speaker.keeping }
+        XCTAssertFalse(slow.timedOut, "the main actor was held while the interruption end's configure ran")
+        XCTAssertEqual(seams.lines, ["activate ok", "engine made"],
+                       "the session is active before the engine that was rebuilt for it")
+        speaker.stop()
+    }
+
+    func testAnInterruptionBegunWhileAnEndsActivationRunsLeavesTheNextEndToBringTheKeeperBack() async {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        slow.arm()
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await settle("the end's configure to begin") { slow.entered }
+        // A second interruption begins while the first one's end is still activating.
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await drain()
+        slow.release()
+        await audio.settled()
+        await drain()
+        XCTAssertFalse(speaker.keeping, "nothing is rebuilt under the second interruption")
+        XCTAssertEqual(seams.lines, ["activate ok"], "no engine made and nothing activated again under it")
+        XCTAssertThrowsError(try audio.ensureLive())
+
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await settle("the keeper to come back at the second end") { speaker.keeping }
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok", "engine made"])
+        speaker.stop()
+    }
+
+    func testAnEndThatJoinsAnActivationAskedDuringTheCallAsksAgainWhenThatOneIsRefused() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        speaker.speak("Hello there.")
+        await settle { speaker.report.started }
+        let engine = try XCTUnwrap(seams.engines.last)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        // A configuration change during the call asks for the session, which the call refuses;
+        // the call ends while that activation is still out.
+        slow.arm(refusing: true)
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        await settle("the change's configure to begin") { slow.entered }
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await drain()
+        slow.release()
+        await settle("the keeper to come back after the end") { speaker.keeping }
+        XCTAssertEqual(seams.lines, ["activate failed", "activate ok", "engine made"],
+                       "the end asked the session afresh rather than taking the call's refusal")
+        speaker.stop()
+    }
+
+    func testAChangeThatJoinsAnEndsRefusedActivationRebuildsTheQueueTheRefusalDropped() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        speaker.speak("Hello there.")
+        await settle { speaker.report.started }
+        let engine = try XCTUnwrap(seams.engines.last)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        // The call ends and the end's activation is refused, as one right at a call's end is;
+        // a configuration change for the dead engine joins it while it is out. Whichever
+        // handler resumes first, the end's refusal drops the engine, and the change asks afresh.
+        slow.arm(refusing: true)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await settle("the end's configure to begin") { slow.entered }
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        await drain()
+        slow.release()
+        await settle("the keeper to come back after the change's activation") { speaker.keeping }
+        XCTAssertEqual(seams.lines, ["activate failed", "activate ok", "engine made"],
+                       "the change's live answer rebuilt the queue the end's refusal dropped")
+        speaker.stop()
+    }
+
+    func testAChangeWhoseActivationAResetOvertookBuildsNothing() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        speaker.speak("Hello there.")
+        await settle { speaker.report.started }
+        let engine = try XCTUnwrap(seams.engines.last)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        slow.arm()
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        await settle("the change's configure to begin") { slow.entered }
+        // The media server resets while it is out: the queue is dropped and nothing is owed.
+        // An audio path then makes the session live from the main actor (behind the held
+        // configure), so the change is answered live, with no engine and nothing dead.
+        center.post(name: reset, object: nil)
+        await drain()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { slow.release() }
+        try audio.ensureActive()
+        await audio.settled()
+        await drain()
+        XCTAssertNoThrow(try audio.ensureLive())
+        XCTAssertFalse(seams.lines.contains("engine made"), "nothing built for a queue the reset dropped")
+        XCTAssertFalse(speaker.keeping)
+        speaker.stop()
+    }
+
+    func testAnEndThatStoodDownLeavesTheNextEndsActivationStanding() async {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        slow.arm()
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await settle("the first end's configure to begin") { slow.entered }
+        // A second interruption begins and ends while the first end's activation is out: the
+        // first end stands down, and nothing it does undoes the second end's activation.
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: ended])
+        await drain()
+        slow.release()
+        await settle("the keeper to come back at the second end") { speaker.keeping }
+        await audio.settled()
+        XCTAssertNoThrow(try audio.ensureLive())
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok", "engine made"],
+                       "the first end's answer dropped, the second end's taken")
+        speaker.stop()
+    }
+
+    func testAConfigurationChangeAfterAnInterruptionsStartActivatesOffTheMainActor() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        let speaker = await self.speaker(seams, audio, center)
+        speaker.awaitReply("a-turn", readAloud: true)
+        speaker.speak("Hello there.")
+        await settle { speaker.report.started }
+        let engine = try XCTUnwrap(seams.engines.last)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: began])
+        await settle("the engine to be marked dead") { !speaker.keeping }
+
+        seams.forget()
+        slow.arm()
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        await settle("the change's configure to begin") { slow.entered }
+        XCTAssertEqual(slow.onMain, [false], "the change's configure ran off the main thread")
+        XCTAssertEqual(seams.lines, [], "no engine is made under a session still activating")
+        slow.release()
+        await settle("the keeper to come back") { speaker.keeping }
+        XCTAssertFalse(slow.timedOut, "the main actor was held while the change's configure ran")
+        XCTAssertEqual(seams.lines, ["activate ok", "engine made"],
+                       "the session is active before the engine that was rebuilt for it")
+        speaker.stop()
+    }
+
+    func testASecondResetWhileTheFirstsActivationRunsActivatesAgain() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        slow.arm()
+        center.post(name: reset, object: nil)
+        await settle("the first reset's configure to begin") { slow.entered }
+        // The second reset kills what the first one's activation is making.
+        center.post(name: reset, object: nil)
+        await drain()
+        slow.release()
+        await settle("a configure made after the second reset") { seams.lines.count == 3 }
+        await audio.settled()
+        XCTAssertNoThrow(try audio.ensureLive(), "the session is live from the activation made after the second reset")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok", "activate ok"])
+    }
+
+    func testAnActivationTheSessionMovedPastIsNotTakenAsLive() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        slow.arm()
+        center.post(name: reset, object: nil)
+        await settle("the reset's configure to begin") { slow.entered }
+        // A path found the session dead while it ran.
+        audio.invalidate()
+        slow.release()
+        await audio.settled()
+        await drain()
+        XCTAssertThrowsError(try audio.ensureLive(), "an answer from before the invalidation is not taken")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "the reset asked nothing again")
+    }
+
+    func testAnActivationInvalidatedWhileItRanEndsRefusedAndAsksNothingAgain() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        audio.invalidate()
+        slow.arm()
+        let event = Task { @MainActor in await audio.activate() }
+        await settle("the event's configure to begin") { slow.entered }
+        // A path finds the session dead while the event's activation runs.
+        audio.invalidate()
+        slow.release()
+        let answer = await event.value
+        XCTAssertEqual(answer, .refused, "the handler ends refused rather than asking again")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "one configure for the event, none after it")
+        XCTAssertThrowsError(try audio.ensureLive())
+    }
+
+    func testAHandlerWhoseActivationAMainActorConfigureRefusedAfterItEndsRefused() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let third = FailAt(3)
+        let audio = AudioSession(center: center, configure: { try third.check(); try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        audio.invalidate()
+        slow.arm()
+        let event = Task { @MainActor in await audio.activate() }
+        await settle("the event's configure to begin") { slow.entered }
+        // A claim change with nothing kept configures from the main actor behind the event's
+        // configure, and the session refuses it.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { slow.release() }
+        audio.wantRecord(true, for: .warm)
+        let answer = await event.value
+        XCTAssertEqual(answer, .refused, "the handler takes the main actor's fresher refusal")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "nothing configured after the refusal")
+        XCTAssertThrowsError(try audio.ensureLive())
+    }
+
+    /// Refuses the configure with this number, counting from one.
+    final class FailAt: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls = 0
+        private let at: Int
+        init(_ at: Int) { self.at = at }
+        func check() throws {
+            if lock.withLock({ calls += 1; return calls }) == at { throw Seams.Refused() }
+        }
+    }
+
+    func testAHandlerJoiningAnActivationInvalidatedWhileItRanEndsRefusedToo() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        audio.invalidate()
+        slow.arm()
+        let first = Task { @MainActor in await audio.activate() }
+        await settle("the first event's configure to begin") { slow.entered }
+        let joined = Task { @MainActor in await audio.activate() }
+        await drain()
+        audio.invalidate()
+        slow.release()
+        let firstAnswer = await first.value
+        let joinedAnswer = await joined.value
+        XCTAssertEqual([firstAnswer, joinedAnswer], [.refused, .refused], "neither handler asks again after the invalidation")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "one configure for both events, none after it")
+        XCTAssertThrowsError(try audio.ensureLive())
+    }
+
+    func testAnAudioPathUnderAHoldTakesAnEventsAnswerOverAClaimChangeTheHoldDeferred() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        audio.wantRecord(true, for: .warm)
+        audio.wantAlive(true, for: .awaitingReply("n1"))
+        audio.interruptionBegan()
+        seams.forget()
+        // The interruption's end activates for the record claim; while it is out the warm claim
+        // goes, which the hold defers.
+        slow.arm()
+        let event = Task { @MainActor in await audio.activate() }
+        await settle("the end's configure to begin") { slow.entered }
+        audio.wantRecord(false, for: .warm)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { slow.release() }
+        try audio.ensureActive()
+        XCTAssertEqual(seams.records, [true], "the path took the end's answer and reconfigured nothing under the hold")
+        let answer = await event.value
+        XCTAssertEqual(answer, .live)
+        await audio.settled()
+        XCTAssertEqual(seams.lines, ["activate ok"])
+        XCTAssertNoThrow(try audio.ensureLive())
+        audio.wantAlive(false, for: .awaitingReply("n1"))
+    }
+
+    func testAHandlerWaitingOnAnActivationAsksNothingAfterAnInterruptionBeganMeanwhile() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        slow.arm()
+        center.post(name: reset, object: nil)
+        await settle("the reset's configure to begin") { slow.entered }
+        // A configuration change's or an interruption end's handler, waiting on the reset's.
+        let waiting = Task { @MainActor in await audio.activate() }
+        await drain()
+        // Then an interruption begins: whoever interrupted has the session now.
+        audio.interruptionBegan()
+        slow.release()
+        let answer = await waiting.value
+        await audio.settled()
+        XCTAssertEqual(answer, .stoodDown, "the waiting handler stands down for the interruption's end")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "no activation asked for under the new interruption")
+        XCTAssertThrowsError(try audio.ensureLive())
+    }
+
+    func testAnAudioPathBeforeAnActivationsTaskHasRunConfiguresBehindItAndNotAhead() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        audio.invalidate()
+        slow.arm()
+        // The event's handler runs to its first suspension, and this path runs straight after it,
+        // ahead of anything that handler scheduled on the main actor.
+        let event = Task { @MainActor in await audio.activate() }
+        await Task.yield()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { slow.release() }
+        try audio.ensureActive()
+        XCTAssertEqual(slow.onMain, [false], "the event's configure was on the session's queue before the path asked")
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "the path took the event's answer")
+        _ = await event.value
+        await audio.settled()
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "no older configure made after the path's")
+        XCTAssertNoThrow(try audio.ensureLive())
+    }
+
+    func testAnAudioPathDuringAnEventsActivationTakesItsAnswerRatherThanConfiguringAgain() async throws {
+        let seams = Seams()
+        let center = NotificationCenter()
+        let slow = SlowConfigure()
+        let audio = AudioSession(center: center, configure: { try slow.configure($0, $1, seams) },
+                                 deactivate: seams.deactivate, isActive: { true })
+        try audio.ensureActive()
+        slow.arm()
+        center.post(name: reset, object: nil)
+        await settle("the reset's configure to begin") { slow.entered }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { slow.release() }
+        try audio.ensureActive()
+        XCTAssertNoThrow(try audio.ensureLive())
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"], "one configure for the reset, none more for the path")
+        await audio.settled()
+        XCTAssertEqual(seams.lines, ["activate ok", "activate ok"])
     }
 
     // MARK: VoiceInput — the order of a press
@@ -1653,6 +2142,9 @@ final class MediaServicesResetTests: XCTestCase {
         center.post(name: AVAudioSession.interruptionNotification, object: nil,
                     userInfo: [AVAudioSessionInterruptionTypeKey: ended])
         await settle("the refused activation") { seams.lines.contains("activate failed") }
+        // The line is written on the session's queue; the end's handler acts on it after.
+        await audio.settled()
+        await drain()
         XCTAssertFalse(speaker.keeping, "nothing is built under a session that will not activate")
         XCTAssertTrue(speaker.holding, "and the refusal is not the reply's end")
 
@@ -1779,6 +2271,9 @@ final class MediaServicesResetTests: XCTestCase {
         center.post(name: AVAudioSession.interruptionNotification, object: nil,
                     userInfo: [AVAudioSessionInterruptionTypeKey: ended])
         await settle("the refusal") { seams.lines.contains("activate failed") }
+        // The line is written on the session's queue; the end's handler acts on it after.
+        await audio.settled()
+        await drain()
         XCTAssertFalse(speaker.keeping, "no engine, and the frame still owed")
         XCTAssertEqual(CapturingPlayerNode.scheduled, owed)
         XCTAssertTrue(speaker.holding)
@@ -1874,6 +2369,9 @@ final class MediaServicesResetTests: XCTestCase {
         center.post(name: AVAudioSession.interruptionNotification, object: nil,
                     userInfo: [AVAudioSessionInterruptionTypeKey: ended])
         await settle("the refusal") { seams.lines.contains("activate failed") }
+        // The line is written on the session's queue; the end's handler acts on it after.
+        await audio.settled()
+        await drain()
 
         // Pocket yields the rest of the sentence into a queue with no engine and no session.
         voice.releaseTheRest()
