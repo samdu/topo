@@ -18,6 +18,16 @@ public enum ToolStep {
     /// quarters and the last quarter, since the end of a long result is where its error is.
     public static let inputMax = 32_000
     public static let resultMax = 64_000
+    /// The most of a thought's text kept, in characters, cut as an input is.
+    public static let thoughtMax = 32_000
+
+    /// A whole thinking block's text as kept, the phone's guest and the hub's mind alike: nil for
+    /// a block that carries none (`redacted_thinking`, or a launch that asked for none), else its
+    /// text within `thoughtMax`.
+    public static func thought(_ block: [String: Any]) -> String? {
+        guard let text = block["thinking"] as? String, !text.isEmpty else { return nil }
+        return cap(text, thoughtMax).text
+    }
 
     public static func summary(name: String, input: Any?) -> String {
         let i = input as? [String: Any] ?? [:]

@@ -2,12 +2,14 @@
 import SwiftUI
 
 /// The pizza tracker: a progress tracker's card drawn for a Live Activity's regions, the same on
-/// the lock screen, in the Dynamic Island and in the app's own host, where the snapshot suite
-/// draws it. Every value it draws was judged where it was read (`ProgressTracker.read`,
+/// the lock screen, in the Dynamic Island, in the watch's Smart Stack and in the app's own host,
+/// where the snapshot suite draws it. Every value it draws was judged where it was read (`ProgressTracker.read`,
 /// `TrackerCard`); here they are only drawn. Nothing animates with time: the running segment is a
 /// static style, so a picture of it is the same at every phase.
 struct TrackerView: View {
-    enum Form { case lockScreen, expanded, compactLeading, compactTrailing, minimal }
+    /// `small` is ActivityKit's small family, the watch's Smart Stack: the lock screen's card
+    /// without the note.
+    enum Form { case lockScreen, expanded, compactLeading, compactTrailing, minimal, small }
 
     let card: TrackerCard
     let form: Form
@@ -27,28 +29,33 @@ struct TrackerView: View {
     static let ringLine: CGFloat = 3
     static let ringSize: CGFloat = 20
     static let rowSpacing: CGFloat = 6
+    /// The watch's card is the width of a phone's island: the title and the step a size down, so
+    /// the step keeps its words and the estimate gives way.
+    static let smallTitle = Font.subheadline.weight(.semibold)
+    static let smallFocus = Font.footnote
 
     var body: some View {
         switch form {
-        case .lockScreen, .expanded: full
+        case .lockScreen, .expanded, .small: full
         case .compactLeading: ring.frame(width: Self.ringSize, height: Self.ringSize)
         case .compactTrailing: count
         case .minimal: ring.frame(width: Self.ringSize, height: Self.ringSize)
         }
     }
 
-    /// What the done steps, the ring and the tick are drawn in. On the lock screen a tint is the
-    /// background behind them, so they take the text's colour there rather than vanish into it.
+    /// What the done steps, the ring and the tick are drawn in. On the lock screen and the watch's
+    /// card a tint is the background behind them, so they take the text's colour there rather than
+    /// vanish into it.
     private var accent: Color {
         guard let tint else { return Theme.primary }
-        return form == .lockScreen ? Theme.text : tint
+        return form == .lockScreen || form == .small ? Theme.text : tint
     }
 
     private var full: some View {
         VStack(alignment: .leading, spacing: Self.rowSpacing) {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: card.title)
-                    .font(.headline)
+                    .font(form == .small ? Self.smallTitle : .headline)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -59,14 +66,15 @@ struct TrackerView: View {
             bar
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: card.focus?.label ?? "")
-                    .font(.subheadline)
+                    .font(form == .small ? Self.smallFocus : .subheadline)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
+                    .layoutPriority(1)
                     .accessibilityIdentifier("tracker-focus")
                 Spacer(minLength: 8)
                 estimate
             }
-            if !card.note.isEmpty {
+            if form != .small, !card.note.isEmpty {
                 Text(verbatim: card.note)
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
@@ -107,7 +115,7 @@ struct TrackerView: View {
         }
     }
 
-    /// "3 of 7", or the end: a tick, or the failure mark.
+    /// "3 of 7", or the end: a tick, the failure mark, or the quiet mark.
     @ViewBuilder
     private var count: some View {
         switch card.state {
@@ -122,6 +130,9 @@ struct TrackerView: View {
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.signal)
                 .accessibilityLabel("failed")
+        case .stale:
+            Image(systemName: "moon.zzz.fill").font(.caption).foregroundStyle(Theme.signal)
+                .accessibilityLabel("gone quiet")
         }
     }
 
@@ -135,6 +146,9 @@ struct TrackerView: View {
                 (Text(verbatim: "updated ") + relative(updated) + Text(verbatim: " ago")).foregroundStyle(Theme.signal)
             case .ended(let failed, let ended):
                 (Text(verbatim: failed ? "failed " : "done ") + relative(ended) + Text(verbatim: " ago")).foregroundStyle(Theme.textMuted)
+            case .eta(let eta) where form == .small:
+                // The watch's card has no room for a running "about 24 min, 58 sec": the time it ends.
+                (Text(verbatim: "by ") + Text(eta, style: .time)).foregroundStyle(Theme.textMuted)
             case .eta(let eta):
                 (Text(verbatim: "about ") + relative(eta)).foregroundStyle(Theme.textMuted)
             case .updated(let updated):
@@ -146,7 +160,8 @@ struct TrackerView: View {
         .accessibilityIdentifier("tracker-estimate")
     }
 
-    /// Which estimate the trailing text is: stale first, since the system's word outranks the card's.
+    /// Which estimate the trailing text is: stale first, the system's word or the pane's, since
+    /// either outranks the rest of the card.
     enum Estimate: Equatable {
         case stale(Date)
         case ended(failed: Bool, Date)
@@ -155,7 +170,7 @@ struct TrackerView: View {
     }
 
     static func estimate(_ card: TrackerCard, stale: Bool) -> Estimate {
-        if stale { return .stale(card.updated) }
+        if stale || card.state == .stale { return .stale(card.updated) }
         if let ended = card.ended, card.state != .running { return .ended(failed: card.state == .failed, ended) }
         if let eta = card.eta, eta > card.updated { return .eta(eta) }
         return .updated(card.updated)
@@ -176,16 +191,16 @@ struct TrackerView: View {
             Circle().stroke(Theme.border, lineWidth: Self.ringLine)
             Circle()
                 .trim(from: 0, to: card.fraction)
-                .stroke(card.state == .failed ? Theme.signal : accent, style: StrokeStyle(lineWidth: Self.ringLine, lineCap: .round))
+                .stroke(card.state == .failed || card.state == .stale ? Theme.signal : accent, style: StrokeStyle(lineWidth: Self.ringLine, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .accessibilityLabel("\(card.past) of \(card.steps.count) steps done")
     }
 }
 
-/// One region of a Topo activity, drawn from its state: the region's own tree where the layout has
-/// one, else the tracker design where there is a card, else the mark. What the extension and the
-/// app's host both draw.
+/// One region of a Topo activity, drawn from its state (`source`): the region's own tree where the
+/// layout has one, else the tracker design where there is a card, else the mark. What the extension
+/// and the app's host both draw.
 struct ActivityRegionView: View {
     let region: ActivityRegion
     let slot: String
@@ -208,8 +223,28 @@ struct ActivityRegionView: View {
         switch region {
         case .islandCompactLeading, .islandCompactTrailing: compactBound
         case .islandMinimal: minimalBound
-        case .lockScreen, .islandExpanded: nil
+        case .lockScreen, .islandExpanded, .small: nil
         }
+    }
+
+    /// What a region draws. Every region draws its own tree, else the tracker, else the mark; the
+    /// small family (the watch's Smart Stack, where ActivityKit otherwise draws the island's compact
+    /// pair) falls back from the tracker to the lock screen's tree, which is made to be read, then to
+    /// that pair, then the mark.
+    enum Source: Equatable {
+        case tree(ActivityRegion)
+        case tracker
+        case compactPair
+        case mark
+    }
+
+    static func source(_ region: ActivityRegion, layout: ActivityLayout, card: TrackerCard?) -> Source {
+        if layout.regions[region] != nil { return .tree(region) }
+        if card != nil { return .tracker }
+        guard region == .small else { return .mark }
+        if layout.regions[.lockScreen] != nil { return .tree(.lockScreen) }
+        if layout.regions[.islandCompactLeading] != nil || layout.regions[.islandCompactTrailing] != nil { return .compactPair }
+        return .mark
     }
 
     var body: some View {
@@ -220,21 +255,38 @@ struct ActivityRegionView: View {
                     .minimumScaleFactor(0.5)
             }
             .clipped()
+        } else if region == .small {
+            content
+                .padding(Self.smallInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
             content
         }
     }
 
+    /// The small family's margins. It is drawn by the lock screen's closure, which gets no system
+    /// margins (the lock screen pads itself), and Apple documents content margins only for the
+    /// island's modes, so this takes it that the watch's card hands the view its whole rect, corners
+    /// and all; the watch itself is the check of that.
+    static let smallInset = EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
+
     @ViewBuilder
     private var content: some View {
         let layout = state.layout.map(ActivityLayout.read) ?? ActivityLayout()
-        if let node = layout.regions[region] {
-            WidgetNodeView(node: node, context: WidgetContext(slot: slot, revision: 0, family: .accessoryRectangular))
-        } else if let card = state.card {
-            TrackerView(card: card, form: Self.form(region), stale: stale, tint: layout.tint?.color)
-        } else {
+        switch Self.source(region, layout: layout, card: state.card) {
+        case .tree(let source):
+            if let node = layout.regions[source] { tree(node) }
+        case .tracker:
+            if let card = state.card { TrackerView(card: card, form: Self.form(region), stale: stale, tint: layout.tint?.color) }
+        case .compactPair:
+            HStack(spacing: 8) {
+                if let node = layout.regions[.islandCompactLeading] { tree(node) }
+                Spacer(minLength: 0)
+                if let node = layout.regions[.islandCompactTrailing] { tree(node) }
+            }
+        case .mark:
             switch region {
-            case .lockScreen, .islandExpanded:
+            case .lockScreen, .islandExpanded, .small:
                 HStack(spacing: 8) {
                     OctopusMark().frame(width: 24, height: 24)
                     Text(verbatim: "Topo").font(.headline).foregroundStyle(Theme.text)
@@ -243,6 +295,10 @@ struct ActivityRegionView: View {
                 OctopusMark().frame(width: TrackerView.ringSize, height: TrackerView.ringSize)
             }
         }
+    }
+
+    private func tree(_ node: WidgetNode) -> some View {
+        WidgetNodeView(node: node, context: WidgetContext(slot: slot, revision: 0, family: .accessoryRectangular))
     }
 
     /// Offers its content no more than `bound` and takes the content's own size, no larger than
@@ -273,6 +329,7 @@ struct ActivityRegionView: View {
         case .islandCompactLeading: .compactLeading
         case .islandCompactTrailing: .compactTrailing
         case .islandMinimal: .minimal
+        case .small: .small
         }
     }
 }

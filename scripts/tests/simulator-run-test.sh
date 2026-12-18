@@ -1209,6 +1209,30 @@ else
   sed 's/^/    | /' "$work/term.out"; failures=$((failures + 1))
 fi
 
+# The leak check's page binds with no name lookup: the stock HTTPServer asks socket.getfqdn for its
+# name, a reverse lookup that on macOS likely goes through mDNS and raises the local-network prompt
+# on the screen of the Mac. The page's program, cut from the script, runs with every lookup raising.
+awk '/pagefile=/ { seen = 1 } on && /serve_forever\(\)/ { sub(/\047 "\$pagefile" &$/, ""); print; exit }
+     on { print } seen && /\/usr\/bin\/python3 -c \047$/ { on = 1 }' "$script" >"$work/leak-page.py"
+mkdir -p "$work/nolookup"
+cat >"$work/nolookup/sitecustomize.py" <<'EOF'
+import socket
+def looked_up(*a):
+    raise RuntimeError("a name lookup: %r" % (a,))
+socket.getfqdn = socket.gethostbyaddr = socket.gethostbyname = looked_up
+EOF
+PYTHONPATH="$work/nolookup" /usr/bin/python3 "$work/leak-page.py" "$work/leak-page.port" 2>"$work/leak-page.err" &
+page=$!
+for _ in $(seq 50); do [ -s "$work/leak-page.port" ] && break; /bin/sleep 0.1; done
+served="$(/usr/bin/python3 -c 'import sys, urllib.request; print(urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:%s/" % sys.argv[1], timeout=5).read().decode())' "$(cat "$work/leak-page.port" 2>/dev/null)" 2>/dev/null)"
+kill "$page" 2>/dev/null; wait "$page" 2>/dev/null
+if grep -q 'aria-label="leak-check"' <<<"$served"; then
+  echo "ok   sim-leak-page-no-lookup: the leak check's page serves with every name lookup raising"
+else
+  echo "FAIL sim-leak-page-no-lookup: the page did not serve with name lookups raising"
+  sed 's/^/    | /' "$work/leak-page.err"; failures=$((failures + 1))
+fi
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed against $script"
   exit 1

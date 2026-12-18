@@ -29,13 +29,28 @@ import Foundation
 ///   first and no rule below runs inside it.
 /// - Inline code is a literal, so its punctuation is said wherever it is, with no judgement of what
 ///   it names: every `/` "slash", every `.` with no space after it "dot" (`./look.json` "dot slash
-///   look dot json", `x.c` "x dot c"), every `~` "tilde".
+///   look dot json", `x.c` "x dot c"), every `~` "tilde"; a run of five digits or more in it is
+///   said as a code, a digit at a time, whatever follows the backticks (`` `25000` feet ``).
 /// - Outside backticks, a file name or a path is read with its punctuation said: `look.json` "look
 ///   dot json", `/home/topo` "slash home slash topo", `~/.claude` "tilde slash dot claude",
 ///   `Apps/Client` "Apps slash Client", while `e.g.`, `3.5` and `and/or` are left as written. A
 ///   capitalised name of five letters or more (`CLAUDE.md`, `README.md`) is a word shouted, and
 ///   is read as the word; a shorter one is left as it is written, since it is more likely an
 ///   initialism the voice should spell.
+///
+/// - An amount with a minor part in dollars, pounds or euros is said as a price is: "4 pounds
+///   fifty" for `£4.50`, "4 dollars oh five", "4 dollars" for `$4.00`, "50 cents" for `$0.50`,
+///   since Phonon names the minor unit itself and calls pence cents; a whole amount is left as
+///   written.
+/// - A bare run of five digits or more is a code and is said a digit at a time in words, since
+///   Phonon reads it as a quantity; one that is part of an amount, a decimal, a measure, a
+///   quantity with commas, a name or a path is left as written, and so is a run of four or fewer.
+/// - A phone number, as `NSDataDetector` finds one, is said first: a digit at a time in words,
+///   each group of it a pause, a leading `+` "plus", since Phonon reads four digits or more as a
+///   quantity. Only the number a match opens with is said so; an extension the detector takes
+///   with it is left as written, a number running into letters is left whole, two groups joined
+///   by a hyphen alone (`555-0132`, `300-1200`, a range as often as not) are left to Phonon, and a
+///   run with no group and no `+` is left to the code rule.
 ///
 /// Phonon then normalises what is left as English (`Language.english`): numbers, amounts, dates,
 /// emails and the symbols between them are said as words. None of the above is done there.
@@ -102,22 +117,37 @@ enum Speakable {
         pattern: #"(?:[A-Za-z][A-Za-z0-9+.\-]*://|www\.)[^\s<>]+|[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+"#)
 
     /// The words of one block as they are said: inline code as a literal, everything else by the
-    /// rules for bare text, and every URL and address in either left alone. Runs of spaces the
-    /// saying leaves are closed up, and each line trimmed.
+    /// rules for bare text, and every URL and address in either left alone. Prose is said a line at
+    /// a time, whole across its runs, so emphasis between a number and what follows it on its line
+    /// (`**25000** feet`) does not change how the number is read; a line is never read by the
+    /// line after it, since the voice says a line as soon as it ends (`Speaker.settled`). Runs of
+    /// spaces the saying leaves are closed up, and each line trimmed.
     static func words(_ text: AttributedString) -> String {
         var out = ""
+        var prose = ""
         for run in text.runs {
             let piece = String(text[run.range].characters)
-            if let link = run.link, let host = host(of: link, writtenAs: piece) {
-                out += "a link to " + host
+            let literal = run.inlinePresentationIntent?.contains(.code) == true
+            let host = run.link.flatMap { host(of: $0, writtenAs: piece) }
+            if host == nil && !literal {
+                prose += piece
                 continue
             }
-            let literal = run.inlinePresentationIntent?.contains(.code) == true
-            out += outsideAddresses(piece, literal ? Self.literal : Self.bare)
+            out += saidByLine(prose)
+            prose = ""
+            out += host.map { "a link to " + $0 } ?? outsideAddresses(piece, Self.literal)
         }
+        out += saidByLine(prose)
         return out.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespaces) }
+            .joined(separator: "\n")
+    }
+
+    /// Prose by the rules for bare text, a line at a time, at every break the voice cuts a line at.
+    private static func saidByLine(_ prose: String) -> String {
+        prose.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .map { outsideAddresses(String($0), Self.bare) }
             .joined(separator: "\n")
     }
 
@@ -147,7 +177,7 @@ enum Speakable {
 
     /// Inline code: every slash, tilde, and dot followed by something, said.
     private static func literal(_ code: String) -> String {
-        let characters = Array(code)
+        let characters = Array(codes(code))
         var out = ""
         for (index, character) in characters.enumerated() {
             let next = index + 1 < characters.count ? characters[index + 1] : nil
@@ -161,8 +191,155 @@ enum Speakable {
         return out
     }
 
-    /// Bare text: every path and file name in it read aloud, and nothing else touched.
+    /// An amount with a minor part: `$`, `£` or `€`, the major amount (with or without thousands'
+    /// commas), a point and exactly two digits, with no digit, letter or further point or comma
+    /// and digit after them (`£4.505`, `$2.50m`), and no letter, `$` or dash against either end
+    /// (`US$4.50`, `$4.50-$5.00`, which would read as "fifty-5").
+    private static let amount = try! NSRegularExpression(
+        pattern: #"(?<![\w$\-–—])([$£€])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\.([0-9]{2})(?![[0-9]\p{L}\-–—]|[.,][0-9])"#)
+
+    /// A currency's major unit, one and many, and its minor unit, one and many.
+    private static let units: [String: (major: (String, String), minor: (String, String))] = [
+        "$": (("dollar", "dollars"), ("cent", "cents")),
+        "£": (("pound", "pounds"), ("penny", "pence")),
+        "€": (("euro", "euros"), ("cent", "cents")),
+    ]
+
+    /// An amount with a minor part said as a person says a price: the major unit, then the minor
+    /// amount bare and in words — "4 pounds fifty", "4 dollars oh five", "4 dollars" for `$4.00` —
+    /// and the minor unit only where there is no major amount to say ("50 cents"). Phonon's
+    /// normaliser names the minor unit itself and names a pound's as cents ("four pounds and fifty
+    /// cents"), and reads a bare figure after the unit as more than it is ("4 pounds 50" has a
+    /// "point" after it), so the minor amount is written as words; a whole amount (`£4`, `£1,250`)
+    /// it says rightly, so that is left as written.
+    static func amounts(_ text: String) -> String {
+        let source = text as NSString
+        var out = ""
+        var last = 0
+        for match in amount.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+            out += source.substring(with: NSRange(location: last, length: match.range.location - last))
+            let unit = units[source.substring(with: match.range(at: 1))]!
+            let major = source.substring(with: match.range(at: 2))
+            let digits = source.substring(with: match.range(at: 3))
+            let minor = Int(digits) ?? 0
+            let majorSaid = "\(major) \(major == "1" ? unit.major.0 : unit.major.1)"
+            if major == "0" {
+                out += "\(minor) \(minor == 1 ? unit.minor.0 : unit.minor.1)"
+            } else if minor == 0 {
+                out += majorSaid
+            } else {
+                out += majorSaid + " " + (minor < 10 ? "oh " : "") + spelled(minor)
+            }
+            last = match.range.location + match.range.length
+        }
+        return out + source.substring(from: last)
+    }
+
+    /// The platform's own reading of a phone number (`NSDataDetector`, `.phoneNumber`), so a
+    /// number is told from a code, a quantity or a date as the system tells it everywhere else.
+    private static let phoneDetector = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.phoneNumber.rawValue)
+
+    /// Every phone number said as one: its digits one at a time as words, each run of them as
+    /// written a group with a pause after it (a comma), and a leading `+` as "plus" —
+    /// "+44 20 7946 0958" is "plus four four, two zero, seven nine four six, zero nine five eight".
+    /// Phonon reads a run of four or more digits as a quantity ("482 thousand 913"), and digits
+    /// written apart each with a pause of its own, which loses the grouping; written as words,
+    /// it reads them as a person reads a number out. What of a match is said so is `phoneNumber`'s
+    /// to judge: the number it opens with, and nothing the detector takes beyond it.
+    static func phoneNumbers(_ text: String) -> String {
+        let source = text as NSString
+        var out = ""
+        var last = 0
+        for match in phoneDetector.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+            out += source.substring(with: NSRange(location: last, length: match.range.location - last))
+            out += phoneNumber(source.substring(with: match.range))
+            last = match.range.location + match.range.length
+        }
+        return out + source.substring(from: last)
+    }
+
+    /// A bare run of five digits or more: a code, a serial or a tracking number, read a digit at
+    /// a time. Not one that is part of something else — after a letter, a digit, a currency sign,
+    /// a point, a comma, a slash, a colon, a hyphen, an `@`, a `#`, or a query's `?`, `=` or `&`; before a letter, `%`, a unit,
+    /// or a point, a comma, a slash, a colon or a hyphen with more after it — so an amount, a
+    /// decimal, a measure, a quantity with its thousands' commas (`482,913`), and a name, a path or
+    /// a date it is inside are left as written, and so is one followed, across any whitespace, by `%`, `°` or one of a fixed list of common units and counts
+    /// (`25000 feet`, `86400 seconds`, `873000 people`); a reply hands it a line at a time
+    /// (`words`), so there the unit is one on the number's line. Four digits or fewer are a year
+    /// or a quantity.
+    private static let code = try! NSRegularExpression(
+        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[0-9]{5,}(?![\w]|\s*%|[.,/:\-–—]\S|\s*(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?)\b|\s*°)"#)
+
+    /// Every bare run of five digits or more said a digit at a time, as words ("four eight two
+    /// nine one three"): Phonon reads such a run as a quantity ("482 thousand 913"). Phone numbers
+    /// are found first (`phoneNumbers`), so their grouping is kept.
+    static func codes(_ text: String) -> String {
+        let source = text as NSString
+        var out = ""
+        var last = 0
+        for match in code.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+            out += source.substring(with: NSRange(location: last, length: match.range.location - last))
+            out += source.substring(with: match.range).compactMap { $0.wholeNumberValue.map { digitWords[$0] } }
+                .joined(separator: " ")
+            last = match.range.location + match.range.length
+        }
+        return out + source.substring(from: last)
+    }
+
+    /// One phone number as it is said: each digit a word, each group of digits as written
+    /// followed by a comma, "plus" ahead of the first group for a leading `+`. Only the number the
+    /// match opens with is said so — its ASCII digits, spaces and `+ - ( ) .`, up to a sentence's
+    /// end — and only where a space or the match's end follows it: what the detector takes beyond
+    /// that (an extension's "ext. 89") is left as written, and so is the whole of a match whose
+    /// number runs into anything else (a vanity number's letters, a digit of another script). So a
+    /// number reads alike in a reply still being written, cut at a sentence's end
+    /// (`Speaker.settled`), and in the whole of it. A run of digits with no group and no `+` is
+    /// left to `codes`, which knows a measure or an amount from a code, and two groups joined by a
+    /// hyphen alone are left to Phonon.
+    private static func phoneNumber(_ written: String) -> String {
+        let allowed: (Character) -> Bool = { ("0"..."9").contains($0) || " +-().".contains($0) }
+        var end = written.startIndex
+        while end < written.endIndex, allowed(written[end]),
+              !(written[end] == "." && written.index(after: end) < written.endIndex
+                && written[written.index(after: end)].isWhitespace) {
+            end = written.index(after: end)
+        }
+        while end > written.startIndex, !written[written.index(before: end)].isNumber,
+              written[written.index(before: end)] != ")" {
+            end = written.index(before: end)
+        }
+        let number = written[..<end], rest = written[end...]
+        guard number.contains(where: \.isNumber), rest.first.map({ $0.isWhitespace }) ?? true else { return written }
+        let groups = number.split(whereSeparator: { !("0"..."9").contains($0) })
+        let plus = number.trimmingCharacters(in: .whitespaces).hasPrefix("+")
+        guard groups.count > 1 || plus else { return written }
+        // Two groups joined by a hyphen alone is a range as often as a local number (`300-1200`,
+        // `150-2000`, which the detector takes), and Phonon reads it as written as one ("300 to
+        // 1,200") and the number's digits as a person reads them out.
+        if !plus, groups.count == 2, number.allSatisfy({ ("0"..."9").contains($0) || $0 == "-" }) { return written }
+        let said = groups.map { $0.compactMap { $0.wholeNumberValue.map { digitWords[$0] } }.joined(separator: " ") }
+        return (plus ? "plus " : "") + said.joined(separator: ", ") + rest
+    }
+
+    private static let digitWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+
+    /// The whole numbers from 0 to 99 in English words, as the platform spells them ("fifty-six"),
+    /// made once.
+    private static let spelledNumbers: [String] = {
+        let format = NumberFormatter()
+        format.numberStyle = .spellOut
+        format.locale = Locale(identifier: "en_US")
+        return (0..<100).map { format.string(from: NSNumber(value: $0)) ?? String($0) }
+    }()
+
+    private static func spelled(_ number: Int) -> String {
+        spelledNumbers.indices.contains(number) ? spelledNumbers[number] : String(number)
+    }
+
+    /// Bare text: every path and file name in it read aloud, every phone number, code and amount
+    /// with a minor part said as a person says one, and nothing else touched.
     private static func bare(_ text: String) -> String {
+        let text = amounts(codes(phoneNumbers(text)))
         let source = text as NSString
         var out = ""
         var last = 0

@@ -16,7 +16,9 @@ import TopoCoreTesting
     }
 
     /// A step goes wherever a nudge goes: with local network access refused it is fetched over
-    /// the key's public endpoint, and only a key with none is gated.
+    /// the key's public endpoint, and only a key with none is gated. The LAN candidate is a
+    /// listener of its own, apart from the public one, so a step that tried the LAN host despite
+    /// the refusal is seen there.
     @Test func aStepGoesToThePublicEndpointAsANudgeDoes() async throws {
         let thought = StepContent(input: "Weighing the 5 pm train.", ok: true)
         let minted = NudgeKey.mint(hub: hub)
@@ -25,14 +27,18 @@ import TopoCoreTesting
                                           stepped: { _, _, mark, id in mark == "ab12cd34" && id == "thought-2" ? thought : nil })
         let port = try await server.start()
         defer { Task { await server.stop() } }
-        let bound = try #require(await server.securePort.map { minted.on(port: $0) })
+        let secure = try #require(await server.securePort)
+        let lan = try await SilentListener()
+        defer { lan.stop() }
+        let bound = minted.on(port: lan.port)
         let db = InMemoryRecordDatabase()
         try await bound.save(to: db)
         #expect(await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "thought-2", keys: NudgeKeys(), in: db,
                                     reachable: { _, _ in false }) == .unreached("gated"))
-        try await bound.reached(at: "127.0.0.1:\(bound.port)").save(to: db)
+        try await bound.reached(at: "127.0.0.1:\(secure)").save(to: db)
         #expect(await HubNudge.step(for: lease(port), mark: "ab12cd34", id: "thought-2", keys: NudgeKeys(), in: db,
                                     reachable: { _, _ in false }) == .step(thought))
+        #expect(lan.taken == 0, "the LAN host was tried though local network access was refused")
     }
 
     @Test func aStepRequestIsParsedOnlyWhole() {

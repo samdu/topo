@@ -483,6 +483,83 @@ final class SampleSink: @unchecked Sendable {
     }
 }
 
+/// Speech the decode passed over at the utterance's start. Parakeet v3's family (Ultra among it)
+/// has cuts of audio on which the joint predicts blank through whole phrases and only begins
+/// emitting after a pause, so a decode of a whole utterance can come back as its last phrase
+/// alone (#982: "Purple elephants juggle seven." for most of the fixture's phrase, the whole of it
+/// and a third begun). FluidAudio 0.18.5 retries a decode that comes back with no words at all
+/// (its #909, on a single window too) and, on audio past one 15 s window, probes a word-less span
+/// before the first word (its seam-gap repair); a decode under one window that keeps its last
+/// phrase and drops the rest passes through both. So every decode of the ear's checks its own
+/// head: the span from the start to the first word is decoded on its own when it is at least
+/// `minimumSeconds` long (Topo's choice: FluidAudio's seam-gap repair starts at half a second)
+/// and holds `speechSeconds` of 80 ms frames above the speech level that repair uses, and what
+/// comes back is put in front when its median token confidence clears `confidence`, the bar that
+/// repair splices at. Unlike that repair the splice drops no word that echoes the decode's
+/// first, since the head ends where the decode's first word begins. A person who presses and
+/// waits before speaking has a silent head, which the energy gate keeps from a second decode.
+enum HeadRepair {
+    static let sampleRate = Ear.rate
+    /// An encoder frame: the unit FluidAudio's speech gate counts in.
+    static let frame = 1_280
+    /// The shortest head decoded again: Topo's choice, a second.
+    static let minimumSeconds = 1.0
+    /// FluidAudio's seam-gap repair: speech it looks for in a gap before probing it.
+    static let speechSeconds = 0.5
+    /// FluidAudio's seam-gap repair: the median confidence a probe's tokens are spliced at.
+    static let confidence: Float = 0.7
+    /// FluidAudio's seam-gap repair's adaptive speech level: 0.3 of the 75th percentile of the
+    /// non-silent frames' RMS, between −66 and −42 dBFS.
+    static let floor: Float = 0.0005
+    static let ceiling: Float = 0.008
+
+    /// The sample the head ends at, when it is to be decoded on its own: the first word's start,
+    /// late enough and with speech before it. Nil for a decode with no words (FluidAudio's own
+    /// retry has had that), an early first word, or a head with no speech in it.
+    static func cut(_ samples: [Float], firstWordAt start: TimeInterval?) -> Int? {
+        guard let start, start >= minimumSeconds else { return nil }
+        let end = min(samples.count, Int(start * Double(sampleRate)) / frame * frame)
+        guard end >= Int(minimumSeconds * Double(sampleRate)) else { return nil }
+        let level = speechLevel(samples)
+        var voiced = 0
+        var at = 0
+        while at + frame <= end {
+            if rms(samples[at..<(at + frame)]) > level { voiced += 1 }
+            at += frame
+        }
+        return Double(voiced * frame) / Double(sampleRate) >= speechSeconds ? end : nil
+    }
+
+    /// Whether a head's decode is speech rather than what noise makes the model say.
+    static func credible(_ confidences: [Float]) -> Bool {
+        guard !confidences.isEmpty else { return false }
+        let sorted = confidences.sorted(), middle = sorted.count / 2
+        let median = sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
+        return median >= confidence
+    }
+
+    /// The level above which a frame counts as speech, scaled to the utterance's own loudness.
+    static func speechLevel(_ samples: [Float]) -> Float {
+        var levels: [Float] = []
+        var at = 0
+        while at + frame <= samples.count {
+            let level = rms(samples[at..<(at + frame)])
+            if level > 0 { levels.append(level) }
+            at += frame
+        }
+        guard !levels.isEmpty else { return ceiling }
+        levels.sort()
+        let reference = levels[min(levels.count - 1, Int(Double(levels.count) * 0.75))]
+        return min(ceiling, max(floor, reference * 0.3))
+    }
+
+    private static func rms(_ slice: ArraySlice<Float>) -> Float {
+        var sum: Float = 0
+        for sample in slice { sum += sample * sample }
+        return (sum / Float(slice.count)).squareRoot()
+    }
+}
+
 #if canImport(FluidAudio)
 /// Parakeet's per-token timings, which the rescore step lines the spotter's evidence up
 /// against. Named here so a `Boost` outside this file needs no FluidAudio of its own.
@@ -598,15 +675,42 @@ actor EarEngine: SpeechEngine {
 
     /// One utterance. A fresh decoder state per call: every session, and every caption glance,
     /// is its own utterance, and LSTM state carried across them would let one borrow context
-    /// no real utterance gets.
+    /// no real utterance gets. A head the decode passed over is decoded again on its own
+    /// (`HeadRepair`) before the rescore, which is handed both decodes' timings.
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String {
         guard let asr else { throw EarError.unavailable("Parakeet is not loaded") }
         let layers = await asr.decoderLayerCount
-        var state = TdtDecoderState.make(decoderLayers: layers)
-        let result = try await asr.transcribe(samples, decoderState: &state)
+        func decode(_ audio: [Float]) async throws -> ASRResult {
+            var state = TdtDecoderState.make(decoderLayers: layers)
+            return try await asr.transcribe(audio, decoderState: &state)
+        }
+        let result = try await decode(samples)
         var text = result.text
+        var timings = result.tokenTimings ?? []
+        // The head the decode passed over, decoded on its own and put back in front (`HeadRepair`).
+        // It starts at sample zero, so its timings share the utterance's origin. A head decode
+        // that fails costs the repair alone: the decode already made is the answer.
+        if let cut = HeadRepair.cut(samples, firstWordAt: timings.first?.startTime) {
+            let began = ContinuousClock.now
+            do {
+                let head = try await decode(Array(samples[..<cut]))
+                let headTimings = head.tokenTimings ?? []
+                let kept = HeadRepair.credible(headTimings.map(\.confidence))
+                if kept {
+                    text = head.text + " " + text
+                    timings = headTimings + timings
+                }
+                let took = ContinuousClock.now - began
+                let ms = Int(took.components.seconds) * 1_000 + Int(took.components.attoseconds / 1_000_000_000_000_000)
+                log.info("ear: head of \(String(format: "%.2f", Double(cut) / Double(Ear.rate))) s decoded again, \(kept ? "kept" : "dropped"), \(ms) ms")
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                log.error("ear: head of \(String(format: "%.2f", Double(cut) / Double(Ear.rate))) s not decoded again: \(String(describing: type(of: error)))")
+            }
+        }
         if boosted, let boost {
-            if let rescored = await boost.rescored(text, timings: result.tokenTimings ?? [], samples: samples) {
+            if let rescored = await boost.rescored(text, timings: timings, samples: samples) {
                 text = rescored
             }
         }

@@ -16,7 +16,7 @@ import TopoLink
 @MainActor
 @Observable
 final class SurfacePages {
-    private var keeper = SurfaceTokenKeeper.keychain()
+    private var keeper = SurfaceTokenKeeper.waiting()
     /// The tokens this hub serves under; none while the keychain cannot be read.
     var tokens: SurfaceTokens { keeper.tokens ?? SurfaceTokens() }
     /// Why the screens' tokens cannot be read or were not kept, if so.
@@ -81,6 +81,9 @@ final class SurfacePages {
     /// Asks a keychain that could not be read again, and keeps a change that
     /// did not land: once a pass.
     func reload() { keeper.reload() }
+
+    /// The tokens the hub's keychain read took off the main actor: kept from here on.
+    func keychainRead(_ tokens: Data?) { keeper = .keychain(first: tokens) }
 
     /// Serves a screen somebody revoked, under a new token. The old address
     /// is gone for good; this is a fresh decision and a fresh one of those.

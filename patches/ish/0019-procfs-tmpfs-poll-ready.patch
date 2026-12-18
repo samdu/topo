@@ -1,0 +1,57 @@
+diff --git a/fs/proc.c b/fs/proc.c
+index f34d1888..1e91fde1 100644
+--- a/fs/proc.c
++++ b/fs/proc.c
+@@ -5,6 +5,7 @@
+ #include "kernel/fs.h"
+ #include "fs/proc.h"
+ #include "fs/path.h"
++#include "fs/poll.h"
+ 
+ static int proc_lookup(const char *path, struct proc_entry *entry) {
+     entry->meta = &proc_root;
+@@ -237,8 +238,17 @@ static int proc_close(struct fd *fd) {
+     return 0;
+ }
+ 
++// A procfs file is always ready, as Linux answers poll(2) for a file with no
++// poll method of its own. poll_wait counts an fd with no poll op as never
++// ready, so a poll or select on a procfs fd would wait out its whole timeout,
++// or for good: busybox sh's read builtin polls before each byte it reads.
++static int proc_poll(struct fd *UNUSED(fd)) {
++    return POLL_READ | POLL_WRITE;
++}
++
+ const struct fd_ops procfs_fdops = {
+     .pread = proc_pread,
++    .poll = proc_poll,
+     .pwrite = proc_pwrite,
+     .lseek = proc_seek,
+     .readdir = proc_readdir,
+diff --git a/fs/tmp.c b/fs/tmp.c
+index 462ace45..19f5ad57 100644
+--- a/fs/tmp.c
++++ b/fs/tmp.c
+@@ -1,5 +1,6 @@
+ #include <sys/stat.h>
+ #include <string.h>
++#include "fs/poll.h"
+ #include "kernel/task.h"
+ #include "kernel/errno.h"
+ #include "kernel/fs.h"
+@@ -505,8 +506,15 @@ const struct fs_ops tmpfs = {
+     .mkdir = tmpfs_mkdir,
+ };
+ 
++// A tmpfs file is always ready, as Linux answers poll(2) for a file with no
++// poll method of its own; see proc_poll in fs/proc.c.
++static int tmpfs_poll(struct fd *UNUSED(fd)) {
++    return POLL_READ | POLL_WRITE;
++}
++
+ const struct fd_ops tmpfs_fdops = {
+     .read = tmpfs_read,
++    .poll = tmpfs_poll,
+     .write = tmpfs_write,
+     .lseek = tmpfs_lseek,
+     .readdir = tmpfs_readdir,

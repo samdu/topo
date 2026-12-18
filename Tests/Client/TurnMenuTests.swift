@@ -78,4 +78,20 @@ final class TurnMenuTests: XCTestCase {
         XCTAssertEqual(said, "Morning yourself.")
         XCTAssertEqual(copied, "Morning yourself.")
     }
+
+    /// A spoken turn is copied as the words said, without its mark (`SpokenMark`); a typed turn
+    /// and Topo's are copied as written, though they say what the mark says.
+    func testCopyTakesASpokenTurnsWordsWithoutItsMark() {
+        var copied: String?
+        func copy(_ turn: Turn) -> String? {
+            copied = nil
+            TurnMenu.items(for: turn, replay: Replay(), copy: { copied = $0 }).first { $0.title == "Copy" }?.act()
+            return copied
+        }
+        XCTAssertEqual(copy(turn(.person, SpokenMark.marked("where are my keys?"))), "where are my keys?")
+        XCTAssertEqual(copy(turn(.person, "where are my keys?")), "where are my keys?")
+        let literal = SpokenMark.marked("not said")
+        XCTAssertEqual(copy(turn(.person, SpokenMark.typed(literal))), literal, "a typed turn in the mark's form")
+        XCTAssertEqual(copy(turn(.assistant, SpokenMark.marked("In the drawer."))), SpokenMark.marked("In the drawer."))
+    }
 }

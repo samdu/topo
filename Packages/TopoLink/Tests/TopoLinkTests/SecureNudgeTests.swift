@@ -527,10 +527,13 @@ final class SilentListener: @unchecked Sendable {
         private let lock = NSLock()
         private var connections: [NWConnection] = []
         func keep(_ connection: NWConnection) { lock.withLock { connections.append(connection) } }
+        var count: Int { lock.withLock { connections.count } }
     }
     private let listener: NWListener
     private let held = Held()
     let port: UInt16
+    /// How many connections it has taken.
+    var taken: Int { held.count }
     init() async throws {
         let listener = try NWListener(using: .tcp, on: .any)
         self.listener = listener

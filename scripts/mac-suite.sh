@@ -78,17 +78,19 @@ drop_secrets
 # The toolchain the suite is held to, so a new Xcode or runtime on the Mac cannot silently
 # change what it is compiled and run with. The Xcode is the selected one when it is the pin, and
 # otherwise the Xcode*.app under XCODE_APPS that is, run through DEVELOPER_DIR, so a Mac whose
-# selected Xcode other work is pinned to need not change it. The simulator runtimes are 27.2's.
+# selected Xcode other work is pinned to need not change it. The simulator runtimes are 27.3's.
 # XcodeGen's is the version the committed projects are generated with.
-XCODE_VERSION="27.2"
+XCODE_VERSION="27.3"
 XCODE_APPS="${TOPO_XCODE_APPS:-/Applications}"
-IOS_SIMULATOR_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
-WATCHOS_SIMULATOR_RUNTIME="com.apple.CoreSimulator.SimRuntime.watchOS-27-2"
+IOS_SIMULATOR_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-3"
+WATCHOS_SIMULATOR_RUNTIME="com.apple.CoreSimulator.SimRuntime.watchOS-27-3"
 XCODEGEN_VERSION="2.46.0"
 # The one test only the full lane runs: Parakeet hearing the fixture.
 REAL_EAR_TEST="TopoUITests/MicrophonePressTests/testParakeetHearsTheFixtureThroughTheMicrophone"
-# The unit suite's one test the full lane alone runs: the real Smart Turn judging the fixture.
+# The unit suite's tests the full lane alone runs: the real Smart Turn judging the fixture, and
+# the real Parakeet Ultra hearing the cuts it drops a head on (#982).
 REAL_TURN_TEST="TopoTests/SmartTurnRealTests"
+REAL_HEAD_TEST="TopoTests/HeadRepairRealTests"
 SUITES=(topo_unit topo_ui others scripts)
 # The class the audio lane exists for, and the order everything asked for runs in: the parts of
 # `topo_ui` are suites by their own names.
@@ -601,13 +603,14 @@ suite_topo_unit() {
     claude="$(scripts/fetch-pinned.sh claude-code "$cache/claude-code")" || return 1
     # Silero's detector (1 MB), which SileroLoadTests loads as the app does, in the cache the full
     # lane's microphone test reads the rest of the ear's models from; and on the full lane Smart
-    # Turn's model for its real test, which the fast lane leaves out by name rather than skip.
+    # Turn's model and Parakeet Ultra for their real tests, which the fast lane leaves out by name
+    # rather than skip.
     local named=(silero-vad-coreml)
     if [ "$lane" = full ]; then
-      named+=(smart-turn-v3)
+      named+=(smart-turn-v3 parakeet-ultra)
     else
-      select=("-skip-testing:$REAL_TURN_TEST")
-      echo "Fast lane: $REAL_TURN_TEST is deselected."
+      select=("-skip-testing:$REAL_TURN_TEST" "-skip-testing:$REAL_HEAD_TEST")
+      echo "Fast lane: $REAL_TURN_TEST and $REAL_HEAD_TEST are deselected."
     fi
     say "The unit suite's models: ${named[*]}"
     scripts/fetch-ear-models.sh "$cache/ear-models" "${named[@]}" || return 1
@@ -923,7 +926,7 @@ suite_scripts() {
     names=()
     started=()
     for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload hub-dev-build hub-release hub-mind \
-                suite-gate ci-require-tests check-built-plist check-built-assets maps-opens-nothing places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
+                suite-gate ci-require-tests check-built-plist check-identity check-app-ids check-built-assets maps-opens-nothing places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
                 model-manifest review-prompt review-cap review-carry validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall buildbot \
                 fetch-yq; do
       if [ ! -x "scripts/tests/$test-test.sh" ]; then
@@ -1061,6 +1064,17 @@ suite_others() {
   # case: the weights reach TestFlight and the App Store as the asset pack.
   scripts/check-built-assets.sh build/device/Build/Products/Release-iphoneos/Topo.app \
     || { err "the built app carries a model or weights."; status=1; }
+  # Topo Test, the same targets under its own identity (docs/install.md), into the same derived
+  # data, so what differs is the plists, the icon and the link: a bundle that still named the
+  # released app's group, scheme or extension would act on that app's data. Unsigned, so its
+  # groups are read where it is signed, before it is published or installed.
+  run "$RESULTS/TopoTest-iOS-Release-build.log" xcodebuild build -project Topo.xcodeproj -scheme Topo "${PACKAGES[@]}" \
+    -configuration Release -destination 'generic/platform=iOS' \
+    -derivedDataPath build/device -xcconfig Distribution/TopoTest.xcconfig \
+    CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=999 \
+    || { err "Topo Test for iOS devices failed to build."; status=1; }
+  scripts/check-built-plist.sh --identity Distribution/TopoTest.xcconfig build/device/Build/Products/Release-iphoneos/Topo.app 999 \
+    || { err "the built Topo Test is not wholly Topo Test."; status=1; }
   run "$RESULTS/TopoHub-build.log" xcodebuild build -project Topo.xcodeproj -scheme TopoHub "${PACKAGES[@]}" \
     -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO \
     || { err "TopoHub failed to build."; status=1; }
