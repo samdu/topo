@@ -592,7 +592,10 @@ struct Look: Equatable, Sendable {
         var flank = Flank()
         var well = Well()
         var glyph = Glyph()
-        var jump = Jump()
+
+        /// How far above the transcript's end the way back to it is offered (`JumpToLatest`), in
+        /// screens of the transcript's own visible height.
+        var jumpScreens: CGFloat = 1
 
         /// The jewel while the microphone is open: the same stone under a milky veil, with less
         /// shade cut into it, so it reads pale under the thumb.
@@ -641,6 +644,8 @@ struct Look: Equatable, Sendable {
             /// The way to share the screen, in the same menu.
             var screen = "rectangle.dashed.badge.record"
             var keyboard = "keyboard"
+            /// The way back to the newest turn, beside the way to the keyboard at rest.
+            var jump = "chevron.down"
             var speaking = "speaker.wave.2.fill"
             var muted = "speaker.slash.fill"
             /// The model's control, and the same control while the slider it opens is open.
@@ -677,21 +682,6 @@ struct Look: Equatable, Sendable {
             /// Topo's colour over the floor of the cut while the microphone is open: a mark cut
             /// into pale stone has no ink to flip.
             var openCast = Theme.primary.opacity(0.5)
-        }
-
-        /// The way back to the newest turn: a disc of the pane's own surface over the pane's
-        /// trailing end, its mark etched in as the flanks' are, offered while the transcript is
-        /// scrolled more than `screens` of its own height above its end (`JumpToLatest`).
-        struct Jump: Equatable, Sendable {
-            /// The disc across, which is the area a press lands in: never under a finger's reach.
-            var size: CGFloat = 44
-            /// The room between the disc and the pane's top edge.
-            var gap: CGFloat = 10
-            var symbol = "chevron.down"
-            var font: Font = .headline
-            /// How far above the transcript's end it is offered, in screens of the transcript's own
-            /// visible height.
-            var screens: CGFloat = 1
         }
     }
 

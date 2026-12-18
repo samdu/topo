@@ -52,8 +52,9 @@ struct Composer: View {
     /// (`ComposerPlan.lines`), and the row is no taller than it whatever it holds. Nil where
     /// nothing measured it, which is the look's lines alone and a row as tall as what it holds.
     var room: CGFloat?
-    /// The way back to the newest turn, while the chat offers it (`JumpToLatest`): drawn over the
-    /// pane's trailing end and pressed to scroll the transcript to its end. Nil draws nothing.
+    /// The way back to the newest turn, while the chat offers it (`JumpToLatest`): a mark at rest
+    /// beside the way to the keyboard, pressed to scroll the transcript to its end. Nil draws
+    /// nothing, and so does the row, which has no room for it.
     var jump: (@MainActor () -> Void)?
     @Environment(\.look) private var look
     @Environment(\.composerMenu) private var menu
@@ -63,6 +64,9 @@ struct Composer: View {
     @State private var textLine: CGFloat?
     /// The field takes the keyboard while the keyboard is asked for, and lets it go with it.
     @FocusState private var writing: Bool
+    /// Whether the way back was given a slot, which a pane too narrow for it beside the way to the
+    /// keyboard does not give it: one cut to nothing is no element for VoiceOver either.
+    @State private var jumpPlaced = false
 
     /// What the microphone is doing, and which of the five the glass draws for it. The chat
     /// screen reads four facts off `VoiceInput` and one off `Speaker`, and this decides what they
@@ -149,6 +153,7 @@ struct Composer: View {
                 send.drawn(as: .send)
             } else {
                 keyboard.drawn(as: .keyboard)
+                jumpMark.drawn(as: .jump)
             }
         }
         // A row held to the room is cut at its own edges: a mark or a line of type taller than
@@ -159,13 +164,13 @@ struct Composer: View {
         .mascotPane()
         .background(lozenge(geometry).opacity(max(presence, Self.leastSurface)).allowsHitTesting(presence > 0))
         .shadow(look.composer.glow.at(mic.open ? presence : 0))
-        .overlay(alignment: .topTrailing) { jumpButton }
         .containerRelativeFrame(.horizontal) { width, _ in
             ComposerGeometry.width(look.composer, draft: look.draft, column: look.transcript.maximumLineWidth, in: width, row: row)
         }
         .padding(.bottom, foot)
         .animation(.easeInOut(duration: look.composer.duration), value: mic.appearance)
         .animation(.easeInOut(duration: look.composer.presenceDuration), value: presence)
+        .animation(reduceMotion ? nil : .easeInOut(duration: look.composer.duration), value: jump != nil)
         .onAppear { writing = draft.typing }
         .onChange(of: draft.typing) { _, wanted in writing = wanted }
         // A turn on its way closes the field, which takes the keyboard with it. The keyboard is
@@ -368,13 +373,8 @@ struct Composer: View {
     /// surface goes, its edge with it, where there is nothing behind the pane to lens. It is a
     /// background and the glow is a shadow, so neither moves anything and what the pane is drawn
     /// at cannot change where its own edge is measured to be.
-    private func lozenge(_ geometry: ComposerGeometry) -> some View {
-        surface(RoundedRectangle(cornerRadius: geometry.cornerRadius, style: .continuous))
-    }
-
-    /// The pane's surface in `shape`: the lozenge's, and the way back's disc, which is the same
-    /// glass in the same tint.
-    @ViewBuilder private func surface(_ shape: some Shape) -> some View {
+    @ViewBuilder private func lozenge(_ geometry: ComposerGeometry) -> some View {
+        let shape = RoundedRectangle(cornerRadius: geometry.cornerRadius, style: .continuous)
         let tint = look.composer.tint.opacity(mic.open ? look.composer.tintOpacity : 0)
         switch look.composer.surface {
         case .glass:
@@ -386,34 +386,24 @@ struct Composer: View {
         }
     }
 
-    /// The way back to the newest turn: a disc of the pane's own surface, `jump.gap` over the
-    /// pane's top edge at its trailing end, with its mark etched in as the flanks' are. It is
-    /// there only while the chat offers it, and only then reported as a place Topo is never drawn
-    /// over (`mascotJump`); it comes and goes on the pane's own curve, and at once where motion is
-    /// reduced. Its surface is drawn at the pane's presence, and it fades under a thumb on the
-    /// microphone with everything else beside it.
-    @ViewBuilder private var jumpButton: some View {
-        let jump = look.composer.jump
-        ZStack {
-            if let press = self.jump {
-                Button(action: press) {
-                    Image(systemName: jump.symbol)
-                        .font(jump.font)
-                        .etched(look.composer.flank, ink: ink)
-                        .frame(width: jump.size, height: jump.size)
-                        .background { surface(Circle()).opacity(max(presence, Self.leastSurface)) }
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Jump to the newest message")
-                .accessibilityIdentifier("composer-jump")
-                .opacity(besideOpacity)
-                .mascotJump()
-                .transition(.opacity)
+    /// The way back to the newest turn, at rest, beside the way to the keyboard: a mark etched into
+    /// the glass as the flanks' are, in the slot the plan gives it, and only while the chat offers
+    /// it. It comes and goes on the pane's own curve, and at once where motion is reduced.
+    @ViewBuilder private var jumpMark: some View {
+        if let press = jump {
+            Button(action: press) {
+                Cut { Image(systemName: look.composer.flank.jump).font(look.composer.flank.font) }
+                    .clipped()
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("Jump to the newest message")
+            .accessibilityIdentifier("composer-jump")
+            .accessibilityHidden(!jumpPlaced)
+            .etched(look.composer.flank, ink: ink)
+            .opacity(besideOpacity)
+            .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { jumpPlaced = $0 }
+            .transition(.opacity)
         }
-        .alignmentGuide(.top) { $0[.bottom] + jump.gap }
-        .animation(reduceMotion ? nil : .easeInOut(duration: look.composer.duration), value: self.jump != nil)
     }
 
     /// The stone under the thumb: the open slab while the microphone is open, the resting one
@@ -476,7 +466,7 @@ struct Composer: View {
 
 /// What each view of the pane is, which is what `ComposerRow` places it by.
 enum ComposerPart: LayoutValueKey {
-    case well, more, field, line, send, keyboard
+    case well, more, field, line, send, keyboard, jump
     static let defaultValue: ComposerPart? = nil
 }
 
@@ -503,10 +493,10 @@ struct ComposerRow: Layout {
             part(wanted, of: subviews)?.sizeThatFits(ProposedViewSize(width: slot, height: slot)).height ?? 0
         }
         let flank = composer.flank.slot
-        let marks = max(mark(.more, flank), row ? mark(.send, draft.slot) : mark(.keyboard, flank))
+        let marks = max(mark(.more, flank), row ? mark(.send, draft.slot) : max(mark(.keyboard, flank), mark(.jump, flank)))
         guard row else {
             return .resting(composer, geometry: geometry, width: width, marks: marks, line: size(.line).height,
-                            wide: max(size(.more).width, size(.keyboard).width))
+                            wide: max(size(.more).width, size(.keyboard).width, size(.jump).width))
         }
         return .row(composer, draft: draft, geometry: geometry, width: width, marks: marks,
                     line: size(.line).height, most: most) { wide in
@@ -535,6 +525,11 @@ struct ComposerRow: Layout {
                                          proposal: ProposedViewSize(width: plan.sendSlot, height: draft.slot))
         part(.keyboard, of: subviews)?.place(at: at(plan.keyboard), anchor: .center,
                                              proposal: ProposedViewSize(width: plan.sendSlot, height: composer.flank.slot))
+        // The way back has a slot only where the trailing flank holds it beside the way to the
+        // keyboard; elsewhere it is cut to nothing at the way to the keyboard's middle.
+        part(.jump, of: subviews)?.place(at: at(plan.jump ?? plan.keyboard), anchor: .center,
+                                         proposal: plan.jump == nil ? .zero
+                                             : ProposedViewSize(width: composer.flank.slot, height: composer.flank.slot))
         part(.field, of: subviews)?.place(at: at(plan.field.origin), anchor: .topLeading,
                                           proposal: ProposedViewSize(plan.field.size))
         part(.line, of: subviews)?.place(at: at(plan.field.origin), anchor: .topLeading, proposal: .unspecified)
@@ -736,6 +731,10 @@ struct ComposerPlan: Equatable, Sendable {
     /// narrow for the well and both of them, what the row has left for each.
     var moreSlot: CGFloat
     var sendSlot: CGFloat
+    /// The middle of the way back to the newest turn: at rest, in the outer half of the trailing
+    /// flank, where the send would be, a whole flank slot clear of the way to the keyboard and
+    /// inside the pane; nil where the flank does not hold both, and in the row.
+    var jump: CGPoint?
 
     /// `wide` is the wider of the two marks as drawn.
     static func resting(_ composer: Look.Composer, geometry: ComposerGeometry, width: CGFloat,
@@ -750,6 +749,10 @@ struct ComposerPlan: Equatable, Sendable {
         // half the mark where that is wider, so a spacing wider than the pane puts neither off it.
         let half = min(max(composer.flank.slot, wide.isFinite ? wide : 0, 0), max(width, 0) / 2) / 2
         let keyboard = CGPoint(x: min(width - inner + flank / 4, width - half), y: middle.y)
+        let slot = max(composer.flank.slot, 0)
+        let outerX = width - outer - flank / 4
+        let jump = outerX - keyboard.x >= slot && outerX + slot / 2 <= width && keyboard.x + slot / 2 <= width
+            ? CGPoint(x: outerX, y: middle.y) : nil
         return ComposerPlan(size: CGSize(width: width, height: height),
                             well: CGRect(x: middle.x - geometry.well / 2, y: middle.y - geometry.well / 2,
                                          width: geometry.well, height: geometry.well),
@@ -757,7 +760,7 @@ struct ComposerPlan: Equatable, Sendable {
                             field: CGRect(x: keyboard.x, y: middle.y - line / 2, width: 0, height: line),
                             send: CGPoint(x: width - outer - flank / 4, y: middle.y),
                             keyboard: keyboard,
-                            moreSlot: composer.flank.slot, sendSlot: composer.flank.slot)
+                            moreSlot: composer.flank.slot, sendSlot: composer.flank.slot, jump: jump)
     }
 
     /// `marks` is the taller of the two controls and `line` the field at one line; `written`

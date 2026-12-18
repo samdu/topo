@@ -186,42 +186,43 @@ final class TopoPlacementTests: XCTestCase {
         app.terminate()
     }
 
-    /// Scrolled far up a long transcript, the way back to the newest turn is drawn over the pane
-    /// with Topo off it; a press on it takes the transcript to its end, where it was before the
-    /// scroll, and it goes. The scroll tells the chat of the line once each way, however many
-    /// frames it took (`ChatReport.jumpCrossings`). The look's line is a quarter of a screen, so
-    /// the fixture is long enough to cross it.
+    /// Scrolled far up a long transcript, the way back to the newest turn is offered in the pane,
+    /// beside the way to the keyboard; a press on it takes the transcript to its end, where it was
+    /// before the scroll, and it goes. The scroll tells the chat of the line once each way, however
+    /// many frames it took (`ChatReport.jumpCrossings`). The look's line is a quarter of a screen,
+    /// so the fixture is long enough to cross it.
     func testTheWayBackAppearsFarUpAndTakesTheTranscriptToItsEnd() throws {
-        let app = ChatReading.launch(transcript: "full", tuning: "",
-                                     look: #"{"composer": {"jump": {"screens": 0.25}}}"#)
+        let app = ChatReading.launch(transcript: "full", tuning: "", look: #"{"composer": {"jumpScreens": 0.25}}"#)
         XCTAssertTrue(ChatReading.microphone(app).waitForExistence(timeout: 60))
         let jump = app.buttons["composer-jump"]
+        let transcript = app.scrollViews.firstMatch
+        // A fixture is drawn from its top, so up the screen first, to the transcript's end.
+        let launched = try settled(app)
+        transcript.swipeUp(velocity: .fast)
+        transcript.swipeUp(velocity: .fast)
         let end = try settled(app)
+        // The content's end comes up the screen as the transcript goes down it, or it was there.
+        XCTAssertLessThanOrEqual(end, launched + 0.5, "the swipes took the transcript the wrong way")
         XCTAssertFalse(jump.exists, "offered at the end")
-        let crossings = ChatReading.chat(app)?.jumpCrossings ?? 0
+        let crossings = try XCTUnwrap(ChatReading.chat(app)?.jumpCrossings, "the chat reports no crossings")
 
         // Down the screen, twice: the transcript goes back to its top.
-        let transcript = app.scrollViews.firstMatch
         transcript.swipeDown(velocity: .fast)
         transcript.swipeDown(velocity: .fast)
         XCTAssertTrue(jump.waitForExistence(timeout: 10), "not offered at the top")
         XCTAssertEqual(jump.label, "Jump to the newest message")
-        // The content's end goes down the screen as the transcript goes back up it.
         XCTAssertGreaterThan(try settled(app), end + 100, "the transcript did not go up")
-        let (_, topo) = try ChatReading.wait(app, "standing with the way back drawn") { _, topo in
-            topo.jumpRect != nil && topo.standing
-        }
-        let drawn = try XCTUnwrap(topo.jumpRect)
-        let pane = try XCTUnwrap(topo.paneRect)
-        XCTAssertEqual(drawn.maxY, pane.minY - 10, accuracy: 0.5, "not the look's 10 points over the pane's top edge: \(topo)")
-        XCTAssertEqual(drawn.maxX, pane.maxX, accuracy: 0.5, "not at the pane's trailing end: \(topo)")
-        XCTAssertFalse(try XCTUnwrap(topo.box).intersects(drawn), "Topo is on the way back: \(topo)")
+        let keyboard = app.buttons["Type instead"]
+        XCTAssertGreaterThan(jump.frame.minX, keyboard.frame.maxX - 0.5, "not beside the way to the keyboard")
+        XCTAssertEqual(jump.frame.midY, keyboard.frame.midY, accuracy: 0.5, "not on the flank's line")
 
         jump.tap()
         let gone = NSPredicate(format: "exists == false")
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10), .completed,
                        "still offered after the press")
-        XCTAssertEqual(try settled(app), end, accuracy: 1, "the press did not take the transcript to its end")
+        // `scrollTo` with the bottom anchor rests the newest turn at the bottom edge; a swipe rests
+        // past it by the stack's own padding under it.
+        XCTAssertEqual(try settled(app), end, accuracy: 15, "the press did not take the transcript to its end")
         XCTAssertEqual(ChatReading.chat(app)?.jumpCrossings, crossings + 2,
                        "the scroll told the chat of something other than the line, once each way")
         app.terminate()

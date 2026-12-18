@@ -715,8 +715,6 @@ extension MascotRoam {
         var pin: [Double]?
         /// The well and the transcript's frame as he read them, in the same space.
         var well: [Double]?
-        /// The way back to the newest turn, while it is drawn.
-        var jump: [Double]?
         var visible: [Double]?
         /// Counts the reports the canvas has made, one more each time, so a reader polling the
         /// latest can tell it missed none.
@@ -785,7 +783,7 @@ extension MascotRoam {
                       hidden: hidden, swimming: swimming, covered: covered, moves: moves,
                       pane: field?.pane.map(numbers), placement: settings.placement.rawValue, dragging: dragging,
                       drags: drags, pin: [Double(settings.pin.x), Double(settings.pin.y)],
-                      well: field?.well.map(numbers), jump: field?.jump.map(numbers), visible: field.map { numbers($0.visible) },
+                      well: field?.well.map(numbers), visible: field.map { numbers($0.visible) },
                       decision: debugDecision)
     }
 
@@ -962,8 +960,7 @@ extension MascotScene.Value {
             keyboard = CGRect(x: 0, y: top, width: proxy.size.width, height: max(proxy.size.height - top, 0) + 10_000)
         }
         return MascotField(visible: proxy[visible], obstacles: obstacles.flatMap { proxy[$0] },
-                           pane: pane.map { proxy[$0] }, well: well.map { proxy[$0] }, jump: jump.map { proxy[$0] },
-                           keyboard: keyboard,
+                           pane: pane.map { proxy[$0] }, well: well.map { proxy[$0] }, keyboard: keyboard,
                            beside: beside.map { MascotField.Beside(frame: proxy[$0.frame], serial: $0.serial) },
                            stop: stop.map { $0.offsetBy(dx: -origin.x, dy: -origin.y) })
     }

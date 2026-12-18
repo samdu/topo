@@ -37,23 +37,20 @@ final class LookDocumentTests: XCTestCase {
                              "the walk found too few fields to be walking the whole look")
     }
 
-    /// The button a screen share is started from stays a size a finger takes.
-    /// The way back to the newest turn stays a size a finger takes, and is offered no nearer the
-    /// end than a quarter of a screen, where a flick past the end would raise it.
-    func testTheWayBackStaysInReachAndItsLineIsReadInItsRange() {
-        for side in [44.0, 88] {
-            XCTAssertEqual(LookDocument.read(#"{"composer": {"jump": {"size": \#(side)}}}"#).look.composer.jump.size, side)
-        }
+    /// How far above the end the way back is offered is read from a quarter of a screen to twenty.
+    func testTheWayBacksLineIsReadInItsRange() {
         for screens in [0.25, 20] {
-            XCTAssertEqual(LookDocument.read(#"{"composer": {"jump": {"screens": \#(screens)}}}"#).look.composer.jump.screens, screens)
+            XCTAssertEqual(LookDocument.read(#"{"composer": {"jumpScreens": \#(screens)}}"#).look.composer.jumpScreens, screens)
         }
-        for (key, value) in [("size", "43"), ("size", "89"), ("screens", "0.2"), ("screens", "21"), ("screens", "-1"), ("gap", "-1")] {
-            let read = LookDocument.read(#"{"composer": {"jump": {"\#(key)": \#(value), "symbol": "arrow.down"}}}"#)
-            XCTAssertEqual(read.look.composer.jump, Look.Composer.Jump(symbol: "arrow.down"), "\(key) \(value)")
-            XCTAssertEqual(read.notes.count, 1, "\(key) \(value)")
+        for value in ["0.2", "21", "-1", "\"far\"", "null"] {
+            let read = LookDocument.read(#"{"composer": {"jumpScreens": \#(value), "tintOpacity": 0.3}}"#)
+            XCTAssertEqual(read.look.composer.jumpScreens, Look().composer.jumpScreens, value)
+            XCTAssertEqual(read.look.composer.tintOpacity, 0.3, "the good field was taken down with \(value)")
+            XCTAssertEqual(read.notes.count, 1, value)
         }
     }
 
+    /// The button a screen share is started from stays a size a finger takes.
     func testTheBroadcastButtonStaysInReach() {
         for side in [44.0, 88] {
             XCTAssertEqual(LookDocument.read(#"{"settings": {"broadcastButton": \#(side)}}"#).look.settings.broadcastButton, side)

@@ -602,7 +602,7 @@ final class ComposerGeometryTests: XCTestCase {
 
     /// The chat's column as drawn in a window of `size`, with the pane, its parts, the well and
     /// the field's own text view, each in the window's space.
-    private func column(_ look: Look, row: Bool = true, card: Bool = false, line: Bool = false,
+    private func column(_ look: Look, row: Bool = true, card: Bool = false, line: Bool = false, jump: Bool = false,
                         words: String = "bins", size: CGSize = above, type: DynamicTypeSize = .large) throws -> Drawn {
         let drawn = Drawn()
         let view = ChatColumn(keyboard: row) {
@@ -616,7 +616,8 @@ final class ComposerGeometryTests: XCTestCase {
         } card: {
             if card { MemoryOfferCard(choose: {}, notNow: {}).background { frame("card", drawn) } }
         } pane: { room in
-            Composer(draft: Draft(text: .constant(words), typing: .constant(false), row: row), room: room)
+            Composer(draft: Draft(text: .constant(words), typing: .constant(false), row: row), room: room,
+                     jump: jump ? {} : nil)
                 .overlayPreferenceValue(ComposerFrames.Pane.self) { pane in
                     GeometryReader { proxy in
                         Color.clear.onChange(of: Self.global(pane, proxy), initial: true) { _, rect in drawn.pane = rect }
@@ -735,6 +736,60 @@ final class ComposerGeometryTests: XCTestCase {
             more = try XCTUnwrap(drawn.parts[.more])
             XCTAssertLessThanOrEqual(more.maxX, send.minX + 0.5, "draft.slot \(slot): the send is over the control")
         }
+    }
+
+    /// The way back to the newest turn, drawn: at rest on the smallest phone, inside the pane and
+    /// clear of the way to the keyboard, on the flank's line; in the row nowhere, since the row has
+    /// no room for it. Inside the pane it is inside what Topo is never drawn over.
+    func testTheWayBackIsDrawnInThePaneBesideTheWayToTheKeyboardAndNotInTheRow() throws {
+        let size = CGSize(width: 320, height: 568 - 20 - 44)
+        let resting = try column(look { _ in }, row: false, jump: true, size: size)
+        let pane = try XCTUnwrap(resting.pane)
+        let jump = try XCTUnwrap(resting.parts[.jump], "no way back at rest")
+        let keyboard = try XCTUnwrap(resting.parts[.keyboard])
+        XCTAssertGreaterThan(jump.width, 0, "the way back was cut to nothing on the smallest phone")
+        XCTAssertGreaterThanOrEqual(jump.minX, keyboard.maxX - 0.5, "the way back is over the way to the keyboard")
+        XCTAssertEqual(jump.midY, keyboard.midY, accuracy: 0.5)
+        XCTAssertTrue(pane.insetBy(dx: -0.5, dy: -0.5).contains(jump), "the way back \(jump) is outside the pane \(pane)")
+        let row = try column(look { _ in }, row: true, jump: true, size: size)
+        XCTAssertNil(row.parts[.jump], "the way back is drawn in the row")
+    }
+
+    /// At rest the way back stands in the trailing flank's outer half, a whole slot clear of the
+    /// way to the keyboard and inside the pane, on every phone; at each end of the look's ranges it
+    /// stands there or nowhere, and a flank too narrow for both leaves it out.
+    func testTheWayBackHasASlotOnlyWhereTheFlankHoldsIt() throws {
+        let marks = Look().composer.flank.slot
+        let plan = { (composer: Look.Composer, width: CGFloat) in
+            ComposerPlan.resting(composer, geometry: ComposerGeometry.of(composer, row: false), width: width, marks: marks, line: 20)
+        }
+        for screen in [320, 375, 393, 402, 440] as [CGFloat] {
+            let width = screen * Look.Composer().widthFraction
+            XCTAssertNotNil(plan(Look.Composer(), width).jump, "no way back on a \(screen)-point phone")
+        }
+        var cramped = Look.Composer()
+        cramped.spacing = 4000
+        XCTAssertNil(plan(cramped, 256).jump, "a way back in a flank with no room for it")
+        for spacing in [0, 25, 80, 4000] as [CGFloat] {
+            for slot in [8, 24, 80, 4000] as [CGFloat] {
+                for inset in [0, 16, 4000] as [CGFloat] {
+                    for width in [100, 256, 1093] as [CGFloat] {
+                        var composer = Look.Composer()
+                        composer.spacing = spacing
+                        composer.flank.slot = slot
+                        composer.horizontalInset = inset
+                        let laid = plan(composer, width)
+                        guard let jump = laid.jump else { continue }
+                        let what = "spacing \(spacing) slot \(slot) inset \(inset) width \(width)"
+                        XCTAssertGreaterThanOrEqual(jump.x - laid.keyboard.x, slot - 1e-6, "\(what): over the way to the keyboard")
+                        XCTAssertLessThanOrEqual(jump.x + slot / 2, width + 1e-6, "\(what): past the pane's end")
+                        XCTAssertEqual(jump.y, laid.keyboard.y, what)
+                    }
+                }
+            }
+        }
+        XCTAssertNil(ComposerPlan.row(Look.Composer(), draft: Look.Draft(), geometry: ComposerGeometry.of(Look.Composer(), row: true),
+                                      width: 365, marks: marks, line: 20) { _ in 20 }.jump, "a way back in the row")
     }
 
     /// At rest a spacing wider than the pane puts neither mark off it.

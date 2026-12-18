@@ -394,7 +394,7 @@ enum LookDocument {
         r.object("well") { well(&value.well, $0) }
         r.object("glyph") { glyph(&value.glyph, $0) }
         r.object("openJewel") { jewel(&value.openJewel, $0) }
-        r.object("jump") { jump(&value.jump, $0) }
+        r.screens("jumpScreens", &value.jumpScreens)
         r.saturation("dimmedSaturation", &value.dimmedSaturation)
         r.alpha("dimmedOpacity", &value.dimmedOpacity)
     }
@@ -427,14 +427,6 @@ enum LookDocument {
         r.outline("hairline", &value.hairline)
     }
 
-    private static func jump(_ value: inout Look.Composer.Jump, _ r: Reader) {
-        r.bounded("size", &value.size, in: 44...88)
-        r.length("gap", &value.gap)
-        r.symbol("symbol", &value.symbol)
-        r.font("font", &value.font)
-        r.screens("screens", &value.screens)
-    }
-
     private static func flank(_ value: inout Look.Composer.Flank, _ r: Reader) {
         r.font("font", &value.font)
         r.colour("ink", &value.ink)
@@ -450,6 +442,7 @@ enum LookDocument {
         r.symbol("camera", &value.camera)
         r.symbol("screen", &value.screen)
         r.symbol("keyboard", &value.keyboard)
+        r.symbol("jump", &value.jump)
         r.retired("keyboardDown")
         r.symbol("speaking", &value.speaking)
         r.symbol("muted", &value.muted)
@@ -620,7 +613,7 @@ enum LookDocument {
         }
 
         /// How far above the transcript's end the way back to it is offered, in screens of the
-        /// transcript's height: from a quarter, under which a flick past the end would raise it, to
+        /// transcript's height: from a quarter, so it is never offered over the last few lines, to
         /// twenty.
         func screens(_ key: String, _ value: inout CGFloat) {
             if let number = amount(key, in: 0.25...20, "a number of screens between 0.25 and 20") {
