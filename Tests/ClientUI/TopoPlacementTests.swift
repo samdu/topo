@@ -200,17 +200,22 @@ final class TopoPlacementTests: XCTestCase {
         // coming up it: at most eight swipes, more than the fixture's length takes.
         let launched = try settled(app)
         var end = launched
+        var swipes = 0
         for _ in 0..<8 {
             transcript.swipeUp(velocity: .fast)
+            swipes += 1
             let now = try settled(app)
             if abs(now - end) < 0.5 { break }
             end = now
         }
+        let atEnd = "launched at \(launched), the end at \(end) after \(swipes) swipes, scroll view \(transcript.frame)"
         // The content's end comes up the screen as the transcript goes down it, or it was there.
-        XCTAssertLessThanOrEqual(end, launched + 0.5, "the swipes took the transcript the wrong way")
+        XCTAssertLessThanOrEqual(end, launched + 0.5, "the swipes took the transcript the wrong way: \(atEnd)")
         let gone = NSPredicate(format: "exists == false")
-        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10), .completed,
-                       "offered at the end")
+        if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10) != .completed {
+            ChatReading.attach(app, "offered at the end", to: self)
+            XCTFail("offered at the end: \(atEnd), the mark at \(jump.frame)")
+        }
         let crossings = try XCTUnwrap(ChatReading.chat(app)?.jumpCrossings, "the chat reports no crossings")
 
         // Down the screen, twice: the transcript goes back to its top.
