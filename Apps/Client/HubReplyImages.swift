@@ -18,16 +18,16 @@ import TopoCore
 @MainActor
 final class HubReplyImages {
     /// The most bytes a picture may be: the chat's read limit, which is the hub's too.
-    static let limit = 8 * 1024 * 1024
+    nonisolated static let limit = 8 * 1024 * 1024
     /// How long one fetch of a record is given, as long as the guest's read.
-    static let patience: TimeInterval = 25
+    nonisolated static let patience: TimeInterval = 25
     /// How long a reply's picture stands in iCloud before its hub lets it go.
-    static let retention: TimeInterval = 24 * 60 * 60
+    nonisolated static let retention: TimeInterval = 24 * 60 * 60
     /// How long a picture not yet there is asked for again, from when this device first drew
     /// its reply, by this device's own clock.
-    static let window: TimeInterval = 2 * 60
+    nonisolated static let window: TimeInterval = 2 * 60
     /// How often it is asked for again within the window.
-    static let every: Duration = .seconds(5)
+    nonisolated static let every: Duration = .seconds(5)
 
     /// Who wrote a reply, as far as the image is concerned.
     enum Writer: Equatable, Sendable {
