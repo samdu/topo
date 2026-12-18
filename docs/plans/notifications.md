@@ -364,6 +364,7 @@ Hours are an engineer's, and exclude the suites' wall time.
     - Review Focus 2, 5, 6, 7, 9 (phone and hub).
     - Device box: the PM's question from the hub, with the phone locked in a pocket, answered OK on the watch and returned by `wait` on the hub. This is #967's *Done when*.
 5. **The buttons that do, on the phone and the hub** (about 17 h).
+    - **In the next sprint, not this one:** the owner is still considering what a notice's buttons should do.
     - One piece for the same reason: a button's `run` or `request` does the same whether the phone's mind or the hub's asked.
     - `run`, `request`, `turn`, `url` and `open` in step 5 on the phone, under the 25 s bound.
     - A notice sent by remote call, judged as a hub notice.
