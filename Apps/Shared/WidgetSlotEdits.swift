@@ -302,7 +302,7 @@ struct WidgetSlotEdits: Sendable {
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family), \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) of kept PNGs a slot,
     and a family's timeline archive, estimated, \(WidgetArchive.megabytes(WidgetArchive.budget)): WidgetKit draws past \(WidgetArchive.megabytes(WidgetArchive.ceiling)) a blank box. A mark or a
-    minutes text makes \(WidgetArchive.entryLimit) entries, each drawn whole, so gauges (the heaviest node), chart lines and words beside
+    minutes text has the tree counted at \(WidgetArchive.entryLimit) entries, each drawn whole, so gauges (the heaviest node), chart lines and words beside
     one count \(WidgetArchive.entryLimit) times over; what passes is cut with a note.
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
     {"kind": "run", "topo": [...]} runs any one topo call with no turn, judged at set by its tool's own reader;

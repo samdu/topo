@@ -92,10 +92,11 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(count(try tree(reading, .systemMedium), "gauge"), 27)
     }
 
-    /// Two charts of 500 points and 54 gauges beside a mark, 11 KB as the mind writes it: on the
-    /// simulator's own WidgetKit it archived at 9,787,928 bytes over 31 entries, under chronod's
-    /// ceiling there by 3% and past it at the rate the phone archives. The second chart and the
-    /// gauges are cut until the estimate is within the budget.
+    /// A mark and then two charts of 500 points and 54 gauges, 11 KB as the mind writes it: on the
+    /// simulator's own WidgetKit it archived at 9,787,928 bytes over 31 entries, 7% under chronod's
+    /// ceiling there and past it at the rate the phone archives. The second chart and the gauges
+    /// past the budget are cut, and the mark, read first, is kept with its 32 entries. (Cut in the
+    /// order read, a mark read after the budget is spent is cut too, and the tree is one entry.)
     func testChartsAndGaugesBesideAMarkAreCutToTheBudget() throws {
         func line(_ seed: Int) -> String {
             "[" + (0..<100).map { "[\($0),\(($0 * 37 + seed * 11) % 100)]" }.joined(separator: ",") + "]"
@@ -105,14 +106,46 @@ final class WidgetDocumentTests: XCTestCase {
         let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
         let rows = Array(repeating: #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#, count: 6)
         let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
-        let text = #"{"version": 1, "families": {"systemLarge": {"kind": "vstack", "children": [\#(([chart, chart] + rows + [mark]).joined(separator: ", "))]}}}"#
+        let text = #"{"version": 1, "families": {"systemLarge": {"kind": "vstack", "children": [\#(([mark, chart, chart] + rows).joined(separator: ", "))]}}}"#
         XCTAssertLessThanOrEqual(text.utf8.count, WidgetDocument.byteLimit)
         let reading = WidgetDocument.read(text)
         let kept = try tree(reading, .systemLarge)
         XCTAssertEqual(count(kept, "chart"), 1)
         XCTAssertLessThan(count(kept, "gauge"), 54)
-        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("families.systemLarge.children[1] is cut: ") }, "\(reading.notes)")
+        XCTAssertEqual(count(kept, "progress"), 1, "the mark is kept")
+        XCTAssertEqual(WidgetArchive.entries(kept), WidgetArchive.entryLimit)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("families.systemLarge.children[2] is cut: ") }, "\(reading.notes)")
         XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+    }
+
+    /// A text counted in `minutes` makes the entries as a mark does, here as a button's label
+    /// written as one node rather than a list: the gauges beside it are cut as they are beside a
+    /// mark, so what `set` says is what every device's read of the kept copy draws.
+    func testMinutesInALabelOfOneNodeCountAsATimeline() throws {
+        let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
+        let rows = Array(repeating: #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#, count: 6)
+        let bus = #"{"kind": "button", "id": "bus", "label": {"kind": "text", "date": "2026-12-18T12:00:00Z", "dateStyle": "minutes"}, "action": {"kind": "open"}}"#
+        let reading = read(#"{"kind": "vstack", "children": [\#((rows + [bus]).joined(separator: ", "))]}"#, family: "systemLarge")
+        let kept = try tree(reading, .systemLarge)
+        XCTAssertLessThan(count(kept, "gauge"), 54)
+        XCTAssertTrue(reading.notes.allSatisfy { $0.contains("(32 entries, for its mark or minutes,") }, "\(reading.notes)")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families[.systemLarge], kept, "the kept copy draws what set said")
+    }
+
+    /// An image cut for the archive is not one of the document's four, so it takes no other
+    /// family's image down with it.
+    func testAnImageCutForTheArchiveLeavesTheOthersTheirImages() throws {
+        let gauge = #"{"kind": "gauge", "value": 0.4}"#
+        let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
+        let images = ["a", "b", "c", "d"].map { #"{"kind": "image", "name": "\#($0)"}"# }
+        let large = #"{"kind": "vstack", "children": [{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 20).joined(separator: ", "))]}, {"kind": "text", "text": "\#(String(repeating: "w", count: 160))"}, \#(mark), \#(images.joined(separator: ", "))]}"#
+        let reading = WidgetDocument.read(#"{"version": 1, "families": {"systemLarge": \#(large), "systemSmall": {"kind": "image", "name": "logo"}}}"#)
+        XCTAssertEqual(count(try tree(reading, .systemLarge), "image"), 0, "\(reading.notes)")
+        XCTAssertEqual(try tree(reading, .systemSmall), .image(.init(name: "logo")))
+        XCTAssertFalse(reading.notes.contains { $0.contains("past the 4 images") }, "\(reading.notes)")
     }
 
     // MARK: A clear background

@@ -1132,8 +1132,10 @@ final class WidgetReader {
             case "image": images = true
             default: break
             }
+            // A control's label may be one node rather than a list of them, as the reader takes it.
             for key in ["children", "label"] {
-                for child in object[key] as? [Any] ?? [] { if let child = child as? [String: Any] { scan(child) } }
+                let held = object[key].map { ($0 as? [Any]) ?? [$0] } ?? []
+                for child in held { if let child = child as? [String: Any] { scan(child) } }
             }
         }
         scan(tree)
@@ -1333,6 +1335,8 @@ final class WidgetReader {
         case "button", "toggle", "link": WidgetArchive.control
         default: nil
         }
+        // A control dropped after its label was read gives back its label's bytes with its own.
+        let before = weight
         if let holder, !charge(holder, path) { return nil }
         let fields = Fields(object, path, self)
         let made: WidgetNode?
@@ -1352,10 +1356,14 @@ final class WidgetReader {
         }
         fields.finish()
         guard let made else {
-            if let holder { weight -= holder }
+            weight = before
             return nil
         }
-        if holder == nil, !charge(WidgetArchive.cost(made), path) { return nil }
+        if holder == nil, !charge(WidgetArchive.cost(made), path) {
+            // An image cut for the archive is not one of the document's images.
+            if case .image = made { images -= 1 }
+            return nil
+        }
         nodes += 1
         return made
     }
