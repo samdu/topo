@@ -51,11 +51,11 @@ Each entry is pinned to the test that catches it, in the slice named.
     - Pin: `NoticeActionsTests.landedButLostCreateStillActs` on `HoldingDatabase.holdNextSave(landing: true)` (slice 4).
 3. **A button's action done twice.**
     - The doer marks the record done, by compare-and-set, before it acts. A redelivered response, a second push or the hub's sweep therefore acts at most once.
-    - Pins: `NoticeActionsTests.redeliveredResponseActsOnce` and `HubNoticeTests.pushAndSweepActOnce` (slices 6, 7).
+    - Pins: `NoticeActionsTests.redeliveredResponseActsOnce` and `HubNoticeTests.pushAndSweepActOnce` (slice 5).
 4. **An action done late.**
     - The doer acts only within 10 minutes of the tap, by the tap's time on the record. Past that, it marks the answer `late` and does nothing.
     - The phone's owed retry and the hub's sweep are both held to this.
-    - Pins: `NoticeActionsTests.lateAnswerNotActed` and `HubNoticeTests.sweepPastTenMinutesNotActed` (slices 6, 7).
+    - Pins: `NoticeActionsTests.lateAnswerNotActed` and `HubNoticeTests.sweepPastTenMinutesNotActed` (slice 5).
 5. **A tap after the expiry.**
     - The notice carries its expiry: in the app group for a phone notice, and in the push for a hub notice.
     - A tap after it creates the answer as the default, `expired`, never as the tap's button.
@@ -68,8 +68,8 @@ Each entry is pinned to the test that catches it, in the slice named.
     - The handler judges the rule again from the notice. It reads "unlocked" as the phone's protected data being available at the handler's start: `isProtectedDataAvailable` "is [false] if data protection is enabled and the device is currently locked" ([isProtectedDataAvailable](https://developer.apple.com/documentation/uikit/uiapplication/isprotecteddataavailable)). It does nothing for a response without it. So a sensitive button tapped on the watch while the phone is locked in a pocket does nothing and says so on its tap line.
     - A `run` on a tap that did not come unlocked runs on the table that refuses a lock's or a door's `home` target (`WidgetActions`' `table`). One that came unlocked runs on `unlockedTable`, which sets them, as `WidgetTaps` chooses for a widget.
     - The unlock reading is journalled with the tap. A retry takes it from the journal and judges no unlock again, so a tap that did not come unlocked never runs on `unlockedTable` at a later foreground, and a sensitive tap that did is not dropped by a retry while the phone is locked.
-    - Pins add `NoticeActionsTests.unlockedLockTargetRuns` and `retryKeepsTapsUnlockReading` (slice 6).
-    - Pins: `NoticeActionsTests.sensitiveWithoutUnlockDoesNothing` and `NotifyToolTests.actionCarriesUnlock` (slices 4, 6).
+    - Pins add `NoticeActionsTests.unlockedLockTargetRuns` and `retryKeepsTapsUnlockReading` (slice 5).
+    - Pins: `NoticeActionsTests.sensitiveWithoutUnlockDoesNothing` and `NotifyToolTests.actionCarriesUnlock` (slices 4, 5).
 7. **A notice outliving its login.**
     - Notices, owed answers and `turn` presses are kept under the door's login (`ShareStore`, as `TimerPresses` keeps a press), not under the in-memory epoch.
     - Sign-out removes them and their notifications (`LoginLife.onEnd`).
@@ -78,8 +78,8 @@ Each entry is pinned to the test that catches it, in the slice named.
 8. **A hub notice reaching what the hub may not.**
     - A hub notice's `run` is judged against `RemoteCallRunner.allowed` at the send and again at the doing.
     - A notice the hub sends through `topo --device iphone notify` is judged on the phone with the same rules as a hub notice, since the call says it came from the hub.
-    - Pins: `HubNoticeTests.runOutsideAllowedRefused` and `NotifyToolTests.remoteCallNoticeJudgedAsHubs` (slices 7, 6).
-9. **Words in a log.** A tap line or mark carries the notice id, the button id, the kind and the status. It never carries a title, the detail, a URL, a header or a body. Pins: `NoticeActionsTests.tapLineCarriesNoWords` and `HubNoticeTests.markCarriesNoWords` (slices 4, 5).
+    - Pins: `HubNoticeTests.runOutsideAllowedRefused` and `NotifyToolTests.remoteCallNoticeJudgedAsHubs` (slice 5).
+9. **Words in a log.** A tap line or mark carries the notice id, the button id, the kind and the status. It never carries a title, the detail, a URL, a header or a body. Pins: `NoticeActionsTests.tapLineCarriesNoWords` and `HubNoticeTests.markCarriesNoWords` (slice 4).
 10. **A `turn` button that becomes two turns or none.**
     - It is kept as a timer's press is: a `Share` under a nonce minted once for the tap and journalled with the owed answer, drained through the store.
     - The share is kept before the answer is marked done. A turn's retry never keeps it again blindly. It settles in this order, before the 10-minute window of Review Focus 4 is applied:
@@ -92,7 +92,7 @@ Each entry is pinned to the test that catches it, in the slice named.
     - `ShareStore.keep` is also made idempotent, as a guard. After its door check, and for a share of the door's login, it asks under its lock whether a share of that nonce is already there, before any capacity check. If one is, the keep succeeds and writes nothing. Today it moves a second staging folder onto the first and throws.
     - The share is of a new kind, `.notice`, with the notice and the button in `from` and the mind's words for the button in `text`, kept at the send under the door's login as a timer's are. Its marking line is `notice <id>: <button title>`, ahead of the words.
     - A keep the store refuses (`tooMany`, signed out) marks the answer done with a failed status. That happens only when no share of the nonce stands, which is checked before the refusal, so a failed status never goes with a turn that is sent.
-    - Pins: `NoticeActionsTests.turnTapIsOneTurn` (a redelivery and a second drain), `turnKeptThenKilledBeforeDone`. That test covers the restart at the boundary in four cases: the share still kept, already drained, kept in a full queue, and retried past the 10-minute window. Each case asserts the answer's status, that exactly one turn reaches the line, and that no share is left in the store. and `turnRefusedByStoreSaysSo` (slice 6).
+    - Pins: `NoticeActionsTests.turnTapIsOneTurn` (a redelivery and a second drain), `turnKeptThenKilledBeforeDone`. That test covers the restart at the boundary in four cases: the share still kept, already drained, kept in a full queue, and retried past the 10-minute window. Each case asserts the answer's status, that exactly one turn reaches the line, and that no share is left in the store. and `turnRefusedByStoreSaysSo` (slice 5).
 11. **A button drawn that the notice does not hold.** The content extension and the watch controller draw buttons only from a payload `NoticeButtons` reads whole, and draw none from one it refuses or finds cut. The watch controller draws no foreground button. Pins: `NoticeButtonsTests.cutPayloadDrawsNoButtons` and `NoticeButtonsTests.watchDrawsNoForegroundButton` (slice 1).
 
 ## The forms
@@ -323,8 +323,8 @@ Its fake, now private to `PhoneToolsTests.swift`, moves to a file of its own in 
 **Three device rounds** on an iPhone and a paired Apple Watch:
 
 - slice 2's round, which settles the seven questions and the route;
-- slice 5's round, the PM's question end to end;
-- slice 7's round, the hub's `request` and the measured background allowance.
+- slice 4's round, the PM's question end to end;
+- slice 5's round, the hub's `request` and the measured background allowance.
 
 Double tap needs an Apple Watch Series 9 or Ultra 2 ([UNNotificationAction](https://developer.apple.com/documentation/usernotifications/unnotificationaction)).
 
@@ -354,34 +354,31 @@ Hours are an engineer's, and exclude the suites' wall time.
     - `NoticeAnswer` in TopoCore: its outcomes (`answered`, `withdrawn`, `expired`, `late`), the sender, the nonce, done by compare-and-set, the status.
     - The hub's subscription on it.
     - Review Focus 1. Built beside slices 1 and 2.
-4. **The phone's answers** (about 12 h).
+4. **The answers, on the phone and the hub** (about 18 h).
+    - One piece, because a feature works the same wherever the mind runs: a notice asked from the phone's mind and one asked from the hub's are answered, listed, waited on and withdrawn by the same forms.
     - The phone's remaining forms; notices kept under the door's login, and the sign-out teardown.
     - `NoticeActions` steps 1–4 and 6: the journal, the owed retry, the expiry, the unlock.
-    - `answer`, `answers`, `wait`, `cancel`, and the removal of answered notices.
-    - The springboard UI case, if it holds.
-    - Review Focus 2, 5, 6, 7, 9.
-5. **The hub's answers** (about 8 h).
-    - The hub's forms; `answer`, `answers`, `wait` and `cancel` on the hub.
+    - `answer`, `answers`, `wait` and `cancel` on the phone and on the hub, and the removal of answered notices.
     - The answer's push and the sweep, the expiry's default written by the sweep.
-    - Review Focus 9 (hub).
+    - The springboard UI case, if it holds.
+    - Review Focus 2, 5, 6, 7, 9 (phone and hub).
     - Device box: the PM's question from the hub, with the phone locked in a pocket, answered OK on the watch and returned by `wait` on the hub. This is #967's *Done when*.
-6. **The phone's buttons that do** (about 8 h).
-    - `run`, `request`, `turn`, `url` and `open` in step 5, under the 25 s bound.
+5. **The buttons that do, on the phone and the hub** (about 17 h).
+    - One piece for the same reason: a button's `run` or `request` does the same whether the phone's mind or the hub's asked.
+    - `run`, `request`, `turn`, `url` and `open` in step 5 on the phone, under the 25 s bound.
     - A notice sent by remote call, judged as a hub notice.
-    - Review Focus 3 and 4 (phone), 6, 8 (remote call), 10.
-7. **The hub's buttons that do** (about 10 h).
     - The hub doing a hub notice's `run` and `request`, through a macOS build of `ControlRequest.perform`, which is iOS-only today.
-    - Review Focus 3, 4 and 8 (hub).
+    - Review Focus 3, 4 and 8 (phone, remote call and hub), 6, 10.
     - Device boxes:
         - A `request` button the hub sends to a host on the home network while the phone is away from it.
         - A sensitive phone-notice button pressed on the lock screen asks for Face ID first.
         - The measured background allowance, recorded in the PR.
 
-**About 62 engineer-hours over seven PRs.** Adding a Codex round each (a second on the three largest, about 2 h of an engineer's time apiece) and the three device rounds (about 3 h each for the build, the issue and the follow-up) brings it to about 90 hours. Follow-ups A, B and C, if wanted, add about 20 h.
+**About 59 engineer-hours over five PRs.** Adding a Codex round each (a second on the three largest, about 2 h of an engineer's time apiece) and the three device rounds (about 3 h each for the build, the issue and the follow-up) brings it to about 84 hours. Follow-ups A, B and C, if wanted, add about 20 h.
 
 **If slice 2 takes the fallback:**
 
-- slice 5 gains the phone posting the hub's record, about the same size as the push encoding it replaces;
+- slice 4 gains the phone posting the hub's record, about the same size as the push encoding it replaces;
 - slice 1's watch scene is dropped, about 3 h less.
 
 ## What cannot be done
