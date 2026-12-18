@@ -60,11 +60,11 @@ Each entry is pinned to the test that catches it, in the slice named.
 1. **Preview and live judging differently.**
     - `start` and `preview` share one preparation (`ActivityTool.prepare`: read, poll, `ActivityPayload.fit`), and the pictures are drawn from the fitted state.
     - `SLOT` is required, so the attributes the budget counts are the start's. `started` is encoded at its longest, so a preview is never judged more leniently than the start that follows it.
-    - Pin: `ActivityPreviewTests.previewsWhatStartWouldSend` (slice 2). It runs each of `ActivityTool.examples`, the labels-dropped tracker of `ActivityDocumentTests` and an over-budget document through both. It asserts that the drawn state is the fitted one (no labels) and that the two refusals match.
+    - Pin: `ActivityPreviewTests.previewsWhatStartWouldSend` (slice 3). It runs each of `ActivityTool.examples`, the labels-dropped tracker of `ActivityDocumentTests` and an over-budget document through both. It asserts that the drawn state is the fitted one (no labels) and that the two refusals match.
 2. **The widget's judging.**
     - `widget preview` runs `set`'s whole judging (`WidgetSlotEdits`): the slot's name, `_default` refused, `slotLimit`, a refused `run` rewritten to `open` with `unlock` set. It draws the document as `set` would keep it.
     - The families drawn are those the extension declares (`TopoSurfaceWidget.families`) for which `tree(for:)` gives a tree. Each tile says whether its tree is the family's own or the `default`'s.
-    - Pin: `WidgetPreviewTests.judgesAsSet` and `.drawsTheFamiliesSetWould` (slice 3).
+    - Pin: `WidgetPreviewTests.judgesAsSet` and `.drawsTheFamiliesSetWould` (slice 2).
 3. **Preview and live drawing differently.**
     - Every layout wrapper the extensions put round a region or a slot, and the background colour, move into `Apps/Shared`, and both the extensions and the preview call them. The wrappers are the lock screen's `.padding()`, the expanded island's `.padding(.horizontal, 4)` and the small family's `smallInset`.
     - Pin: `PresentationInsetTests` (slice 1) measures each wrapper rather than comparing pictures. It takes the rendered size of each region and family through the shared presentation, minus the bare view's, and checks it against the insets the extension draws at slice 1's base: `.padding()` on the lock screen, 4 on each side of the expanded island, and `smallInset`. Reference images re-recorded in the same PR could not catch a lost wrapper; a measured inset does.
@@ -73,16 +73,16 @@ Each entry is pinned to the test that catches it, in the slice named.
 4. **A preview that does something.**
     - A preview starts no activity and reserves no slot (`ActivityKeeper.reserve`). A preview waiting on a poll never makes a `start` fail with "starting".
     - It writes no slot, record (beyond slice 4's own) or app-group file, calls no `SurfaceWrites.expect`, reloads no timeline, asks for no local network access, makes no cue and runs no control.
-    - Pin: `ActivityPreviewTests.previewTouchesNothing` and `WidgetPreviewTests.previewTouchesNothing`, over the fake host, the keeper, `SurfaceStore`, `SurfaceWrites` and the reloader (slices 2, 3).
+    - Pin: `ActivityPreviewTests.previewTouchesNothing` and `WidgetPreviewTests.previewTouchesNothing`, over the fake host, the keeper, `SurfaceStore`, `SurfaceWrites` and the reloader (slices 3, 2).
 5. **A preview under an ended login.**
     - Both tools take the call's mark (`ToolCall.context`). `WidgetTool` takes none today **(code)**, and the preview gains it.
     - The mark is judged after the last await, the render's and the PNG encode's included, before the first file is written.
-    - Pin: `ActivityPreviewTests.endedLoginWritesNothing` and `WidgetPreviewTests.endedLoginWritesNothing`, ending the login inside the poll and inside the encode (slices 2, 3).
+    - Pin: `ActivityPreviewTests.endedLoginWritesNothing` and `WidgetPreviewTests.endedLoginWritesNothing`, ending the login inside the poll and inside the encode (slices 3, 2).
 6. **The files.**
     - Each picture is written through `HomeFile` under `previews/`, named `<UTC to the second>-<slot>-<surface>-<8 random hex>.png`, never over a file already there. A name already taken is drawn again rather than answered with the old path, as `topo photos` does **(code)**.
     - The tool removes only names of that pattern, one by one with no link followed, never by `HomeFile.clear`, which is only for a folder that holds nothing but the app's own **(code)**. It removes them at the login's end (`LoginLife.onEnd`, as the screen's copies go) and after 7 days.
     - Pin: `PreviewFileTests.twoPreviewsInOneSecondAreTwoFiles`, `.removesOnlyItsOwn` (a guest file of another name left alone) and `.goesWithTheLogin` (slice 2).
-7. **A picture the person cannot read.** Each surface is its own image, drawn on a canvas as wide as the chat's column at that surface's true size, so the column's fit draws it at 1:1. A tile taller than `imageMaxHeight` is the one exception: `systemLarge` is drawn smaller and its caption says so. Pin: `PreviewSheetTests.canvasIsTheColumn` for every surface (slice 2).
+7. **A picture the person cannot read.** Each surface is its own image, drawn on a canvas as wide as the chat's column at that surface's true size, so the column's fit draws it at 1:1. A tile that does not fit is drawn smaller and its caption says by how much: `systemLarge`, taller than `imageMaxHeight`, and on a 393-point phone `systemMedium` too, since the reply column there is 291 points (the screen less the transcript's 16-point margins and the 70 kept beside Topo's replies) **(code)**. Pin: `PreviewSheetTests.canvasIsTheColumn` for every surface (slice 2).
 8. **A blank picture.** A tile with no ink is "preview drew nothing" for its surface, not a file. Pin: `PreviewSheetTests.blankIsAFailure`, with an empty node tree drawn off screen (slice 2).
 9. **A picture that reads as the real thing.** Every image carries its surface's name, its size in points, its appearance (light or dark) and the word *approximate* where §4 says so. Pin: `PreviewSheetTests.everyTileIsLabelled`, which reads the sheet's layout, not its pixels (slice 2).
 10. **A preview asked for from the hub.**
@@ -229,15 +229,17 @@ Hours are an engineer's, excluding suite wall time.
     - The snapshot suites draw through the shared presentation.
     - No behaviour change. Review Focus 3. No device box.
     - Waits on #971 merging, since it moves the same code.
-2. **`topo activity preview`** (about 9 h).
-    - `PreviewSheet`: canvases, tiles, captions, appearance.
+2. **`topo widget preview`, and the sheet it draws on** (built first, ahead of the activity's: the owner's need is a widget seen without leaving the app).
+    - `PreviewSheet`: canvases, tiles, captions, appearance, made for any surface, so the activity's preview hands it its regions with nothing reworked.
     - The files and their removal, and help.
-    - Review Focus 1, 3, 4, 5, 6, 7, 8, 9, 10.
-    - Device box: *the tea example and a tracker, previewed in the chat and then started: the lock screen, the island and the watch's Smart Stack look like the pictures, apart from what each picture says is approximate.*
-3. **`topo widget preview`** (about 6 h).
-    - Every family the extension declares that the document fills, the slot's images, and the watch's families.
-    - Review Focus 2, 4, 5, 10.
-    - Device box: *a widget previewed in the chat and then set: a home-screen widget, a lock-screen rectangular one and a watch complication look like the pictures, apart from what each says is approximate.*
+    - Every family the phone's extension declares that the document fills, and the slot's images. The watch's families are left for slice 3 (their sizes are still to be read from Apple's specifications).
+    - Review Focus 2, 3 (`tilesAreThePresentation`), 4, 5, 6, 7, 8, 9 and 10, each for the widget.
+    - Device box: *a widget previewed in the chat and then set: a home-screen widget and a lock-screen rectangular one look like the pictures, apart from what each says is approximate.*
+3. **`topo activity preview`, and the watch's widget families** (about 7 h).
+    - Tiles for the activity's regions on slice 2's sheet, through `ActivityPresentation` and `ActivityTool.prepare`, and its files under slice 2's names.
+    - The watch's widget families, drawn with `WidgetContext.topoAsMark`.
+    - Review Focus 1, 3, 4, 5 and 10, each for the activity.
+    - Device box: *the tea example and a tracker, previewed in the chat and then started: the lock screen, the island and the watch's Smart Stack look like the pictures, apart from what each picture says is approximate; and a widget's watch complication looks like its picture.*
 4. **The hub's half** (about 9 h, after #989's two slices).
     - The phone's remote-call path to `Attachment` records.
     - The hub's `preview` forms placing them in the mind's home, and the sweep.
@@ -246,6 +248,8 @@ Hours are an engineer's, excluding suite wall time.
     - Device boxes:
         - *with the mind on the hub, ask for a widget preview in the phone's chat: the pictures appear, and match the same document previewed with the mind on the phone;*
         - *leave the phone locked on a table for ten minutes while the engineer's script previews from the hub 20 times: nothing to do but leave it.* The PR records the numbers.
+
+**What is left once slice 2 merges:** slice 3, slice 4 and #989. The two answers in §7 are this plan's recommendations, not yet the owner's: slice 4 is built on the first and Things on the second, and either is revised by changing those slices alone.
 
 **About 29 h in four PRs,** plus #989's 19 h before slice 4. With a Codex round each and three device rounds (about 3 h each), the two together come to about 55 h. The feature is reported done only when slice 4 has merged.
 

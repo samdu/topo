@@ -149,4 +149,27 @@ final class RemoteCallRunnerTests: XCTestCase {
             }
         }
     }
+
+    /// Review Focus 10 of docs/plans/preview-in-app.md. Mutant: `RemoteCallRunner.refusal` taken
+    /// out, so a Mac's `widget preview` draws into the phone's guest.
+    func testPreviewIsRefused() async throws {
+        let login = LoginLife()
+        let database = InMemoryRecordDatabase()
+        let widget = HeldTool("widget")
+        let runner = RemoteCallRunner(login: login, device: phone)
+        runner.install(tools: [widget], database: database)
+        runner.follow(signedIn: true)
+        let asking = try await ask(["widget", "preview", "demo", "{}"], in: database)
+        await runner.check(via: "push")
+        let answered = try await asking.value
+        XCTAssertEqual(answered.state, .done)
+        XCTAssertFalse(widget.entered, "a Mac's preview ran")
+        XCTAssertEqual(answered.status, Int64(ToolReply.refused))
+        // The rest of `widget` is still a Mac's to ask for.
+        let listing = try await ask(["widget"], in: database)
+        await runner.check(via: "push")
+        let listed = try await listing.value
+        XCTAssertTrue(widget.entered)
+        XCTAssertEqual(listed.status, 0)
+    }
 }
