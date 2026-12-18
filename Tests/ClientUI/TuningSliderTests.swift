@@ -26,16 +26,7 @@ final class TuningSliderTests: XCTestCase {
 
         let slider = try openTuning(app, badge: badge)
         slider.adjust(toNormalizedSliderPosition: 0.5)
-        // A drag reaching an app whose main thread is held can be lost, leaving the slider where it
-        // was: the app has been seen setting its audio session up again on the main thread mid-drag,
-        // on a lent Mac just after a Bluetooth audio device there dropped and came back. This is a
-        // retry, not a wait for readiness: the drag is made again only while the slider still
-        // reads the shipped value, twice more at most, and each one is logged; what the chat wears
-        // is still held below.
-        for _ in 0..<2 where !reads(slider, otherThan: shipped) {
-            print("adjusted the clearance slider again: it still read \(shipped)")
-            slider.adjust(toNormalizedSliderPosition: 0.5)
-        }
+        XCTAssertTrue(reads(slider, otherThan: shipped), "the slider did not move from \(shipped)")
         // The slider's value is its field's, in points; halfway along 0...64 is 32.
         let moved = try XCTUnwrap((slider.value as? String).flatMap(Double.init), "the slider has no value")
         XCTAssertNotEqual(moved, shipped, "the slider did not move")
