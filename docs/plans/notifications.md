@@ -201,12 +201,12 @@ If question 5 finds the watch handles a hub notice's tap itself, `TopoWatch` get
     - The buttons' titles: each up to 20 characters, joined by a separator a title cannot hold, under 100 characters for four.
     - Each button's flags, unlock and destructive, as one character each.
 - **Button ids** are positional in the push (`1` to `4`). The record maps them to the asker's ids, so `answer` and `wait` say `ok`.
-- **The detail:** the hub's goes on the record, not in the push. The phone puts it in the app group when it reads the record (the alert carries `content-available`, so a phone it wakes reads it, as `AlertPush` does today). The extension shows it when it is there, and otherwise the crumb.
+- **The detail:** the hub's goes on the record, not in the push. The phone puts it in the app group when it reads the record, on a push that wakes it (a subscription saved with `content-available`, as `AlertPush`'s is). The extension shows it when it is there, and otherwise the crumb.
 - **Plainly:** a hub notice opened on a phone that was not woken, or on the watch, shows the title, the crumb and the buttons, and no detail.
 - **A service extension is not taken.** A push with `shouldSendMutableContent` passes through a notification service extension, used "to modify the notification's content or download content related to the extension" before it is shown ([UNNotificationServiceExtension](https://developer.apple.com/documentation/usernotifications/unnotificationserviceextension), [shouldSendMutableContent](https://developer.apple.com/documentation/cloudkit/cksubscription/notificationinfo-swift.class/shouldsendmutablecontent)). It could fetch the record and put the whole detail in the body on a phone the push did not wake.
     - The cost is a third extension target, an App ID, and CloudKit and the store's reads inside it, under a time limit Apple does not state. That is about 8 h, follow-up C.
     - What it would change on the watch is unknown: Apple's pages do not say whether a forwarded notification carries the body the service extension wrote.
-- **Byte budget:** a maximal hub notice is about 450 bytes of fields beside the payload's own keys, under the 4 KB however wide its characters. Slice 2 sends one and a device box checks it arrives whole.
+- **Byte budget:** a maximal hub notice is under 1,200 bytes of fields beside the payload's own keys, under the 4 KB however wide its characters, since each field is bounded in bytes. Slice 2 sends one and a device box checks it arrives whole.
 
 **The hub does a hub notice's buttons.** The tapped device only creates the answer: it holds none of the hub's secrets and may be away from the home network. The hub reads open answers in two ways:
 
@@ -345,7 +345,7 @@ Hours are an engineer's, and exclude the suites' wall time.
     - The push encoding within its budget.
     - The hub's `topo notify --action` sending one.
     - The hub's `--detail` kept on the `Notice` record, so the type is deployed whole. Nothing on the phone copies or shows it yet: the content extension holds no app group, and giving it one is an entitlement the owner decides in the slice that shows the detail.
-    - The record's `head` carries the notice's id and the hub that sent it now, so a tap can name its sender without a fetch; its expiry and its default come with slice 5.
+    - The record's `head` carries the notice's id and the hub that sent it now, so a tap can name its sender without a fetch; its expiry and its default come with slice 4.
     - The subscription `notice-said` carries no `content-available`: nothing on the phone reads a hub notice's record yet. A subscription saved on an Apple ID is never updated (`RemotePushes` saves one only when it is missing), so the slice that wakes the phone for a hub notice saves one under a new id.
     - The tap still writes only a tap line, on both kinds of notice.
     - Device boxes: the seven questions of *The category and its buttons*, each worded for the person holding the phone and the watch. Questions 1 to 4, 6's forwarding half and 7 use a phone notice and ride the PR's own build; 5 and 6's hub half need a hub notice, which a released hub sends only once the `Notice` type is deployed to production, so they are a check after that deploy and the release.
