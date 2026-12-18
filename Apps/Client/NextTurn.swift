@@ -148,7 +148,9 @@ final class NextTurn {
     @discardableResult
     func edit(_ turn: Turn, in harness: Harness) -> Bool {
         guard !sending(in: harness) else { return false }
-        text = turn.text
+        // The words as said: a spoken turn's mark is not the person's, and what is sent from the
+        // row is typed.
+        text = SpokenMark.words(in: turn.text)
         typing = true
         return true
     }

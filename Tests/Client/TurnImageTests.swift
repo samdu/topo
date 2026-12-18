@@ -1,5 +1,6 @@
 import ImageIO
 import SwiftUI
+import TopoCore
 import TopoUserland
 import UniformTypeIdentifiers
 import XCTest
@@ -162,6 +163,16 @@ final class TurnImageTests: XCTestCase {
         XCTAssertGreaterThan(alone, plain + 100, "the picture was not drawn: \(alone) against \(plain)")
         XCTAssertLessThanOrEqual(alone, Look().markdown.imageMaxHeight + 1)
         XCTAssertGreaterThan(words, alone + 20, "the words over and under the picture were not drawn: \(words) against \(alone)")
+    }
+
+    /// A spoken turn's bubble draws its words and not its mark (`SpokenMark`): it is the height of
+    /// the same words typed, and a typed turn that says the mark is drawn as written.
+    func testASpokenTurnsBubbleDrawsItsWordsAlone() throws {
+        let words = "where are my keys?"
+        XCTAssertEqual(try height(PersonWords(text: SpokenMark.marked(words))), try height(PersonWords(text: words)))
+        let typed = SpokenMark.marker + "\n" + words
+        XCTAssertGreaterThan(try height(PersonWords(text: typed)), try height(PersonWords(text: words)),
+                             "a typed line that only begins like the mark lost it")
     }
 
     private func height(_ view: some View) throws -> CGFloat {

@@ -38,13 +38,15 @@ struct ActivityTool: Tool {
                      \(Int(ActivityKeeper.interval.components.seconds)) s while Topo runs — in front or holding background time — and
                      never while it is suspended: locked away, the activity reads "updated N ago" rather than moving;
           "families": a node tree per region, in topo widget's grammar: lockScreen, islandExpanded,
-                     islandCompactLeading, islandCompactTrailing, islandMinimal. A region without one draws the
-                     tracker, or Topo's mark. Text with "date" and "dateStyle": "timer" counts by itself, with no
+                     islandCompactLeading, islandCompactTrailing, islandMinimal, and small (the watch's Smart
+                     Stack). A region without one draws the tracker, or Topo's mark; small without one draws
+                     the tracker, else lockScreen, else the two compact regions side by side. Text with "date" and "dateStyle": "timer" counts by itself, with no
                      update, so a countdown needs none; a timer that sounds at zero is topo timer, not an activity;
           "until": ISO 8601, at most 12 h ahead: the activity is taken off then while Topo runs, or when Topo
                      next comes to the screen, and reads stale past it meanwhile;
           "tint": a Theme token or #RRGGBB, the activity's background;  "relevance": 0–100, its order.
-        Every region shows on a locked phone: put nothing private in one. No control and no image in an activity.
+        Every region shows on a locked phone and on the watch: put nothing private in one.
+        No control and no image in an activity.
         Budgets: \(ActivityDocument.payloadLimit) bytes for the state with the attributes (a long tracker keeps its steps and
         loses their labels), text \(WidgetDocument.accessoryTextLimit) characters, \(WidgetDocument.nodeLimit) nodes.
         An activity starts only while Topo is on the screen (status 1 otherwise); the system caps how many run,

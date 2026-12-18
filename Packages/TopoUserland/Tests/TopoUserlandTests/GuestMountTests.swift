@@ -6,8 +6,9 @@ import TopoUserland
 /// alone, replaced when it points elsewhere, and never put over something that is not a link. And
 /// the guest's own `mount(2)`, which never reaches the host
 /// (`patches/ish/0004-guest-mount-real-refused.patch`), and its own `umount(2)` of a tmpfs, which
-/// the app survives (`patches/ish/0008-tmpfs-umount.patch`), and `touch` on such a tmpfs
-/// (`patches/ish/0014-tmpfs-utime.patch`).
+/// the app survives (`patches/ish/0008-tmpfs-umount.patch`), `touch` on such a tmpfs
+/// (`patches/ish/0014-tmpfs-utime.patch`), and the shell's `read` builtin on a file there
+/// (`patches/ish/0019-procfs-tmpfs-poll-ready.patch`).
 final class GuestMountTests: XCTestCase {
     private let fm = FileManager.default
     private var hosts: [URL] = []
@@ -140,6 +141,19 @@ final class GuestMountTests: XCTestCase {
             + "cat \(point)/f; exec 3<&-; umount \(point) && echo unmounted; grep -c ' \(point) ' /proc/mounts")
         XCTAssertEqual(busy.output, "fresh\nrefused\nagain\nunmounted\n0\n", busy.errors)
     }
+
+    /// A file on a tmpfs the guest made is ready to read as soon as it is open, as Linux answers
+    /// `poll(2)` for it, so the shell's `read` builtin, which polls before each byte, reads it at
+    /// once (`patches/ish/0019-procfs-tmpfs-poll-ready.patch`). The read is bounded at 5 s, where a
+    /// poll that never answers would hold it for good.
+    func testTheReadBuiltinReadsATmpfsFileAtOnce() async throws {
+        let point = "/mnt/read-\(UUID().uuidString.prefix(8))"
+        let read = try await sh("mkdir -p \(point) && mount -t tmpfs tmpfs \(point) && echo kept > \(point)/f "
+            + "&& { timeout 5 sh -c 'read l < \(point)/f; echo \"[$l]\"' || echo \"status $?\"; }; umount \(point)")
+        XCTAssertEqual(read.output, "[kept]\n", read.errors)
+        XCTAssertEqual(read.status, 0, read.errors)
+    }
+
     /// `touch` on a tmpfs the guest made (`patches/ish/0014-tmpfs-utime.patch`): a name that is not
     /// there is created, since the filesystem's utime answers ENOENT for it and busybox's touch
     /// creates on that alone; a file that is there takes the time it is given; and `touch -c` of a

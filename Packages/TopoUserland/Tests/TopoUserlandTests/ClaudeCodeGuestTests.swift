@@ -5,7 +5,7 @@ import XCTest
 /// Claude Code in the booted guest. The kernel is process-global and a real relaunch is a fresh
 /// one with nothing mounted, so each launch a test plays is a mount point and a command name of its
 /// own; the binary is a stand-in script of a fixed size that says which version it is, except in
-/// the one test that runs the pinned binary itself.
+/// the one test that runs the pinned binary itself, once and then two at a time.
 final class ClaudeCodeGuestTests: XCTestCase {
     private var home: URL!
     private let fm = FileManager.default
@@ -136,7 +136,12 @@ final class ClaudeCodeGuestTests: XCTestCase {
     }
 
     /// The pinned binary itself, mounted where the app mounts it: the guest runs it by its name,
-    /// and it says it is the pinned version.
+    /// and it says it is the pinned version. Then two of it at once, as a nested `claude` beside
+    /// the resident would be: both started together, and each ends by its own word, not a signal
+    /// (a crash of Bun's shows as status 139 and `Segmentation fault at address 0x30`). There is
+    /// no credential, so each runs from startup to the auth check; that is startup, not a turn,
+    /// and one pair passing is a pass, not a proof. The kernel is process-global, so the pair
+    /// shares this test's one install rather than mounting the binary a second time.
     func testTheGuestRunsThePinnedClaudeCode() async throws {
         let (url, pin) = try Fixture.claude()
         let installed = try ClaudeCodeInstaller(binary: url, pin: pin).install(into: Guest.shared)
@@ -144,5 +149,23 @@ final class ClaudeCodeGuestTests: XCTestCase {
         let exit = try await run("claude --version")
         XCTAssertEqual(exit.status, 0, exit.errors)
         XCTAssertTrue(exit.output.hasPrefix("\(pin.version) "), "claude --version printed \(exit.output)")
+
+        let pair = try await run("""
+            claude -p ok </dev/null >/tmp/pair-a 2>&1 & a=$!
+            claude -p ok </dev/null >/tmp/pair-b 2>&1 & b=$!
+            wait $a; echo "a=$?"; wait $b; echo "b=$?"
+            """)
+        XCTAssertEqual(pair.status, 0, pair.errors)
+        for name in ["a", "b"] {
+            let said = try await run("cat /tmp/pair-\(name)").output
+            let status = pair.output.split(separator: "\n").first { $0.hasPrefix("\(name)=") }
+                .flatMap { Int($0.dropFirst(2)) }
+            XCTAssertNotNil(status, "no status for \(name): \(pair.output)")
+            XCTAssertTrue((0..<128).contains(status ?? -1),
+                          "\(name) of the pair ended by a signal: \(pair.output)\n\(said)")
+            XCTAssertFalse(said.localizedCaseInsensitiveContains("segmentation fault"), said)
+            // Claude Code 2.1.316's words with no credential; a pin bump may change them.
+            XCTAssertTrue(said.contains("Not logged in"), "\(name) of the pair should reach the auth check: \(said)")
+        }
     }
 }
