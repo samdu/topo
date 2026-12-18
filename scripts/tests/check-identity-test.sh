@@ -24,7 +24,8 @@ here, work = pathlib.Path(os.environ["HERE"]), pathlib.Path(os.environ["WORK"])
 check, settings = here / "check-identity.py", here.parent / "Distribution/TopoTest.xcconfig"
 TEAM = "4A5NSJ6Y3G"
 BUNDLES = {"": "", ".widgets": "PlugIns/TopoWidgets.appex", ".share": "PlugIns/TopoShare.appex",
-           ".broadcast": "PlugIns/TopoBroadcast.appex", ".assets": "Extensions/TopoAssets.appex",
+           ".broadcast": "PlugIns/TopoBroadcast.appex", ".notice": "PlugIns/TopoNotice.appex",
+           ".assets": "Extensions/TopoAssets.appex",
            ".watch": "Watch/TopoWatch.app", ".watch.widgets": "Watch/TopoWatch.app/PlugIns/TopoWatchWidgets.appex"}
 TOPO = ("zone.hexagon.topo", "Topo", "topo", "AppIcon")
 TEST = ("zone.hexagon.topo.test", "Topo Test", "topo-test", "AppIconTest")
@@ -52,8 +53,9 @@ def product(identity, signed=True, environment="Development", debuggable=True):
             info["WKCompanionAppBundleIdentifier"] = topo
         (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
         if signed:
-            said = {"application-identifier": f"{TEAM}.{topo}{suffix}", "get-task-allow": debuggable,
-                    GROUPS: [f"group.{topo}.watch" if suffix.startswith(".watch") else f"group.{topo}"]}
+            said = {"application-identifier": f"{TEAM}.{topo}{suffix}", "get-task-allow": debuggable}
+            if suffix != ".notice":
+                said[GROUPS] = [f"group.{topo}.watch" if suffix.startswith(".watch") else f"group.{topo}"]
             if suffix == "":
                 said[KEYCHAIN] = [f"{TEAM}.{topo}", f"{TEAM}.{topo}.connections"]
             if suffix in ("", ".watch"):
@@ -116,6 +118,9 @@ for suffix, path in BUNDLES.items():
     released = group.replace(TEST[0], TOPO[0])
     signed = {"application-identifier": [f"{TEAM}.{TOPO[0]}{suffix}"], GROUPS: [[released], [group, released], None],
               KEYCHAIN: [[f"{TEAM}.{TOPO[0]}.connections"]]}
+    if suffix == ".notice":
+        # In no group: its own is as wrong as the released app's.
+        signed[GROUPS] = [[group], [released]]
     if suffix == "":
         own = f"{TEAM}.{TEST[0]}"
         signed[KEYCHAIN] += [[own, f"{TEAM}.{TOPO[0]}.connections"], [own, f"{own}.connections", f"{TEAM}.{TOPO[0]}"],
