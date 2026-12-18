@@ -69,6 +69,9 @@ import UniformTypeIdentifiers
         // What is read: a nested file, by its absolute path or from the home.
         #expect(h.read(h.home.appending(path: "charts/a.png").path) == png)
         #expect(h.read("charts/a.png") == png)
+        // A `.` component is passed over.
+        #expect(h.read("./charts/a.png") == png)
+        #expect(h.read("charts/./a.png") == png)
         // A link at the file, at a folder on the way, and at the home itself.
         try FileManager.default.createSymbolicLink(atPath: h.home.appending(path: "link.png").path,
                                                    withDestinationPath: h.home.appending(path: "charts/a.png").path)
@@ -84,7 +87,7 @@ import UniformTypeIdentifiers
         try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
         try png.write(to: sibling.appending(path: "b.png"))
         try png.write(to: h.root.appending(path: "outside.png"))
-        for path in ["~/charts/a.png", "/etc/hosts", "../outside.png", "charts/../../outside.png", "./charts/a.png",
+        for path in ["~/charts/a.png", "/etc/hosts", "../outside.png", "charts/../../outside.png", ".",
                      "charts//a.png", sibling.appending(path: "b.png").path, h.root.appending(path: "outside.png").path, ""] {
             #expect(h.read(path) == nil, "\(path)")
         }
@@ -92,6 +95,25 @@ import UniformTypeIdentifiers
             Issue.record("not a path"); return
         }
         #expect(h.read(decoded) == nil)
+        // A "/" a mark joins into one Character is still a separator: a link behind one, and a
+        // `..` before one, both raw and as the reply's escapes read.
+        let elsewhere = h.root.appending(path: "elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try png.write(to: elsewhere.appending(path: "private.png"))
+        try FileManager.default.createSymbolicLink(atPath: h.home.appending(path: "x\u{0600}").path,
+                                                   withDestinationPath: elsewhere.path)
+        try png.write(to: h.root.appending(path: "\u{0301}x.png"))
+        try h.write(png, "y\u{0600}/c.png")
+        #expect(h.read("y\u{0600}/c.png") == png)
+        for path in ["x\u{0600}/private.png", h.home.path + "/x\u{0600}/private.png", "../\u{0301}x.png"] {
+            #expect(h.read(path) == nil, "\(path)")
+        }
+        for written in ["x%D8%80/private.png", "../%CC%81x.png"] {
+            guard case .file(let path) = ReplyImageSources.place(ofImage: written) else {
+                Issue.record("not a path: \(written)"); continue
+            }
+            #expect(h.read(path) == nil, "\(written)")
+        }
         // Not a regular file, or over the limit.
         #expect(mkfifo(h.home.appending(path: "fifo.png").path, 0o600) == 0)
         #expect(h.read("fifo.png") == nil)
@@ -207,6 +229,26 @@ import UniformTypeIdentifiers
         try await Task.sleep(for: .milliseconds(100))
         // The held save never landed, and the second was never begun.
         #expect(try await allPictures(inner).isEmpty)
+    }
+
+    @Test func aClosedSessionSavesNothingUntilALaterOneOpens() async throws {
+        let h = try Home()
+        try h.write(Self.png(4, 4), "a.png")
+        let db = InMemoryRecordDatabase()
+        let pictures = ReplyPictures(root: h.home, database: db, zone: db, device: Self.mac)
+        await pictures.close(2)
+        // A reply landing while the stop waits, and the stopped session opening late.
+        await pictures.take("![a](a.png)", nonce: "n1")
+        await pictures.landed(reply("![a](a.png)"), nonce: "n1")
+        await pictures.open(2)
+        await pictures.landed(reply("![a](a.png)"), nonce: "n2")
+        try await settle(pictures)
+        #expect(try await allPictures(db).isEmpty)
+        // The next session saves again.
+        await pictures.open(3)
+        await pictures.landed(reply("![a](a.png)"), nonce: "n3")
+        try await settle(pictures)
+        #expect(try await allPictures(db).map(\.id) == [ReplyImageSources.recordID(nonce: "n3", path: "a.png")])
     }
 
     @Test func theMarksCarryCountsAndNoPath() async throws {

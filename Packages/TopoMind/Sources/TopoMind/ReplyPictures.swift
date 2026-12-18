@@ -55,6 +55,11 @@ public actor ReplyPictures {
     private var saving: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     /// The stops so far: a read that ran across one holds nothing.
     private var stops = 0
+    /// Whether a reply landing may begin a save: false from a stop of the mind's session
+    /// (`close`) until a later session begins (`open`).
+    private var isOpen = true
+    /// The latest session a stop has closed: an earlier one opening late opens nothing.
+    private var closedThrough = Int.min
 
     /// How long one save is given: a request with no bound would hold a picture's task for ever.
     public static let requestBound: TimeInterval = 30
@@ -73,12 +78,13 @@ public actor ReplyPictures {
     // MARK: - Before the append
 
     /// Reads and shrinks the pictures `reply` names and holds them under `nonce`, before the reply
-    /// is appended: a file rewritten after the reply cannot reach its record. The reads run on a
-    /// queue of their own (`reading`), never the cooperative pool, and `take` returns at
-    /// `readBound` whatever they have come to: the pictures read by then are held, the rest are
-    /// not sent, and the read under way is told to stop at its next picture.
+    /// is appended: a file rewritten after the reply cannot reach its record unless the reply
+    /// lands with nothing held. The reads run on a queue of their own (`reading`), never the
+    /// cooperative pool, and `take` returns at `readBound` whatever they have come to: the
+    /// pictures read by then are held, the rest are not sent, and the read under way is told to
+    /// stop at its next picture.
     public func take(_ reply: String, nonce: String) async {
-        guard held[nonce] == nil else { return }
+        guard isOpen, held[nonce] == nil else { return }
         let epoch = stops
         let pictures = await read(reply)
         // A stop while the reads ran drops what they found.
@@ -115,10 +121,11 @@ public actor ReplyPictures {
 
     /// The reply under `nonce` is in the log: its pictures are saved, when this Mac wrote it. A
     /// reply another device wrote under the nonce sends nothing, and drops what was held for it.
-    /// A reply owed from before a relaunch has nothing held, and is read in the save's task.
+    /// A reply with nothing held (owed from before a relaunch, or dropped by a stop) is read in the
+    /// save's task. Nothing is begun while closed (`close`).
     public func landed(_ reply: Turn, nonce: String) {
         let pictures = held.removeValue(forKey: nonce)
-        guard reply.ref.device == device, reply.role == .assistant, saving[nonce] == nil else { return }
+        guard isOpen, reply.ref.device == device, reply.role == .assistant, saving[nonce] == nil else { return }
         let database = database, device = device, at = now(), text = reply.text
         let id = UUID()
         let task = Task { [weak self] in
@@ -168,6 +175,21 @@ public actor ReplyPictures {
         held.removeAll()
         for entry in saving.values { entry.task.cancel() }
         saving.removeAll()
+    }
+
+    /// The mind's session numbered `generation` begins: replies landing save their pictures again,
+    /// unless a stop has closed that session or a later one.
+    public func open(_ generation: Int) {
+        if generation > closedThrough { isOpen = true }
+    }
+
+    /// The mind's sessions up to `generation` stop: every save is cancelled as `stop` cancels it,
+    /// and no reply landing begins one, a reply landing while the stop waits for its session
+    /// included, until a later session opens.
+    public func close(_ generation: Int) {
+        closedThrough = max(closedThrough, generation)
+        isOpen = false
+        stop()
     }
 
     /// Whether saves are under way: for the suites.
@@ -249,8 +271,8 @@ public actor ReplyPictures {
 /// component at a time, with no link followed, the folder itself included.
 public enum HomeImage {
     /// The bytes of the regular file `path` names beneath `root`, at most `limit` of them; nil for
-    /// anything else. `path` is absolute and within `root`, or relative to it; an empty, `.` or
-    /// `..` component, a link anywhere on the way, a folder that is not one, or a file that is not
+    /// anything else. `path` is absolute and within `root`, or relative to it, judged by byte; a
+    /// `.` component is passed over, and an empty or `..` component, a link anywhere on the way, a folder that is not one, or a file that is not
     /// a regular file (a FIFO, a device) is refused.
     public static func read(_ path: String, under root: URL, limit: Int) -> Data? {
         guard let parts = components(of: path, under: root), !parts.isEmpty else { return nil }
@@ -275,15 +297,22 @@ public enum HomeImage {
     /// The components of `path` beneath `root`, judged as written: no URL is made of it, so
     /// nothing resolves a link or a `..` on the way.
     static func components(of path: String, under root: URL) -> [String]? {
-        guard !path.isEmpty, !path.unicodeScalars.contains(where: { $0.value == 0 }) else { return nil }
-        var rest = Substring(path)
-        if path.hasPrefix("/") {
-            let base = root.path.hasSuffix("/") ? String(root.path.dropLast()) : root.path
-            guard !base.isEmpty, path.hasPrefix(base + "/") else { return nil }
-            rest = path.dropFirst(base.count + 1)
+        // Judged by byte, not by Character: a "/" a combining or prepended mark joins into one
+        // grapheme is still a separator to the kernel.
+        var rest = Array(path.utf8)
+        guard !rest.isEmpty, !rest.contains(0) else { return nil }
+        if rest.first == UInt8(ascii: "/") {
+            var base = Array(root.path.utf8)
+            if base.last == UInt8(ascii: "/") { base.removeLast() }
+            guard !base.isEmpty, rest.starts(with: base + [UInt8(ascii: "/")]) else { return nil }
+            rest.removeFirst(base.count + 1)
         }
-        let parts = rest.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        var parts: [String] = []
+        for part in rest.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false) {
+            guard !part.isEmpty, !part.elementsEqual([UInt8(ascii: "."), UInt8(ascii: ".")]) else { return nil }
+            if part.elementsEqual([UInt8(ascii: ".")]) { continue }
+            parts.append(String(decoding: part, as: UTF8.self))
+        }
         return parts
     }
 }
