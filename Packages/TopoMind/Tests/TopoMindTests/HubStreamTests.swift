@@ -105,6 +105,36 @@ final class Frames: @unchecked Sendable {
         #expect(await hub.step(holder: lease.holder, epoch: lease.epoch, mark: mark, id: thought) == nil)
     }
 
+    /// The mind's three ways of stopping each let go of every step kept, read off the cast itself
+    /// rather than through `HubMind.step`, which a stopped mind refuses whatever is kept: turned
+    /// off, quit, and halted (here by a turn that stalls).
+    @Test(arguments: ["turnOff", "shutdown", "halt"])
+    func everyStopForgetsTheStepsKept(_ how: String) async throws {
+        // A short silence for the halt alone, which a turn that stalls is.
+        let h = try HubRig(silence: how == "halt" ? .seconds(1) : NativeBrain.standardSilence)
+        let hub = h.hub()
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().holds })
+        // The fake waits for the release before its result; it is there from the start.
+        try Data().write(to: h.rig.log.appending(path: "release"))
+        let person = try await h.phoneSays("STREAM please")
+        #expect(try await eventually { try await h.replies().count == 1 })
+        let input = try #require(h.rig.lines("inputs.jsonl").last { ($0["content"] as? String)?.contains("STREAM please") == true }?["uuid"] as? String)
+        let mark = HubMind.mark(of: person.nonce), thought = "thought-\(input)-1"
+        #expect(hub.cast.step(mark, thought) == StepContent(input: "weigh SECRET-THOUGHT", output: "", ok: true))
+        switch how {
+        case "turnOff":
+            await hub.turnOff()
+        case "shutdown":
+            await hub.shutdown()
+        default:
+            _ = try await h.phoneSays("HANG then")
+            #expect(await eventually { if case .stopped(.stalled) = await hub.snapshot().phase { true } else { false } })
+        }
+        #expect(hub.cast.step(mark, thought) == nil, "a mind stopped by \(how) still keeps the thought")
+        await hub.turnOff()
+    }
+
     @Test func aStepAskedAsTheMindSleepsAnswersNothing() async throws {
         let h = try HubRig()
         let hub = quiet(h)

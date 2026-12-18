@@ -100,7 +100,9 @@ final class SpokenTurnTests: XCTestCase {
         }
         let person = try XCTUnwrap(answered.person, "the spoken turn is in the log: \(answered.raw)")
         let reply = try XCTUnwrap(answered.reply, "a reply to the spoken turn is in the log: \(answered.raw)")
-        XCTAssertEqual(person.text, heard, "the turn is what Parakeet heard: \(answered.raw)")
+        // Read aloud, so the turn carries the spoken mark (TopoCore's `SpokenMark`) ahead of
+        // what Parakeet heard.
+        XCTAssertEqual(person.text, "[Said aloud]\n\n" + heard, "the turn is what Parakeet heard, marked spoken: \(answered.raw)")
         XCTAssertTrue(reply.parents.contains(person.ref), "the reply continues from the spoken turn: \(answered.raw)")
         record("turn \(person.ref): \"\(person.text)\"; reply \(reply.ref): \"\(reply.text)\"", answered.raw)
         XCTAssertTrue(reply.text.lowercased().contains(Self.answer), "the reply says \(Self.answer): \(answered.raw)")

@@ -9,13 +9,16 @@ import Foundation
 /// `read` judges every field where it is read and lets a bad field cost itself and nothing else:
 /// a label over the contract's length is cut with a note, a state that is not a case is `waiting`
 /// with a note, a `current` names a step as written and one that is not a kept step is derived
-/// from them. Only a tracker with no steps
-/// at all is unreadable, since there is nothing to draw. The type is `Codable` under
+/// from them, and the live fields a reporter keeps (`phase`, `fraction`, `phase_eta`, `stale_after`)
+/// are each judged alone, their absence or `null` the stepped tracker's defaults. Only a tracker with
+/// no steps at all is unreadable, since there is nothing to draw. The type is `Codable` under
 /// `ProgressTracker.decoder` and `encoder` (dates as epoch seconds, as the pane writes them), which
 /// is how it crosses a process boundary once judged; the JSON the pane answers carries more
 /// (`history`, `delivery`) and is read through `read`, never decoded straight.
 struct ProgressTracker: Codable, Hashable, Sendable {
-    enum State: String, Codable, CaseIterable, Sendable { case running, done, failed }
+    /// The pane's own word: `stale` is a tracker that declared `stale_after` and has heard nothing
+    /// for that long (its reporter or host gone), an end like `done` and `failed`.
+    enum State: String, Codable, CaseIterable, Sendable { case running, done, failed, stale }
 
     struct Step: Codable, Hashable, Sendable {
         enum State: String, Codable, CaseIterable, Sendable { case waiting, running, done, failed, skipped }
@@ -42,6 +45,9 @@ struct ProgressTracker: Codable, Hashable, Sendable {
     static let noteLimit = 80
     static let idLimit = 64
     static let sessionLimit = 64
+    static let phaseLimit = 80
+    /// The seconds of silence `stale_after` may declare.
+    static let staleAfterRange: ClosedRange<Double> = 30...86_400
 
     var id: String
     var title: String
@@ -56,6 +62,15 @@ struct ProgressTracker: Codable, Hashable, Sendable {
     var updated: Date
     var ended: Date?
     var owner: Owner
+    /// One line for what is in focus (`[3/5] iOS shaders · compile`), or empty for a stepped tracker.
+    var phase: String = ""
+    /// The share of the phase's work done, 0 to 1; nil when it cannot be counted. The pane's
+    /// `fraction`, named apart from the steps' `fraction` below.
+    var phaseFraction: Double?
+    /// When the phase should be done by.
+    var phaseEta: Date?
+    /// Seconds of silence after which the pane reads the tracker stale.
+    var staleAfter: Double?
 
     /// The share of the steps behind the bar: done or skipped over the count.
     var fraction: Double {
@@ -66,10 +81,17 @@ struct ProgressTracker: Codable, Hashable, Sendable {
     /// The step in focus.
     var focus: Step { steps[min(max(current, 0), steps.count - 1)] }
 
-    /// Still going: no step failed and not every step is done or skipped.
+    /// Still going: no step failed, not every step is done or skipped, and not gone quiet.
     var isRunning: Bool { state == .running }
 
     // MARK: Codable
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, steps, current, state, eta, started, updated, ended, owner, phase
+        case phaseFraction = "fraction"
+        case phaseEta = "phase_eta"
+        case staleAfter = "stale_after"
+    }
 
     static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
@@ -240,8 +262,39 @@ struct ProgressTracker: Codable, Hashable, Sendable {
             }
         }
 
+        var phase = ""
+        if let raw = root["phase"], !(raw is NSNull) {
+            if let text = raw as? String {
+                let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+                if line.count != text.count { note("phase", "is more than one line, and only the first was kept") }
+                if line.count > phaseLimit {
+                    note("phase", "is \(line.count) characters, and a phase holds \(phaseLimit), so it was cut")
+                    phase = String(line.prefix(phaseLimit))
+                } else {
+                    phase = line
+                }
+            } else {
+                note("phase", "is not text")
+            }
+        }
+
+        var phaseFraction: Double?
+        if let raw = root["fraction"], !(raw is NSNull) {
+            if let value = number(raw), (0...1).contains(value) { phaseFraction = value }
+            else { note("fraction", "is not a number from 0 to 1") }
+        }
+
+        let phaseEta = moment("phase_eta")
+
+        var staleAfter: Double?
+        if let raw = root["stale_after"], !(raw is NSNull) {
+            if let value = number(raw), staleAfterRange.contains(value) { staleAfter = value }
+            else { note("stale_after", "is not seconds from \(Int(staleAfterRange.lowerBound)) to \(Int(staleAfterRange.upperBound))") }
+        }
+
         let tracker = ProgressTracker(id: id, title: title, steps: steps, current: current, state: state, eta: eta,
-                                      started: started, updated: updated, ended: ended, owner: owner)
+                                      started: started, updated: updated, ended: ended, owner: owner,
+                                      phase: phase, phaseFraction: phaseFraction, phaseEta: phaseEta, staleAfter: staleAfter)
         return Reading(tracker: tracker, notes: notes)
     }
 
@@ -251,6 +304,12 @@ struct ProgressTracker: Codable, Hashable, Sendable {
         // Epoch seconds between 2001 and 2100; anything else is a unit mistake, not a time.
         guard seconds.isFinite, (978_307_200...4_102_444_800).contains(seconds) else { return nil }
         return Date(timeIntervalSince1970: seconds)
+    }
+
+    private static func number(_ raw: Any) -> Double? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let value = number.doubleValue
+        return value.isFinite ? value : nil
     }
 
     private static func integer(_ raw: Any) -> Int? {

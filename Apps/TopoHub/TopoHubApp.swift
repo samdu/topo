@@ -105,6 +105,14 @@ struct StatusLine: View {
     @Environment(HubModel.self) private var hub
 
     var body: some View {
+        if let waiting = hub.keychain.line {
+            Label(waiting, systemImage: "key").foregroundStyle(.orange)
+        } else {
+            lease
+        }
+    }
+
+    @ViewBuilder private var lease: some View {
         switch hub.status {
         case .starting:
             Label("Starting…", systemImage: "circle.dotted")

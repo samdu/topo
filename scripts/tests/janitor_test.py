@@ -11,6 +11,8 @@ import os
 import re
 import shutil
 import signal
+import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -131,6 +133,17 @@ class Decisions(unittest.TestCase):
     def test_an_unchecked_box_is_reported_and_never_merged(self):
         w = janitor.decide_pr(pr(body="- [x] suite\n- [ ] device: the phone"), run(), [], {}, NOW)
         self.assertEqual(kinds(w), ["report:boxes"])
+
+    def test_a_held_pr_is_not_said_for_its_unticked_box_or_for_sitting_at_any_head(self):
+        held = [{"name": janitor.HELD}]
+        for head in (HEAD, "fedcba9" + "1" * 33):
+            w = janitor.decide_pr(pr(headRefOid=head, labels=held, updatedAt=ago(timedelta(hours=5)),
+                                     body="- [x] suite\n- [ ] device: the phone"), run(), [], {}, NOW)
+            self.assertEqual(w, [], head)
+            w = janitor.decide_pr(pr(headRefOid=head, labels=held), run("failure"), jobs(select="success", test="failure"), {}, NOW)
+            self.assertEqual(w, [], head)
+        w = janitor.decide_pr(pr(labels=held), run(), jobs(test="success"), {}, NOW)
+        self.assertEqual(kinds(w), ["merge"], "a hold silences lines; the merge gate is the boxes'")
 
     def test_a_pr_that_changes_its_own_validation_is_reported_and_never_merged(self):
         for path in (".github/workflows/pr-validate.yaml", ".github/workflows/new.yaml",
@@ -2006,10 +2019,42 @@ class Bridge(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class LoopbackHTTPServer(http.server.HTTPServer):
+    """An HTTPServer named by the address it is bound to. The stock server_bind
+    asks socket.getfqdn for its name, a reverse lookup that on macOS likely goes
+    through mDNS and raises the local-network prompt on the Mac's screen."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class Loopback(unittest.TestCase):
+    def test_the_bridge_binds_with_no_name_lookup(self):
+        from unittest import mock
+
+        def looked_up(*a):
+            raise AssertionError(f"a name lookup on bind: {a}")
+
+        with mock.patch.object(socket, "getfqdn", looked_up), mock.patch.object(socket, "gethostbyaddr", looked_up):
+            server = LoopbackHTTPServer(("127.0.0.1", 0), Bridge)
+        self.addCleanup(server.server_close)
+        self.assertEqual(server.server_name, "127.0.0.1")
+        self.assertEqual(server.server_port, server.socket.getsockname()[1])
+        self.assertNotEqual(server.server_port, 0)
+
+    def test_no_script_builds_a_stock_http_server(self):
+        found = subprocess.run(
+            ["git", "grep", "-nE", r"(^|[^A-Za-z_])(Threading)?HTTPServer\(|-m +http\.server", "--", "scripts"],
+            cwd=os.path.join(HERE, "..", ".."), capture_output=True, text=True,
+        )
+        self.assertEqual(found.returncode, 1, found.stdout + found.stderr)
+
+
 class WholePass(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = http.server.HTTPServer(("127.0.0.1", 0), Bridge)
+        cls.server = LoopbackHTTPServer(("127.0.0.1", 0), Bridge)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.url = f"http://127.0.0.1:{cls.server.server_port}/mesh/daphne/deliver"
 
@@ -4796,7 +4841,8 @@ class WholePass(unittest.TestCase):
         self.assertEqual(said(), 0, "a build being cut")
         os.rmdir(os.path.join(self.work, "github", "topo-ota-dev.pr", "pr-7.lock"))
         for kw in (dict(runs={HEAD: [run_at(timedelta(minutes=30))]}), dict(prs=[pr(isDraft=True, body="- [ ] device: the phone")]),
-                   dict(final={"7": 1}), dict(slots=[{"slot": "pr-7", "commit": HEAD[:7]}])):
+                   dict(final={"7": 1}), dict(slots=[{"slot": "pr-7", "commit": HEAD[:7]}]),
+                   dict(prs=[pr(labels=[{"name": "held"}], body="- [ ] device: the phone")])):
             if os.path.exists(self.state):
                 os.remove(self.state)
             Bridge.received = []

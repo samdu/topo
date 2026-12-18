@@ -474,6 +474,38 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(orders[1], orders[0])
     }
 
+    /// Codex on #837: the calendar's watched lines are ordered by what each says, so an all-day
+    /// event and a timed one keep their places whichever zone the device is in, and two at one
+    /// moment are ordered by id, not title. The events come shuffled; an all-day event's start is
+    /// the device's midnight, as EventKit hands it.
+    /// Mutants: no sort; the listing's own order by start and title.
+    func testTheCalendarsWatchedOrderIsByTheLinesInAnyZone() async throws {
+        let events = Events()
+        let moment = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-21T12:00:00Z"))
+        let early = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-21T03:00:00Z"))
+        let tool = CalendarTool(store: events, authorizer: Permission("Calendars"), broker: PermissionBroker(), now: { early - 3600 })
+        let zone = NSTimeZone.default
+        defer { NSTimeZone.default = zone }
+        var orders: [[String]] = []
+        // Tokyo's midnight of the 21st is before 03:00Z, Los Angeles's after it.
+        for name in ["Asia/Tokyo", "America/Los_Angeles"] {
+            NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: name))
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = NSTimeZone.default
+            let midnight = calendar.startOfDay(for: moment)
+            events.records = [
+                EventRecord(id: "late-b", title: "Alpha", calendar: "Home", start: moment, end: moment + 600, allDay: false, location: nil),
+                EventRecord(id: "early", title: "Early", calendar: "Home", start: early, end: early + 600, allDay: false, location: nil),
+                EventRecord(id: "day", title: "Visit", calendar: "Home", start: midnight, end: midnight + 86400, allDay: true, location: nil),
+                EventRecord(id: "late-a", title: "Zed", calendar: "Home", start: moment, end: moment + 600, allDay: false, location: nil),
+            ]
+            let listed = await tool.run(["--watch"])
+            orders.append(listed.text.split(separator: "\n").map { String($0.prefix { $0 != " " }) })
+        }
+        XCTAssertEqual(orders[0], ["day", "early", "late-a", "late-b"])
+        XCTAssertEqual(orders[1], orders[0])
+    }
+
     /// Mutant: the watched listing left as long as the reminders are, which the inbox ends and
     /// tells nothing for, at every run.
     func testAWatchedListingFitsWhatASourceMayPrint() async {

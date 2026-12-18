@@ -660,6 +660,7 @@
 		CC1BB7C2FF4CA8DFAD2E8157 /* Acknowledgements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08530B711B0437DD2DF5B7A2 /* Acknowledgements.swift */; };
 		CC49A0C7A2E6F3B755DD2ABB /* GuestResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 460C5C5620D24E4F80E9E415 /* GuestResolver.swift */; };
 		CC57D44CB7EB39BF75BEF57D /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46425616D224D5EDABBDE93E /* DeviceIdentity.swift */; };
+		CCA10189C6489733ABFE5D89 /* EarHeadRepairTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7DDFECD3E2A79A80B7873FD /* EarHeadRepairTests.swift */; };
 		CD76275343AF00BA07281C3E /* ScreenWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 996EA9E8F3A45CAAB86EE482 /* ScreenWatch.swift */; };
 		CE0A07CD7C05E76F7D573789 /* GuestSessionStartHookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF01DB91544662EAEF900F1B /* GuestSessionStartHookTests.swift */; };
 		CE8948AD6DA6EF7A49507A0F /* GuestLogin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 843BF0B5E0DF46CC89209EEF /* GuestLogin.swift */; };
@@ -1322,6 +1323,7 @@
 		C7AB34A8DDAD58852FF0949E /* MarkdownText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownText.swift; sourceTree = "<group>"; };
 		C7BD599AC4315251579CE778 /* ControlDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlDefaults.swift; sourceTree = "<group>"; };
 		C7C2958D09B9089742987F04 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		C7DDFECD3E2A79A80B7873FD /* EarHeadRepairTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EarHeadRepairTests.swift; sourceTree = "<group>"; };
 		C817334D4EFAECC24FA524E9 /* EventKitTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventKitTools.swift; sourceTree = "<group>"; };
 		C82FD5CC34A6B13672E27749 /* GuestSimdTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestSimdTests.swift; sourceTree = "<group>"; };
 		C896968228D829388E2D6435 /* TopoAssets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TopoAssets.entitlements; sourceTree = "<group>"; };
@@ -2085,6 +2087,7 @@
 				12186D9EBEA1B85E2443994B /* DownloadWatchdogTests.swift */,
 				17DE2B33A2255E112B603120 /* DraftTests.swift */,
 				23A59325B388D08266783E38 /* EarconsTests.swift */,
+				C7DDFECD3E2A79A80B7873FD /* EarHeadRepairTests.swift */,
 				3BBD5B40FD5F14D1AD858555 /* EarStoreTests.swift */,
 				BEE1B3C3847A7B4EB6616526 /* EarTests.swift */,
 				72E95D2B23E2FF1B696F524C /* EndpointTests.swift */,
@@ -3531,6 +3534,7 @@
 				A9A69DD1D01C6C803CF034C8 /* DictationTests.swift in Sources */,
 				FEF98A7854966F010F9E489E /* DownloadWatchdogTests.swift in Sources */,
 				3206D9DBBF68C9BB6CB43B2B /* DraftTests.swift in Sources */,
+				CCA10189C6489733ABFE5D89 /* EarHeadRepairTests.swift in Sources */,
 				1DB0E5D6E992BA0F3D220FEA /* EarStoreTests.swift in Sources */,
 				30A6F8AA414A2B4A6B62DCF4 /* EarTests.swift in Sources */,
 				4AC257A3DE3E05B76109C895 /* EarconsTests.swift in Sources */,
