@@ -23,7 +23,7 @@ final class HubNoticeTests: XCTestCase {
     }
 
     private var fields: [String: Any] {
-        ["head": "hub-1a2b3c4d\(us)\(us)\(us)", "titles": "OK\(us)Not now\(us)", "flags": "a\(us)c\(us)"]
+        ["head": "hub-1a2b3c4d\(us)\(us)\(us)mac-1\(us)", "titles": "OK\(us)Not now\(us)", "flags": "a\(us)c\(us)"]
     }
 
     /// The push names the notice by `head`'s first item and the buttons by their place, with their
@@ -42,7 +42,8 @@ final class HubNoticeTests: XCTestCase {
         var cut = fields
         cut["titles"] = "OK\(us)Not n"
         XCTAssertNil(NoticeButtons.read(hubPush: push(cut)))
-        for head in ["topo-1a2b3c4d\(us)\(us)\(us)", "hub-1a2b3c4d\(us)", "hub-1a2b3c4d", "hub-1a2b.c4d\(us)\(us)\(us)"] {
+        for head in ["topo-1a2b3c4d\(us)\(us)\(us)mac-1\(us)", "hub-1a2b3c4d\(us)\(us)\(us)", "hub-1a2b3c4d\(us)", "hub-1a2b3c4d",
+                     "hub-1a2b.c4d\(us)\(us)\(us)mac-1\(us)"] {
             var bad = fields
             bad["head"] = head
             XCTAssertNil(NoticeButtons.read(hubPush: push(bad)), head)
@@ -53,6 +54,10 @@ final class HubNoticeTests: XCTestCase {
             XCTAssertNil(NoticeButtons.read(hubPush: push(missing)), key)
         }
         XCTAssertNil(NoticeButtons.read(hubPush: ["aps": ["alert": "x"]]))
+        // An item a later hub adds after the four is left for that hub's readers.
+        var later = fields
+        later["head"] = "hub-1a2b3c4d\(us)\(us)\(us)mac-1\(us)more\(us)"
+        XCTAssertEqual(NoticeButtons.read(hubPush: push(later))?.notice, "hub-1a2b3c4d")
     }
 
     /// A press of a hub notice's button is written under the notice the push names, never the
@@ -67,6 +72,14 @@ final class HubNoticeTests: XCTestCase {
         XCTAssertEqual(dismissed, SurfaceStore.NoticeTap(time: at, notice: "hub-1a2b3c4d", button: nil, kind: "dismiss", status: "dismissed"))
         let stranger = NoticeTaps.line(category: "topo.notice", notification: system, action: "hub-other.1", userInfo: info, at: at)
         XCTAssertEqual(stranger?.status, "unknown")
+        // A push whose buttons were cut still names its notice: the tap is that notice's, unknown.
+        var cut = fields
+        cut["titles"] = "OK\(us)Not n"
+        let cutTap = NoticeTaps.line(category: "topo.notice", notification: system, action: "hub-1a2b3c4d.1", userInfo: push(cut), at: at)
+        XCTAssertEqual(cutTap, SurfaceStore.NoticeTap(time: at, notice: "hub-1a2b3c4d", button: nil, kind: "answer", status: "unknown"))
+        let cutDismiss = NoticeTaps.line(category: "topo.notice", notification: system, action: UNNotificationDismissActionIdentifier,
+                                         userInfo: push(cut), at: at)
+        XCTAssertEqual(cutDismiss?.notice, "hub-1a2b3c4d")
     }
 
     /// The phone's subscription asks for a creation of a `Notice`, draws its title and body in the
@@ -77,6 +90,8 @@ final class HubNoticeTests: XCTestCase {
         XCTAssertEqual(subscription.subscriptionID, "notice-said")
         XCTAssertEqual(subscription.recordType, "Notice")
         XCTAssertEqual(subscription.querySubscriptionOptions, [.firesOnRecordCreation])
+        XCTAssertEqual(subscription.zoneID, TopoCloudKit.zoneID)
+        XCTAssertEqual(subscription.predicate, NSPredicate(format: "sequence > 0"))
         let info = try XCTUnwrap(subscription.notificationInfo)
         XCTAssertEqual(info.category, "topo.notice")
         XCTAssertEqual(info.desiredKeys, ["head", "titles", "flags"])
@@ -95,14 +110,19 @@ final class HubNoticeTests: XCTestCase {
         return notice
     }
 
-    /// Without a button the hub's notify is words, as it was; with buttons it is a notice whose
-    /// lists are the buttons' and whose detail stays on the record.
+    /// Without a button the hub's notify is words, taken as they always were whatever they look
+    /// like; with buttons it is a notice whose lists are the buttons' and whose detail stays on
+    /// the record.
     func testTheHubSendsWordsOrANotice() throws {
         XCTAssertEqual(try HubNotify.parse(["Hello"], hub: hub, at: at), .alert(title: "Topo", body: "Hello"))
         XCTAssertEqual(try HubNotify.parse(["Hi", "there"], hub: hub, at: at), .alert(title: "Hi", body: "there"))
+        for words in [["--hello"], ["Build", "--- done ---"], ["Title", "--unlock"], ["Title", "--detail"], ["Title", "--"], ["--", "hello"]] {
+            let expected: HubNotify.Send = words.count == 2 ? .alert(title: words[0], body: words[1]) : .alert(title: "Topo", body: words[0])
+            XCTAssertEqual(try HubNotify.parse(words, hub: hub, at: at), expected, "\(words)")
+        }
         let notice = try sent(["Start the sprint?", "Seven items", "--detail", "One\ntwo", "--action", "ok:OK", "--action", "later:Not now", "--unlock"])
         XCTAssertEqual(notice, Notice(notice: "hub-1a2b3c4d", hub: hub, title: "Start the sprint?", body: "Seven items", detail: "One\ntwo",
-                                      head: "hub-1a2b3c4d\(us)\(us)\(us)", ids: "ok\(us)later\(us)", titles: "OK\(us)Not now\(us)",
+                                      head: "hub-1a2b3c4d\(us)\(us)\(us)mac-1\(us)", ids: "ok\(us)later\(us)", titles: "OK\(us)Not now\(us)",
                                       flags: "b\(us)b\(us)", at: at))
         let read = try XCTUnwrap(NoticeButtons.read(hubPush: push(["head": notice.head, "titles": notice.titles, "flags": notice.flags])))
         XCTAssertEqual(read.buttons.map(\.unlock), [true, true])
@@ -122,14 +142,21 @@ final class HubNoticeTests: XCTestCase {
             ["x", "y", "--action", "ok"], ["x", "y", "--action", "OK:OK"], ["x", "y", "--action", "ok:OK", "--action", "ok:Yes"],
             [long(101), "y", "--action", "ok:OK"], ["x", long(101), "--action", "ok:OK"],
             ["x", "y", "--action", "ok:OK", "--detail", long(2_001)],
-            ["x", "y", "--detail", "more"], ["x", "y", "--unlock"],
-            ["x", "y", "--in", "5m"], ["x", "y", "--at", "2026-12-18T10:00"], ["x", "y", "z"], [],
+            ["x", "y", "--action", "ok:OK", "--in", "5m"], ["x", "y", "--action", "ok:OK", "--at", "2026-12-18T10:00"],
+            ["x", "y", "z"], [],
+            // Characters wider than a byte: a title or body past its bytes, and four titles of
+            // twenty that are past the 100 bytes a desired key carries whole.
+            [String(repeating: "👨‍👩‍👧‍👦", count: 100), "y", "--action", "ok:OK"], ["x", String(repeating: "👨‍👩‍👧‍👦", count: 100), "--action", "ok:OK"],
+            ["x", "y"] + (1...4).flatMap { ["--action", "b\($0):" + String(repeating: "👍", count: 20)] },
         ]
         for arguments in refused {
             XCTAssertThrowsError(try HubNotify.parse(arguments, hub: hub, at: at), "\(arguments)")
         }
         let most = try sent([long(100), long(100), "--detail", long(2_000)] + (1...4).flatMap { ["--action", "b\($0):" + long(20)] })
-        XCTAssertLessThanOrEqual(most.titles.count, Notice.listLimit)
+        XCTAssertLessThanOrEqual(most.titles.utf8.count, Notice.listLimit)
+        // The push's own words and lists, the most a notice sends, well inside the 4 KB.
+        let pushed = [most.title, most.body, most.head, most.titles, most.flags].map(\.utf8.count).reduce(0, +)
+        XCTAssertLessThan(pushed, 1_200)
         XCTAssertEqual(NoticeButtons.read(pushFields: ["head": most.head, "titles": most.titles, "flags": most.flags])?.buttons.count, 4)
     }
 }

@@ -345,7 +345,8 @@ Hours are an engineer's, and exclude the suites' wall time.
     - The push encoding within its budget.
     - The hub's `topo notify --action` sending one.
     - The hub's `--detail` kept on the `Notice` record, so the type is deployed whole. Nothing on the phone copies or shows it yet: the content extension holds no app group, and giving it one is an entitlement the owner decides in the slice that shows the detail.
-    - The record's `head` carries the notice's id now; its expiry and its default come with slice 5.
+    - The record's `head` carries the notice's id and the hub that sent it now, so a tap can name its sender without a fetch; its expiry and its default come with slice 5.
+    - The subscription `notice-said` carries no `content-available`: nothing on the phone reads a hub notice's record yet. A subscription saved on an Apple ID is never updated (`RemotePushes` saves one only when it is missing), so the slice that wakes the phone for a hub notice saves one under a new id.
     - The tap still writes only a tap line, on both kinds of notice.
     - Device boxes: the seven questions of *The category and its buttons*, each worded for the person holding the phone and the watch. Questions 1 to 4, 6's forwarding half and 7 use a phone notice and ride the PR's own build; 5 and 6's hub half need a hub notice, which a released hub sends only once the `Notice` type is deployed to production, so they are a check after that deploy and the release.
     - The verdict goes to the PM before slice 4 starts, and the plan is amended if the fallback is taken.

@@ -51,7 +51,7 @@ enum HubTools {
     - `topo calendar` and `topo reminders` read and add to the calendar and the reminders of this Mac's own accounts, with no phone needed; `topo help calendar` and `topo help reminders` say how. The first call of each makes macOS ask the person at this Mac to allow it, and waits for their answer; a refusal says where they can allow it.
     - `topo notes` reads the person's notes in the Notes app on this Mac, and changes none: `topo notes` lists them, `topo notes search TEXT` finds them, `topo notes show ID` prints one as plain text, and `topo help notes` says the rest. The first call makes macOS ask the person at this Mac whether Topo Hub may control Notes; a refusal says where they can allow it.
     - `topo widget` writes the person's home-screen and lock-screen widgets and watch complications from this Mac, with nothing asked of the phone: `topo help widget` says how, and `topo widget example` shows the shape. A slot is the person's whichever device wrote it: a set here replaces what is there, and `topo widget` lists every slot, the phone's included.
-    - `topo notify TITLE [BODY]` shows a notification on every one of the person's devices now; with `--action ID:TITLE` (up to 4) it is a notice whose buttons show on the phone and the watch, and a tap is only noted on the phone for now. For one at a later time, use the phone's own: `topo --device iphone notify TITLE --in 15m`.
+    - `topo notify TITLE [BODY]` shows a notification on every one of the person's devices now; with `--action ID:TITLE` (up to 4) it is a notice whose buttons show when it is pressed open on the phone (whether the watch shows them is not known yet), and a tap is only noted on the phone for now. For one at a later time, use the phone's own: `topo --device iphone notify TITLE --in 15m`.
     - `topo secret` reads the person's 1Password vaults that their connected service account reaches, run on this Mac: `topo secret vaults`, `topo secret list [VAULT]`, `topo secret show ITEM VAULT` (what an item holds, no values) and `topo secret get op://VAULT/ITEM/FIELD` (one value). `topo help secret` says the rest. Read a value only when the task needs it, and never repeat one to the person unless they ask for it.
 
     Your own Claude Code's launch is yours to add to: write `~/Library/Application Support/Topo Hub/launch.json` as `{"arguments": ["--mcp-config", "/path/servers.json", "--channels", "name"]}`. The flags taken are `--channels`, `--mcp-config`, `--add-dir`, `--append-system-prompt`, `--plugin-dir`, `--settings` and `--dangerously-load-development-channels`, each with one value. A channel of the person's own (an MCP server from `--mcp-config` or your settings) is loaded with the last: `\"--dangerously-load-development-channels\", \"server:buddy-inbox\"`, several names in the one value with spaces between. It takes effect at your next turn, when your process is started again with them and resumes this conversation. If Claude Code will not start with them it is started without, so check the file when what you added is not there.
@@ -184,12 +184,12 @@ struct AlertTool: Tool {
     let usage = """
     topo notify TITLE [BODY]            shown now on each device that has Topo and allows its notifications
     topo notify TITLE BODY [--detail TEXT] --action ID:TITLE... [--unlock]
-                                        a notice with buttons, up to 4, shown on the phone and the watch
+                                        a notice with buttons, up to 4, shown when pressed open on the phone
 
     For one at a later time, schedule it on the phone: topo --device iphone notify TITLE --in 15m
-    A notice's TITLE and BODY are up to 100 characters each, --detail up to 2,000 and kept on the
+    A notice's TITLE and BODY are up to 100 characters (and 400 bytes) each, --detail up to 2,000 and kept on the
     record, not shown yet; a button's ID is 1 to 16 lowercase letters and digits and its TITLE up
-    to 20 characters. --unlock makes every button ask for the phone to be unlocked. A tap on a
+    to 20 characters, the four within 100 bytes. --unlock makes every button ask for the phone to be unlocked. A tap on a
     button answers nothing and runs nothing yet: the phone keeps a line saying it was pressed.
     """
 
@@ -216,6 +216,11 @@ struct AlertTool: Tool {
                 let ids = (NoticeButtons.items(notice.ids) ?? []).joined(separator: ", ")
                 return .ok("sent: \(notice.notice) | buttons \(ids); iCloud delivers it, usually within seconds\n")
             }
+        } catch RecordDatabaseError.unavailable {
+            // The save may have landed: a second send would be a second notice.
+            return .failed("topo: iCloud did not answer in time, so the notification may or may not have been sent; sending it again may show it twice\n")
+        } catch RecordDatabaseError.rejected {
+            return .failed("topo: iCloud refused the notification (a store without the Notice type refuses a notice until it is deployed)\n")
         } catch {
             return .failed("topo: iCloud could not be reached for the notification\n")
         }

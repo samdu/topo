@@ -151,28 +151,41 @@ struct NoticeButtons: Sendable, Equatable {
         return nil
     }
 
-    /// The push's first desired key: the notice, its expiry and its default's position, either of
-    /// the last two empty where it has none.
-    static func head(notice: String, expires: String = "", fallback: String = "") -> String {
-        list([notice, expires, fallback])
+    /// The push's first desired key: the notice, its expiry, its default's position and the hub
+    /// that sent it, the expiry and the default empty where it has none. An item a later hub adds
+    /// goes after these, and a reader takes these four.
+    static func head(notice: String, hub: String, expires: String = "", fallback: String = "") -> String {
+        list([notice, expires, fallback, hub])
+    }
+
+    /// The hub notice a push's desired keys name, read from `head` alone, whatever the buttons'
+    /// lists hold: a tap or a dismissal is the notice's even where its buttons were not whole.
+    static func hubNotice(pushFields fields: [String: Any]) -> String? {
+        guard let head = (fields["head"] as? String).flatMap(items), head.count >= 4, let notice = head.first,
+              notice.hasPrefix("hub-"), isNotice(notice) else { return nil }
+        return notice
     }
 
     /// The buttons a hub notice's push names, from its desired keys, or nil where they are not
     /// whole: the notice is `head`'s first item, a hub's (`hub-…`), and the buttons are named by
     /// their place.
     static func read(pushFields fields: [String: Any]) -> NoticeButtons? {
-        guard let head = (fields["head"] as? String).flatMap(items), head.count == 3, let notice = head.first,
-              notice.hasPrefix("hub-"), let titles = fields["titles"] as? String, let flags = fields["flags"] as? String
-        else { return nil }
+        guard let notice = hubNotice(pushFields: fields), let titles = fields["titles"] as? String,
+              let flags = fields["flags"] as? String else { return nil }
         return read(notice: notice, ids: nil, titles: titles, flags: flags)
     }
 
     #if os(iOS) || os(watchOS)
+    /// The desired keys of a hub notice's push, or nil for any other notification's `userInfo`.
+    static func hubPushFields(_ userInfo: [AnyHashable: Any]) -> [String: Any]? {
+        guard let push = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification,
+              push.subscriptionID == hubSubscription else { return nil }
+        return push.recordFields
+    }
+
     /// The buttons a hub notice's push names, or nil for any other notification's `userInfo`.
     static func read(hubPush userInfo: [AnyHashable: Any]) -> NoticeButtons? {
-        guard let push = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification,
-              push.subscriptionID == hubSubscription, let fields = push.recordFields else { return nil }
-        return read(pushFields: fields)
+        hubPushFields(userInfo).flatMap(read(pushFields:))
     }
 
     /// The buttons a notification names: a phone notice's payload, or a hub notice's push.

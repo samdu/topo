@@ -17,10 +17,15 @@ public struct Notice: Sendable, Equatable {
 
     /// A hub notice's id starts so; a phone notice's starts `topo-`.
     public static let prefix = "hub-"
-    /// What the push's alert can carry of a field, and the longest list a desired key carries
-    /// whole: CloudKit cuts a desired key past 100 characters.
+    /// A notice's title and its crumb: what a banner and a watch's short look show, chosen to
+    /// leave the push well inside its 4 KB with the lists beside them, so each is bounded in
+    /// characters and in UTF-8 bytes (a character can be 25 bytes).
     public static let titleLimit = 100
     public static let bodyLimit = 100
+    public static let alertByteLimit = 400
+    /// The longest list a desired key carries whole, in UTF-8 bytes: CloudKit may cut a desired
+    /// key past 100 characters, in a unit it does not name, and bytes are the largest count of
+    /// any, so a list within it is within 100 of whichever CloudKit counts.
     public static let listLimit = 100
     /// The detail is on the record alone, never in the push.
     public static let detailLimit = 2_000
@@ -34,8 +39,9 @@ public struct Notice: Sendable, Equatable {
     public var body: String
     /// The rest of the notice's words, on the record alone.
     public var detail: String?
-    /// The push's first desired key: the notice's id, its expiry and its default's position, as
-    /// one list. The expiry and the default may be empty.
+    /// The push's first desired key: the notice's id, its expiry, its default's position and the
+    /// hub that sent it, as one list (`NoticeButtons.head`). The expiry and the default may be
+    /// empty; a later item is added at the end, and a reader takes the four it knows.
     public var head: String
     /// The asker's button ids, on the record alone: the push names a button by its position.
     public var ids: String
@@ -63,11 +69,19 @@ public struct Notice: Sendable, Equatable {
     public var refusal: String? {
         guard Self.isNotice(notice) else { return "a hub notice's id is hub- and lowercase letters and digits, not \(notice)" }
         guard !hub.rawValue.isEmpty else { return "a notice names the hub that sent it" }
-        guard (1...Self.titleLimit).contains(title.count) else { return "a notice's title is 1 to \(Self.titleLimit) characters" }
-        guard (1...Self.bodyLimit).contains(body.count) else { return "a notice's body is 1 to \(Self.bodyLimit) characters" }
+        // The push names the notice by `head`'s first item, so it is this record's.
+        guard head.hasPrefix(notice + "\u{1F}") else { return "a notice's head begins with its own id" }
+        guard (1...Self.titleLimit).contains(title.count), title.utf8.count <= Self.alertByteLimit else {
+            return "a notice's title is 1 to \(Self.titleLimit) characters and \(Self.alertByteLimit) bytes"
+        }
+        guard (1...Self.bodyLimit).contains(body.count), body.utf8.count <= Self.alertByteLimit else {
+            return "a notice's body is 1 to \(Self.bodyLimit) characters and \(Self.alertByteLimit) bytes"
+        }
         if let detail { guard (1...Self.detailLimit).contains(detail.count) else { return "a notice's detail is 1 to \(Self.detailLimit) characters" } }
         for (name, list) in [("head", head), ("ids", ids), ("titles", titles), ("flags", flags)] {
-            guard (1...Self.listLimit).contains(list.count) else { return "a notice's \(name) is 1 to \(Self.listLimit) characters" }
+            guard (1...Self.listLimit).contains(list.utf8.count) else {
+                return "a notice's \(name) is 1 to \(Self.listLimit) bytes, which the push carries whole"
+            }
         }
         return nil
     }

@@ -14,8 +14,9 @@ enum NoticeTaps {
     static func line(category: String, notification: String, action: String, userInfo: [AnyHashable: Any],
                      at time: Date) -> SurfaceStore.NoticeTap? {
         guard category == NoticeButtons.category, action != UNNotificationDefaultActionIdentifier else { return nil }
-        let buttons = NoticeButtons.read(userInfo: userInfo, notification: notification) ?? NoticeButtons.read(hubPush: userInfo)
-        let notice = buttons?.notice ?? notification
+        let hub = NoticeButtons.hubPushFields(userInfo)
+        let buttons = NoticeButtons.read(userInfo: userInfo, notification: notification) ?? hub.flatMap(NoticeButtons.read(pushFields:))
+        let notice = hub.flatMap(NoticeButtons.hubNotice(pushFields:)) ?? notification
         if action == UNNotificationDismissActionIdentifier {
             return SurfaceStore.NoticeTap(time: time, notice: notice, button: nil, kind: "dismiss", status: "dismissed")
         }

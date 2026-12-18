@@ -8,7 +8,7 @@ import TopoCoreTesting
 
     func notice(_ id: String = "hub-1a2b3c4d", detail: String? = "The sprint has seven items.") -> Notice {
         Notice(notice: id, hub: DeviceID("mac-1"), title: "Start the sprint?", body: "Seven items", detail: detail,
-               head: "\(id)\(us)\(us)\(us)", ids: "ok\(us)later\(us)", titles: "OK\(us)Not now\(us)", flags: "a\(us)a\(us)",
+               head: "\(id)\(us)\(us)\(us)mac-1\(us)", ids: "ok\(us)later\(us)", titles: "OK\(us)Not now\(us)", flags: "a\(us)a\(us)",
                at: Date(timeIntervalSince1970: 1_800_000_000))
     }
 
@@ -54,6 +54,10 @@ import TopoCoreTesting
         each = notice(); each.titles = String(repeating: "x", count: 101); bad.append(each)
         each = notice(); each.flags = ""; bad.append(each)
         each = notice(); each.hub = DeviceID(""); bad.append(each)
+        // Bounded in bytes as well as characters: a wide character costs up to 25.
+        each = notice(); each.title = String(repeating: "👨‍👩‍👧‍👦", count: 17); bad.append(each)
+        each = notice(); each.titles = String(repeating: "👍", count: 26); bad.append(each)
+        each = notice(); each.head = "hub-other\(us)\(us)\(us)mac-1\(us)"; bad.append(each)
         for notice in bad {
             await #expect(throws: (any Error).self) { try await notice.save(to: db) }
             #expect(Notice(record: notice.record) == nil)
