@@ -170,7 +170,8 @@ struct Composer: View {
         .padding(.bottom, foot)
         .animation(.easeInOut(duration: look.composer.duration), value: mic.appearance)
         .animation(.easeInOut(duration: look.composer.presenceDuration), value: presence)
-        .animation(reduceMotion ? nil : .easeInOut(duration: look.composer.duration), value: jump != nil)
+        .animation(JumpToLatest.moves(reduceMotion: reduceMotion) ? .easeInOut(duration: look.composer.duration) : nil,
+                   value: jump != nil)
         .onAppear { writing = draft.typing }
         .onChange(of: draft.typing) { _, wanted in writing = wanted }
         // A turn on its way closes the field, which takes the keyboard with it. The keyboard is

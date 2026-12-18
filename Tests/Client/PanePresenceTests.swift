@@ -147,6 +147,12 @@ final class PanePresenceTests: XCTestCase {
         XCTAssertFalse(jump(-400, content: 600, screens: 0.25), "20 points taller than seen, pulled 300 down")
     }
 
+    /// With Reduce Motion on, the way back neither fades nor scrolls in motion: both happen at once.
+    func testUnderReduceMotionTheWayBackMovesAtOnce() {
+        XCTAssertFalse(JumpToLatest.moves(reduceMotion: true))
+        XCTAssertTrue(JumpToLatest.moves(reduceMotion: false))
+    }
+
     /// The look's line moves it, and a number that is not one offers nothing.
     func testTheLooksScreensAreTheLineAndANonNumberOffersNothing() {
         XCTAssertTrue(jump(2000, screens: 0.5), "320 points above the end, over half a screen")

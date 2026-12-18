@@ -139,7 +139,7 @@ struct TranscriptView: View {
             // The live turn's work grows under the newest turn before any word of the reply.
             .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in scroll(proxy, animated: true) }
             // The way back pressed: to the end, at once where motion is reduced.
-            .onChange(of: jumps) { _, _ in scroll(proxy, animated: !reduceMotion) }
+            .onChange(of: jumps) { _, _ in scroll(proxy, animated: JumpToLatest.moves(reduceMotion: reduceMotion)) }
             // A block the voice reaches is brought into view, by as little as shows it whole: one
             // already on the screen does not move. A block inside a row the lazy stack has not
             // made has no place to be scrolled to yet, so its row is brought in first, and the
@@ -255,6 +255,10 @@ enum JumpToLatest {
         let below = min(content + bottom - container - offset, content - seen)
         return below > max(screens, 0) * seen
     }
+
+    /// Whether the way back comes and goes, and its press scrolls, in motion: not where Reduce
+    /// Motion is on, where both happen at once. The mark's animation and the scroll both ask here.
+    static func moves(reduceMotion: Bool) -> Bool { !reduceMotion }
 }
 
 /// One turn: the person's on the right in a bubble, Topo's on the left as plain text. Which side
