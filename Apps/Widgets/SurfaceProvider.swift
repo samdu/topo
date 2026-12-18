@@ -67,11 +67,13 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     /// in dark, and chronod refuses a timeline whose archive passes `archiveLimit` (`reload: failed
     /// with too large timeline archive <bytes>`, then `CHSErrorDomain` 1050), which leaves the
     /// widget its grey placeholder with nothing logged by Topo (#1015). The heaviest document
-    /// measured on the iOS 27.3 simulator, three charts of 500 points (all 16 KB holds), archives at
-    /// about 158 KB an entry, and the issue's document archived once at twice its usual size, on
-    /// its first placement on that simulator (not again after an erase), so `heaviestEntry` is
-    /// twice that and this many of it fit. Images are outside this bound: each is archived once,
-    /// at the size of the PNG kept, whatever the number of entries.
+    /// measured on the iOS 27.3 simulator, three 500-point charts with markers and labels,
+    /// archives at about 158 KB an entry, and the issue's document archived once at twice its
+    /// usual size, on its first placement on that simulator (not again after an erase), so
+    /// `heaviestEntry` is twice that and this many of it fit. Outside this bound: four bare
+    /// 500-point charts also fit the reader's 16 KB and, unmeasured, would be over it at twice
+    /// their size; and images, each archived once at the size of the PNG kept, whatever the number
+    /// of entries.
     static let entryLimit = 32
     /// chronod's ceiling on a timeline's archive, bracketed on the iOS 27.3 simulator: 10,338,952
     /// bytes archived and 10,778,792 were refused.
