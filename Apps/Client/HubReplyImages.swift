@@ -1,0 +1,142 @@
+import Foundation
+import TopoCore
+
+/// The pictures a Mac's reply names, which its hub sent beside it as records of their own
+/// (`ReplyImageSources.recordID`, `docs/hub.md`, *A reply's pictures*): the path is on the Mac,
+/// so the phone fetches the record rather than asking its guest.
+///
+/// Which reader a reply's image goes to is chosen by the reply's writer (`writer(of:)`): this
+/// device's own reply reads its guest, a Mac's (its `Device` record says `mac`) fetches the
+/// record, and any other device's reads nothing. A writer whose record could not be read is
+/// asked again, and is taken for neither a Mac nor this device meanwhile.
+///
+/// A record is taken only when its `name` is the path the reply wrote and it holds one file of
+/// at most `limit` bytes. Only what was taken is kept, by record ID and never by path, so two
+/// replies naming one path each draw their own, and a picture asked for before it landed is
+/// found when it has. What is kept goes at each end of a login (`forget`, registered on
+/// `LoginLife.onEnd`), and a fetch that lands after one keeps nothing (`LoginLife.Epoch`).
+@MainActor
+final class HubReplyImages {
+    /// The most bytes a picture may be: the chat's read limit, which is the hub's too.
+    static let limit = 8 * 1024 * 1024
+    /// How long one fetch of a record is given, as long as the guest's read.
+    static let patience: TimeInterval = 25
+    /// How long a reply's picture stands in iCloud before its hub lets it go.
+    static let retention: TimeInterval = 24 * 60 * 60
+    /// How long a picture not yet there is asked for again, from when this device first drew
+    /// its reply, by this device's own clock.
+    static let window: TimeInterval = 2 * 60
+    /// How often it is asked for again within the window.
+    static let every: Duration = .seconds(5)
+
+    /// Who wrote a reply, as far as the image is concerned.
+    enum Writer: Equatable, Sendable {
+        /// This device: its guest has the path.
+        case me
+        /// A Mac: the path is the hub's, and the picture comes as a record.
+        case mac
+        /// Another phone, a pad, a device with no record: nothing here has the path.
+        case other
+        /// The writer's record could not be read: asked again.
+        case unknown
+    }
+
+    /// What a fetch of a picture found.
+    enum Fetched: Equatable, Sendable {
+        case picture(Data)
+        /// No record, one that does not hold the picture, or iCloud did not answer.
+        case none
+    }
+
+    private let database: () -> (any RecordDatabase)?
+    private let me: () -> DeviceID?
+    private let now: () -> Date
+    private let login: LoginLife
+
+    /// Each writer's kind, once its record has been read: a device's kind does not change.
+    private var kinds: [DeviceID: Bool] = [:]
+    private var pictures: [RecordID: Data] = [:]
+    /// When this device first asked for each picture.
+    private var firstAsked: [RecordID: Date] = [:]
+
+    init(database: @escaping () -> (any RecordDatabase)?, me: @escaping () -> DeviceID?,
+         now: @escaping () -> Date = { Date() }, login: LoginLife = .shared) {
+        self.database = database
+        self.me = me
+        self.now = now
+        self.login = login
+        login.onEnd { [weak self] in self?.forget() }
+    }
+
+    /// Who wrote the reply `ref` names as far as is known with no waiting, or nil for a writer
+    /// whose record has not been read.
+    func known(_ ref: TurnRef) -> Writer? {
+        if ref.device == me() { return .me }
+        return kinds[ref.device].map { $0 ? .mac : .other }
+    }
+
+    /// Who wrote the reply `ref` names.
+    func writer(of ref: TurnRef) async -> Writer {
+        if ref.device == me() { return .me }
+        if let known = kinds[ref.device] { return known ? .mac : .other }
+        guard let database = database() else { return .unknown }
+        let epoch = login.epoch
+        do {
+            let found = try await DeviceDirectory(database: database.answering(within: Self.patience)).device(ref.device)
+            guard epoch.isCurrent else { return .unknown }
+            let mac = found?.kind == .mac
+            kinds[ref.device] = mac
+            return mac ? .mac : .other
+        } catch {
+            return .unknown
+        }
+    }
+
+    /// The picture already taken for `path` in the reply under `nonce`, with no waiting.
+    func kept(nonce: String, path: String) -> Data? {
+        let id = ReplyImageSources.recordID(nonce: nonce, path: path)
+        return pictures[id]
+    }
+
+    /// The picture for `path` in the reply under `nonce`, fetched by its record's ID.
+    func fetch(nonce: String, path: String) async -> Fetched {
+        let id = ReplyImageSources.recordID(nonce: nonce, path: path)
+        if let held = pictures[id] { return .picture(held) }
+        let epoch = login.epoch
+        guard let database = database(),
+              let record = try? await database.answering(within: Self.patience).fetch(id),
+              epoch.isCurrent,
+              let data = Self.picture(in: record, path: path) else { return .none }
+        pictures[id] = data
+        return .picture(data)
+    }
+
+    /// The file `record` carries for `path`: its `name` the path, one file, within `limit`.
+    nonisolated static func picture(in record: Record, path: String) -> Data? {
+        guard record.type == TurnAttachment.recordType, record.string("name") == path,
+              let files = record.assets("file"), files.count == 1, let data = files.first,
+              data.count <= limit else { return nil }
+        return data
+    }
+
+    /// Whether a picture not there yet is still to be asked for: within `window` of this
+    /// device's first asking, which a first call marks.
+    func waiting(nonce: String, path: String) -> Bool {
+        let id = ReplyImageSources.recordID(nonce: nonce, path: path)
+        guard let first = firstAsked[id] else {
+            firstAsked[id] = now()
+            return true
+        }
+        return now().timeIntervalSince(first) < Self.window
+    }
+
+    /// Whether a reply made at `at` is past the time its pictures stand.
+    func pastRetention(_ at: Date) -> Bool { now().timeIntervalSince(at) > Self.retention }
+
+    /// A login has ended: nothing taken under it is kept.
+    func forget() {
+        kinds = [:]
+        pictures = [:]
+        firstAsked = [:]
+    }
+}

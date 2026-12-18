@@ -1,0 +1,184 @@
+import CoreGraphics
+import ImageIO
+import TopoCore
+import TopoCoreTesting
+import UniformTypeIdentifiers
+import XCTest
+
+@testable import Topo
+
+/// A Mac's reply's picture on the phone (#989): the reader chosen by the writer, the record taken
+/// only when it holds the picture the reply named, kept by record ID and never by path, asked for
+/// again within its window, and dropped at a login's end.
+@MainActor
+final class HubReplyImagesTests: XCTestCase {
+    private let me = DeviceID("phone-me")
+    private let mac = DeviceID("mac-hub")
+    private let pad = DeviceID("pad-other")
+    private let nonce = "answer/" + String(repeating: "a", count: 64)
+    private var db: InMemoryRecordDatabase!
+    private var clock = Date(timeIntervalSince1970: 2_000_000_000)
+    private var login: LoginLife!
+
+    override func setUp() async throws {
+        db = InMemoryRecordDatabase()
+        login = LoginLife()
+        let directory = DeviceDirectory(database: db)
+        for (id, kind) in [(mac, Device.Kind.mac), (pad, .pad), (me, .phone)] {
+            _ = try await directory.register(Device(id: id, name: id.rawValue, kind: kind, publicKey: "k",
+                                                    registeredAt: clock, seenAt: clock))
+        }
+    }
+
+    private func images(over database: (any RecordDatabase)? = nil) -> HubReplyImages {
+        let database: any RecordDatabase = database ?? db
+        return HubReplyImages(database: { database }, me: { [me] in me }, now: { [unowned self] in clock }, login: login)
+    }
+
+    private static func png(_ side: Int) -> Data {
+        let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        let out = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        return out as Data
+    }
+
+    /// The record the hub saves for `path` in the reply under `nonce`.
+    private func save(_ data: Data, path: String, nonce: String? = nil, name: String? = nil, files: [Data]? = nil) async throws {
+        let id = ReplyImageSources.recordID(nonce: nonce ?? self.nonce, path: path)
+        _ = try await db.save([Record(type: TurnAttachment.recordType, id: id, fields: [
+            "name": .string(name ?? path), "file": .assets(files ?? [data]),
+            "device": .string(mac.rawValue), "at": .date(clock),
+        ])])
+    }
+
+    private func origin(_ writer: DeviceID, nonce: String? = nil, at: Date? = nil) -> ReplyOrigin {
+        ReplyOrigin(Turn(ref: TurnRef(device: writer, sequence: 3), parents: [], role: .assistant, text: "",
+                         at: at ?? clock, nonce: nonce ?? self.nonce))
+    }
+
+    /// A store whose reads fail until it is told to answer.
+    private final class Away: ForwardingDatabase, @unchecked Sendable {
+        let base: any RecordDatabase
+        private let lock = NSLock()
+        private var away = true
+        init(_ base: any RecordDatabase) { self.base = base }
+        func back() { lock.withLock { away = false } }
+        func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+            if lock.withLock({ away }) { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
+            return try await base.fetch(ids)
+        }
+    }
+
+    func testTheReaderIsChosenByTheWriter() async throws {
+        let images = images()
+        let mine = await images.writer(of: origin(me).ref)
+        let mac = await images.writer(of: origin(self.mac).ref)
+        let pad = await images.writer(of: origin(self.pad).ref)
+        let stranger = await images.writer(of: origin(DeviceID("no-record")).ref)
+        XCTAssertEqual(mine, .me)
+        XCTAssertEqual(mac, .mac)
+        XCTAssertEqual(pad, .other, "another phone's or pad's reply was read")
+        XCTAssertEqual(stranger, .other, "a writer with no record was taken for a Mac")
+        XCTAssertEqual(images.known(origin(self.mac).ref), .mac)
+    }
+
+    func testAWriterWhoseRecordWasNotReadIsAskedAgain() async throws {
+        let away = Away(db)
+        let images = images(over: away)
+        let first = await images.writer(of: origin(mac).ref)
+        XCTAssertEqual(first, .unknown, "a read that failed was taken for an answer")
+        XCTAssertNil(images.known(origin(mac).ref))
+        away.back()
+        let again = await images.writer(of: origin(mac).ref)
+        XCTAssertEqual(again, .mac)
+    }
+
+    func testNameMustMatch() async throws {
+        let png = Self.png(4)
+        try await save(png, path: "a.png", name: "b.png")
+        try await save(png, path: "two.png", files: [png, png])
+        try await save(Data(count: HubReplyImages.limit + 1), path: "big.png")
+        let images = images()
+        for path in ["a.png", "two.png", "big.png"] {
+            let fetched = await images.fetch(nonce: nonce, path: path)
+            XCTAssertEqual(fetched, .none, "\(path) was taken")
+        }
+        try await save(png, path: "c.png")
+        let taken = await images.fetch(nonce: nonce, path: "c.png")
+        XCTAssertEqual(taken, .picture(png))
+    }
+
+    func testTwoRepliesNamingOnePathDrawTheirOwn() async throws {
+        let first = Self.png(4), second = Self.png(6)
+        let other = "answer/" + String(repeating: "b", count: 64)
+        try await save(first, path: "chart.png")
+        try await save(second, path: "chart.png", nonce: other)
+        let images = images()
+        let one = await images.fetch(nonce: nonce, path: "chart.png")
+        let two = await images.fetch(nonce: other, path: "chart.png")
+        XCTAssertEqual(one, .picture(first))
+        XCTAssertEqual(two, .picture(second))
+        XCTAssertEqual(images.kept(nonce: nonce, path: "chart.png"), first)
+        XCTAssertEqual(images.kept(nonce: other, path: "chart.png"), second)
+    }
+
+    func testAMissIsNotKeptAndALaterPictureIsFound() async throws {
+        let images = images()
+        let early = await images.fetch(nonce: nonce, path: "a.png")
+        XCTAssertEqual(early, .none)
+        try await save(Self.png(4), path: "a.png")
+        let late = await images.fetch(nonce: nonce, path: "a.png")
+        XCTAssertEqual(late, .picture(Self.png(4)))
+    }
+
+    func testTheCaptionsByWriterAndTime() async throws {
+        let images = images()
+        // A Mac's picture not there yet: on its way, and asked again, for two minutes.
+        let waiting = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images)
+        XCTAssertEqual(waiting?.drawn, .missing(.onItsWay))
+        XCTAssertEqual(waiting?.again, true)
+        clock += HubReplyImages.window + 1
+        let late = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images)
+        XCTAssertEqual(late?.drawn, .missing(.notSent))
+        XCTAssertEqual(late?.again, false)
+        // Past the retention, with no record: no longer kept.
+        let old = await ReplyImage.fromWriter("b.png", origin: origin(mac, at: clock - HubReplyImages.retention - 60), hub: images)
+        XCTAssertEqual(old?.drawn, .missing(.noLongerKept))
+        // Another device's reply reads nothing, and this device's own goes to its guest.
+        let pads = await ReplyImage.fromWriter("a.png", origin: origin(pad), hub: images)
+        XCTAssertEqual(pads?.drawn, .missing(.notHere))
+        XCTAssertEqual(pads?.again, false)
+        let mine = await ReplyImage.fromWriter("a.png", origin: origin(me), hub: images)
+        XCTAssertNil(mine)
+        // A picture that has come is drawn.
+        try await save(Self.png(4), path: "c.png")
+        let drawn = await ReplyImage.fromWriter("c.png", origin: origin(mac), hub: images)
+        guard case .picture = drawn?.drawn else { return XCTFail("the picture was not drawn") }
+    }
+
+    func testALoginsEndKeepsNothing() async throws {
+        try await save(Self.png(4), path: "a.png")
+        let holding = HoldingDatabase(db)
+        let images = images(over: holding)
+        _ = await images.fetch(nonce: nonce, path: "a.png")
+        XCTAssertNotNil(images.kept(nonce: nonce, path: "a.png"))
+        login.end()
+        XCTAssertNil(images.kept(nonce: nonce, path: "a.png"), "a picture outlived the login")
+        XCTAssertNil(images.known(origin(mac).ref), "a writer's kind outlived the login")
+        // A fetch under way when the login ends keeps nothing when it lands.
+        login.began()
+        holding.holdNextFetch()
+        let fetching = Task { await images.fetch(nonce: nonce, path: "a.png") }
+        for _ in 0..<200 where !holding.holding { try await Task.sleep(for: .milliseconds(5)) }
+        login.end()
+        holding.release()
+        let landed = await fetching.value
+        XCTAssertEqual(landed, .none)
+        XCTAssertNil(images.kept(nonce: nonce, path: "a.png"), "a fetch that landed after the login's end was kept")
+    }
+}
