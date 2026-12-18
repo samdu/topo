@@ -56,8 +56,6 @@ enum HubTools {
 
     Your own Claude Code's launch is yours to add to: write `~/Library/Application Support/Topo Hub/launch.json` as `{"arguments": ["--mcp-config", "/path/servers.json", "--channels", "name"]}`. The flags taken are `--channels`, `--mcp-config`, `--add-dir`, `--append-system-prompt`, `--plugin-dir`, `--settings` and `--dangerously-load-development-channels`, each with one value. A channel of the person's own (an MCP server from `--mcp-config` or your settings) is loaded with the last: `\"--dangerously-load-development-channels\", \"server:buddy-inbox\"`, several names in the one value with spaces between. It takes effect at your next turn, when your process is started again with them and resumes this conversation. If Claude Code will not start with them it is started without, so check the file when what you added is not there.
 
-    To show the person a picture in your reply, write it as markdown, `![what it shows](path)`, with the path of a PNG, JPEG or other image file under your working directory (absolute, or from that directory). This Mac sends it to their phone beside your reply, shrunk to 2048 pixels on its long side, at most 8 a reply and 8 MB each, and it is kept in iCloud for a day. A file anywhere else is not sent, so copy one you want to show into your working directory first.
-
     You can have this Mac watch things for the person and tell you what is new: write `~/Library/Application Support/Topo Hub/inbox.json`.
 
         {"sources": [{"name": "mail", "command": "…", "every": "15m", "urgent": false}],

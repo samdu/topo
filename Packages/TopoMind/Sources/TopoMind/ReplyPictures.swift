@@ -2,6 +2,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import ImageIO
+import os
 import TopoCore
 import UniformTypeIdentifiers
 
@@ -41,12 +42,19 @@ public actor ReplyPictures {
     private let zone: any ZoneDatabase
     private let device: DeviceID
     private let now: @Sendable () -> Date
-    private let clock: ContinuousClock
+
+    /// A picture read and shrunk, under the path the reply wrote.
+    struct Picture: Sendable {
+        let path: String
+        let data: Data
+    }
 
     /// What each reply's reads found, by the reply's nonce, until it lands.
-    private var held: [String: [(path: String, data: Data)]] = [:]
+    private var held: [String: [Picture]] = [:]
     /// The saves under way, by the reply's nonce.
-    private var saving: [String: Task<Void, Never>] = [:]
+    private var saving: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    /// The stops so far: a read that ran across one holds nothing.
+    private var stops = 0
 
     /// How long one save is given: a request with no bound would hold a picture's task for ever.
     public static let requestBound: TimeInterval = 30
@@ -60,35 +68,46 @@ public actor ReplyPictures {
         self.zone = zone
         self.device = device
         self.now = now
-        self.clock = ContinuousClock()
     }
 
     // MARK: - Before the append
 
     /// Reads and shrinks the pictures `reply` names and holds them under `nonce`, before the reply
-    /// is appended: a file rewritten after the reply cannot reach its record. Bounded by
-    /// `readBound` altogether; a picture not read by then is not sent.
-    public func take(_ reply: String, nonce: String) {
+    /// is appended: a file rewritten after the reply cannot reach its record. The reads run on a
+    /// queue of their own (`reading`), never the cooperative pool, and `take` returns at
+    /// `readBound` whatever they have come to: the pictures read by then are held, the rest are
+    /// not sent, and the read under way is told to stop at its next picture.
+    public func take(_ reply: String, nonce: String) async {
         guard held[nonce] == nil else { return }
-        held[nonce] = read(reply)
+        let epoch = stops
+        let pictures = await read(reply)
+        // A stop while the reads ran drops what they found.
+        guard epoch == stops, held[nonce] == nil else { return }
+        held[nonce] = pictures
     }
 
-    private func read(_ reply: String) -> [(path: String, data: Data)] {
+    /// Where the reads and shrinks run: one at a time, off the cooperative pool.
+    private static let reading = Confined((), label: "zone.hexagon.topo.reply-pictures")
+
+    private func read(_ reply: String) async -> [Picture] {
         let paths = ReplyImageSources.files(in: reply)
         guard !paths.isEmpty else { return [] }
-        let deadline = clock.now.advanced(by: Self.readBound)
-        var pictures: [(path: String, data: Data)] = []
-        var refused = 0
-        for path in paths {
-            guard pictures.count < Self.perReply, clock.now < deadline,
-                  let data = HomeImage.read(path, under: root, limit: Self.byteLimit),
-                  let sent = Self.shrunk(data) else {
-                refused += 1
-                continue
+        let found = OSAllocatedUnfairLock<[Picture]>(initialState: [])
+        let root = root
+        _ = await Bounded.within(Self.readBound) {
+            try? await Self.reading.run { _, cancellation in
+                for path in paths {
+                    try cancellation.check()
+                    guard found.withLock({ $0.count }) < Self.perReply,
+                          let data = HomeImage.read(path, under: root, limit: Self.byteLimit),
+                          let sent = Self.shrunk(data) else { continue }
+                    try cancellation.check()
+                    found.withLock { $0.append(Picture(path: path, data: sent)) }
+                }
             }
-            pictures.append((path, sent))
         }
-        Perf.mark("hub.reply.pictures.read taken=\(pictures.count) refused=\(refused)")
+        let pictures = found.withLock { $0 }
+        Perf.mark("hub.reply.pictures.read taken=\(pictures.count) refused=\(paths.count - pictures.count)")
         return pictures
     }
 
@@ -96,14 +115,16 @@ public actor ReplyPictures {
 
     /// The reply under `nonce` is in the log: its pictures are saved, when this Mac wrote it. A
     /// reply another device wrote under the nonce sends nothing, and drops what was held for it.
-    /// A reply owed from before a relaunch has nothing held, and is read now.
+    /// A reply owed from before a relaunch has nothing held, and is read in the save's task.
     public func landed(_ reply: Turn, nonce: String) {
         let pictures = held.removeValue(forKey: nonce)
         guard reply.ref.device == device, reply.role == .assistant, saving[nonce] == nil else { return }
-        let sending = pictures ?? read(reply.text)
-        guard !sending.isEmpty else { return }
-        let database = database, device = device, at = now()
-        saving[nonce] = Task { [weak self] in
+        let database = database, device = device, at = now(), text = reply.text
+        let id = UUID()
+        let task = Task { [weak self] in
+            let sending: [Picture]
+            if let pictures { sending = pictures } else { sending = await self?.read(text) ?? [] }
+            guard !sending.isEmpty else { await self?.finished(nonce, id); return }
             let deadline = ContinuousClock.now.advanced(by: Self.saveBound)
             var sent = 0, failed = 0
             for picture in sending {
@@ -120,11 +141,14 @@ public actor ReplyPictures {
                 }
             }
             Perf.mark("hub.reply.pictures.saved sent=\(sent) failed=\(failed)")
-            await self?.finished(nonce)
+            await self?.finished(nonce, id)
         }
+        saving[nonce] = (id, task)
     }
 
-    private func finished(_ nonce: String) { saving[nonce] = nil }
+    private func finished(_ nonce: String, _ id: UUID) {
+        if saving[nonce]?.id == id { saving[nonce] = nil }
+    }
 
     /// The record a picture travels in.
     static func record(path: String, data: Data, nonce: String, by device: DeviceID, at: Date) -> Record {
@@ -140,8 +164,9 @@ public actor ReplyPictures {
     /// off starts no save after it. It does not wait: a save already sent may still land, as a
     /// picture of a reply that is in the log.
     public func stop() {
+        stops += 1
         held.removeAll()
-        for task in saving.values { task.cancel() }
+        for entry in saving.values { entry.task.cancel() }
         saving.removeAll()
     }
 

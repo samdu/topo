@@ -264,4 +264,66 @@ import UniformTypeIdentifiers
         #expect(ticks.all.count == 2)
         #expect(try await db.records(ofType: TurnAttachment.recordType).isEmpty)
     }
+
+    // MARK: - Through the brain and the hub
+
+    @Test func theBrainReadsBeforeItHandsTheReplyBackAndSavesOnceItLands() async throws {
+        let rig = try Rig()
+        let first = Self.png(4, 4)
+        try first.write(to: rig.work.appending(path: "a.png"))
+        let db = InMemoryRecordDatabase()
+        let pictures = ReplyPictures(root: rig.work, database: db, zone: db, device: Self.mac)
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
+                                                      claude: rig.claude, environment: rig.environment)
+        configuration.pictures = pictures
+        let brain = NativeBrain(configuration)
+        let person = turn("phone", 1, .person, "draw ![a](a.png)")
+        await brain.prepare([person], context: [])
+        let asked = request(person)
+        let reply = try await brain.answer(asked)
+        #expect(reply.text.contains("![a](a.png)"))
+        // Rewritten after the reply was handed back and before it was appended.
+        try Self.png(8, 8).write(to: rig.work.appending(path: "a.png"))
+        let landed = turn("mac", 2, .assistant, reply.text, parents: [person.ref])
+        await brain.landed(landed, nonce: asked.nonce)
+        try await settle(pictures)
+        let records = try await allPictures(db)
+        #expect(records.map(\.id) == [ReplyImageSources.recordID(nonce: asked.nonce, path: "a.png")])
+        #expect(records.first?.assets("file") == [first])
+        _ = await brain.shutdown()
+    }
+
+    /// A hub answering the phone, whose picture's save is held when `stopping` stops it.
+    func aStopCancelsTheSave(_ stopping: (HubMind) async -> Void) async throws {
+        let h = try HubRig()
+        try Self.png(4, 4).write(to: h.rig.work.appending(path: "a.png"))
+        let saves = HoldingDatabase(InMemoryRecordDatabase())
+        let pictures = ReplyPictures(root: h.rig.work, database: saves, zone: saves.inner, device: h.hubID)
+        var configuration = h.configuration
+        configuration.pictures = pictures
+        let brain = NativeBrain(configuration)
+        let login = h.configuration
+        let hub = HubMind(database: h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
+                          brain: brain, login: { await MindLogin.check(login) },
+                          model: { .sonnet }, timing: fast, poll: .milliseconds(100), pictures: pictures)
+        saves.holdNextSave()
+        await hub.turnOn()
+        try await h.phoneSays("draw ![a](a.png)")
+        #expect(try await eventually { try await h.replies().count == 1 })
+        #expect(await eventually { saves.holding })
+        await stopping(hub)
+        #expect(await !pictures.isSaving)
+        saves.release()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await allPictures(saves.inner).isEmpty)
+        await hub.turnOff()
+    }
+
+    @Test func theSwitchGoingOffCancelsTheSave() async throws {
+        try await aStopCancelsTheSave { await $0.turnOff() }
+    }
+
+    @Test func aSleepCancelsTheSave() async throws {
+        try await aStopCancelsTheSave { await $0.willSleep() }
+    }
 }
