@@ -83,7 +83,7 @@ Each run exports into a directory of its own and stops at the first export that 
 - `Turn.parents` and `Note.parents` exist once a second turn and a second revision have been written.
 - `Card`, less its `parents`, exists once Womble's self-test has run.
 
-Running the path on a debug build fills the gap and proves the type the code writes. No target calls the writer of `VaultRemote`, `CardWrite`, `Card.parents`, `Device.pairedWith` or `NoticeAnswer`, so those, and an index, are added to the exported file and imported back into development:
+Running the path on a debug build fills the gap and proves the type the code writes. No target calls the writer of `VaultRemote`, `CardWrite`, `Card.parents`, `Device.pairedWith` or `NoticeAnswer`, and only a development-signed hub writes `Notice`, so those, and an index, are added to the exported file and imported back into development:
 
 ```
 xcrun cktool import-schema --team-id 4A5NSJ6Y3G --container-id <container> --environment development --validate --file <the export, with lines added>

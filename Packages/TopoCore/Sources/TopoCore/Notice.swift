@@ -68,7 +68,7 @@ public struct Notice: Sendable, Equatable {
     /// the record carries, and none empty that the alert or the buttons need.
     public var refusal: String? {
         guard Self.isNotice(notice) else { return "a hub notice's id is hub- and lowercase letters and digits, not \(notice)" }
-        guard !hub.rawValue.isEmpty else { return "a notice names the hub that sent it" }
+        guard Self.isHub(hub.rawValue) else { return "a notice names the hub that sent it in lowercase letters, digits and dashes, up to 40" }
         // The push names the notice by `head`'s first item, so it is this record's.
         guard head.hasPrefix(notice + "\u{1F}") else { return "a notice's head begins with its own id" }
         guard (1...Self.titleLimit).contains(title.count), title.utf8.count <= Self.alertByteLimit else {
@@ -84,6 +84,13 @@ public struct Notice: Sendable, Equatable {
             }
         }
         return nil
+    }
+
+    /// A hub's device id as the push's head carries it: lowercase letters, digits and dashes, up
+    /// to 40 (`mac-` and a UUID), so the head is within its 100 bytes with a notice's id, an
+    /// expiry and a default beside it.
+    public static func isHub(_ id: String) -> Bool {
+        (1...40).contains(id.count) && id.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
     }
 
     /// `hub-` and 1 to 32 lowercase letters and digits.

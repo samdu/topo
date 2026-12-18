@@ -54,6 +54,8 @@ import TopoCoreTesting
         each = notice(); each.titles = String(repeating: "x", count: 101); bad.append(each)
         each = notice(); each.flags = ""; bad.append(each)
         each = notice(); each.hub = DeviceID(""); bad.append(each)
+        each = notice(); each.hub = DeviceID("mac\u{1F}1"); bad.append(each)
+        each = notice(); each.hub = DeviceID("mac-" + String(repeating: "a", count: 37)); bad.append(each)
         // Bounded in bytes as well as characters: a wide character costs up to 25.
         each = notice(); each.title = String(repeating: "👨‍👩‍👧‍👦", count: 17); bad.append(each)
         each = notice(); each.titles = String(repeating: "👍", count: 26); bad.append(each)

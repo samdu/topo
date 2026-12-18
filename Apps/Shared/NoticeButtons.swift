@@ -162,7 +162,11 @@ struct NoticeButtons: Sendable, Equatable {
     /// lists hold: a tap or a dismissal is the notice's even where its buttons were not whole.
     static func hubNotice(pushFields fields: [String: Any]) -> String? {
         guard let head = (fields["head"] as? String).flatMap(items), head.count >= 4, let notice = head.first,
-              notice.hasPrefix("hub-"), isNotice(notice) else { return nil }
+              notice.hasPrefix("hub-") else { return nil }
+        // The hub's rule for its ids (`Notice.isNotice`), which this target does not link.
+        let rest = notice.dropFirst(4)
+        guard (1...32).contains(rest.count), rest.unicodeScalars.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) })
+        else { return nil }
         return notice
     }
 

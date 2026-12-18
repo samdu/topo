@@ -42,7 +42,7 @@ final class HubNoticeTests: XCTestCase {
         var cut = fields
         cut["titles"] = "OK\(us)Not n"
         XCTAssertNil(NoticeButtons.read(hubPush: push(cut)))
-        for head in ["topo-1a2b3c4d\(us)\(us)\(us)mac-1\(us)", "hub-1a2b3c4d\(us)\(us)\(us)", "hub-1a2b3c4d\(us)", "hub-1a2b3c4d",
+        for head in ["topo-1a2b3c4d\(us)\(us)\(us)mac-1\(us)", "hub-Start the sprint\(us)\(us)\(us)mac-1\(us)", "hub-1a2b3c4d\(us)\(us)\(us)", "hub-1a2b3c4d\(us)", "hub-1a2b3c4d",
                      "hub-1a2b.c4d\(us)\(us)\(us)mac-1\(us)"] {
             var bad = fields
             bad["head"] = head
@@ -157,6 +157,12 @@ final class HubNoticeTests: XCTestCase {
         // The push's own words and lists, the most a notice sends, well inside the 4 KB.
         let pushed = [most.title, most.body, most.head, most.titles, most.flags].map(\.utf8.count).reduce(0, +)
         XCTAssertLessThan(pushed, 1_200)
+        // A real hub's id is `mac-` and a UUID; with slice 5's expiry and default beside it the
+        // head is still within what the push carries whole.
+        let realHub = "mac-" + UUID().uuidString.lowercased()
+        let fullest = NoticeButtons.head(notice: "hub-" + String(repeating: "z", count: 32), hub: realHub, expires: "1800000000", fallback: "4")
+        XCTAssertLessThanOrEqual(fullest.utf8.count, Notice.listLimit)
+        XCTAssertTrue(Notice.isHub(realHub))
         XCTAssertEqual(NoticeButtons.read(pushFields: ["head": most.head, "titles": most.titles, "flags": most.flags])?.buttons.count, 4)
     }
 }
