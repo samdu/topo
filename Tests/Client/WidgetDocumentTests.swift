@@ -111,8 +111,7 @@ final class WidgetDocumentTests: XCTestCase {
     /// Points are put in order of x; a range left out is everything drawn, the band and markers too.
     func testAChartsRangeIsWhatItDraws() throws {
         let (chart, notes) = try readChart(#""series": [{"points": [[18, 58], [6, 50], [12, 64]]}], "band": {"points": [[0, 45, 55], [24, 48, 60]]}, "markers": [{"x": 12, "y": 70}]"#)
-        XCTAssertEqual(notes.count, 1, "\(notes)")
-        XCTAssertTrue(notes.first?.hasSuffix(".x runs 0.0 to 24.0 for the band, past the series' 6.0 to 18.0, so the lines stop short of the chart's sides; within 6.0 to 18.0 they reach them") == true, "\(notes)")
+        XCTAssertEqual(notes, [])
         XCTAssertEqual(chart.series.first?.points.map(\.x), [6, 12, 18])
         XCTAssertEqual([chart.x.min, chart.x.max, chart.y.min, chart.y.max], [0, 24, 45, 70])
     }
@@ -124,37 +123,51 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(notes.count, 1, "\(notes)")
         XCTAssertTrue(notes.first?.contains("y.min is 55.0, above a point at 50.0") == true, "\(notes)")
 
-        let (high, highNotes) = try readChart(#"\#(Self.line), "x": {"min": 6, "max": 12}"#)
-        XCTAssertEqual([high.x.min, high.x.max], [6, 18])
+        let (high, highNotes) = try readChart(#"\#(Self.line), "x": {"min": 0, "max": 12}"#)
+        XCTAssertEqual([high.x.min, high.x.max], [0, 18])
         XCTAssertEqual(highNotes.count, 1, "\(highNotes)")
         XCTAssertTrue(highNotes.first?.contains("x.max is 12.0, below a point at 18.0") == true, "\(highNotes)")
     }
 
-    /// An x axis that runs past the series' own x leaves the lines short of the chart's sides, so
-    /// the reader says what stretched it and the range that has the lines reach both sides; a
-    /// chart whose band, markers and range keep within its lines is read without a word, and y,
-    /// whose room above and below is for marker words and the band, is never noted.
-    func testAnXAxisStretchedPastTheLinesIsNoted() throws {
+    /// An x axis that runs past the series' own x leaves the lines short of the plot's sides, so
+    /// the reader advises what stretched it and the series' range, and refuses nothing: the chart
+    /// is kept as written. A chart whose band, markers and range keep within its lines has no
+    /// advice, nor has y, whose room above and below is for marker words and the band.
+    func testAnXAxisStretchedPastTheLinesIsAdvisedOn() throws {
         let line = #""series": [{"points": [[3, 10], [12, 18], [24, 11]]}]"#
         let cases: [(String, String)] = [
-            (#"\#(line), "band": {"points": [[0, 8, 12], [27, 9, 14]]}"#, "x runs 0.0 to 27.0 for the band, past the series' 3.0 to 24.0"),
-            (#"\#(line), "markers": [{"x": 0, "y": 10}, {"x": 27, "y": 11}]"#, "x runs 0.0 to 27.0 for a marker, past the series' 3.0 to 24.0"),
-            (#"\#(line), "x": {"min": 0, "max": 27}"#, "x runs 0.0 to 27.0 for x.min and x.max, past the series' 3.0 to 24.0"),
-            (#"\#(line), "x": {"min": 0}"#, "x runs 0.0 to 24.0 for x.min, past"),
+            (#"\#(line), "band": {"points": [[0, 8, 12], [27, 9, 14]]}"#, ".x runs 0.0 to 27.0 for the band, past the series' 3.0 to 24.0, "),
+            (#"\#(line), "markers": [{"x": 0, "y": 10}, {"x": 27, "y": 11}]"#, ".x runs 0.0 to 27.0 for a marker, past"),
+            (#"\#(line), "x": {"min": 0, "max": 27}"#, ".x runs 0.0 to 27.0 for x.min and x.max, past"),
+            (#"\#(line), "x": {"min": 0}"#, ".x runs 0.0 to 24.0 for x.min, past"),
+            (#"\#(line), "x": {"min": 3, "max": 30}"#, ".x runs 3.0 to 30.0 for x.max, past"),
+            (#"\#(line), "markers": [{"x": 24, "y": 11}], "x": {"max": 30}"#, ".x runs 3.0 to 30.0 for x.max, past"),
             (#"\#(line), "band": {"points": [[0, 8, 12], [24, 9, 14]]}, "markers": [{"x": 26, "y": 10}], "x": {"max": 30}"#,
-             "x runs 0.0 to 30.0 for the band and a marker and x.max, past"),
+             ".x runs 0.0 to 30.0 for the band and a marker and x.max, past"),
         ]
         for (fields, why) in cases {
-            let (chart, notes) = try readChart(fields)
-            XCTAssertEqual(notes.count, 1, "\(fields): \(notes)")
-            XCTAssertTrue(notes.first?.contains(why) == true, "\(fields): \(notes)")
-            XCTAssertTrue(notes.first?.hasSuffix("within 3.0 to 24.0 they reach them") == true, "\(fields): \(notes)")
-            XCTAssertEqual(chart.series.first?.points.map(\.x), [3, 12, 24], "the note cut something: \(fields)")
+            let reading = read(#"{"kind": "chart", \#(fields)}"#)
+            XCTAssertEqual(reading.notes, [], fields)
+            XCTAssertEqual(reading.advice.count, 1, "\(fields): \(reading.advice)")
+            XCTAssertTrue(reading.advice.first?.contains(why) == true, "\(fields): \(reading.advice)")
+            XCTAssertTrue(reading.advice.first?.hasSuffix("so the lines stop short of the plot's sides; with the band, the markers and x's min and max within 3.0 to 24.0 they reach them") == true,
+                          "\(fields): \(reading.advice)")
+            guard case .chart(let chart) = try tree(reading) else { return XCTFail("not a chart: \(fields)") }
+            XCTAssertEqual(chart.series.first?.points.map(\.x), [3, 12, 24], fields)
+            XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).advice, [], "a kept copy is advised on: \(fields)")
         }
-        for fields in [line, #"\#(line), "band": {"points": [[3, 8, 12], [24, 9, 14]]}, "markers": [{"x": 3, "y": 30}, {"x": 24, "y": 0}], "x": {"min": 3, "max": 24}, "y": {"min": -10, "max": 50}"#,
-                       #""band": {"points": [[0, 8, 12], [27, 9, 14]]}"#] {
-            let (_, notes) = try readChart(fields)
-            XCTAssertEqual(notes, [], fields)
+        let quiet = [
+            line,
+            #"\#(line), "band": {"points": [[3, 8, 12], [24, 9, 14]]}, "markers": [{"x": 3, "y": 30}, {"x": 24, "y": 0}], "x": {"min": 3, "max": 24}, "y": {"min": -10, "max": 50}"#,
+            // Two series that between them cover the band.
+            #""series": [{"points": [[0, 52], [6, 50], [12, 66]]}, {"points": [[12, 66], [18, 64], [24, 54]]}], "band": {"points": [[0, 45, 55], [24, 48, 60]]}"#,
+            #""band": {"points": [[0, 8, 12], [27, 9, 14]]}"#,
+            // A series narrower than the least span is drawn on a range of 1 whatever is beside it.
+            #""series": [{"points": [[5, 1], [5.0000001, 2]]}], "markers": [{"x": 10, "y": 1}]"#,
+        ]
+        for fields in quiet {
+            let reading = read(#"{"kind": "chart", \#(fields)}"#)
+            XCTAssertEqual(reading.advice, [], fields)
         }
     }
 
@@ -775,7 +788,7 @@ final class WidgetDocumentTests: XCTestCase {
          {"kind": "progress", "value": 0.25, "thickness": 4, "track": "border"},
          {"kind": "shape", "shape": "capsule", "colour": "primary", "height": 4},
          {"kind": "chart", "series": [{"points": [[0, 1], [1.5, 2.25]], "colour": "signal", "width": 1, "dashed": true}], "band": {"points": [[0, 0, 1], [1, 1, 3]], "colour": "#88888844"},
-          "markers": [{"x": 1.5, "y": 2.25, "text": "high", "side": "below", "colour": "primary"}], "x": {"min": 0, "max": 1.5, "labels": [{"at": 0, "text": "0"}]}, "y": {"labels": [{"at": 3, "text": "3"}]}},
+          "markers": [{"x": 1.5, "y": 2.25, "text": "high", "side": "below", "colour": "primary"}], "x": {"min": -1, "max": 2, "labels": [{"at": 0, "text": "0"}]}, "y": {"labels": [{"at": 3, "text": "3"}]}},
          {"kind": "spacer", "min": 4}, {"kind": "divider"},
          {"kind": "zstack", "alignment": "bottomTrailing", "children": []}
        ]},

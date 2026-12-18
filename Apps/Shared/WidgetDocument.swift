@@ -147,6 +147,9 @@ struct WidgetDocument: Equatable, Sendable {
         var state: State
         /// Every refusal, in the order the document was walked. Empty is a document taken whole.
         var notes: [String] = []
+        /// What was taken whole as written but would draw better written otherwise, which is not a
+        /// refusal: a chart's x axis stretched past its lines.
+        var advice: [String] = []
 
         var readable: Bool { if case .read = state { true } else { false } }
     }
@@ -176,7 +179,7 @@ struct WidgetDocument: Equatable, Sendable {
             return Reading(document: document, state: .unreadable("draws no family: \(reader.notes.first ?? "families is missing")"),
                            notes: reader.notes)
         }
-        return Reading(document: document, state: .read(nodes: reader.nodes), notes: reader.notes)
+        return Reading(document: document, state: .read(nodes: reader.nodes), notes: reader.notes, advice: reader.advice)
     }
 }
 
@@ -977,6 +980,8 @@ extension WidgetNode.Chart {
 /// One read of one document: the notes and the counts it gathers as it walks.
 final class WidgetReader {
     private(set) var notes: [String] = []
+    /// What the document draws as written but would draw better otherwise (`Reading.advice`).
+    private(set) var advice: [String] = []
     /// Nodes kept across the whole document, which the node budget is held against.
     private(set) var nodes = 0
     private let source: WidgetDocument.Source
@@ -1408,21 +1413,26 @@ final class WidgetReader {
         return .chart(chart)
     }
 
-    /// A note when the x axis runs past the series' own x, for the band, a marker or the
-    /// document's `min` or `max`: the lines then stop short of the chart's sides, by as much as
-    /// the axis runs past them, and the note gives the range that has them reach both sides. The y
-    /// axis is not noted, since room above and below the lines is what marker words and a band need.
-    /// The mind is told when it sets the document; a kept copy is read without it.
+    /// Advice when the x axis runs past the series' own x, for the band, a marker or the
+    /// document's `min` or `max`: the lines then stop short of the plot's sides by as much, and the
+    /// advice names what stretched it and the series' range. It is not a refusal, since all of it
+    /// is drawn as written. The y axis is not advised on, since room above and below the lines is
+    /// what marker words and a band need. The mind is told when it sets the document; a kept copy
+    /// is read without it.
     private func stretched(_ fields: Fields, _ chart: WidgetNode.Chart) {
         let line = chart.series.flatMap(\.points).map(\.x), band = chart.band?.spans.map(\.x) ?? [], marks = chart.markers.map(\.at.x)
-        guard source == .mind, let low = line.min(), let high = line.max(), chart.x.min < low || chart.x.max > high else { return }
+        // A series narrower than the least span is drawn on a range of 1 about its middle whatever
+        // is beside it, so it has no range of its own to keep to.
+        guard source == .mind, let low = line.min(), let high = line.max(), high - low >= WidgetDocument.chartLeastSpan,
+              chart.x.min < low || chart.x.max > high else { return }
         let drawn = line + band + marks
-        guard let first = drawn.min(), let last = drawn.max(), last - first >= WidgetDocument.chartLeastSpan else { return }
+        guard let first = drawn.min(), let last = drawn.max() else { return }
         let past = { (values: [Double]) in values.contains { $0 < low || $0 > high } }
         let causes = [past(band) ? "the band" : nil, past(marks) ? "a marker" : nil,
                       chart.x.min < first ? "x.min" : nil, chart.x.max > last ? "x.max" : nil].compactMap { $0 }
-        fields.note("x", "runs \(chart.x.min) to \(chart.x.max) for \(causes.joined(separator: " and ")), past the series' \(low) to "
-                    + "\(high), so the lines stop short of the chart's sides; within \(low) to \(high) they reach them")
+        advice.append("\(fields.path).x runs \(chart.x.min) to \(chart.x.max) for \(causes.joined(separator: " and ")), past the series' "
+                      + "\(low) to \(high), so the lines stop short of the plot's sides; with the band, the markers and x's min and max "
+                      + "within \(low) to \(high) they reach them")
     }
 
     /// The objects of a list, at most `limit`, one that is not an object dropped alone.
