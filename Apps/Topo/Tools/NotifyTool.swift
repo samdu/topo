@@ -29,7 +29,9 @@ struct NotificationStanding: Sendable, Equatable {
 
 /// The notifications Topo has scheduled: `UNUserNotificationCenter` on the phone, a fake in the suites.
 protocol NotificationScheduler: Sendable {
-    func schedule(id: String, title: String, body: String?, at: Date) async throws
+    /// `buttons` puts it in the notices' category with its payload (`NoticeButtons`), whose
+    /// notice is `id`.
+    func schedule(id: String, title: String, body: String?, at: Date, buttons: NoticeButtons?) async throws
     func pending() async -> [PendingNotification]
     /// Whether there was one with that id to cancel.
     func cancel(id: String) async -> Bool
@@ -53,7 +55,7 @@ struct NotifyTool: Tool {
     let name = "notify"
     let summary = "a notification on this phone, now or at a time; list or cancel the ones pending; what the person allows"
     let usage = """
-    topo notify TITLE [BODY] [--at DATE | --in SPAN]
+    topo notify TITLE [BODY] [--action ID:TITLE]... [--at DATE | --in SPAN]
                                         a notification now, at DATE, or after SPAN (90s, 15m, 2h, 1d)
     topo notify list                    the ones pending, id first
     topo notify cancel ID               cancel one
@@ -61,6 +63,9 @@ struct NotifyTool: Tool {
     topo notify settings                what the person allows: alerts, sound, the lock screen, summaries
 
     A notification is not titled list, cancel, delivered or settings: those words are the forms above.
+    --action ID:TITLE is a button, up to 4: ID 1 to 16 lowercase letters and digits, TITLE 1 to 32
+    characters. The buttons show when the notification is pressed open. A tap on one answers
+    nothing and runs nothing: the phone keeps a line saying it was pressed.
     settings asks for no permission: it says whether there is one.
 
     DATE is 2026-09-27T14:30 (the phone's time zone) or 2026-09-27T14:30:00-07:00.
@@ -72,7 +77,7 @@ struct NotifyTool: Tool {
         case delivered
         case settings
         /// Due at `at`, or `after` seconds from when it is scheduled, or now when neither.
-        case schedule(title: String, body: String?, at: Date?, after: TimeInterval?)
+        case schedule(title: String, body: String?, at: Date?, after: TimeInterval?, buttons: [NoticeButtons.Button])
     }
 
     func run(_ arguments: [String]) async -> ToolReply {
@@ -96,12 +101,14 @@ struct NotifyTool: Tool {
                     throw ToolFailure("no pending notification of Topo's with the id \(id)")
                 }
                 return .ok("cancelled: \(id)\n")
-            case let .schedule(title, body, at, after):
+            case let .schedule(title, body, at, after, buttons):
                 let due = at ?? now().addingTimeInterval(after ?? 1)
                 let id = makeID()
+                let notice = buttons.isEmpty ? nil : NoticeButtons(notice: id, buttons: buttons)
                 try Task.checkCancellation()
-                try await scheduler.schedule(id: id, title: title, body: body, at: due)
-                return .ok("scheduled: " + PhoneTool.line([id, title, "at " + ToolDates.write(due)]) + "\n")
+                try await scheduler.schedule(id: id, title: title, body: body, at: due, buttons: notice)
+                let said = buttons.isEmpty ? nil : "buttons " + buttons.map(\.id).joined(separator: ", ")
+                return .ok("scheduled: " + PhoneTool.line([id, title, "at " + ToolDates.write(due), said]) + "\n")
             }
         }
     }
@@ -122,7 +129,7 @@ struct NotifyTool: Tool {
 
     /// The call the arguments make, or why they make none: nothing here needs the permission.
     func parse(_ arguments: [String]) throws -> Call {
-        let parsed = try Arguments(arguments, options: ["at", "in"])
+        let parsed = try Arguments(arguments, options: ["at", "in", "action"])
         switch parsed.words.first {
         case "delivered" where parsed.words.count == 1:
             try parsed.only([], for: "notify delivered")
@@ -145,20 +152,37 @@ struct NotifyTool: Tool {
         case let title? where (1...2).contains(parsed.words.count) && !title.isEmpty:
             guard parsed.options["at"] == nil || parsed.options["in"] == nil else { throw Misuse("notify takes --at or --in, not both") }
             let body = parsed.words.count == 2 ? parsed.words[1] : nil
+            let buttons = try Self.buttons(parsed.values["action"] ?? [])
             if let at = try PhoneTool.date(parsed.options["at"], "--at") {
                 guard at.date > now() else { throw ToolFailure("--at \(parsed.options["at"]!) has passed", status: ToolReply.usage) }
-                return .schedule(title: title, body: body, at: at.date, after: nil)
+                return .schedule(title: title, body: body, at: at.date, after: nil, buttons: buttons)
             }
             if let span = parsed.options["in"] {
                 guard let seconds = ToolDates.duration(span) else {
                     throw ToolFailure("--in \(span) is not a span; write it as 90s, 15m, 2h or 1d", status: ToolReply.usage)
                 }
-                return .schedule(title: title, body: body, at: nil, after: seconds)
+                return .schedule(title: title, body: body, at: nil, after: seconds, buttons: buttons)
             }
-            return .schedule(title: title, body: body, at: nil, after: nil)
+            return .schedule(title: title, body: body, at: nil, after: nil, buttons: buttons)
         default:
             throw Misuse("notify takes a title, list, cancel, delivered or settings")
         }
+    }
+}
+
+extension NotifyTool {
+    /// The buttons `--action ID:TITLE` names, in order, or why they cannot travel: refused at the
+    /// send, so a notification never goes out with a button its payload could not carry.
+    static func buttons(_ actions: [String]) throws -> [NoticeButtons.Button] {
+        guard !actions.isEmpty else { return [] }
+        let buttons = try actions.map { action in
+            guard let colon = action.firstIndex(of: ":") else {
+                throw ToolFailure("--action \(action) is not ID:TITLE", status: ToolReply.usage)
+            }
+            return NoticeButtons.Button(id: String(action[..<colon]), title: String(action[action.index(after: colon)...]))
+        }
+        if let refusal = NoticeButtons.refusal(buttons) { throw ToolFailure(refusal, status: ToolReply.usage) }
+        return buttons
     }
 }
 
@@ -179,11 +203,15 @@ struct NotificationAuthorizer: Authorizer {
 }
 
 struct UserNotificationScheduler: NotificationScheduler {
-    func schedule(id: String, title: String, body: String?, at due: Date) async throws {
+    func schedule(id: String, title: String, body: String?, at due: Date, buttons: NoticeButtons?) async throws {
         let content = UNMutableNotificationContent()
         content.title = title
         if let body { content.body = body }
         content.sound = .default
+        if let buttons {
+            content.categoryIdentifier = NoticeButtons.category
+            content.userInfo = buttons.userInfo
+        }
         let seconds = max(1, due.timeIntervalSinceNow)
         let trigger: UNNotificationTrigger = seconds < 3600
             ? UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
