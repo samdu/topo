@@ -21,6 +21,31 @@ import Testing
         #expect(back.changeTag == nil)
     }
 
+    /// A hub's notice (`Notice`) goes through the adapter whole, every field of the type the
+    /// production deploy makes permanent: lists ended by U+001F, button titles in emoji and CJK at
+    /// their byte bound, a title and a body of wide characters, and the detail at its 2,000.
+    @Test func aNoticeRoundTripsThroughACKRecord() throws {
+        let us = "\u{1F}"
+        let titles = "OK\(us)好的\(us)👍 yes\(us)👨‍👩‍👧‍👦\(us)"
+        let notice = Notice(notice: "hub-1a2b3c4d", hub: DeviceID("mac-1"), title: "スプリントを始める? 🚀", body: "七つ · 👨‍👩‍👧‍👦 seven items",
+                            detail: String(repeating: "詳", count: 1_000) + String(repeating: "x", count: 1_000),
+                            head: "hub-1a2b3c4d\(us)\(us)\(us)mac-1\(us)", ids: "ok\(us)yes\(us)thumb\(us)family\(us)",
+                            titles: titles, flags: "a\(us)b\(us)c\(us)d\(us)", at: tA)
+        #expect(notice.refusal == nil)
+        #expect(notice.detail?.count == Notice.detailLimit)
+        let record = notice.record
+        let ck = CloudKitRecordDatabase.applying(record.fields, to: CKRecord(recordType: Notice.recordType,
+                                                 recordID: CKRecord.ID(recordName: record.id.name, zoneID: zone)))
+        for field in ["notice", "hub", "title", "body", "detail", "head", "ids", "titles", "flags"] {
+            #expect(ck[field] is String, "\(field) is not a string on the wire")
+        }
+        #expect(ck["at"] is Date)
+        #expect((ck["sequence"] as? NSNumber)?.int64Value == 1)
+        let back = CloudKitRecordDatabase.record(from: ck)
+        #expect(back.fields == record.fields)
+        #expect(Notice(record: back) == notice)
+    }
+
     /// A widget's images go as `CKAsset`s, one file each, and come back as the same bytes in the
     /// same order; an empty list stays off the wire, as an empty string list does.
     @Test func assetsRoundTripThroughACKRecord() throws {
