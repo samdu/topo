@@ -66,17 +66,17 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     /// The most entries one timeline holds. WidgetKit archives every entry's view, in light and
     /// in dark, and chronod refuses a timeline whose archive passes `archiveLimit` (`reload: failed
     /// with too large timeline archive <bytes>`, then `CHSErrorDomain` 1050), which leaves the
-    /// widget its grey placeholder with nothing logged by Topo (#1015). The heaviest documents
-    /// measured on the iOS 27.3 simulator, 64 nodes with six buttons and a 500-point chart, and two
-    /// 500-point charts, archive at about 130 KB an entry, and the issue's document once archived at
-    /// twice its usual size on a widget's first placement, so `heaviestEntry` is twice that and
-    /// this many of it fit. Images are outside this bound: each is archived once, at the size of
-    /// the PNG kept, whatever the number of entries.
+    /// widget its grey placeholder with nothing logged by Topo (#1015). The heaviest document
+    /// measured on the iOS 27.3 simulator, three charts of 500 points (all 16 KB holds), archives at
+    /// about 158 KB an entry, and the issue's document archived once at twice its usual size, on
+    /// its first placement on that simulator (not again after an erase), so `heaviestEntry` is
+    /// twice that and this many of it fit. Images are outside this bound: each is archived once,
+    /// at the size of the PNG kept, whatever the number of entries.
     static let entryLimit = 32
     /// chronod's ceiling on a timeline's archive, bracketed on the iOS 27.3 simulator: 10,338,952
     /// bytes archived and 10,778,792 were refused.
     static let archiveLimit = 10 * 1024 * 1024
-    static let heaviestEntry = 2 * 130_000
+    static let heaviestEntry = 2 * 158_000
 
     /// How often a caret's entries are made, and how far ahead: a five-minute step is a caret
     /// that moves a hair at a time on a bar a few hundred points wide, and as far ahead as leaves

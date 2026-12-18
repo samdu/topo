@@ -620,7 +620,7 @@ final class WidgetActionTests: XCTestCase {
     }
 
     /// The issue's large dashboard (#1015): two bars with running marks, two bus times counted in
-    /// `minutes` and the house weather chart, 85 entries uncut, more than chronod archives. Its
+    /// `minutes` and the house weather chart, 85 entries uncut, which the phone refused. Its
     /// timeline keeps to `entryLimit`, whose heaviest case fits chronod's ceiling, with every
     /// minute of both buses, and is asked again at the last entry kept, so the caret goes on.
     func testALargeDashboardsTimelineFitsChronodsArchive() throws {
