@@ -392,8 +392,10 @@ struct Composer: View {
     @ViewBuilder private var jumpMark: some View {
         if let press = jump {
             Button(action: press) {
+                // The press is the whole slot the plan gives it, not the glyph's own few points.
                 Cut { Image(systemName: look.composer.flank.jump).font(look.composer.flank.font) }
                     .clipped()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Jump to the newest message")

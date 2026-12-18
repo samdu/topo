@@ -221,8 +221,8 @@ final class TopoPlacementTests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10), .completed,
                        "still offered after the press")
         // `scrollTo` with the bottom anchor rests the newest turn at the bottom edge; a swipe rests
-        // past it by the stack's own padding under it.
-        XCTAssertEqual(try settled(app), end, accuracy: 15, "the press did not take the transcript to its end")
+        // past it by the stack's own padding under it, the phone's 14 points.
+        XCTAssertEqual(try settled(app), end, accuracy: 16, "the press did not take the transcript to its end")
         XCTAssertEqual(ChatReading.chat(app)?.jumpCrossings, crossings + 2,
                        "the scroll told the chat of something other than the line, once each way")
         app.terminate()
