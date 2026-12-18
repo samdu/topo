@@ -18,7 +18,7 @@ import XCTest
 @MainActor
 final class PresentationInsetTests: XCTestCase {
     /// The rectangle: pure red, which no token of `Theme` is.
-    static let fill = #"{"kind": "shape", "shape": "rectangle", "colour": "#FF0000"}"#
+    static let fill = ##"{"kind": "shape", "shape": "rectangle", "colour": "#FF0000"}"##
 
     /// The inset on each side, in points: the lock screen's `.padding()` (16 on iOS), the expanded
     /// island's 4 on each side, the small family's `smallInset` and nothing elsewhere.
@@ -97,11 +97,11 @@ final class PresentationInsetTests: XCTestCase {
                           bottom: CGFloat(height - 1 - bottom), trailing: CGFloat(width - 1 - right))
     }
 
-    /// Within a point, for a side whose edge falls between pixels.
+    /// Within half a point: every inset is whole and every size offered is whole.
     static func assertEqual(_ measured: EdgeInsets, _ expected: EdgeInsets, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
         for (side, got, want) in [("top", measured.top, expected.top), ("leading", measured.leading, expected.leading),
                                   ("bottom", measured.bottom, expected.bottom), ("trailing", measured.trailing, expected.trailing)] {
-            XCTAssertEqual(got, want, accuracy: 1, "\(name): \(side) inset \(got), not \(want)", file: file, line: line)
+            XCTAssertEqual(got, want, accuracy: 0.5, "\(name): \(side) inset \(got), not \(want)", file: file, line: line)
         }
     }
 }

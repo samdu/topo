@@ -170,10 +170,9 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     }
 
     /// What `document` draws for `family` at `date` as slot `slot`: its tree for the family (the
-    /// `default`'s where it has none of its own) with the images it names, each read by `images`
-    /// once, and the controls `failed` names; nil when its `until` has passed or it has no tree
-    /// for the family. Whatever draws a document draws it through here, the slots the provider
-    /// reads from the group and a document that is in no slot alike.
+    /// `default`'s where it has none of its own) with the images it names, read by `images`, and
+    /// the controls `failed` names; nil when its `until` has passed or it has no tree
+    /// for the family, whether the document is read from the group or is in no slot.
     static func surface(document: WidgetDocument, slot: String, family: WidgetFamilyName, at date: Date,
                         images read: (String) -> Data?, failed: () -> Set<String> = { [] },
                         privateText: Bool = false) -> Surface? {

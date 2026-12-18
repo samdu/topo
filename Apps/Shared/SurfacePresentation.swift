@@ -5,9 +5,8 @@ import WidgetKit
 /// A widget's drawn body as the extensions present it: the slot's tree through `WidgetNodeView`, or
 /// the signed-out mark. The phone's and the watch's `TopoSurface` and the watch's `TopoMoment` draw
 /// this and add only WidgetKit's own calls round it (the widget's URL, the container's background,
-/// whose colour is `background`), so anything else that draws a surface through it, a preview
-/// included, draws what the widget does (docs/widgets.md, *The extension*;
-/// `scripts/tests/widget-extension-layout-test.sh`).
+/// whose colour is `containerColor`), so anything else that draws a surface through it draws what
+/// the widget does (docs/widgets.md, *The presentation*; `scripts/tests/widget-extension-layout-test.sh`).
 struct SurfacePresentation: View {
     let surface: Surface
 

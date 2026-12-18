@@ -144,7 +144,7 @@ struct ActivityTool: Tool {
         let reserved = login
         defer { if reserved.isCurrent { keeper.release(slot) } }
         let prepared: Prepared
-        switch await prepare(slot: slot, json: json, login: login, started: now()) {
+        switch await prepare(slot: slot, json: json, login: login) {
         case .answered(let reply): return reply
         case .ready(let ready): prepared = ready
         }
@@ -161,10 +161,10 @@ struct ActivityTool: Tool {
         }
     }
 
-    /// What a start sends, or the answer it gives instead: the document read, its poll fetched
-    /// (the login judged again after the fetch) and the attributes and state fitted to the payload
-    /// budget together (`ActivityPayload.fit`). The one preparation of a start, so whatever else is
-    /// made of a document from it is judged exactly as the start that follows would judge it.
+    /// What a start sends once its slot, login, the host and its reservation have been judged, or
+    /// the answer it gives instead: the document read, its poll fetched (the login judged again
+    /// after the fetch) and the attributes, started at `started` or else when the fetch is done, and
+    /// the state fitted to the payload budget together (`ActivityPayload.fit`).
     enum Preparation {
         case ready(Prepared)
         case answered(ToolReply)
@@ -178,7 +178,7 @@ struct ActivityTool: Tool {
     }
 
     @MainActor
-    func prepare(slot: String, json: String, login: LoginLife.Epoch, started: Date) async -> Preparation {
+    func prepare(slot: String, json: String, login: LoginLife.Epoch, started: Date? = nil) async -> Preparation {
         let reading = ActivityDocument.read(json, now: now())
         guard case .read = reading.state else {
             return .answered(.usage("topo: the document " + Self.why(reading.state) + "\n" + Self.notes(reading.notes)))
@@ -205,7 +205,7 @@ struct ActivityTool: Tool {
             notes += fetched.notes
             tracker = got
         }
-        let attributes = TopoActivityAttributes(slot: slot, poll: document.poll, started: started)
+        let attributes = TopoActivityAttributes(slot: slot, poll: document.poll, started: started ?? now())
         let asked = ActivityState(document, tracker: tracker)
         let fitted = ActivityPayload.fit(asked, with: attributes)
         guard let state = fitted.state else {
