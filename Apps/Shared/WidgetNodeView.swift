@@ -52,7 +52,7 @@ struct WidgetContext: Sendable {
     /// to a time still ahead it is drawn `relative`, which the system ticks.
     var standsAlone = false
     /// Topo is drawn as the mark, as a watch draws him, since the pixel engine is iOS only: true on
-    /// the watch, and set by whatever draws a watch's family elsewhere.
+    /// the watch, false elsewhere unless set.
     var topoAsMark = WidgetContext.onWatch
 
     #if os(watchOS)

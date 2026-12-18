@@ -288,7 +288,7 @@ targets:
       - Apps/Shared/WidgetDocument.swift
       - Apps/Shared/ControlDocument.swift
       - Apps/Shared/WidgetNodeView.swift
-      # What a widget and an activity's regions are drawn inside, shared with the app's preview.
+      # What a widget and an activity's regions are drawn inside, which the app compiles too.
       - Apps/Shared/SurfacePresentation.swift
       - Apps/Shared/ActivityPresentation.swift
       # The Live Activity's document, its tracker and the views that draw them (docs/widgets.md).

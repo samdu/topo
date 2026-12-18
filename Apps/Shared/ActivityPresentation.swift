@@ -4,8 +4,8 @@ import SwiftUI
 /// One region of a Topo activity as the extension presents it: `ActivityRegionView` inside the
 /// layout the extension puts round that region. `TopoActivityWidget` draws this and adds only
 /// ActivityKit's own calls round it (the background tint, the keyline, the small family), so
-/// anything else that draws a region through it, a preview included, lays the region out as the
-/// lock screen, the island and the watch's Smart Stack do (docs/widgets.md, *Live Activities*).
+/// anything else that draws a region through it lays the region out as the lock screen, the
+/// island and the watch's Smart Stack do (docs/widgets.md, *The presentation*).
 struct ActivityPresentation: View {
     let region: ActivityRegion
     let slot: String

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Holds that the extension files that present a widget or an activity (Apps/Widgets/TopoActivity.swift,
+# Holds that the extension files that present a widget or Topo's activity (Apps/Widgets/TopoActivity.swift,
 # TopoWidgets.swift and TopoMoment.swift) lay nothing out themselves: no call of `.padding`, `.frame`,
-# `.background`, `.clipShape` or `.offset`. Their layout is `ActivityPresentation` and
-# `SurfacePresentation` in Apps/Shared, which a preview draws too, so a wrapper put back here is
-# one the preview would not draw (docs/plans/preview-in-app.md, Review Focus 3). WidgetKit's and
+# `.background`, `.clipShape` or `.offset`, with arguments or a trailing closure, and no
+# `ActivityRegionView` or `WidgetNodeView` drawn round the shared presentation. Their layout is
+# `ActivityPresentation` and `SurfacePresentation` in Apps/Shared, which `PresentationInsetTests`
+# measures, so a wrapper put back here, or a region drawn bare, is one that test does not see
+# (docs/plans/preview-in-app.md, Review Focus 3). WidgetKit's and
 # ActivityKit's own calls (`.containerBackground`, `.activityBackgroundTint`, `.widgetURL`,
 # `.keylineTint`) are not layout and pass. It reads for those calls and nothing else, so a layout
 # spelt otherwise passes it. The check is first held against fixtures of its own, so a call it
@@ -18,7 +20,8 @@ work="$(mktemp -d -t widget-extension-layout-test)"
 trap 'rm -rf "$work"' EXIT
 
 calls=(padding frame background clipShape offset)
-pattern="\\.($(IFS='|'; echo "${calls[*]}"))[[:space:]]*\\("
+views=(ActivityRegionView WidgetNodeView)
+pattern="\\.($(IFS='|'; echo "${calls[*]}"))[[:space:]]*[({]|(^|[^A-Za-z0-9_])($(IFS='|'; echo "${views[*]}"))[[:space:]]*\\("
 files=(Apps/Widgets/TopoActivity.swift Apps/Widgets/TopoWidgets.swift Apps/Widgets/TopoMoment.swift)
 
 # found <file...>: prints every line calling one of them, and succeeds when there is one. A file
@@ -37,7 +40,7 @@ failures=0
 
 # Each call alone in a file is found, with its argument list or none and on a line of its own.
 for call in "${calls[@]}"; do
-  for form in "view.$call()" "view.$call(.horizontal, 4)" "    .$call (8)"; do
+  for form in "view.$call()" "view.$call(.horizontal, 4)" "    .$call (8)" "    .$call { Theme.surface }"; do
     printf 'struct V: View {\n    var body: some View {\n        %s\n    }\n}\n' "$form" > "$work/fixture.swift"
     if ! found "$work/fixture.swift" > /dev/null; then
       echo "FAIL: a fixture calling $form was passed"
@@ -45,13 +48,23 @@ for call in "${calls[@]}"; do
     fi
   done
 done
+# Each view drawn bare in a file is found.
+for view in "${views[@]}"; do
+  printf '        %s(region: .lockScreen, slot: s, state: state)\n' "$view" > "$work/fixture.swift"
+  if ! found "$work/fixture.swift" > /dev/null; then
+    echo "FAIL: a fixture drawing $view was passed"
+    failures=$((failures + 1))
+  fi
+done
 # The kits' own calls and the names that hold the words are not layout.
 printf '%s\n' \
   '            .containerBackground(for: .widget) { SurfacePresentation.containerColor(entry.surface) }' \
   '            .activityBackgroundTint(ActivityPresentation.tint(context.state))' \
   '            .widgetURL(Self.url(entry.surface))' \
   '            .keylineTint(ActivityPresentation.tint(context.state))' \
-  '        let frameCount = 1  // a frame of its own, a padding, an offset' > "$work/clean.swift"
+  '        let frameCount = 1  // a frame of its own, a padding, an offset' \
+  '            ActivityPresentation(region: .islandMinimal, slot: slot, state: state)' \
+  '            SurfacePresentation(surface: entry.surface)' > "$work/clean.swift"
 if found "$work/clean.swift" > /dev/null; then
   echo "FAIL: a fixture holding only the kits' own calls was refused"
   failures=$((failures + 1))
@@ -78,4 +91,4 @@ if [ "$failures" -ne 0 ]; then
   echo "widget-extension-layout-test: $failures failed"
   exit 1
 fi
-echo "widget-extension-layout-test: ok (${#files[@]} file(s), ${#calls[@]} calls)"
+echo "widget-extension-layout-test: ok (${#files[@]} file(s), ${#calls[@]} calls, ${#views[@]} views)"
