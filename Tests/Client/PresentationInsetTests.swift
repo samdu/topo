@@ -18,7 +18,7 @@ import XCTest
 @MainActor
 final class PresentationInsetTests: XCTestCase {
     /// The rectangle: pure red, which no token of `Theme` is.
-    static let fill = #"{"kind": "shape", "shape": "rectangle", "colour": "#FF0000"}"#
+    static let fill = ##"{"kind": "shape", "shape": "rectangle", "colour": "#FF0000"}"##
 
     /// The inset on each side, in points: the lock screen's `.padding()` (16 on iOS), the expanded
     /// island's 4 on each side, the small family's `smallInset` and nothing elsewhere.
