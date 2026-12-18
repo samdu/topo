@@ -15,6 +15,9 @@ trap 'rm -rf "$work"' EXIT
 
 # The notices' extension's program: one that does nothing and links a library under
 # UserNotificationsUI's install name, which is all the check reads of it (`otool -L`).
+# cc is the developer tools'; without them it is a stub that answers with a dialog on the Mac's
+# screen, so it is not run there.
+xcode-select -p >/dev/null 2>&1 || { echo "check-built-plist-test.sh: needs the developer tools for cc and otool (xcode-select --install)" >&2; exit 1; }
 mkdir "$work/notice-program"
 printf 'void topo_notice_stub(void) {}\n' | cc -x c -dynamiclib \
     -install_name /System/Library/Frameworks/UserNotificationsUI.framework/UserNotificationsUI \
