@@ -229,29 +229,34 @@ Hours are an engineer's, excluding suite wall time.
     - The snapshot suites draw through the shared presentation.
     - No behaviour change. Review Focus 3. No device box.
     - Waits on #971 merging, since it moves the same code.
-2. **`topo widget preview`, and the sheet it draws on** (built first, ahead of the activity's: the owner's need is a widget seen without leaving the app).
+2. **`topo widget preview` on the phone, and the sheet it draws on** (built first, ahead of the activity's: the owner's need is a widget seen without leaving the app).
     - `PreviewSheet`: canvases, tiles, captions, appearance, made for any surface, so the activity's preview hands it its regions with nothing reworked.
     - The files and their removal, and help.
     - Every family the phone's extension declares that the document fills, and the slot's images. The watch's families are left for slice 3 (their sizes are still to be read from Apple's specifications).
     - Review Focus 2, 3 (`tilesAreThePresentation`), 4, 5, 6, 7, 8, 9 and 10, each for the widget.
-    - Device box: *a widget previewed in the chat and then set: a home-screen widget and a lock-screen rectangular one look like the pictures, apart from what each says is approximate.*
+    - Device boxes, on a development build with the hub switched off:
+        - *ask Topo to preview a widget in the chat: the pictures appear in the chat, and nothing changes on the Home Screen or Lock Screen;*
+        - *then ask Topo to set that widget live: the medium Home Screen widget looks like its picture in the chat, which names the widget family it shows;*
+        - *the Lock Screen rectangular widget looks like its picture in the chat.*
+    - It merges with slice 4's widget half, not before: a feature works on the phone and from the hub together (the owner, 2026-12-18: "This needs to work on the phone and from the Mac").
 3. **`topo activity preview`, and the watch's widget families** (about 7 h).
     - Tiles for the activity's regions on slice 2's sheet, through `ActivityPresentation` and `ActivityTool.prepare`, and its files under slice 2's names.
     - The watch's widget families, drawn with `WidgetContext.topoAsMark`.
     - Review Focus 1, 3, 4, 5 and 10, each for the activity.
     - Device box: *the tea example and a tracker, previewed in the chat and then started: the lock screen, the island and the watch's Smart Stack look like the pictures, apart from what each picture says is approximate; and a widget's watch complication looks like its picture.*
-4. **The hub's half** (about 9 h, after #989's two slices).
+    - Its hub half is slice 4's activity half, in the same PR or merged with it.
+4. **The hub's half**, in two: the widget's (about 8 h, after #989's two slices, next after slice 2 and merged with it), and the activity's (with slice 3).
     - The phone's remote-call path to `Attachment` records.
-    - The hub's `preview` forms placing them in the mind's home, and the sweep.
+    - The hub's `preview` forms placing them in the mind's home, and the sweep, which generalises #989's `ReplyPictures.sweep` to a prefix and a retention rather than writing a second.
     - The measurement above, recorded in the PR.
     - Review Focus 10, 11.
-    - Device boxes:
-        - *with the mind on the hub, ask for a widget preview in the phone's chat: the pictures appear, and match the same document previewed with the mind on the phone;*
-        - *leave the phone locked on a table for ten minutes while the engineer's script previews from the hub 20 times: nothing to do but leave it.* The PR records the numbers.
+    - Device boxes, on a hub release and a TestFlight phone build, since a development-signed phone and a released hub share no records (`docs/testflight.md`). They are a check issue of their own, run after the merge on the one release and build that carries the other hub checks waiting on it, and the feature is reported done only when they pass:
+        - *switch the hub on, so Topo answers from the Mac, and ask it in the phone's chat to preview the same widget: the pictures appear in the chat and look the same as the ones from slice 2's first box, and nothing changes on the Home Screen or Lock Screen;*
+        - *leave the phone locked on a table for ten minutes while the engineer's script asks the hub for 20 previews: nothing to do but leave it.* The issue records the numbers.
 
-**What is left once slice 2 merges:** slice 3, slice 4 and #989. The two answers in §7 are this plan's recommendations, not yet the owner's: slice 4 is built on the first and Things on the second, and either is revised by changing those slices alone.
+**What is left once slices 2 and 4's widget half merge:** slice 3 with slice 4's activity half, and the hub check issue. The two answers in §7 are this plan's recommendations, not yet the owner's: slice 4 is built on the first and Things on the second, and either is revised by changing those slices alone.
 
-**About 29 h in four PRs,** plus #989's 19 h before slice 4. With a Codex round each and three device rounds (about 3 h each), the two together come to about 55 h. The feature is reported done only when slice 4 has merged.
+**About 29 h in five PRs,** plus #989's 19 h before slice 4. With a Codex round each and three device rounds (about 3 h each), the two together come to about 55 h. The feature is reported done only when slice 4's two halves have merged and the hub check issue's boxes pass.
 
 **What needs the owner's Apple step:** nothing.
 
