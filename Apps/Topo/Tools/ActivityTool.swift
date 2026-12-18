@@ -143,9 +143,45 @@ struct ActivityTool: Tool {
         // start's to hold, and this one lets go of nothing.
         let reserved = login
         defer { if reserved.isCurrent { keeper.release(slot) } }
+        let prepared: Prepared
+        switch await prepare(slot: slot, json: json, login: login, started: now()) {
+        case .answered(let reply): return reply
+        case .ready(let ready): prepared = ready
+        }
+        let notes = prepared.notes
+        let notice = keeper.notice(prepared.state, polled: prepared.attributes.poll != nil)
+        let started = Result { try host().start(prepared.attributes, notice) }
+        switch started {
+        case .success(let id):
+            keeper.keep(id)
+            let text = "started \(id) for slot \(slot)\n" + Self.notes(notes)
+            return notes.isEmpty ? .ok(text) : .refused(text)
+        case .failure(let error):
+            return Self.refused(error)
+        }
+    }
+
+    /// What a start sends, or the answer it gives instead: the document read, its poll fetched
+    /// (the login judged again after the fetch) and the attributes and state fitted to the payload
+    /// budget together (`ActivityPayload.fit`). The one preparation of a start, so whatever else is
+    /// made of a document from it is judged exactly as the start that follows would judge it.
+    enum Preparation {
+        case ready(Prepared)
+        case answered(ToolReply)
+    }
+
+    struct Prepared {
+        let attributes: TopoActivityAttributes
+        /// The state as fitted, which is what is sent and drawn.
+        let state: ActivityState
+        let notes: [String]
+    }
+
+    @MainActor
+    func prepare(slot: String, json: String, login: LoginLife.Epoch, started: Date) async -> Preparation {
         let reading = ActivityDocument.read(json, now: now())
         guard case .read = reading.state else {
-            return .usage("topo: the document " + Self.why(reading.state) + "\n" + Self.notes(reading.notes))
+            return .answered(.usage("topo: the document " + Self.why(reading.state) + "\n" + Self.notes(reading.notes)))
         }
         var notes = reading.notes
         let document = reading.document
@@ -157,35 +193,26 @@ struct ActivityTool: Tool {
             let epoch = login
             let data = await fetcher.fetch(poll)
             guard epoch.isCurrent else {
-                return .failed("topo: the login ended while the tracker was fetched; nothing started\n")
+                return .answered(.failed("topo: the login ended while the tracker was fetched; nothing started\n"))
             }
             guard let data else {
-                return .failed("topo: poll gave no tracker: no 2xx within \(Int(URLTrackerFetcher.deadline.components.seconds)) s and \(URLTrackerFetcher.cap / 1024) KB, redirects not followed\n")
+                return .answered(.failed("topo: poll gave no tracker: no 2xx within \(Int(URLTrackerFetcher.deadline.components.seconds)) s and \(URLTrackerFetcher.cap / 1024) KB, redirects not followed\n"))
             }
             let fetched = ProgressTracker.read(data, now: now())
             guard let got = fetched.tracker else {
-                return .failed("topo: poll gave no tracker: \(fetched.notes.joined(separator: "; "))\n")
+                return .answered(.failed("topo: poll gave no tracker: \(fetched.notes.joined(separator: "; "))\n"))
             }
             notes += fetched.notes
             tracker = got
         }
-        let attributes = TopoActivityAttributes(slot: slot, poll: document.poll, started: now())
+        let attributes = TopoActivityAttributes(slot: slot, poll: document.poll, started: started)
         let asked = ActivityState(document, tracker: tracker)
         let fitted = ActivityPayload.fit(asked, with: attributes)
         guard let state = fitted.state else {
-            return Self.overBudget(fitted.note, notes, "nothing started")
+            return .answered(Self.overBudget(fitted.note, notes, "nothing started"))
         }
         if let note = fitted.note { notes.append(note) }
-        let notice = keeper.notice(state, polled: attributes.poll != nil)
-        let started = Result { try host().start(attributes, notice) }
-        switch started {
-        case .success(let id):
-            keeper.keep(id)
-            let text = "started \(id) for slot \(slot)\n" + Self.notes(notes)
-            return notes.isEmpty ? .ok(text) : .refused(text)
-        case .failure(let error):
-            return Self.refused(error)
-        }
+        return .ready(Prepared(attributes: attributes, state: state, notes: notes))
     }
 
     // MARK: Updating
