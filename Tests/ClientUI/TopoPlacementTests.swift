@@ -196,14 +196,21 @@ final class TopoPlacementTests: XCTestCase {
         XCTAssertTrue(ChatReading.microphone(app).waitForExistence(timeout: 60))
         let jump = app.buttons["composer-jump"]
         let transcript = app.scrollViews.firstMatch
-        // A fixture is drawn from its top, so up the screen first, to the transcript's end.
+        // A fixture is drawn from its top, so up the screen first, until the transcript's end stops
+        // coming up it: at most eight swipes, more than the fixture's length takes.
         let launched = try settled(app)
-        transcript.swipeUp(velocity: .fast)
-        transcript.swipeUp(velocity: .fast)
-        let end = try settled(app)
+        var end = launched
+        for _ in 0..<8 {
+            transcript.swipeUp(velocity: .fast)
+            let now = try settled(app)
+            if abs(now - end) < 0.5 { break }
+            end = now
+        }
         // The content's end comes up the screen as the transcript goes down it, or it was there.
         XCTAssertLessThanOrEqual(end, launched + 0.5, "the swipes took the transcript the wrong way")
-        XCTAssertFalse(jump.exists, "offered at the end")
+        let gone = NSPredicate(format: "exists == false")
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10), .completed,
+                       "offered at the end")
         let crossings = try XCTUnwrap(ChatReading.chat(app)?.jumpCrossings, "the chat reports no crossings")
 
         // Down the screen, twice: the transcript goes back to its top.
@@ -217,7 +224,6 @@ final class TopoPlacementTests: XCTestCase {
         XCTAssertEqual(jump.frame.midY, keyboard.frame.midY, accuracy: 0.5, "not on the flank's line")
 
         jump.tap()
-        let gone = NSPredicate(format: "exists == false")
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10), .completed,
                        "still offered after the press")
         // `scrollTo` with the bottom anchor rests the newest turn at the bottom edge; a swipe rests
