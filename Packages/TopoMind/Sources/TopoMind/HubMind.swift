@@ -148,6 +148,8 @@ public actor HubMind {
     nonisolated let cast = ReplyCast()
     /// Told each reply once it is in the log.
     private let replied: @Sendable (Turn) async -> Void
+    /// The pictures this Mac's replies send (`ReplyPictures`), whose saves every stop cancels.
+    private let pictures: ReplyPictures?
     /// Internal for the suites, which read what it holds after a stop.
     let lease: PrimaryLease
     private let log: TurnLog
@@ -227,8 +229,10 @@ public actor HubMind {
                 monotonic: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime,
                 pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 replied: @escaping @Sendable (Turn) async -> Void = { _ in },
+                pictures: ReplyPictures? = nil,
                 observe: @escaping @Sendable (Snapshot) -> Void = { _ in }) {
         self.replied = replied
+        self.pictures = pictures
         let timedDatabase = TimedDatabase(base: database, clock: clock)
         self.database = timedDatabase
         self.device = device
@@ -564,6 +568,8 @@ public actor HubMind {
         await lease.abandon()
         await running?.value
         await lease.settled()
+        // A reply's pictures still being saved go no further.
+        await pictures?.stop()
         releaseNudges()
         cast.forget()
     }
@@ -896,6 +902,7 @@ public actor HubMind {
         guard current(g) else { return }
         await lease.abandon()
         await lease.settled()
+        await pictures?.stop()
         _ = await brain.shutdown()
         guard current(g) else { return }
         if stop == .signedOut { loginState = .signedOut }

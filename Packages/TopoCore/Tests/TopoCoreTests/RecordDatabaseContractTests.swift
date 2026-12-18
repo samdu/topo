@@ -80,6 +80,21 @@ struct ContractDB: Sendable {
         #expect(all.map(\.id.name) == ["a", "junk"])
     }
 
+    /// As CloudKit's zone mirror answers it: a listing carries an attachment's fields and not its
+    /// file, which a fetch by ID carries.
+    @Test(arguments: ContractStore.allCases) func aListingCarriesNoAttachmentsFile(_ kind: ContractStore) async throws {
+        let db = try ContractDB(kind)
+        let bytes = Data("bytes".utf8)
+        let id = RecordID("reply-image/n")
+        _ = try await db.save(Record(type: TurnAttachment.recordType, id: id, fields: [
+            "name": .string("a.png"), "file": .assets([bytes]), "device": .string("mac"),
+        ]))
+        let listed = try await db.records(ofType: TurnAttachment.recordType)
+        #expect(listed.map(\.id) == [id])
+        #expect(listed[0].assets("file") == nil && listed[0].string("name") == "a.png")
+        #expect(try await db.base.fetch(id)?.assets("file") == [bytes])
+    }
+
     @Test(arguments: ContractStore.allCases) func taggedSaveOfMissingRecordIsUnknownItem(_ kind: ContractStore) async throws {
         let db = try ContractDB(kind)
         let refused = await #expect(throws: RecordDatabaseError.self) {
