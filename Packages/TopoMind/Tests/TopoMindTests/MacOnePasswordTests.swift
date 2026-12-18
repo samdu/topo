@@ -139,9 +139,7 @@ private struct Scratch {
         let scratch = try Scratch()
         defer { scratch.remove() }
         let run = Task { try await OnePasswordProcess.run(scratch.op, ["hang"], token: token, runs: scratch.runs) }
-        for _ in 0..<200 where try Self.processes(mentioning: scratch.op.path).isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await Self.waitForProcesses(mentioning: scratch.op.path)
         let started = ContinuousClock.now
         run.cancel()
         await #expect(throws: CancellationError.self) { try await run.value }
@@ -250,9 +248,7 @@ private struct Scratch {
         defer { scratch.remove() }
         let busy = Task { try await OnePasswordProcess.run(scratch.op, ["hang"], token: token, bound: .seconds(20), runs: scratch.runs) }
         defer { busy.cancel() }
-        for _ in 0..<200 where try Self.processes(mentioning: scratch.op.path).isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await Self.waitForProcesses(mentioning: scratch.op.path)
         for _ in 0..<20 {
             let started = ContinuousClock.now
             let queued = Task { try await OnePasswordProcess.run(scratch.op, ["env"], token: token, runs: scratch.runs) }
@@ -272,9 +268,7 @@ private struct Scratch {
         try await Task.sleep(for: .milliseconds(200))
         #expect(try Self.processes(mentioning: scratch.op.path).isEmpty, "a child of op outlived the bound")
         let run = Task { try await OnePasswordProcess.run(scratch.op, ["hangkid"], token: token, runs: scratch.runs) }
-        for _ in 0..<200 where try Self.processes(mentioning: scratch.op.path).count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await Self.waitForProcesses(mentioning: scratch.op.path, count: 2)
         run.cancel()
         _ = try? await run.value
         try await Task.sleep(for: .milliseconds(200))
@@ -304,6 +298,19 @@ private struct Scratch {
             close(other)
             run.cancel()
             await #expect(throws: CancellationError.self) { try await run.value }
+        }
+    }
+
+    /// Waits until `ps` lists `count` processes whose command line names `text`, two seconds at
+    /// most, and returns as soon as it does. Each look runs `ps` on the task's thread, and
+    /// `swift test` runs on a one-thread pool in validation (`mac-suite.sh`), where every other
+    /// task in the process waits while it runs: a `for … where` loop goes on looking, with no
+    /// suspension, for every pass left once the condition fails, about ten seconds of `ps` on a
+    /// Mac with a thousand processes, long enough for another test's bounded wait to run out.
+    static func waitForProcesses(mentioning text: String, count: Int = 1) async throws {
+        for _ in 0..<200 {
+            if try processes(mentioning: text).count >= count { return }
+            try await Task.sleep(for: .milliseconds(10))
         }
     }
 
