@@ -186,6 +186,60 @@ final class TopoPlacementTests: XCTestCase {
         app.terminate()
     }
 
+    /// Scrolled far up a long transcript, the way back to the newest turn is drawn over the pane
+    /// with Topo off it; a press on it takes the transcript to its end, where it was before the
+    /// scroll, and it goes. The scroll tells the chat of the line once each way, however many
+    /// frames it took (`ChatReport.jumpCrossings`). The look's line is a quarter of a screen, so
+    /// the fixture is long enough to cross it.
+    func testTheWayBackAppearsFarUpAndTakesTheTranscriptToItsEnd() throws {
+        let app = ChatReading.launch(transcript: "full", tuning: "",
+                                     look: #"{"composer": {"jump": {"screens": 0.25}}}"#)
+        XCTAssertTrue(ChatReading.microphone(app).waitForExistence(timeout: 60))
+        let jump = app.buttons["composer-jump"]
+        let end = try settled(app)
+        XCTAssertFalse(jump.exists, "offered at the end")
+        let crossings = ChatReading.chat(app)?.jumpCrossings ?? 0
+
+        // Down the screen, twice: the transcript goes back to its top.
+        let transcript = app.scrollViews.firstMatch
+        transcript.swipeDown(velocity: .fast)
+        transcript.swipeDown(velocity: .fast)
+        XCTAssertTrue(jump.waitForExistence(timeout: 10), "not offered at the top")
+        XCTAssertEqual(jump.label, "Jump to the newest message")
+        // The content's end goes down the screen as the transcript goes back up it.
+        XCTAssertGreaterThan(try settled(app), end + 100, "the transcript did not go up")
+        let (_, topo) = try ChatReading.wait(app, "standing with the way back drawn") { _, topo in
+            topo.jumpRect != nil && topo.standing
+        }
+        let drawn = try XCTUnwrap(topo.jumpRect)
+        let pane = try XCTUnwrap(topo.paneRect)
+        XCTAssertEqual(drawn.maxY, pane.minY - 10, accuracy: 0.5, "not the look's 10 points over the pane's top edge: \(topo)")
+        XCTAssertEqual(drawn.maxX, pane.maxX, accuracy: 0.5, "not at the pane's trailing end: \(topo)")
+        XCTAssertFalse(try XCTUnwrap(topo.box).intersects(drawn), "Topo is on the way back: \(topo)")
+
+        jump.tap()
+        let gone = NSPredicate(format: "exists == false")
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10), .completed,
+                       "still offered after the press")
+        XCTAssertEqual(try settled(app), end, accuracy: 1, "the press did not take the transcript to its end")
+        XCTAssertEqual(ChatReading.chat(app)?.jumpCrossings, crossings + 2,
+                       "the scroll told the chat of something other than the line, once each way")
+        app.terminate()
+    }
+
+    /// Where the transcript's content ends once it has stopped moving: the same over half a second.
+    private func settled(_ app: TopoApplication) throws -> Double {
+        var last = ChatReading.chat(app)?.contentBottom
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let now = ChatReading.chat(app)?.contentBottom
+            if let now, let was = last, abs(now - was) < 0.5 { return now }
+            last = now
+        }
+        return try XCTUnwrap(last, "the chat reports no scroll")
+    }
+
     // MARK: Helpers
 
     /// On the glass: the engine's shelf — 68 art pixels below his box's top at a scale of 1 — on

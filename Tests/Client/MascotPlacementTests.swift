@@ -471,6 +471,80 @@ final class MascotPlacementTests: XCTestCase {
         XCTAssertTrue((0...1).contains(pin.x) && (0...1).contains(pin.y), "\(pin)")
     }
 
+    // MARK: The way back to the newest turn
+
+    /// The way back as `Composer` draws it over `pane`: `size` across, flush with the pane's
+    /// trailing end, its foot `gap` over the pane's top edge.
+    static func jump(over pane: CGRect, _ jump: Look.Composer.Jump = Look.Composer.Jump()) -> CGRect {
+        CGRect(x: pane.maxX - jump.size, y: pane.minY - jump.gap - jump.size, width: jump.size, height: jump.size)
+    }
+
+    /// On the glass he stands over the pane's leading end and the way back is over its trailing
+    /// one, so no pose of his reaches it: at rest and as a row over the keyboard, on this phone and
+    /// on one 320 points wide, at the look's own size for him.
+    func testOnTheGlassHisReachIsClearOfTheWayBack() throws {
+        let narrow = CGRect(x: 0, y: 0, width: 320, height: 250)
+        let fields = [
+            Self.field(), Self.field(keyboard: true),
+            MascotField(visible: CGRect(x: 0, y: 0, width: 320, height: 470), pane: CGRect(x: 32, y: 500, width: 256, height: 80),
+                        well: CGRect(x: 124, y: 504, width: 72, height: 72)),
+            MascotField(visible: narrow, pane: CGRect(x: 11, y: 262, width: 298, height: 53),
+                        well: CGRect(x: 14, y: 264, width: 48, height: 48), keyboard: CGRect(x: 0, y: 320, width: 320, height: 248)),
+        ]
+        let scale = Look.Mascot().scale
+        let (size, reach) = (MascotSprite.size(scale: scale), MascotSprite.reach(scale: scale))
+        for var field in fields {
+            let pane = try XCTUnwrap(field.pane)
+            field.jump = Self.jump(over: pane)
+            let box = try XCTUnwrap(MascotPerch.glass(field, size: size, inset: Look.Composer().perchInset, reach: reach))
+            XCTAssertFalse(MascotRoost.overlap(reach.around(box), field.jump!),
+                           "over the pane \(pane) his reach \(reach.around(box)) is on the way back \(field.jump!)")
+        }
+    }
+
+    /// Roaming, the way back appearing where he stands moves him off it on the geometry it arrives
+    /// in: on no frame after is his reach over it, and he ends standing clear of it. It is off
+    /// limits as the pane is, so it is never his place while it is drawn.
+    func testTheWayBackAppearingWhereHeStandsPlacesHimOffIt() throws {
+        var time = 0.0
+        var roam = settled(Self.settings(.roam), [Self.field()], time: &time)
+        let standing = try XCTUnwrap(roam.picture)
+        var shown = Self.field()
+        shown.jump = CGRect(x: standing.midX - 22, y: standing.midY - 22, width: 44, height: 44)
+        let jump = try XCTUnwrap(shown.jump)
+        roam.observe(shown, at: time)
+        let until = time + 60
+        repeat {
+            if let picture = roam.picture {
+                XCTAssertFalse(MascotRoost.overlap(Self.reach.around(picture), jump),
+                               "at \(time) his reach \(Self.reach.around(picture)) is on the way back \(jump)")
+            }
+            time += Self.frame
+            roam.advance(to: time)
+        } while roam.needsTime && time < until
+        let clear = try XCTUnwrap(roam.picture, "nowhere once the way back is drawn")
+        XCTAssertNotEqual(clear, standing)
+        XCTAssertTrue(shown.offLimits.contains(jump))
+    }
+
+    /// Pinned over the way back, a press on it is the transcript's: he is not picked up by it,
+    /// and is by his box off it.
+    func testOverTheWayBackThePressIsItsOwn() throws {
+        var field = Self.field()
+        let jump = Self.jump(over: Self.pane)
+        field.jump = jump
+        let within = field.pinFrame
+        let pin = CGPoint(x: jump.midX / within.width, y: jump.midY / within.height)
+        var time = 0.0
+        let roam = settled(Self.settings(.pinned, pin: pin), [field], time: &time)
+        let box = try XCTUnwrap(roam.picture)
+        XCTAssertTrue(MascotRoost.overlap(box, jump), "not over the way back: \(box)")
+        XCTAssertFalse(roam.grabbable(at: CGPoint(x: jump.midX, y: jump.midY)), "the way back's middle")
+        let off = CGPoint(x: box.minX + 2, y: box.minY + 2)
+        XCTAssertFalse(jump.contains(off))
+        XCTAssertTrue(roam.grabbable(at: off), "his box off the way back")
+    }
+
     /// Pinned over the well, he can be picked up by his box and not by the well: a press on the
     /// well is the microphone's whatever is drawn over it. He is drawn over the well, and not
     /// covered by it.

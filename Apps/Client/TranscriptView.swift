@@ -49,6 +49,9 @@ struct TranscriptView: View {
     /// The nonce of the turn the row holds, whose work is drawn between the row and its answer
     /// until the log has the turn (`rowWork`).
     var rowNonce: String?
+    /// How many times the way back to the newest turn has been pressed (`JumpToLatest`): each
+    /// press scrolls to whatever is drawn last, as a turn landing does.
+    var jumps = 0
 
     /// The row's turn whose work is drawn between the row and its answer: none once a turn of the
     /// log carries its nonce, whose own work row is drawn under it instead, so a turn's work is
@@ -58,6 +61,7 @@ struct TranscriptView: View {
         return rowNonce
     }
     @Environment(\.look) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The turns whose rows the lazy stack has made, which a code block can be scrolled to by its
     /// own place, and the block waiting on its row to be made; a reference, so a row coming and
     /// going redraws nothing.
@@ -134,6 +138,8 @@ struct TranscriptView: View {
             .onChange(of: unsavedWords) { _, _ in scroll(proxy, animated: true) }
             // The live turn's work grows under the newest turn before any word of the reply.
             .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in scroll(proxy, animated: true) }
+            // The way back pressed: to the end, at once where motion is reduced.
+            .onChange(of: jumps) { _, _ in scroll(proxy, animated: !reduceMotion) }
             // A block the voice reaches is brought into view, by as little as shows it whole: one
             // already on the screen does not move. A block inside a row the lazy stack has not
             // made has no place to be scrolled to yet, so its row is brought in first, and the
@@ -228,6 +234,26 @@ struct TranscriptView: View {
         } else {
             proxy.scrollTo(end, anchor: .bottom)
         }
+    }
+}
+
+/// Whether the way back to the newest turn is offered: while more of the transcript than
+/// `screens` of its own visible height is below the bottom of what is seen. A pure function of
+/// the scroll's numbers, so the chat reads it as a `Bool` off the scroll geometry and is told of a
+/// scroll only when it crosses the line, not at each of its frames.
+///
+/// `offset` is the content's y at the top of the scroll view's frame and `top` and `bottom` the
+/// scroll view's content insets, which hold the bar over it and the pane under it: at the end,
+/// `offset` is `content + bottom - container` and nothing is below. A transcript that fits what is
+/// seen has no end to be away from, and a pull past either end is at that end and no further.
+enum JumpToLatest {
+    static func shown(content: CGFloat, offset: CGFloat, top: CGFloat, bottom: CGFloat,
+                      container: CGFloat, screens: CGFloat) -> Bool {
+        guard [content, offset, top, bottom, container, screens].allSatisfy(\.isFinite) else { return false }
+        let seen = container - top - bottom
+        guard seen > 0, content > seen else { return false }
+        let below = min(content + bottom - container - offset, content - seen)
+        return below > max(screens, 0) * seen
     }
 }
 

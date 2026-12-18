@@ -812,6 +812,9 @@ extension DebugRun {
         /// Where the transcript's content ends, measured down from its own top edge, which a
         /// scroll moves (nil before it is measured).
         var contentBottom: Double?
+        /// How many times the transcript's scroll has crossed the line the way back to the newest
+        /// turn is offered at (`JumpToLatest`): once each way, however many frames the scroll took.
+        var jumpCrossings = 0
         /// The addresses a tap on a reply's link asked to be opened, in order, over a fixture
         /// transcript (`TOPO_DEBUG_TRANSCRIPT`), where they are recorded and not opened.
         var opened: [String] = []
@@ -845,7 +848,7 @@ extension DebugRun {
                            facing: MascotFacing = .left, clearance: CGFloat? = nil,
                            placed: Look.Mascot? = nil, overridePlacement: Look.Mascot.Placement? = nil,
                            overridePin: CGPoint? = nil, presence: Double? = nil,
-                           contentBottom: CGFloat? = nil, opened: [URL] = [],
+                           contentBottom: CGFloat? = nil, jumpCrossings: Int = 0, opened: [URL] = [],
                            guestHome: Bool = false, model: ClaudeModel? = nil) -> String {
         var report = ChatReport(spoken: spoken, error: error, speaker: speaker, voice: "\(voice)", mascot: mascot,
                                 facing: facing.rawValue, clearance: clearance.map(Double.init))
@@ -856,6 +859,7 @@ extension DebugRun {
         report.overridePin = overridePin.map(point)
         report.presence = presence
         report.contentBottom = contentBottom.map(Double.init)
+        report.jumpCrossings = jumpCrossings
         report.opened = opened.map(\.absoluteString)
         report.guestHome = guestHome
         report.model = model?.rawValue

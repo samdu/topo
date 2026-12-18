@@ -52,8 +52,12 @@ struct Composer: View {
     /// (`ComposerPlan.lines`), and the row is no taller than it whatever it holds. Nil where
     /// nothing measured it, which is the look's lines alone and a row as tall as what it holds.
     var room: CGFloat?
+    /// The way back to the newest turn, while the chat offers it (`JumpToLatest`): drawn over the
+    /// pane's trailing end and pressed to scroll the transcript to its end. Nil draws nothing.
+    var jump: (@MainActor () -> Void)?
     @Environment(\.look) private var look
     @Environment(\.composerMenu) private var menu
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// How tall one line of the field's words is, measured off the line the row is laid out
     /// round: what turns the room into a number of lines.
     @State private var textLine: CGFloat?
@@ -155,6 +159,7 @@ struct Composer: View {
         .mascotPane()
         .background(lozenge(geometry).opacity(max(presence, Self.leastSurface)).allowsHitTesting(presence > 0))
         .shadow(look.composer.glow.at(mic.open ? presence : 0))
+        .overlay(alignment: .topTrailing) { jumpButton }
         .containerRelativeFrame(.horizontal) { width, _ in
             ComposerGeometry.width(look.composer, draft: look.draft, column: look.transcript.maximumLineWidth, in: width, row: row)
         }
@@ -363,8 +368,13 @@ struct Composer: View {
     /// surface goes, its edge with it, where there is nothing behind the pane to lens. It is a
     /// background and the glow is a shadow, so neither moves anything and what the pane is drawn
     /// at cannot change where its own edge is measured to be.
-    @ViewBuilder private func lozenge(_ geometry: ComposerGeometry) -> some View {
-        let shape = RoundedRectangle(cornerRadius: geometry.cornerRadius, style: .continuous)
+    private func lozenge(_ geometry: ComposerGeometry) -> some View {
+        surface(RoundedRectangle(cornerRadius: geometry.cornerRadius, style: .continuous))
+    }
+
+    /// The pane's surface in `shape`: the lozenge's, and the way back's disc, which is the same
+    /// glass in the same tint.
+    @ViewBuilder private func surface(_ shape: some Shape) -> some View {
         let tint = look.composer.tint.opacity(mic.open ? look.composer.tintOpacity : 0)
         switch look.composer.surface {
         case .glass:
@@ -374,6 +384,36 @@ struct Composer: View {
         case .flat:
             shape.fill(tint)
         }
+    }
+
+    /// The way back to the newest turn: a disc of the pane's own surface, `jump.gap` over the
+    /// pane's top edge at its trailing end, with its mark etched in as the flanks' are. It is
+    /// there only while the chat offers it, and only then reported as a place Topo is never drawn
+    /// over (`mascotJump`); it comes and goes on the pane's own curve, and at once where motion is
+    /// reduced. Its surface is drawn at the pane's presence, and it fades under a thumb on the
+    /// microphone with everything else beside it.
+    @ViewBuilder private var jumpButton: some View {
+        let jump = look.composer.jump
+        ZStack {
+            if let press = self.jump {
+                Button(action: press) {
+                    Image(systemName: jump.symbol)
+                        .font(jump.font)
+                        .etched(look.composer.flank, ink: ink)
+                        .frame(width: jump.size, height: jump.size)
+                        .background { surface(Circle()).opacity(max(presence, Self.leastSurface)) }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Jump to the newest message")
+                .accessibilityIdentifier("composer-jump")
+                .opacity(besideOpacity)
+                .mascotJump()
+                .transition(.opacity)
+            }
+        }
+        .alignmentGuide(.top) { $0[.bottom] + jump.gap }
+        .animation(reduceMotion ? nil : .easeInOut(duration: look.composer.duration), value: self.jump != nil)
     }
 
     /// The stone under the thumb: the open slab while the microphone is open, the resting one

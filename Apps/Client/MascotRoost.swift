@@ -5,8 +5,8 @@ import TopoMascot
 
 /// Where the things are that Topo stands clear of, reported by the views that draw them: the
 /// transcript's frame, which is where he may stand, every turn, the row being written and the
-/// lines under the transcript, which he may not cover, and the composer's pane and well, which he
-/// is never drawn over.
+/// lines under the transcript, which he may not cover, and the composer's pane and well and the way
+/// back to the newest turn over the pane, which he is never drawn over.
 ///
 /// Each is an anchor, resolved where he is drawn (`mascotRoams`), so the frames are the ones
 /// drawn and not ones worked out: a turn scrolled half out of sight is where it is drawn.
@@ -15,6 +15,8 @@ struct MascotScene: PreferenceKey {
         var visible: Anchor<CGRect>?
         var pane: Anchor<CGRect>?
         var well: Anchor<CGRect>?
+        /// The way back to the newest turn, while it is drawn.
+        var jump: Anchor<CGRect>?
         /// Each view's frames: one for most, a line each for words with nothing drawn round them.
         var obstacles: [Anchor<[CGRect]>] = []
         /// The code block the voice has reached, which he goes to stand beside, and the cue's
@@ -29,6 +31,7 @@ struct MascotScene: PreferenceKey {
         value.visible = value.visible ?? next.visible
         value.pane = value.pane ?? next.pane
         value.well = value.well ?? next.well
+        value.jump = value.jump ?? next.jump
         value.beside = value.beside ?? next.beside
         value.obstacles += next.obstacles
     }
@@ -63,6 +66,12 @@ extension View {
     /// The composer's well, which he is never drawn over.
     func mascotWell() -> some View {
         transformAnchorPreference(key: MascotScene.self, value: .bounds) { $0.well = $1 }
+    }
+
+    /// The way back to the newest turn over the pane, while it is drawn, which he is never drawn
+    /// over.
+    func mascotJump() -> some View {
+        transformAnchorPreference(key: MascotScene.self, value: .bounds) { $0.jump = $1 }
     }
 
     /// The code block the voice has reached, under the cue's `serial`: the frame he goes to stand
@@ -209,6 +218,8 @@ struct MascotField: Equatable, Sendable, Codable {
     /// The composer's pane and its well; nil where there is none.
     var pane: CGRect?
     var well: CGRect?
+    /// The way back to the newest turn over the pane, while it is drawn; nil while it is not.
+    var jump: CGRect?
     /// The keyboard, while it is up.
     var keyboard: CGRect?
     /// The code block the voice has reached, which he stands beside (`MascotRoost.beside`); nil
@@ -284,14 +295,16 @@ struct MascotField: Equatable, Sendable, Codable {
         var all = obstacles.map { $0.intersection(seen) }.filter { !$0.isNull && $0.width > 0 && $0.height > 0 }
         if let pane { all.append(pane) }
         if let well { all.append(well) }
+        if let jump { all.append(jump) }
         if let keyboard { all.append(keyboard) }
         return all
     }
 
-    /// What he is never drawn over, even in passing: the composer's pane and well and the keyboard.
-    /// A turn or a line he may cross at the hurry; these he goes round.
+    /// What he is never drawn over, even in passing: the composer's pane and well, the way back to
+    /// the newest turn while it is drawn, and the keyboard. A turn or a line he may cross at the
+    /// hurry; these he goes round.
     var offLimits: [CGRect] {
-        [pane, well, keyboard].compactMap { $0 }
+        [pane, well, jump, keyboard].compactMap { $0 }
     }
 
     /// What he keeps from each thing he may not cover, side by side of his box: `clearance` from
@@ -338,7 +351,7 @@ struct MascotField: Equatable, Sendable, Codable {
     /// no move.
     func drift(since previous: MascotField) -> CGFloat {
         guard visible == previous.visible, pane == previous.pane, well == previous.well,
-              keyboard == previous.keyboard else { return 0 }
+              jump == previous.jump, keyboard == previous.keyboard else { return 0 }
         func key(_ rect: CGRect) -> [Int] {
             [Int((rect.minX * 2).rounded()), Int((rect.width * 2).rounded()), Int((rect.height * 2).rounded())]
         }
@@ -1135,7 +1148,7 @@ struct MascotRoam: Equatable, Sendable {
         if !(leaving && move != nil && field.keyboard == nil),
            let picture, case let reached = settings.reach.around(picture),
            reached.maxY > field.open.maxY + MascotRoost.epsilon
-            || [field.pane, field.well].contains(where: { $0.map { MascotRoost.overlap($0, reached) } ?? false }) {
+            || [field.pane, field.well, field.jump].contains(where: { $0.map { MascotRoost.overlap($0, reached) } ?? false }) {
             move = nil
             ball = nil
             decide(glide: false)
@@ -1677,13 +1690,15 @@ struct MascotRoam: Equatable, Sendable {
 
     // MARK: A drag
 
-    /// Whether a press at `point` is on him: on his box, drawn, and not on the well, which is the
-    /// microphone's whatever is drawn over it. Under the model slider he is not to be had at all:
+    /// Whether a press at `point` is on him: on his box, drawn, and not on the well or the way back
+    /// to the newest turn, which are the microphone's and the transcript's whatever is drawn over
+    /// them. Under the model slider he is not to be had at all:
     /// a drop there would pin him where the slider put him.
     func grabbable(at point: CGPoint) -> Bool {
         guard !settings.sliding else { return false }
         guard let picture, picture.contains(point) else { return false }
         if let well = field?.well, well.contains(point) { return false }
+        if let jump = field?.jump, jump.contains(point) { return false }
         return true
     }
 

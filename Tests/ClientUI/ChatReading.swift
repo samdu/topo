@@ -16,6 +16,7 @@ enum ChatReading {
         var overridePin: [Double]?
         var presence: Double?
         var contentBottom: Double?
+        var jumpCrossings: Int?
         /// The addresses taps on a reply's links asked to be opened, in order.
         var opened: [String]?
         /// Whether the guest's home is mounted in this launch.
@@ -42,6 +43,7 @@ enum ChatReading {
         var drags = 0
         var pin: [Double]?
         var well: [Double]?
+        var jump: [Double]?
         var visible: [Double]?
         /// The last reports, oldest first, and what the glass drew while something moved.
         var recent: [Glimpse] = []
@@ -81,6 +83,7 @@ enum ChatReading {
         var box: CGRect? { frame.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } }
         var paneRect: CGRect? { pane.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } }
         var wellRect: CGRect? { well.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } }
+        var jumpRect: CGRect? { jump.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } }
         var visibleRect: CGRect? { visible.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } }
 
         /// What a pin is a fraction of: the transcript's frame carried down to the pane's foot.

@@ -116,4 +116,51 @@ final class PanePresenceTests: XCTestCase {
         XCTAssertFalse(KeyboardInset.isUp(bottom: .nan, resting: 34))
         XCTAssertFalse(KeyboardInset.isUp(bottom: 336, resting: .infinity))
     }
+    // MARK: The way back to the newest turn
+
+    /// A transcript 3000 points tall in a scroll view 800 tall, 100 of it under the bar and 120
+    /// of it under the pane, so 580 are seen; at its end the offset is 3000 + 120 − 800.
+    private func jump(_ offset: CGFloat, content: CGFloat = 3000, bottom: CGFloat = 120,
+                      screens: CGFloat = 1) -> Bool {
+        JumpToLatest.shown(content: content, offset: offset, top: 100, bottom: bottom, container: 800, screens: screens)
+    }
+
+    /// Scrolled to the top of a long transcript, the way back is offered.
+    func testFarAboveTheEndTheWayBackIsOffered() {
+        XCTAssertTrue(jump(-100), "at the top, 2420 points above the end")
+        XCTAssertTrue(jump(1739), "a point more than a screen above the end")
+    }
+
+    /// At the end, pulled past it, and less than a screen above it, it is not.
+    func testAtTheEndTheWayBackIsNotOffered() {
+        XCTAssertFalse(jump(2320), "at the end")
+        XCTAssertFalse(jump(2400), "pulled past the end")
+        XCTAssertFalse(jump(1740), "exactly a screen above the end")
+        XCTAssertFalse(jump(2000), "less than a screen above the end")
+    }
+
+    /// A transcript that fits what is seen has no end to be away from, however far it is pulled
+    /// down from its top; nor does one a little taller, pulled down further than it is long.
+    func testATranscriptThatFitsNeverOffersIt() {
+        XCTAssertFalse(jump(-100, content: 500, screens: 0.25), "resting")
+        XCTAssertFalse(jump(-400, content: 500, screens: 0.25), "pulled 300 points down from its top")
+        XCTAssertFalse(jump(-400, content: 600, screens: 0.25), "20 points taller than seen, pulled 300 down")
+    }
+
+    /// With the keyboard up the inset under the transcript is the keyboard's and the pane's, so
+    /// a screen is what is seen above both.
+    func testWithTheKeyboardUpAScreenIsWhatIsSeenAboveIt() {
+        // 800 − 100 − 450 = 250 seen; the end at 3000 + 450 − 800 = 2650.
+        XCTAssertFalse(jump(2650, bottom: 450), "at the end")
+        XCTAssertFalse(jump(2450, bottom: 450), "200 points above it")
+        XCTAssertTrue(jump(2350, bottom: 450), "300 points above it")
+    }
+
+    /// The look's line moves it, and a number that is not one offers nothing.
+    func testTheLooksScreensAreTheLineAndANonNumberOffersNothing() {
+        XCTAssertTrue(jump(2000, screens: 0.5), "320 points above the end, over half a screen")
+        XCTAssertFalse(jump(-100, screens: 5), "2420 points above it, under five screens")
+        XCTAssertFalse(JumpToLatest.shown(content: .nan, offset: 0, top: 0, bottom: 0, container: 800, screens: 1))
+        XCTAssertFalse(JumpToLatest.shown(content: 3000, offset: .infinity, top: 0, bottom: 0, container: 800, screens: 1))
+    }
 }

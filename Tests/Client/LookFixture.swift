@@ -12,7 +12,7 @@ enum LookFixture {
     /// three fields of the look and not one, since the badge's slab and the composer's open one
     /// are stones of their own. It is the count the reader answers with, so a compound — a
     /// shadow, a size, a font — is one.
-    static let fields = 294
+    static let fields = 299
 
     static let full = """
     {
@@ -203,6 +203,13 @@ enum LookFixture {
           "size": 34,
           "weight": "black",
           "openCast": ["#7F00FF", "#FF7F00"]
+        },
+        "jump": {
+          "size": 60,
+          "gap": 3,
+          "symbol": "arrow.down.to.line",
+          "font": { "style": "title3", "weight": "heavy" },
+          "screens": 2.5
         },
         "openJewel": \(jewel)
       },
