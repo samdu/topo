@@ -439,8 +439,6 @@ final class MarkdownTests: XCTestCase {
                        "Look:\nAn image: A chart of look dot json.\nAn image.\nAn image: Done.")
     }
 
-    /// What an image's source names: a path, as written with its escapes read, for the guest to
-    /// resolve; a web address; or neither.
     /// The images the chat draws are the ones the hub's finder finds (`ReplyImageSources`), so a
     /// hub sends the picture of every image the phone draws and names its record alike.
     func testTheImagesDrawnAreTheFindersImages() {
@@ -471,6 +469,8 @@ final class MarkdownTests: XCTestCase {
         }
     }
 
+    /// What an image's source names: a path, as written with its escapes read, for the guest to
+    /// resolve; a web address; or neither.
     func testWhatAnImagesSourceNames() {
         let files: [(String, String)] = [
             ("a.png", "a.png"), ("charts/sizes.png", "charts/sizes.png"), ("./a.png", "./a.png"),
