@@ -66,13 +66,15 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     /// The most entries one timeline holds. WidgetKit archives every entry's view, in light and
     /// in dark, and chronod refuses a timeline whose archive passes `archiveLimit` (`reload: failed
     /// with too large timeline archive <bytes>`, then `CHSErrorDomain` 1050), which leaves the
-    /// widget its grey placeholder with nothing logged by Topo (#1015). The heaviest documents the
-    /// reader takes, a chart's worth of points or 64 nodes with controls, archive at about 130 KB
-    /// an entry on the iOS 27.3 simulator, and a document has archived at twice its usual size on a
-    /// widget's first placement, so `heaviestEntry` is twice that and this many of it fit.
+    /// widget its grey placeholder with nothing logged by Topo (#1015). The heaviest documents
+    /// measured on the iOS 27.3 simulator, 64 nodes with six buttons and a 500-point chart, and two
+    /// 500-point charts, archive at about 130 KB an entry, and the issue's document once archived at
+    /// twice its usual size on a widget's first placement, so `heaviestEntry` is twice that and
+    /// this many of it fit. Images are outside this bound: each is archived once, at the size of
+    /// the PNG kept, whatever the number of entries.
     static let entryLimit = 32
     /// chronod's ceiling on a timeline's archive, bracketed on the iOS 27.3 simulator: 10,338,952
-    /// bytes archived and 10,741,544 were refused.
+    /// bytes archived and 10,778,792 were refused.
     static let archiveLimit = 10 * 1024 * 1024
     static let heaviestEntry = 2 * 130_000
 
@@ -96,8 +98,8 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     /// `until` when it has one, after which the default is drawn. The provider is asked again at
     /// the earliest of the caret's last entry, the last of minutes cut at `minuteEntries`, and
     /// `until`, so what runs past its entries keeps moving under a later `until`. A caret's and
-    /// minutes' entries together past `entryLimit` are cut there, the earliest kept, and the
-    /// provider is asked again at the last kept. A document with none of them, or whose times have
+    /// minutes' entries together past what `entryLimit` leaves beside now and `until` are cut
+    /// there, the earliest kept, and the provider is asked again at the last kept. A document with none of them, or whose times have
     /// all come, is read again only when the app reloads it.
     static func timeline(slot: String?, family: WidgetFamilyName, now: Date,
                          store: SurfaceStore? = SurfaceStore.shared()) -> Timeline<SurfaceEntry> {
@@ -120,16 +122,19 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         let minutes = minuteMoments(current.surface, after: now, before: until ?? .distantFuture)
         moments.formUnion(minutes)
         if minutes.count == minuteEntries, let last = minutes.last { refresh = min(refresh ?? last, last) }
-        var entries = [current] + moments.sorted().map { SurfaceEntry(date: $0, surface: current.surface.at($0)) }
+        // The moments are cut, the entry now and the one at `until` always kept, so the default is
+        // drawn at `until` whether or not a reload comes first.
+        var kept = moments.sorted()
+        let room = entryLimit - 1 - (until == nil ? 0 : 1)
+        if kept.count > room {
+            kept.removeLast(kept.count - room)
+            if let last = kept.last { refresh = min(refresh ?? last, last) }
+        }
+        var entries = [current] + kept.map { SurfaceEntry(date: $0, surface: current.surface.at($0)) }
         if let until {
             entries.append(SurfaceEntry(date: until, surface: surface(slot: slot, family: family, at: until, store: store)))
+            return Timeline(entries: entries, policy: .after(min(refresh ?? until, until)))
         }
-        // `until`, the latest, is the first to go: the provider is asked again before it.
-        if entries.count > entryLimit {
-            entries.removeLast(entries.count - entryLimit)
-            refresh = min(refresh ?? .distantFuture, entries[entries.count - 1].date)
-        }
-        if let until { return Timeline(entries: entries, policy: .after(min(refresh ?? until, until))) }
         return Timeline(entries: entries, policy: refresh.map { .after($0) } ?? .never)
     }
 
