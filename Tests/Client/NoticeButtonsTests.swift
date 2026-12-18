@@ -169,4 +169,20 @@ final class NoticeButtonsTests: XCTestCase {
         let watch = try String(contentsOf: root.appendingPathComponent("Apps/TopoWatch/NoticeController.swift"), encoding: .utf8)
         XCTAssertTrue(watch.contains("NoticeButtons.actions(for: notification, on: .watch)"))
     }
+
+    /// The app takes a notice's response on the main actor and answers it there: UIKit traps a
+    /// response's completion called off the main thread, which the `nonisolated` `async` form does,
+    /// so a press would end Topo in the background with no tap written. Pinned at the source,
+    /// since only a pressed notification reaches the method.
+    func testTheAppAnswersAResponseOnTheMainActor() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Apps/Topo/TopoAppDelegate.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("""
+            @MainActor
+                func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+                    defer { completionHandler() }
+            """), "the response is not taken and answered on the main actor")
+        XCTAssertFalse(source.contains("didReceive response: UNNotificationResponse) async"), "the async form answers off the main thread")
+    }
 }

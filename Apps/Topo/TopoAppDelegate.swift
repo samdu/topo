@@ -5,7 +5,7 @@ import UserNotifications
 /// iOS relaunching the app because the models' background session finished, and a silent push
 /// saying the log moved, and a notification `topo notify` scheduled arriving while the app is in
 /// front. It holds no state of its own; each callback hands off to what owns it.
-final class TopoAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+final class TopoAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUserNotificationCenterDelegate {
     @MainActor
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -23,8 +23,13 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
 
     /// A notice's button pressed or the notice dismissed, as the system hands it to the app: one
     /// line in the notices' taps (`NoticeTaps`), and nothing more. Any other response, a tap on a
-    /// notification itself among them, writes nothing, and the system opens Topo for it.
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    /// notification itself among them, writes nothing, and the system opens Topo for it. On the
+    /// main actor, and answered there: UIKit traps a response's completion called off the main
+    /// thread, which the `async` form of this method does once it has run off it.
+    @MainActor
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        defer { completionHandler() }
         let request = response.notification.request
         guard let tap = NoticeTaps.line(category: request.content.categoryIdentifier, notification: request.identifier,
                                         action: response.actionIdentifier, userInfo: request.content.userInfo, at: Date()) else { return }
