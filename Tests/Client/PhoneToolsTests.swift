@@ -132,31 +132,7 @@ private final class Events: EventStore, @unchecked Sendable {
     }
 }
 
-private final class Scheduler: NotificationScheduler, @unchecked Sendable {
-    private let lock = NSLock()
-    var scheduled: [PendingNotification] = []
-    func schedule(id: String, title: String, body: String?, at: Date) async throws {
-        lock.withLock { scheduled.append(PendingNotification(id: id, title: title, due: at)) }
-    }
-    func pending() async -> [PendingNotification] {
-        lock.withLock { scheduled + [PendingNotification(id: "someone-else", title: "not ours", due: nil)] }
-    }
-    func cancel(id: String) async -> Bool {
-        lock.withLock {
-            let before = scheduled.count
-            scheduled.removeAll { $0.id == id }
-            return scheduled.count < before
-        }
-    }
-    var shown: [DeliveredNotification] = []
-    func delivered() async -> [DeliveredNotification] {
-        lock.withLock { shown }
-    }
-    func standing() async -> NotificationStanding {
-        NotificationStanding(authorization: "allowed", alerts: "on (banners that leave by themselves)", sound: "off", lockScreen: "on",
-                             notificationCenter: "on", timeSensitive: "not available", scheduledSummary: "off", previews: "when unlocked")
-    }
-}
+private typealias Scheduler = FakeNotificationScheduler
 
 private struct Directory: ContactDirectory {
     let people = [
@@ -717,6 +693,53 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(reply8.status, ToolReply.usage)
         let reply9 = await tool.run([])
         XCTAssertEqual(reply9.status, ToolReply.usage)
+    }
+
+    /// `--action ID:TITLE` puts buttons on the notification, in the order given, its payload naming
+    /// the notification's own id; a notification without one carries none.
+    func testNotifyActionsTravelWithTheNotification() async throws {
+        let scheduler = Scheduler()
+        let noon = noon
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                              now: { noon }, makeID: { "topo-abc" })
+        let reply = await tool.run(["Start the sprint?", "Seven items", "--action", "ok:OK", "--action=later:Not now", "--in", "5m"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertTrue(reply.text.hasSuffix(" | buttons ok, later\n"), reply.text)
+        let buttons = try XCTUnwrap(scheduler.buttons["topo-abc"])
+        XCTAssertEqual(buttons, NoticeButtons(notice: "topo-abc", buttons: [.init(id: "ok", title: "OK"), .init(id: "later", title: "Not now")]))
+        XCTAssertEqual(NoticeButtons.read(userInfo: buttons.userInfo, notification: "topo-abc"), buttons)
+        let plain = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                               now: { noon }, makeID: { "topo-def" })
+        _ = await plain.run(["Stretch"])
+        XCTAssertNil(scheduler.buttons["topo-def"])
+        XCTAssertEqual(scheduler.scheduled.count, 2)
+        // Every form of the send carries them: now, at a time, after a span.
+        for (index, timing) in [[], ["--at", "2026-09-27T10:00"], ["--in", "90s"]].enumerated() {
+            let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                                  now: { noon }, makeID: { "topo-t\(index)" })
+            let sent = await tool.run(["x", "--action", "ok:OK"] + timing)
+            XCTAssertEqual(sent.status, ToolReply.ok, sent.text)
+            XCTAssertEqual(scheduler.buttons["topo-t\(index)"]?.buttons.map(\.id), ["ok"], "\(timing)")
+        }
+    }
+
+    /// A button the payload could not carry is refused at the send, and nothing is scheduled: a
+    /// fifth, an id twice, an id or a title out of bounds, one with no title, and `--action` on a
+    /// form that is not a send.
+    func testNotifyRefusesAButtonItCannotCarry() async {
+        let scheduler = Scheduler()
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker())
+        let five = (1...5).flatMap { ["--action", "b\($0):B\($0)"] }
+        for arguments in [["x"] + five, ["x", "--action", "ok:OK", "--action", "ok:Yes"], ["x", "--action", "OK:OK"],
+                          ["x", "--action", "a.b:OK"], ["x", "--action", "ok"], ["x", "--action", "ok:"],
+                          ["x", "--action", "ok:" + String(repeating: "x", count: 33)], ["list", "--action", "ok:OK"],
+                          ["cancel", "topo-abc", "--action", "ok:OK"]] {
+            let reply = await tool.run(arguments)
+            XCTAssertEqual(reply.status, ToolReply.usage, "\(arguments): \(reply.text)")
+        }
+        XCTAssertTrue(scheduler.scheduled.isEmpty)
+        let four = await tool.run(["x"] + (1...4).flatMap { ["--action", "b\($0):B\($0)"] })
+        XCTAssertEqual(four.status, ToolReply.ok, four.text)
     }
 
     /// What has been shown and is still in Notification Center is listed newest first, the

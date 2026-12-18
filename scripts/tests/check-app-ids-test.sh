@@ -29,7 +29,7 @@ answer() { # answer <file> <python that changes `ids`, {suffix: capabilities}, o
   python3 - "$work/$1" "${2:-}" <<'PY'
 import json, sys
 G, C, P, H = "APP_GROUPS", "ICLOUD", "PUSH_NOTIFICATIONS", "HOMEKIT"
-ids = {"": [G, C, P, H], ".widgets": [G], ".share": [G], ".broadcast": [G], ".assets": [G], ".watch": [G, C, P], ".watch.widgets": [G]}
+ids = {"": [G, C, P, H], ".widgets": [G], ".share": [G], ".broadcast": [G], ".assets": [G], ".notice": [], ".watch": [G, C, P], ".watch.widgets": [G]}
 said = {"links": {}}
 exec(sys.argv[2])
 said["data"], said["included"] = [], []
@@ -77,9 +77,10 @@ work = pathlib.Path(sys.argv[2])
 subprocess.run(["openssl", "dgst", "-sha256", "-verify", work / "public.pem", "-signature", work / "signature.der"],
                input=token.rsplit(".", 1)[0].encode(), capture_output=True, check=True)
 PY
-for suffix in "" .widgets .share .broadcast .assets .watch .watch.widgets; do
+for suffix in "" .widgets .share .broadcast .notice .assets .watch .watch.widgets; do
   answer gone "del ids['$suffix']"
   refused "an answer without $suffix" gone "zone.hexagon.topo.test$suffix is not registered"
+  [ "$suffix" = .notice ] && continue
   answer bare "ids['$suffix'].remove(G)"
   refused "$suffix with no app groups" bare "zone.hexagon.topo.test$suffix is without APP_GROUPS"
 done

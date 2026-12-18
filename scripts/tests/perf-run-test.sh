@@ -152,7 +152,7 @@ while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
 python3 - "$out" <<'PY'
 import json, sys
 kinds = ["APP_GROUPS", "ICLOUD", "PUSH_NOTIFICATIONS", "HOMEKIT"]
-ids = ["zone.hexagon.topo.test" + s for s in ("", ".widgets", ".share", ".broadcast", ".assets", ".watch", ".watch.widgets")]
+ids = ["zone.hexagon.topo.test" + s for s in ("", ".widgets", ".share", ".broadcast", ".notice", ".assets", ".watch", ".watch.widgets")]
 links = [{"type": "bundleIdCapabilities", "id": k} for k in kinds]
 json.dump({"data": [{"attributes": {"identifier": i}, "relationships": {"bundleIdCapabilities": {"data": links}}} for i in ids],
            "included": [{"type": "bundleIdCapabilities", "id": k, "attributes": {"capabilityType": k}} for k in kinds]}, open(sys.argv[1], "w"))
