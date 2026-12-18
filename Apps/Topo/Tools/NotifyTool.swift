@@ -70,7 +70,7 @@ struct NotifyTool: Tool {
     --action ID:TITLE is a button, up to 4: ID 1 to 16 lowercase letters and digits, TITLE 1 to 32
     characters. The buttons show when the notification is pressed open. A tap on one answers
     nothing and runs nothing: the phone keeps a line saying it was pressed, which taps lists.
-    --unlock makes every button ask for the phone to be unlocked before the tap counts.
+    --unlock sets every button's unlock flag: on the phone a tap asks for it to be unlocked first.
     settings and taps ask for no permission.
 
     DATE is 2026-09-27T14:30 (the phone's time zone) or 2026-09-27T14:30:00-07:00.
@@ -191,7 +191,7 @@ extension NotifyTool {
     /// The buttons `--action ID:TITLE` names, in order, or why they cannot travel: refused at the
     /// send, so a notification never goes out with a button its payload could not carry.
     /// `unlock` sets every button's unlock flag and nothing more: what a tap that came unlocked
-    /// may do is judged by later slices, not here.
+    /// may do is not judged here.
     static func buttons(_ actions: [String], unlock: Bool = false) throws -> [NoticeButtons.Button] {
         guard !actions.isEmpty else {
             if unlock { throw ToolFailure("--unlock is for a notification with buttons; add --action ID:TITLE", status: ToolReply.usage) }

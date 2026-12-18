@@ -753,10 +753,12 @@ final class PhoneToolsTests: XCTestCase {
         let reply = await tool.run(["Open the door?", "--action", "yes:Yes", "--action", "no:No", "--unlock"])
         XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
         let buttons = try XCTUnwrap(scheduler.buttons["topo-abc"])
-        XCTAssertEqual(buttons.buttons.map(\.unlock), [true, true])
+        // The flag and nothing more: no other part of a button moves with it.
+        let flagged = [NoticeButtons.Button(id: "yes", title: "Yes", unlock: true), NoticeButtons.Button(id: "no", title: "No", unlock: true)]
+        XCTAssertEqual(buttons.buttons, flagged)
         let read = try XCTUnwrap(NoticeButtons.read(userInfo: buttons.userInfo, notification: "topo-abc"))
-        XCTAssertEqual(read.buttons.map(\.unlock), [true, true])
-        XCTAssertEqual(read.actions(on: .phone).map { $0.options.contains(.authenticationRequired) }, [true, true])
+        XCTAssertEqual(read.buttons, flagged)
+        XCTAssertEqual(read.actions(on: .phone).map(\.options), [.authenticationRequired, .authenticationRequired])
         let plain = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
                                now: { noon }, makeID: { "topo-def" })
         _ = await plain.run(["x", "--action", "ok:OK"])
