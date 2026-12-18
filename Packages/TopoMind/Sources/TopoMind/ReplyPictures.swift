@@ -60,6 +60,8 @@ public actor ReplyPictures {
     private var isOpen = true
     /// The latest session a stop has closed: an earlier one opening late opens nothing.
     private var closedThrough = Int.min
+    /// The latest session opened: a stop of an earlier one landing late closes nothing of it.
+    private var openedAt = Int.min
 
     /// How long one save is given: a request with no bound would hold a picture's task for ever.
     public static let requestBound: TimeInterval = 30
@@ -178,16 +180,22 @@ public actor ReplyPictures {
     }
 
     /// The mind's session numbered `generation` begins: replies landing save their pictures again,
-    /// unless a stop has closed that session or a later one.
+    /// unless a stop has closed that session or a later one. What an earlier session held or was
+    /// saving goes, as `stop` lets it go, whether or not its own stop has landed yet.
     public func open(_ generation: Int) {
-        if generation > closedThrough { isOpen = true }
+        guard generation > closedThrough, generation > openedAt else { return }
+        openedAt = generation
+        stop()
+        isOpen = true
     }
 
     /// The mind's sessions up to `generation` stop: every save is cancelled as `stop` cancels it,
     /// and no reply landing begins one, a reply landing while the stop waits for its session
-    /// included, until a later session opens.
+    /// included, until a later session opens. A stop landing after a later session opened closes
+    /// nothing of that session's.
     public func close(_ generation: Int) {
         closedThrough = max(closedThrough, generation)
+        guard generation >= openedAt else { return }
         isOpen = false
         stop()
     }

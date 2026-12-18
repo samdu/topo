@@ -251,6 +251,20 @@ import UniformTypeIdentifiers
         #expect(try await allPictures(db).map(\.id) == [ReplyImageSources.recordID(nonce: "n3", path: "a.png")])
     }
 
+    @Test func anEarlierSessionsStopLandingLateClosesNothingOfALaterOnes() async throws {
+        let h = try Home()
+        try h.write(Self.png(4, 4), "a.png")
+        let db = InMemoryRecordDatabase()
+        let pictures = ReplyPictures(root: h.home, database: db, zone: db, device: Self.mac)
+        await pictures.open(1)
+        // Session 2 opens before session 1's stop lands; session 2 still saves.
+        await pictures.open(2)
+        await pictures.close(1)
+        await pictures.landed(reply("![a](a.png)"), nonce: "n2")
+        try await settle(pictures)
+        #expect(try await allPictures(db).map(\.id) == [ReplyImageSources.recordID(nonce: "n2", path: "a.png")])
+    }
+
     @Test func theMarksCarryCountsAndNoPath() async throws {
         let h = try Home()
         try h.write(Self.png(4, 4), "secret-name.png")
