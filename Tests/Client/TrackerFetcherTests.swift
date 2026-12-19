@@ -140,3 +140,83 @@ final class TrackerFetcherTests: XCTestCase {
         XCTAssertLessThan(took, .seconds(4))
     }
 }
+
+/// `URLFetch` against the same server: each way a fetch gives no body says which it was, so a
+/// widget slot polling a URL can say why it is drawing an older document.
+final class URLFetchTests: XCTestCase {
+    private var servers: [TrackerServer] = []
+
+    override func tearDown() {
+        servers.forEach { $0.stop() }
+        servers = []
+    }
+
+    private func server(_ behaviour: TrackerServer.Behaviour) async throws -> TrackerServer {
+        let made = try await TrackerServer(behaviour)
+        servers.append(made)
+        return made
+    }
+
+    private let fetch = URLFetch(deadline: .seconds(2), cap: 16 * 1024)
+
+    func testATwoHundredIsTheBody() async throws {
+        let server = try await server(.answer(200, body: "{\"version\": 1}"))
+        let got = await fetch.get(server.url)
+        XCTAssertEqual(got, .success(Data("{\"version\": 1}".utf8)))
+    }
+
+    func testAnAnswerThatIsNotATwoHundredIsItsStatus() async throws {
+        for status in [404, 500, 503] {
+            let server = try await server(.answer(status, body: "{}"))
+            let got = await fetch.get(server.url)
+            XCTAssertEqual(got, .failure(.status(status)))
+        }
+        XCTAssertEqual(URLFetch.Failure.status(503).words, "answered 503")
+    }
+
+    func testARedirectIsItsStatusAndNotFollowed() async throws {
+        let target = try await server(.answer(200, body: "{}"))
+        let redirect = try await server(.answer(302, body: "", headers: ["Location": target.url.absoluteString]))
+        let got = await fetch.get(redirect.url)
+        XCTAssertEqual(got, .failure(.status(302)))
+        XCTAssertEqual(target.requests, 0)
+        XCTAssertEqual(URLFetch.Failure.status(302).words, "answered 302, a redirect, not followed")
+    }
+
+    func testABodyPastTheCapIsOverCap() async throws {
+        let endless = try await server(.endless)
+        let got = await fetch.get(endless.url)
+        XCTAssertEqual(got, .failure(.overCap(16 * 1024)))
+        let declared = try await server(.answer(200, body: String(repeating: "y", count: 2000)))
+        let refused = await URLFetch(deadline: .seconds(2), cap: 1000).get(declared.url)
+        XCTAssertEqual(refused, .failure(.overCap(1000)))
+        XCTAssertEqual(URLFetch.Failure.overCap(16 * 1024).words, "answered more than 16 KB")
+    }
+
+    func testAStallIsTimedOutAtTheDeadline() async throws {
+        let server = try await server(.stall)
+        let began = ContinuousClock.now
+        let got = await URLFetch(deadline: .seconds(1), cap: 1024).get(server.url)
+        XCTAssertEqual(got, .failure(.timedOut(1)))
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(4))
+        XCTAssertEqual(URLFetch.Failure.timedOut(8).words, "no answer within 8 s")
+    }
+
+    func testAPortNobodyListensOnIsUnreachable() async throws {
+        let server = try await server(.answer(200, body: "{}"))
+        let url = server.url
+        server.stop()
+        try await Task.sleep(for: .milliseconds(100))
+        let got = await fetch.get(url)
+        XCTAssertEqual(got, .failure(.unreachable))
+    }
+
+    func testTransportErrorsAreNamedByKind() {
+        XCTAssertEqual(URLFetch.Failure(URLError(.notConnectedToInternet)), .offline)
+        XCTAssertEqual(URLFetch.Failure(URLError(.networkConnectionLost)), .offline)
+        XCTAssertEqual(URLFetch.Failure(URLError(.cannotFindHost)), .noHost)
+        XCTAssertEqual(URLFetch.Failure(URLError(.serverCertificateUntrusted)), .insecure)
+        XCTAssertEqual(URLFetch.Failure(URLError(.badURL)), .failed(URLError.badURL.rawValue))
+        XCTAssertEqual(URLFetch.Failure.offline.words, "no network")
+    }
+}
