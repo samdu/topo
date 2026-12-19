@@ -199,6 +199,7 @@ final class TopoPlacementTests: XCTestCase {
         // A fixture is drawn from its top, so up the screen first, until the transcript's end stops
         // coming up it: at most eight swipes, more than the fixture's length takes.
         let launched = try settled(app)
+        let launchCrossings = ChatReading.chat(app)?.jumpCrossings // PROBE
         var end = launched
         var swipes = 0
         for _ in 0..<8 {
@@ -214,7 +215,8 @@ final class TopoPlacementTests: XCTestCase {
         let gone = NSPredicate(format: "exists == false")
         if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10) != .completed {
             ChatReading.attach(app, "offered at the end", to: self)
-            XCTFail("offered at the end: \(atEnd), the mark at \(jump.frame)")
+            let chat = ChatReading.chat(app) // PROBE
+            XCTFail("offered at the end: \(atEnd), the mark at \(jump.frame); crossings \(String(describing: launchCrossings)) then \(String(describing: chat?.jumpCrossings)); content, offset, top, bottom, container, visible minY maxY height, bounds minY height, shown: \(String(describing: chat?.jumpProbe))")
         }
         let crossings = try XCTUnwrap(ChatReading.chat(app)?.jumpCrossings, "the chat reports no crossings")
 
