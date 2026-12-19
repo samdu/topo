@@ -445,7 +445,7 @@ final class WidgetSnapshotTests: XCTestCase {
 
     /// Labels are centred on the scale's positions and held inside the frame; words that meet a
     /// label go to the other side when it is clear there, so the label stays.
-    func testChartMarksCentreAndHoldEachLabel() {
+    func testChartMarksCentreAndHoldEachLabel() throws {
         let frame = CGRect(x: 0, y: 0, width: 200, height: 100), plot = CGRect(x: 0, y: 0, width: 200, height: 88)
         let size = CGSize(width: 10, height: 10)
         let placed = ChartMarks.place(frame: frame, plot: plot, x: [(at: 0, size: size), (at: 100, size: size), (at: 198, size: size)],
@@ -456,6 +456,14 @@ final class WidgetSnapshotTests: XCTestCase {
                                      markers: [(dot: CGPoint(x: 100, y: 84), side: .below, size: size)])
         XCTAssertNotNil(moved.labels[0], "the label was dropped where the words fit above")
         XCTAssertLessThan(moved.markers[0].maxY, 84)
+        // The corner the axes share: a y label at the plot's foot is held within its height, so it
+        // and an x label at its start share no point. Held only to the frame, they overlap.
+        let corner = CGRect(x: 20, y: 0, width: 180, height: 50)
+        let both = ChartMarks.place(frame: frame, plot: corner, x: [(at: 0, size: CGSize(width: 12, height: 11))],
+                                    y: [(at: 50, size: CGSize(width: 12, height: 11))], markers: [])
+        let (x, y) = (try XCTUnwrap(both.labels[0]), try XCTUnwrap(both.labels[1]))
+        XCTAssertFalse(ChartMarks.overlap(x, y), "the lowest y label at \(y) meets the first x label at \(x)")
+        XCTAssertLessThanOrEqual(y.maxY, corner.maxY)
     }
 
     /// #1056 as the widget draws it: a chart left a few points under a tall row, and one with room,
