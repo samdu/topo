@@ -335,7 +335,7 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertTrue(alone.notes.first?.contains("format is a clock's") ?? false, "\(alone.notes)")
         let both = read(#"{"kind": "text", "clock": "UTC", "date": "2026-12-14T20:07:00Z", "dateStyle": "time"}"#)
         XCTAssertEqual(both.notes.count, 2, "\(both.notes)")
-        XCTAssertTrue(both.notes.contains { $0.contains("date is not drawn") }, "\(both.notes)")
+        XCTAssertTrue(both.notes.contains { $0.contains("date is not read: this text was given a clock") }, "\(both.notes)")
         XCTAssertTrue(both.notes.contains { $0.contains("dateStyle is not read") }, "\(both.notes)")
         let long = read(#"{"kind": "text", "clock": "\#(String(repeating: "x", count: 200))\nnext"}"#)
         XCTAssertEqual(long.notes.count, 1, "\(long.notes)")
@@ -349,6 +349,9 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertNil(try text(lost).date, "a bad clock's date is drawn beside its words")
         XCTAssertNil(try clock(lost))
         XCTAssertEqual(try text(lost).text, "London")
+        XCTAssertTrue(lost.notes.contains { $0.contains("date is not read: this text was given a clock") }, "\(lost.notes)")
+        XCTAssertTrue(lost.notes.contains { $0.contains("dateStyle is not read: this text was given a clock") }, "\(lost.notes)")
+        XCTAssertFalse(lost.notes.contains { $0.contains("this text is a clock") }, "a note says a bad clock is one: \(lost.notes)")
     }
 
     /// What a clock draws: the time in its zone, to the minute, across both of a zone's changes of
@@ -387,6 +390,10 @@ final class WidgetDocumentTests: XCTestCase {
             XCTAssertLessThanOrEqual(drawn.count, clock.widest(locale: posix).map(\.count).max() ?? 0, "\(drawn) is longer than the room it is given")
             XCTAssertEqual(Set(clock.widest(locale: posix)).count, clock.widest(locale: posix).count, "\(format): a sample drawn twice")
         }
+        // A day period is framed by both its readings: in British English "pm" draws wider than "am".
+        let british = Clock(zone: try XCTUnwrap(Clock.zone("Europe/London")), format: .hours12).widest(locale: Locale(identifier: "en_GB"))
+        XCTAssertEqual(british.count, 2, "\(british)")
+        XCTAssertTrue(british.contains { $0.contains("am") } && british.contains { $0.contains("pm") }, "\(british)")
         for format in Clock.Format.allCases {
             let drawn = Clock(zone: TimeZone(identifier: "UTC")!, format: format).style(locale: posix).format(Date(timeIntervalSince1970: 1_800_000_045))
             XCTAssertEqual(drawn.filter { $0 == ":" }.count, 1, "\(format.rawValue) draws seconds: \(drawn)")

@@ -1310,11 +1310,11 @@ final class WidgetReader {
         let given = clock(fields), clocked = given.0
         text.clock = given.1
         if let raw = fields.take("date") {
-            if clocked { fields.note("date", "is not drawn: this text is a clock, which shows the time now") }
+            if clocked { fields.note("date", "is not read: this text was given a clock, which draws the time now or, with no zone it knows, nothing") }
             else if let date = date(raw) { text.date = date } else { fields.note("date", Self.notADate) }
         }
         let dateStyle = fields.named("dateStyle", WidgetNode.Text.DateStyle.self)
-        if clocked, dateStyle != nil { fields.note("dateStyle", "is not read: this text is a clock") }
+        if clocked, dateStyle != nil { fields.note("dateStyle", "is not read: this text was given a clock") }
         text.dateStyle = clocked ? .relative : dateStyle ?? .relative
         let past = words(fields, "past")
         if activity, text.dateStyle == .minutes {
