@@ -108,6 +108,9 @@ final class HubReplyImages {
         return pictures.object(forKey: id.name as NSString) as Data?
     }
 
+    /// The bounds the kept pictures are held within, as set: for the suites.
+    var keptBounds: (bytes: Int, count: Int) { (pictures.totalCostLimit, pictures.countLimit) }
+
     /// The picture for `path` in the reply under `nonce`, fetched by its record's ID and given
     /// `within` at most.
     func fetch(nonce: String, path: String, within: TimeInterval = HubReplyImages.patience) async -> Fetched {

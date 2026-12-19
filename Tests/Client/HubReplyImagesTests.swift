@@ -247,6 +247,61 @@ final class HubReplyImagesTests: XCTestCase {
         XCTAssertEqual(holding.bounds.count, asked, "a row asked again past its window")
     }
 
+    func testTheRecordsFetchIsGivenWhatIsLeft() async throws {
+        let holding = HoldingDatabase(db)
+        let images = images(over: holding)
+        _ = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images)
+        XCTAssertEqual(holding.bounds.last, HubReplyImages.patience)
+        clock += HubReplyImages.window - 10
+        _ = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images, again: true)
+        XCTAssertEqual(try XCTUnwrap(holding.bounds.last), 10, accuracy: 0.001)
+        // Past the window, an appearance's one asking is given the whole patience.
+        clock += 20
+        _ = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images)
+        XCTAssertEqual(holding.bounds.last, HubReplyImages.patience)
+    }
+
+    func testAWindowThatEndsWhileTheWriterIsLookedUpAsksNothingMore() async throws {
+        let holding = HoldingDatabase(db)
+        let images = images(over: holding)
+        // The writer not yet known, so the held request is its lookup.
+        holding.holdNextFetch()
+        let asking = Task { await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images) }
+        let deadline = Date() + 5
+        while !holding.holding, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(holding.holding, "the writer's lookup was never made")
+        let asked = holding.bounds.count
+        clock += HubReplyImages.window + 1
+        holding.release()
+        let answer = await asking.value
+        XCTAssertEqual(answer?.drawn, .missing(.notSent))
+        XCTAssertEqual(answer?.again, false)
+        XCTAssertEqual(holding.bounds.count, asked, "an asking begun in the window fetched past it")
+        XCTAssertEqual(images.known(origin(mac).ref), .mac)
+    }
+
+    func testThePicturesKeptAreBoundedAndOneLetGoIsFetchedAgain() async throws {
+        let holding = HoldingDatabase(db)
+        let images = images(over: holding)
+        XCTAssertEqual(images.keptBounds.bytes, HubReplyImages.keptBytes)
+        XCTAssertEqual(images.keptBounds.count, HubReplyImages.keptCount)
+        XCTAssertEqual(HubReplyImages.keptBytes, 32 * 1024 * 1024)
+        XCTAssertEqual(HubReplyImages.keptCount, 256)
+        try await save(Self.png(4), path: "a.png")
+        _ = await images.writer(of: origin(mac).ref)
+        _ = await images.fetch(nonce: nonce, path: "a.png")
+        let asked = holding.bounds.count
+        // Kept: drawn with no asking.
+        _ = await images.fetch(nonce: nonce, path: "a.png")
+        XCTAssertEqual(holding.bounds.count, asked)
+        // Let go (the cache's eviction, as a login's end lets everything go): asked for again.
+        images.forget()
+        let before = holding.bounds.count
+        let again = await images.fetch(nonce: nonce, path: "a.png")
+        XCTAssertEqual(again, .picture(Self.png(4)))
+        XCTAssertEqual(holding.bounds.count, before + 1, "a picture let go was not asked for again")
+    }
+
     func testTheWindowStartsBeforeTheFetchIsAwaited() async throws {
         let holding = HoldingDatabase(db)
         let images = images(over: holding)

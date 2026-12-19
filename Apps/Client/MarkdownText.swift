@@ -388,24 +388,17 @@ struct ReplyImage: View {
 
     /// What a Mac's reply's picture at `path` is drawn as now, and whether to ask again, or nil
     /// where the reply is this device's own and the guest reads it. `again` is a row asking again
-    /// after a pause: past the window it asks nothing and draws what the window's end says.
+    /// after a pause, which past the window asks nothing; an appearance past it asks once, with
+    /// the whole patience. An asking begun inside the window asks nothing once the window has
+    /// ended under it, the writer's lookup included, and its fetch is given what is left.
     static func fromWriter(_ path: String, origin: ReplyOrigin, hub: HubReplyImages,
                            again: Bool = false) async -> (drawn: Drawn, again: Bool)? {
         // A hub's reply still streaming reads nothing: its record is asked for once it lands.
         if origin.isStreaming { return (.missing(.onItsWay), false) }
         // The window runs from this asking, before the writer or the record is awaited.
         hub.beginAsking(nonce: origin.nonce, path: path)
-        if again, !hub.stillAsking(nonce: origin.nonce, path: path) {
-            // A picture another row of the reply took meanwhile is drawn.
-            if let data = hub.kept(nonce: origin.nonce, path: path), let image = decoded(data) {
-                return (.picture(image), false)
-            }
-            switch hub.known(origin.ref) {
-            case .mac: return (.missing(hub.pastRetention(origin.at) ? .noLongerKept : .notSent), false)
-            case .me: return nil
-            case .other, .unknown, nil: return (.missing(.notHere), false)
-            }
-        }
+        let inside = hub.stillAsking(nonce: origin.nonce, path: path)
+        if again, !inside { return windowEnded(path, origin: origin, hub: hub) }
         switch await hub.writer(of: origin.ref) {
         case .me:
             return nil
@@ -415,7 +408,10 @@ struct ReplyImage: View {
             // Neither a Mac nor this device until its record is read.
             return (.missing(.notHere), hub.stillAsking(nonce: origin.nonce, path: path))
         case .mac:
-            let within = hub.patienceNow(nonce: origin.nonce, path: path)
+            if inside, !hub.stillAsking(nonce: origin.nonce, path: path) {
+                return windowEnded(path, origin: origin, hub: hub)
+            }
+            let within = inside ? hub.patienceNow(nonce: origin.nonce, path: path) : HubReplyImages.patience
             if case .picture(let data) = await hub.fetch(nonce: origin.nonce, path: path, within: within),
                let image = decoded(data) {
                 return (.picture(image), false)
@@ -423,6 +419,19 @@ struct ReplyImage: View {
             if hub.pastRetention(origin.at) { return (.missing(.noLongerKept), false) }
             let asking = hub.stillAsking(nonce: origin.nonce, path: path)
             return (.missing(asking ? .onItsWay : .notSent), asking)
+        }
+    }
+
+    /// What a row whose window has ended draws, asking nothing: a picture another row of the
+    /// reply took meanwhile, else the reason by what the writer is known to be.
+    private static func windowEnded(_ path: String, origin: ReplyOrigin, hub: HubReplyImages) -> (drawn: Drawn, again: Bool)? {
+        if let data = hub.kept(nonce: origin.nonce, path: path), let image = decoded(data) {
+            return (.picture(image), false)
+        }
+        switch hub.known(origin.ref) {
+        case .mac: return (.missing(hub.pastRetention(origin.at) ? .noLongerKept : .notSent), false)
+        case .me: return nil
+        case .other, .unknown, nil: return (.missing(.notHere), false)
         }
     }
 
