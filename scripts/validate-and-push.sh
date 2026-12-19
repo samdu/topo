@@ -440,7 +440,9 @@ fi
 
 commit_logs="$logs_root/$sha"
 logs=""   # this run's own directory under the commit's, made once the slot is held
-host="$(hostname -s)"
+# The Mac the run began on, as ssh names it: lent Macs are named in lower case, and macOS may
+# answer with a laptop's name capitalised.
+host="$(hostname -s | tr '[:upper:]' '[:lower:]')"
 results=""   # `<suite>=success|failure` lines, as mac-suite.sh wrote them
 took=""      # `<suite>=<minutes>` lines
 minutes=0
@@ -1452,7 +1454,9 @@ fi
 # green run the gate cannot see.
 post() {
   local try said="$3${where:+ logs $where}"
-  # GitHub keeps 140 characters. A path too long for them keeps its end, which is the commit.
+  # GitHub keeps 140 characters. Over them, the logs are named by their Mac alone, after what
+  # ran; a description too long even so is the path alone, or its end, which is the commit.
+  [ "${#said}" -le 140 ] || [ -z "${where-}" ] || said="$3 logs on $host"
   if [ "${#said}" -gt 140 ]; then
     said="logs $where"
     [ "${#said}" -le 140 ] || said="logs ...${where: -132}"
@@ -1467,12 +1471,13 @@ post() {
   done
   die "could not post $1 to $short; run again with --no-push once GitHub answers."
 }
-# The logs as a description names them: the commit's directory and not the run's inside it,
-# which under the default root would take the description past the 140 characters.
-# Carried results name no logs: no run here made any, and the green head's statuses, which
-# they name, keep their own.
+# The logs as a description names them: the Mac the run began on, which holds them whichever
+# Mac ran the suites, and the commit's directory and not the run's inside it, which under the
+# default root would take the description past the 140 characters. Carried results name no
+# logs: no run here made any, and the green head's statuses, which they name, keep their own.
 where="~${commit_logs#"$HOME"}"
 [ "$where" != "~$commit_logs" ] || where="$commit_logs"
+where="$host:$where"
 [ -z "${carried-}" ] || where=""
 for suite in ${chosen[@]+"${chosen[@]}"}; do
   if [ -n "${carried-}" ]; then
