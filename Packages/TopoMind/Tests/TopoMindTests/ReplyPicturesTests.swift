@@ -313,12 +313,20 @@ import UniformTypeIdentifiers
         let pictures = ReplyPictures(root: h.home, database: db, zone: db, device: Self.mac,
                                      now: { Date().addingTimeInterval(2 * ReplyPictures.retention) })
         _ = try await db.save([ReplyPictures.record(path: "a.png", data: Data("x".utf8), nonce: "answer/1", by: Self.mac, at: Date())])
+        let left = AnswerBox<[Int]>()
         await pictures.keepSweeping(every: .seconds(3600)) { interval in
             ticks.add("\(interval)")
+            let count = (try? await db.records(ofType: TurnAttachment.recordType).count) ?? -1
+            left.lock.withLock { left.value = (left.value ?? []) + [count] }
+            // A picture that expires after the first sweep goes at the tick's.
+            if ticks.all.count == 1 {
+                _ = try await db.save([ReplyPictures.record(path: "b.png", data: Data("x".utf8), nonce: "answer/2", by: Self.mac, at: Date())])
+            }
             if ticks.all.count == 2 { throw CancellationError() }
         }
         #expect(ticks.all.count == 2)
-        #expect(try await db.records(ofType: TurnAttachment.recordType).isEmpty)
+        // Each pause comes after a sweep that left nothing: the first's record and the one saved in its pause.
+        #expect(left.lock.withLock { left.value } == [0, 0])
     }
 
     // MARK: - Through the brain and the hub
