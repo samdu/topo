@@ -597,8 +597,15 @@ enum ChartMarks {
     /// Each label's tick as drawn, the x labels' then the y labels'; none where its axis has no ticks.
     static func tickRects(plot: CGRect, x: [CGFloat], y: [CGFloat], ticks: (x: CGFloat, y: CGFloat)) -> [CGRect] {
         let width = WidgetChartView.tickWidth
-        return (ticks.x > 0 ? x.map { CGRect(x: plot.minX + $0 - width / 2, y: plot.maxY, width: width, height: ticks.x) } : [])
-            + (ticks.y > 0 ? y.map { CGRect(x: plot.minX - ticks.y, y: plot.minY + $0 - width / 2, width: ticks.y, height: width) } : [])
+        return (ticks.x > 0 ? x.map { CGRect(x: plot.minX + held($0, plot.width) - width / 2, y: plot.maxY, width: width, height: ticks.x) } : [])
+            + (ticks.y > 0 ? y.map { CGRect(x: plot.minX - ticks.y, y: plot.minY + held($0, plot.height) - width / 2, width: ticks.y, height: width) } : [])
+    }
+
+    /// A tick's position along the plot, held half its width in from each end, so one at the
+    /// plot's edge is drawn whole rather than half clipped with the chart.
+    static func held(_ at: CGFloat, _ length: CGFloat) -> CGFloat {
+        let half = WidgetChartView.tickWidth / 2
+        return length > 2 * half ? min(max(at, half), length - half) : at
     }
 
     /// The width a y label is offered beside a plot this wide: the column less its tick.
@@ -611,13 +618,13 @@ enum ChartMarks {
     static func tickPath(plot: CGRect, x: [CGFloat], y: [CGFloat], ticks: (x: CGFloat, y: CGFloat)) -> Path {
         Path { path in
             if ticks.x > 0 {
-                for at in x {
+                for at in x.map({ held($0, plot.width) }) {
                     path.move(to: CGPoint(x: plot.minX + at, y: plot.maxY))
                     path.addLine(to: CGPoint(x: plot.minX + at, y: plot.maxY + ticks.x))
                 }
             }
             if ticks.y > 0 {
-                for at in y {
+                for at in y.map({ held($0, plot.height) }) {
                     path.move(to: CGPoint(x: plot.minX, y: plot.minY + at))
                     path.addLine(to: CGPoint(x: plot.minX - ticks.y, y: plot.minY + at))
                 }

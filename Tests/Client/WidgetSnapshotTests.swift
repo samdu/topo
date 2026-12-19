@@ -440,6 +440,10 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(both.midX, tick.midX, accuracy: 1, "the label is not centred on its tick")
         // At the longest tick the label is still wholly past it: the row under the plot keeps the
         // tick's length as well as the label's height.
+        // At the plot's ends the tick is held inside the chart, drawn whole rather than half clipped.
+        for end in [3.0, 23] {
+            XCTAssertEqual(try ink(in: ticked(end), matching: grey).box.width, WidgetChartView.tickWidth, accuracy: 0.3, "\(end)'s tick is clipped")
+        }
         let long = try ink(in: ticked(12, ticks: 12), matching: grey).box
         let label = try ink(in: ticked(12, text: "12", ticks: nil), matching: grey).box
         let under = try ink(in: ticked(12, text: "12", ticks: 12), matching: grey).box
@@ -452,6 +456,24 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(side.midY, line.midY, accuracy: 1, "the y tick is not at its number")
         XCTAssertEqual(side.width, 6, accuracy: 1)
         XCTAssertLessThanOrEqual(side.maxX, line.minX + 0.5, "the y tick is not before the plot")
+    }
+
+    /// topo-pm's ruling on #1040: where a marker's words meet a label on both sides of its dot,
+    /// the label is not drawn and its tick is. #1056's chart squeezed under a 116 pt row, "19°"
+    /// over "12": the only grey left is the tick, its length tall and one point wide, at 12.
+    func testALabelNotDrawnKeepsItsTick() throws {
+        typealias Chart = WidgetNode.Chart
+        let grey: (UInt8, UInt8, UInt8) -> Bool = { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
+        var chart = Chart(series: [.init(points: [.init(x: 6, y: 12), .init(x: 12, y: 19), .init(x: 24, y: 11)], colour: Self.blue)],
+                          markers: [.init(at: .init(x: 12, y: 19), text: "19°", side: .above, colour: Self.green)],
+                          x: .init(min: 6, max: 24), y: .init(min: 8, max: 21))
+        chart.x.labels = [.init(at: 12, text: "12")]
+        chart.x.ticks = WidgetDocument.tickLength
+        let squeezed = WidgetNode.stack(.init(axis: .vstack, children: [.shape(.init(colour: Self.blue, height: 116)), .chart(chart)], spacing: 0))
+        let tick = try ink(in: squeezed, matching: grey).box
+        XCTAssertFalse(tick.isNull, "the tick of a label not drawn was not drawn")
+        XCTAssertEqual(tick.height, WidgetDocument.tickLength, accuracy: 1, "12 was drawn, or its tick was not: \(tick)")
+        XCTAssertLessThanOrEqual(tick.width, 2)
     }
 
     /// #1056: a marker's words never print over an axis label, wherever its dot is and on either
@@ -475,7 +497,7 @@ final class WidgetSnapshotTests: XCTestCase {
                             let placed = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, ticks: ticks,
                                                           markers: [(dot: dot, side: side, size: words)])
                             let unmet = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, ticks: ticks, markers: []).labels
-                            let drawnWords = placed.markers[0], at = "\(family.rawValue), plot \(plotHeight) high, ticks \(ticks.x): words at \(dot) \(side)"
+                            let drawnWords = placed.markers[0], at = "\(family.rawValue), plot \(plotHeight) high, ticks \(ticks.0): words at \(dot) \(side)"
                             for case let drawn? in placed.labels {
                                 XCTAssertFalse(ChartMarks.overlap(drawn, drawnWords), "\(at) meet a label at \(drawn)")
                             }
