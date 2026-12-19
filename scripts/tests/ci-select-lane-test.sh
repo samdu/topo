@@ -89,8 +89,11 @@ expected_press=(
   Apps/Client/SmartTurn.swift
   Apps/Client/Speaker.swift
   Apps/Client/TopoBadge.swift
+  Apps/Client/TranscriptView.swift
   Apps/Client/Voice.swift
   Apps/Client/VoiceInput.swift
+  Tests/ClientUI/AccountAlert.swift
+  Tests/ClientUI/ChatReading.swift
   Tests/ClientUI/MicrophonePressTests.swift
   Tests/ClientUI/QuietLaneTests.swift
   Tests/ClientUI/TopoLaunch.swift
@@ -204,6 +207,8 @@ repo "$script" "$scratch/fast" docs/design.md
 run_step "a diff outside the voice path" "$scratch/fast" fast "none of the 1 changed paths" false
 repo "$script" "$scratch/press" Apps/Client/InputEngine.swift
 run_step "a diff on the press path alone" "$scratch/press" fast "none of the 1 changed paths" true
+repo "$script" "$scratch/voiceonly" Apps/Client/Vocabulary.swift
+run_step "a diff on the voice path alone" "$scratch/voiceonly" full "Apps/Client/Vocabulary.swift is on the voice path" true
 repo "$script" "$scratch/full" Apps/Client/Ear.swift
 run_step "a diff on the voice path" "$scratch/full" full "Apps/Client/Ear.swift is on the voice path" true
 repo "$script" "$scratch/shallow"

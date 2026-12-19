@@ -633,6 +633,13 @@ is "harness beside the hub: others alone" "$(recorded suites)" others
 is "harness beside the hub: one status" "$(posted)" "local/others=success "
 validate --suites all
 is "--suites all: the three that cover the product" "$(recorded suites)" "topo_unit topo_ui others"
+# Off both lists, --lane full and --suites naming topo_ui each run it whole, its microphone part in.
+scratch quiet-override Apps/Client/Quiet.swift
+validate --lane full
+is "off both lists, --lane full: topo_ui whole" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+is "off both lists, --lane full: the real ear and the microphone part posted" "$(posted)" "local/topo_unit=success local/topo_ui=success local/real_ear=success local/mic=success local/others=success "
+validate --suites topo_ui
+is "off both lists, --suites topo_ui: topo_ui whole" "$status:$(recorded suites)" "0:topo_ui"
 validate --suites scripts
 is "--suites scripts: the scripts' tests alone" "$(recorded suites)" scripts
 # --suites and --lane override the choice.

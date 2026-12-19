@@ -246,8 +246,11 @@ jobs:
             Apps/Client/SmartTurn.swift
             Apps/Client/Speaker.swift
             Apps/Client/TopoBadge.swift
+            Apps/Client/TranscriptView.swift
             Apps/Client/Voice.swift
             Apps/Client/VoiceInput.swift
+            Tests/ClientUI/AccountAlert.swift
+            Tests/ClientUI/ChatReading.swift
             Tests/ClientUI/MicrophonePressTests.swift
             Tests/ClientUI/QuietLaneTests.swift
             Tests/ClientUI/TopoLaunch.swift

@@ -381,8 +381,8 @@ if [ "$hold" = no ]; then
   # green head is origin's branch, or the commit's first parent when origin is at the commit
   # already, and an ancestor of it; the difference is judged by the commit's own selector
   # over the two trees, as the suites are chosen; and every suite chosen here has a success
-  # on it on this lane (a full lane's success serves a fast one, and topo_ui's full lane
-  # wants local/real_ear beside it). Anything unread or unmet runs the suites as ever, and
+  # on it on this lane (a full lane's success serves a fast one, topo_ui's full lane wants
+  # local/real_ear beside it, and its microphone part local/mic). Anything unread or unmet runs the suites as ever, and
   # --suites or --lane always does.
   carried=""
   if [ -z "$suites_arg$lane_arg" ] && [ "${#chosen[@]}" -gt 0 ]; then
@@ -403,12 +403,12 @@ if [ "$hold" = no ]; then
         esac
       done
       case "$lane: ${chosen[*]} " in
-        "full: "*" topo_ui "*) grep -q "^local/real_ear"$'\t'"success"$'\t' <<<"$statuses" || carried="" ;;
+        "full: "*" topo_ui "* | "full: topo_ui "*) grep -q "^local/real_ear"$'\t'"success"$'\t' <<<"$statuses" || carried="" ;;
       esac
       # The microphone part called for wants it passed there too: a quiet part's topo_ui, or a
       # head from before local/mic, carries nothing.
       case "$mic: ${chosen[*]} " in
-        "yes: "*" topo_ui "*) grep -q "^local/mic"$'\t'"success"$'\t' <<<"$statuses" || carried="" ;;
+        "yes: "*" topo_ui "* | "yes: topo_ui "*) grep -q "^local/mic"$'\t'"success"$'\t' <<<"$statuses" || carried="" ;;
       esac
     fi
     if [ -n "$carried" ]; then
@@ -419,7 +419,7 @@ if [ "$hold" = no ]; then
   # Kept out, topo_ui's microphone part is refused before any wait: it runs only on the Mac with
   # the audio lane, which is this one, and never on a lent Mac (scripts/mac-suite.sh --check).
   case "$carried:$mic: ${chosen[*]-} " in
-    ":yes: "*" topo_ui "*) ! here_off || die "$short needs topo_ui's microphone part, which runs on buddybox alone, and $kept_out. Run it once buddybox takes suites again. Nothing is pushed or posted." ;;
+    ":yes: "*" topo_ui "* | ":yes: topo_ui "*) ! here_off || die "$short needs topo_ui's microphone part, which runs on buddybox alone, and $kept_out. Run it once buddybox takes suites again. Nothing is pushed or posted." ;;
   esac
   # topo_ui's microphone lane runs here whatever else is named, and hears only with the
   # microphone granted to the process macOS holds responsible for this shell, which over ssh is
@@ -427,7 +427,7 @@ if [ "$hold" = no ]; then
   # run takes no place in the line and no slot for a suite that would fail late. Asking never
   # prompts and changes no grant: 3 is authorized, and 0 to 2 are not.
   case "$carried:$mic: ${chosen[*]-} " in
-    ":yes: "*" topo_ui "*)
+    ":yes: "*" topo_ui "* | ":yes: topo_ui "*)
       grant="$(osascript -l JavaScript -e 'ObjC.import("Foundation"); $.NSBundle.bundleWithPath("/System/Library/Frameworks/AVFoundation.framework").load; ObjC.unwrap($.NSClassFromString("AVCaptureDevice").authorizationStatusForMediaType("soun"))' 2>/dev/null || true)"
       case "$grant" in
         3) ;;
