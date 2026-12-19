@@ -71,6 +71,7 @@ struct WidgetSlotEdits: Sendable {
         var document: WidgetDocument
         var notes: [String]
         var unchecked: [String]
+        var advice: [String]
         var unlocks: [String]
     }
 
@@ -114,7 +115,7 @@ struct WidgetSlotEdits: Sendable {
             }
             if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
         }
-        return .judged(Judged(document: document, notes: notes, unchecked: unchecked, unlocks: unlocks))
+        return .judged(Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks))
     }
 
     /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
@@ -126,7 +127,7 @@ struct WidgetSlotEdits: Sendable {
         case .answered(let reply): return reply
         case .judged(let done): judged = done
         }
-        let (document, notes, unchecked, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.unlocks)
+        let (document, notes, unchecked, advice, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.advice, judged.unlocks)
         if let refused = await expecting([slot], .whole) { return refused }
         let revision: Int
         do {
