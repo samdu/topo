@@ -410,6 +410,44 @@ final class WidgetSnapshotTests: XCTestCase {
         }
     }
 
+    /// #1040's ticks: with `ticks`, a short stroke at each label's number on the chart's own scale,
+    /// as long as asked, between the plot and the label, and no axis line; without it, none. A
+    /// label of a space draws no ink, so the grey left is the tick alone.
+    func testAnAxisDrawsATickAtEachLabelOnThePlotsScale() throws {
+        typealias Chart = WidgetNode.Chart
+        let grey: (UInt8, UInt8, UInt8) -> Bool = { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
+        func ticked(_ hour: Double, text: String = " ", ticks: Double? = WidgetDocument.tickLength) -> Chart {
+            var chart = Chart(series: [.init(points: [.init(x: 3, y: 5), .init(x: 23, y: 5)], colour: Self.green)],
+                              markers: [.init(at: .init(x: hour, y: 8), colour: Self.red)],
+                              x: .init(min: 3, max: 23), y: Self.tenth)
+            chart.x.labels = [.init(at: hour, text: text)]
+            chart.x.ticks = ticks
+            return chart
+        }
+        for hour in stride(from: 3.0, through: 21, by: 3) {
+            let tick = try ink(in: ticked(hour), matching: grey).box, dot = try ink(0, in: ticked(hour)).box
+            XCTAssertFalse(tick.isNull, "\(hour) drew no tick")
+            if hour == 3 { XCTAssertLessThan(tick.minX, 1, "3's tick is not at the plot's start") }
+            else { XCTAssertEqual(tick.midX, dot.midX, accuracy: 1, "\(hour)'s tick is not at its dot") }
+            XCTAssertEqual(tick.height, WidgetDocument.tickLength, accuracy: 1)
+            XCTAssertLessThanOrEqual(tick.width, 2, "\(hour)'s tick is an axis line, or not a tick")
+        }
+        XCTAssertEqual(try ink(in: ticked(12, ticks: 10), matching: grey).box.height, 10, accuracy: 1)
+        XCTAssertTrue(try ink(in: ticked(12, ticks: nil), matching: grey).box.isNull, "a tick drawn without ticks")
+        let tick = try ink(in: ticked(12), matching: grey).box, both = try ink(in: ticked(12, text: "12"), matching: grey).box
+        XCTAssertEqual(both.minY, tick.minY, accuracy: 0.5, "the label is not under its tick")
+        XCTAssertGreaterThan(both.maxY, tick.maxY + 4, "the label is not under its tick")
+        XCTAssertEqual(both.midX, tick.midX, accuracy: 1, "the label is not centred on its tick")
+
+        var level = Chart(series: [.init(points: [.init(x: 0, y: 5), .init(x: 10, y: 5)], colour: Self.green)], x: Self.tenth, y: Self.tenth)
+        level.y.labels = [.init(at: 5, text: " ")]
+        level.y.ticks = 6
+        let side = try ink(in: level, matching: grey).box, line = try ink(1, in: level).box
+        XCTAssertEqual(side.midY, line.midY, accuracy: 1, "the y tick is not at its number")
+        XCTAssertEqual(side.width, 6, accuracy: 1)
+        XCTAssertLessThanOrEqual(side.maxX, line.minX + 0.5, "the y tick is not before the plot")
+    }
+
     /// #1056: a marker's words never print over an axis label, wherever its dot is and on either
     /// side, at every family's size and with the plot squeezed to a few points; and a label they
     /// do not meet is drawn. Without the step that moves the words or drops the label they meet,
@@ -424,9 +462,10 @@ final class WidgetSnapshotTests: XCTestCase {
                 let ys = [0, plot.height / 2, plot.height].map { (at: $0, size: label) }
                 for column in xs.map(\.at) + [plot.width / 12] {
                     for floor in [plot.minY, plot.midY, plot.maxY] {
-                        for side in [ChartMarks.Side.above, .below] {
+                        for (side, ticks) in [(ChartMarks.Side.above, (x: CGFloat(0), y: CGFloat(0))), (.below, (0, 0)), (.above, (4, 4)), (.below, (12, 12))] {
                             let dot = CGPoint(x: plot.minX + column, y: floor)
-                            let placed = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, markers: [(dot: dot, side: side, size: words)])
+                            let placed = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, ticks: ticks,
+                                                          markers: [(dot: dot, side: side, size: words)])
                             for case let drawn? in placed.labels {
                                 XCTAssertFalse(ChartMarks.overlap(drawn, placed.markers[0]),
                                                "\(family.rawValue), plot \(plotHeight) high: words at \(dot) \(side) meet a label at \(drawn)")

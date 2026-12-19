@@ -310,7 +310,8 @@ struct WidgetSlotEdits: Sendable {
     Stack card cannot count, and draws a time ahead as relative.
     A chart draws lines: "series": up to \(WidgetDocument.seriesLimit) of {"points": [[x, y], …], "colour", "width" (0.5 to 8), "dashed": true}, with
     "band": {"points": [[x, low, high], …], "colour"} shaded behind them, "markers": up to \(WidgetDocument.markLimit) of
-    {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}]}.
+    {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}], "ticks"}.
+    "ticks": true draws a short tick at each label, between it and the plot, with no axis line; a number is the tick's length (\(Int(WidgetDocument.tickLengths.lowerBound)) to \(Int(WidgetDocument.tickLengths.upperBound)) points).
     x and y are plain numbers within a billion of 0 (an hour, a degree; not seconds since 1970), at most \(WidgetDocument.pointLimit) points a line; a range left out is the points' own.
     A marker's or a label's text is at most \(WidgetDocument.markTextLimit) characters, and a label wider than its room (an x label the plot's width, a y label four tenths of the chart's) is cut short.
     A marker's words need about 14 points past its dot, so give y a "max" above the highest one's, and a "min" below the lowest one's that is "below". A chart shares the

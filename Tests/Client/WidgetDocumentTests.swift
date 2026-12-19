@@ -196,6 +196,32 @@ final class WidgetDocumentTests: XCTestCase {
     }
 
     /// A chart with nothing to draw is dropped, and its neighbours stand.
+    /// An axis's ticks: true is the design's length, a number its own within 1 to 12 points,
+    /// false none; anything else is noted and draws none, the axis standing. Kept as read.
+    func testAnAxissTicksAreReadAndKept() throws {
+        func ticks(_ value: String) throws -> (Double?, [String]) {
+            let reading = read(#"{"kind": "chart", "series": [{"points": [[0, 0], [10, 10]]}], "x": {"labels": [{"at": 5, "text": "5"}], "ticks": \#(value)}}"#)
+            guard case .chart(let chart) = try tree(reading) else { XCTFail("not a chart"); return (nil, []) }
+            XCTAssertEqual(chart.x.labels.count, 1, value)
+            let again = WidgetDocument.read(reading.document.text, from: .store)
+            XCTAssertEqual(again.document.families, reading.document.families, value)
+            return (chart.x.ticks, reading.notes)
+        }
+        XCTAssertEqual(try ticks("true").0, WidgetDocument.tickLength)
+        XCTAssertEqual(try ticks("6").0, 6)
+        XCTAssertEqual(try ticks("12").0, 12)
+        XCTAssertEqual(try ticks("1").0, 1)
+        let off = try ticks("false")
+        XCTAssertNil(off.0)
+        XCTAssertEqual(off.1, [])
+        for bad in ["0", "13", "-4", #""short""#, "[4]"] {
+            let (length, notes) = try ticks(bad)
+            XCTAssertNil(length, bad)
+            XCTAssertEqual(notes.count, 1, "\(bad): \(notes)")
+            XCTAssertTrue(notes.first?.contains("ticks is not true, false or a length from 1 to 12 points") ?? false, "\(notes)")
+        }
+    }
+
     func testAChartWithNothingToDrawIsDropped() throws {
         let reading = read(#"{"kind": "vstack", "children": [{"kind": "chart", "series": []}, {"kind": "divider"}]}"#)
         XCTAssertEqual(try children(tree(reading)), [.divider])
