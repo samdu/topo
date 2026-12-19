@@ -175,21 +175,35 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         for name in [slot, SurfaceStore.defaultSlot].compactMap({ $0 }) {
             guard let reading = store.read(slot: name), reading.readable else { continue }
             let document = reading.document
-            if let until = document.until, until <= date { continue }
-            guard let node = document.tree(for: family) else { continue }
-            var images: [String: Data] = [:]
-            node.walk { each in
-                if case .image(let image) = each, images[image.name] == nil {
-                    images[image.name] = store.imageData(slot: name, name: image.name)
-                }
-            }
             let isDefault = name == SurfaceStore.defaultSlot
-            let context = WidgetContext(slot: name, revision: document.revision, family: family, images: images,
-                                        privateText: isDefault && !family.isAccessory,
-                                        failed: store.failed(slot: name, revision: document.revision),
-                                        relevance: document.relevance, now: date)
-            return .drawn(node: node, context: context, tint: document.tint, tap: document.tap)
+            if let surface = surface(document: document, slot: name, family: family, at: date,
+                                     images: { store.imageData(slot: name, name: $0) },
+                                     failed: { store.failed(slot: name, revision: document.revision) },
+                                     privateText: isDefault && !family.isAccessory) {
+                return surface
+            }
         }
         return .signedOut
+    }
+
+    /// What `document` draws for `family` at `date` as slot `slot`: its tree for the family (the
+    /// `default`'s where it has none of its own) with the images it names, read by `images`, and
+    /// the controls `failed` names; nil when its `until` has passed or it has no tree
+    /// for the family, whether the document is read from the group or is in no slot.
+    static func surface(document: WidgetDocument, slot: String, family: WidgetFamilyName, at date: Date,
+                        images read: (String) -> Data?, failed: () -> Set<String> = { [] },
+                        privateText: Bool = false) -> Surface? {
+        if let until = document.until, until <= date { return nil }
+        guard let node = document.tree(for: family) else { return nil }
+        var images: [String: Data] = [:]
+        node.walk { each in
+            if case .image(let image) = each, images[image.name] == nil {
+                images[image.name] = read(image.name)
+            }
+        }
+        let context = WidgetContext(slot: slot, revision: document.revision, family: family, images: images,
+                                    privateText: privateText, failed: failed(),
+                                    relevance: document.relevance, now: date)
+        return .drawn(node: node, context: context, tint: document.tint, tap: document.tap)
     }
 }

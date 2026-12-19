@@ -944,6 +944,35 @@ class Lent(unittest.TestCase):
     def test_nothing_is_said_while_nobody_waits(self):
         self.assertEqual(janitor.decide_lent({"flat-boi": self.REFUSING}, False)[0], [])
 
+    def test_a_run_kept_out_of_buddybox_is_a_run_waiting(self):
+        """validate-and-push.sh's mark in `waiting/` for a run that `here off` keeps out: a live
+        pid that began when the mark says is a run waiting; a dead one, or the mark half written
+        (a dot file), is not."""
+        with tempfile.TemporaryDirectory() as cache:
+            os.makedirs(os.path.join(cache, "waiting"))
+            began = subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True,
+                                   env=dict(os.environ, LC_ALL="C", TZ="UTC")).stdout.strip()
+            mark = os.path.join(cache, "waiting", "0000000000000001-0000001")
+            old = os.environ.get("TOPO_VALIDATE_CACHE")
+            os.environ["TOPO_VALIDATE_CACHE"] = cache
+            try:
+                sh = janitor.Shell()
+                with open(os.path.join(cache, "waiting", ".new.1"), "w") as f:
+                    f.write(f"{os.getpid()}\n{began}\nhalf\n")
+                self.assertFalse(sh.validation_waiting())
+                with open(mark, "w") as f:
+                    f.write(f"{os.getpid()}\n{began}\ntopic abc1234\n")
+                self.assertTrue(sh.validation_waiting())
+                gone = subprocess.Popen(["true"]); gone.wait()
+                with open(mark, "w") as f:
+                    f.write(f"{gone.pid}\nMon Jan  1 00:00:00 2024\ntopic abc1234\n")
+                self.assertFalse(sh.validation_waiting())
+            finally:
+                if old is None:
+                    os.environ.pop("TOPO_VALIDATE_CACHE", None)
+                else:
+                    os.environ["TOPO_VALIDATE_CACHE"] = old
+
 
 class Holds(unittest.TestCase):
     """A --hold command on a slot's record is said once it stands HOLD_GRACE
@@ -1198,8 +1227,21 @@ class Stuck(unittest.TestCase):
                  {"slot": "pr-9", "commit": "1234567"}, {"slot": "main", "commit": "aaaaaaa"}, "junk",
                  {"slot": "pr-10", "commit": None}]
         prs = [pr(), pr(number=8), pr(number=11), pr(number=10)]
-        self.assertEqual([(p_["number"], c) for p_, c in janitor.decide_slots(prs, slots)], [(7, "2ebe731")])
+        self.assertEqual([(p_["number"], c, sl) for p_, c, sl in janitor.decide_slots(prs, slots)], [(7, "2ebe731", "pr-7")])
         self.assertEqual(janitor.decide_slots(prs, {"x": 1}), [])
+
+    # A batch build carries each PR it lists at that PR's head; the newest build carrying a PR is the one it is tested on.
+    def test_a_batch_build_carries_each_pr_it_lists_at_its_head(self):
+        other = "fedcba9" + "1" * 33
+        batch = {"slot": "integration", "commit": "abcdef0", "prs": [
+            {"pr": 7, "head": other}, {"pr": 8, "head": HEAD}, {"pr": True, "head": HEAD}, {"pr": 12, "head": "nope"}, "junk"]}
+        slots = [batch, {"slot": "pr-7", "commit": HEAD[:7]}, {"slot": "pr-9", "commit": "1234567"}]
+        self.assertEqual(janitor.carried_slots(slots), {7: (other, "integration"), 8: (HEAD, "integration"), 9: ("1234567", "pr-9")})
+        prs = [pr(), pr(number=8), pr(number=12)]
+        self.assertEqual([(p_["number"], c, sl) for p_, c, sl in janitor.decide_slots(prs, slots)], [(7, other, "integration")])
+        # Its own pr-7 build, newer than the batch, is the one #7 is tested on.
+        self.assertEqual(janitor.decide_slots(prs, [slots[1], batch]), [])
+        self.assertEqual(janitor.served_slots(slots), {7: HEAD[:7], 9: "1234567"}, "the batch is no PR's own slot")
 
 
 class TickedFirst(unittest.TestCase):
@@ -1519,6 +1561,11 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual(self.ticks([result()], b=build(checks=(("log", 8, HEAD[:7], BOX),))), [], "a PR that is not open")
         self.assertEqual(janitor.build_checks("## check: log\npr: samdu/other#7 at abc1234\nbox: x\n"), {}, "another repository's PR")
         self.assertEqual(janitor.build_checks("## check: log\nbox: x\n"), {}, "no PR line")
+        # A batch build's issue: its intro lists each PR at the head it carried, and each check names its own PR.
+        batch = ("Batch of main at 1234567 on batch/x.\npr: samdu/topo#7 at abc1234\npr: samdu/topo#8 at fedcba9\n\n"
+                 "## check: one\npr: samdu/topo#7 at abc1234\nbox: a\n\n## check: two\npr: samdu/topo#8 at fedcba9\nbox: b\n")
+        self.assertEqual(janitor.build_checks(batch), {"one": {"number": 7, "head": "abc1234", "box": " a"},
+                                                       "two": {"number": 8, "head": "fedcba9", "box": " b"}})
         self.assertEqual(janitor.build_checks("## check: log\npr: samdu/topo#7\nbox: a\n\n## check: log\npr: samdu/topo#7 at abc1234\nbox: b\n"), {},
                          "a name given twice is none, whichever section is whole")
         self.assertEqual(janitor.build_checks("## check: log\npr: samdu/topo#7 at abc1234\n"), {}, "no box line")
@@ -1844,7 +1891,9 @@ elif tool == "git":
     if "diff" in a:
         # Exactly what `git diff -z --name-only` writes: each path ended by a NUL, no newline.
         if unknown & set(a[-2:]): print("fatal: bad object", file=sys.stderr); sys.exit(128)
-        if a[-2] in {v.get("commit") for v in S.get("slots", []) if isinstance(v, dict)}:
+        built = {v.get("commit") for v in S.get("slots", []) if isinstance(v, dict)}
+        built |= {p.get("head") for v in S.get("slots", []) if isinstance(v, dict) for p in v.get("prs", []) if isinstance(p, dict)}
+        if a[-2] in built:
             if S.get("slot_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
             sys.stdout.buffer.write(b"".join(os.fsencode(p) + b"\0" for p in S.get("slot_diff", ["Apps/Client/ChatView.swift"]))); sys.exit(0)
         if S.get("hub_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
@@ -4849,6 +4898,29 @@ class WholePass(unittest.TestCase):
             p, calls = self.run_pass(dict(s, **kw))
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(said(), 0, kw)
+
+    def test_a_pr_in_the_batch_build_has_a_build_and_one_that_moved_past_it_is_said(self):
+        batch = {"slot": "integration", "commit": "abcdef0", "prs": [{"pr": 7, "head": HEAD}]}
+        s = self.scripted(prs=[pr(body="- [x] suite\n- [ ] device: the phone")], runs={HEAD: [run_at(timedelta(hours=3))]},
+                          slots=[batch], gate={HEAD: 0}, final={"7": 0})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("no dev build", self.texts(), "the batch build carries it")
+        self.assertNotIn("batch build", self.texts(), "at its head")
+        other = "fedcba9" + "1" * 33
+        moved = dict(s, prs=[pr(headRefOid=other, body="- [ ] device: the phone")], runs={other: [run_at(timedelta(hours=3))]},
+                     gate={other: 0}, slot_diff=["Apps/Client/ChatView.swift"])
+        lock = os.path.join(self.work, "github", "topo-ota-dev.pr", "integration.lock")
+        os.makedirs(lock)
+        self.run_pass(moved)
+        self.assertNotIn("batch build", self.texts(), "a batch being cut")
+        os.rmdir(lock)
+        self.run_pass(moved)
+        self.assertIn(f"#7 (buddy/x): the batch build in the integration slot carries it at {HEAD[:7]}, but its head is fedcba9", self.texts())
+        self.assertNotIn("no dev build", self.texts())
+        n = len(Bridge.received)
+        self.run_pass(moved)
+        self.assertNotIn("batch build", self.texts(n), "once a head")
 
     def test_a_slot_whose_pr_has_merged_is_said_once_and_forgotten_with_the_slot(self):
         s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-858", "commit": "2653d87"}],

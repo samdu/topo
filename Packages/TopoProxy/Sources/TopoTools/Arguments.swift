@@ -6,7 +6,11 @@ import Foundation
 /// its value, and a value that does start so is written `--notes=--done`.
 public struct Arguments: Sendable, Equatable {
     public var words: [String] = []
+    /// Each option's last value.
     public var options: [String: String] = [:]
+    /// Every value each option was given, in order: what a form that takes an option more than
+    /// once reads (`topo notify --action`), where `options` keeps the last alone.
+    public var values: [String: [String]] = [:]
     public var flags: Set<String> = []
 
     public enum Refusal: Error, Equatable, CustomStringConvertible {
@@ -48,8 +52,10 @@ public struct Arguments: Sendable, Equatable {
             } else if options.contains(name) {
                 if let inline {
                     self.options[name] = inline
+                    values[name, default: []].append(inline)
                 } else if let value = rest.first, !value.hasPrefix("--") {
                     self.options[name] = value
+                    values[name, default: []].append(value)
                     rest = rest.dropFirst()
                 } else {
                     throw Refusal.missingValue(argument)
