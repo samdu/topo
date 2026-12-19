@@ -97,6 +97,7 @@ struct WidgetSlotEdits: Sendable {
         var notes = reading.notes
         var unchecked: [String] = []
         var unlocks: [String] = []
+        let advice = reading.advice.map { "advice: \($0)" }
         for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
             var unlock = control.unlock ? (control.action.unlockReason ?? "the document asks for it") : nil
             let verdict = await judge(control)
@@ -137,13 +138,14 @@ struct WidgetSlotEdits: Sendable {
         // The document is written, so its record is owed a save whatever happens to the notes.
         await changed([slot], .whole)
         do {
-            try store.writeNotes(notes + unchecked, slot: slot)
+            try store.writeNotes(notes + unchecked + advice, slot: slot)
         } catch {
             return .failed("topo: the slot was written, its notes could not be: \(error.localizedDescription)\n")
         }
         var lines = ["set: \(slot), revision \(revision)"]
         lines += notes.map { "refused: \($0)" }
         lines += unchecked
+        lines += advice
         lines += unlocks
         let said = lines.joined(separator: "\n") + "\n"
         return notes.isEmpty ? .ok(said) : .refused(said)
@@ -312,6 +314,7 @@ struct WidgetSlotEdits: Sendable {
     "band": {"points": [[x, low, high], …], "colour"} shaded behind them, "markers": up to \(WidgetDocument.markLimit) of
     {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}]}.
     x and y are plain numbers within a billion of 0 (an hour, a degree; not seconds since 1970), at most \(WidgetDocument.pointLimit) points a line; a range left out is the points' own.
+    The x axis holds the band and markers too, so either reaching past the lines' ends, or an x "min" or "max" past them, leaves the lines short of the plot's sides; set says so on an advice: line, with the lines' range, and takes the chart as written.
     A marker's or a label's text is at most \(WidgetDocument.markTextLimit) characters, and a label wider than its room (an x label the plot's width, a y label four tenths of the chart's) is cut short.
     A marker's words need about 14 points past its dot, so give y a "max" above the highest one's, and a "min" below the lowest one's that is "below". A chart shares the
     room with what is beside it, words included, which may wrap or be cut: give it a row of its own. It has no height of
