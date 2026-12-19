@@ -292,6 +292,10 @@ scratch() {
   mkdir -p "$repo/scripts" "$repo/.github/workflows"
   cp "$root/scripts/validate-and-push.sh" "$root/scripts/ci-select-suites.sh" "$root/scripts/ci-select-lane.sh" "$repo/scripts/"
   cp "$root/.github/workflows/pr-validate.yaml" "$repo/.github/workflows/"
+  # The app path most cases change, Apps/Client/SettingsView.swift, on the press path too, so a
+  # case's topo_ui takes its microphone part as every topo_ui did before the list; a case that
+  # wants the quiet part alone changes a path off it (Apps/Client/Quiet.swift).
+  perl -0pi -e 's/(\n( +)PRESS_PATHS: \|\n)/$1$2  Apps\/Client\/SettingsView.swift\n/' "$repo/.github/workflows/pr-validate.yaml"
   printf '%s' "$fake_suite" > "$repo/scripts/mac-suite.sh"
   chmod +x "$repo/scripts/mac-suite.sh"
   git -C "$repo" init -q -b main
@@ -357,7 +361,10 @@ is "docs: no gh call but the PR's state and the look for a red test job" "$(grep
 # moved on in documentation and the branch merged it. Nothing runs, and each success the green
 # head has is posted to the new one, carried; anything short of that runs the suites.
 st() { printf '{"context":"local/%s","state":"%s","description":"%s passed, %s lane, 3 min on h; logs x"}' "$1" "$2" "$1" "$3"; }
-statuses() { local IFS=,; printf '{"statuses":[%s]}' "$*"; }
+# A green head's statuses, with the microphone part's beside them unless NO_MIC is set: the
+# fixture's app path is on the press path, so a carry of topo_ui wants local/mic too.
+mic_st='{"context":"local/mic","state":"success","description":"the microphone part passed on h; logs x"}'
+statuses() { local IFS=,; if [ -n "${NO_MIC-}" ]; then printf '{"statuses":[%s]}' "$*"; else printf '{"statuses":[%s]}' "$*,$mic_st"; fi; }
 merge_docs() {  # main gains a documentation commit, which the branch merges; $sha is the merge
   local main_wt="$work/$1/main"
   [ -d "$main_wt" ] || git -C "$repo" worktree add -q "$main_wt" main
@@ -379,9 +386,9 @@ FAKE_MIC=0 validate
 is "carry: exits 0" "$status" 0
 is "carry: no suite ran" "$(recorded head)" ""
 is "carry: pushed" "$(origin_head)" "$sha"
-is "carry: each success posted to the new head" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "carry: each success posted to the new head" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
 is "carry: the green head's statuses were read" "$(grep -c "commits/$green/status" "$GH_CALLS")" 1
-is "carry: each status says what it carries, by its whole sha" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 3
+is "carry: each status says what it carries, by its whole sha" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 4
 case "$out" in *"carry: ${sha:0:7} differs from ${green:0:7}"*) ok "carry: says so" ;; *) fail "carry: $out" ;; esac
 is "carry: no status names logs, which no run here made" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c " logs ")" 0
 [ ! -e "$TOPO_VALIDATE_CACHE/slots" ] && ok "carry: no slot is made" || fail "carry: a slot was made: $out"
@@ -396,7 +403,7 @@ merge_docs carry
 : > "$GH_CALLS"
 validate
 is "carry of a carry: no suite ran" "$status:$(recorded head)" "0:"
-is "carry of a carry: carried from the carry" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 3
+is "carry of a carry: carried from the carry" "$(grep "statuses/$sha " "$GH_CALLS" | grep -c "carried from $green$")" 4
 # Already pushed: the green head is the commit's first parent.
 : > "$GH_CALLS"
 validate
@@ -407,7 +414,7 @@ green="$sha"
 g -C "$repo" commit -q --allow-empty -m nothing; sha="$(git -C "$repo" rev-parse HEAD)"
 validate
 is "carry, the same tree: no suite ran" "$status:$(recorded head)" "0:"
-is "carry, the same tree: carried" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "carry, the same tree: carried" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
 # Full-lane successes serve the fast lane.
 export FAKE_STATUSES="$(statuses "$(st topo_unit success full)" "$(st topo_ui success full)" "$(st others success full)")"
 merge_docs carry
@@ -478,11 +485,20 @@ for case in fast "full no-ear" "full ear"; do
   case "$case" in
     "full ear")
       is "carry, full lane with the real ear: no suite ran" "$status:$(recorded head)" "0:"
-      is "carry, full lane with the real ear: it is carried too" "$(posted)" "local/topo_unit=success local/topo_ui=success local/real_ear=success local/others=success " ;;
+      is "carry, full lane with the real ear: it is carried too" "$(posted)" "local/topo_unit=success local/topo_ui=success local/real_ear=success local/mic=success local/others=success " ;;
     *) is "carry, full lane wanted, green head $case: the suites run" "$status:$(recorded lane)" "0:full" ;;
   esac
 done
 unset FAKE_STATUSES
+# A green head whose topo_ui ran without its microphone part (no local/mic: its quiet part, or a
+# head from before the status) carries nothing to a head that needs the part: the suites run.
+scratch carry-nomic Apps/Client/SettingsView.swift
+validate
+export NO_MIC=1 FAKE_STATUSES="$(NO_MIC=1 statuses "$(st topo_unit success fast)" "$(st topo_ui success fast)" "$(st others success fast)")"
+merge_docs carry-nomic
+validate
+is "carry, no local/mic on the green head: the suites run" "$status:$(recorded head)" "0:$sha"
+unset NO_MIC FAKE_STATUSES
 
 # The commit's own yq fetcher is run with the validation's cache, and what it prints is the selector's
 # YQ; a fetcher that fails gives the selector none. The commit's selector here says which it saw.
@@ -522,7 +538,7 @@ case " $(recorded files)" in *" Untracked.swift "*) fail "app: the untracked fil
 is "app: the engineer's uncommitted change is left alone" "$(cat "$repo/Apps/Client/SettingsView.swift")" dirty
 grep -q 'uncommitted changes or untracked files' <<<"$out" && ok "app: the uncommitted change is said" || fail "app: no warning: $out"
 is "app: pushed the commit" "$(origin_head)" "$sha"
-is "app: one success per suite, on the commit, and no real ear" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "app: one success per suite, on the commit, and no real ear" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
 is "app: no status on another commit" "$(posts_elsewhere)" 0
 is "app: no other Mac is asked anything" "$(wc -l < "$SSH_CALLS" | tr -d ' ')" 0
 is "app: origin's branch was at the commit as each status was posted" "$(sort -u "$GH_CALLS.origin")" "$sha"
@@ -576,12 +592,18 @@ is "no microphone grant: no place taken in the line" "$(ls -A "$TOPO_VALIDATE_CA
 FAKE_MIC=0 validate --suites others
 is "no microphone grant, no topo_ui: exits 0" "$status" 0
 is "no microphone grant, no topo_ui: its suite ran" "$(recorded suites)" "others"
+# topo_ui without its microphone part asks after no grant: the quiet part runs, here.
+scratch no-mic-quiet Apps/Client/Quiet.swift
+FAKE_MIC=0 validate
+is "no microphone grant, quiet part alone: exits 0" "$status" 0
+is "no microphone grant, quiet part alone: the quiet part ran" "$(recorded suites)" "topo_unit topo_ui:quiet others"
+is "no microphone grant, quiet part alone: no local/mic" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
 
 # The voice path: the full lane, and the real ear's status beside a green topo_ui.
 scratch voice Apps/Client/Ear.swift
 validate
 is "voice: the full lane" "$(recorded lane)" full
-is "voice: the real ear is posted" "$(posted)" "local/topo_unit=success local/topo_ui=success local/real_ear=success local/others=success "
+is "voice: the real ear is posted" "$(posted)" "local/topo_unit=success local/topo_ui=success local/real_ear=success local/mic=success local/others=success "
 scratch voice-red Apps/Client/Ear.swift
 git -C "$repo" push -q origin topic
 FAKE_SUITES="topo_ui=failure" validate
@@ -611,6 +633,13 @@ is "harness beside the hub: others alone" "$(recorded suites)" others
 is "harness beside the hub: one status" "$(posted)" "local/others=success "
 validate --suites all
 is "--suites all: the three that cover the product" "$(recorded suites)" "topo_unit topo_ui others"
+# Off both lists, --lane full and --suites naming topo_ui each run it whole, its microphone part in.
+scratch quiet-override Apps/Client/Quiet.swift
+validate --lane full
+is "off both lists, --lane full: topo_ui whole" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
+is "off both lists, --lane full: the real ear and the microphone part posted" "$(posted)" "local/topo_unit=success local/topo_ui=success local/real_ear=success local/mic=success local/others=success "
+validate --suites topo_ui
+is "off both lists, --suites topo_ui: topo_ui whole" "$status:$(recorded suites)" "0:topo_ui"
 validate --suites scripts
 is "--suites scripts: the scripts' tests alone" "$(recorded suites)" scripts
 # --suites and --lane override the choice.
@@ -644,7 +673,7 @@ is "--no-push, origin behind: no suite ran" "$(recorded head)" ""
 git -C "$repo" push -q origin topic
 validate --no-push
 is "--no-push, origin at the commit: exits 0" "$status" 0
-is "--no-push, origin at the commit: posted" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "--no-push, origin at the commit: posted" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
 
 # A push origin refuses (its branch moved on) posts nothing.
 scratch refused Apps/Client/SettingsView.swift
@@ -901,7 +930,7 @@ wait "$second"; is "the second run, released: exits 0" "$?" 0
 wait "$first"; is "the first run, its sibling done: exits 0" "$?" 0
 is "the first run: every suite, others last" "$(sed -n 's/^suites=//p' "$work/overlap/first")" "topo_unit topo_ui others"
 is "the first run: pushed" "$(origin_head)" "$sha"
-is "the first run: one success per suite" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "the first run: one success per suite" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
 is "the first run: its logs name every suite" "$(cat "$TOPO_VALIDATE_LOGS/$sha"/*/suites.txt | tr '\n' ' ')" "topo_unit=success topo_ui=success others=success "
 
 # A process a suite leaves running holds no lock: the next run takes the same checkout and
@@ -1074,14 +1103,20 @@ HOME="$work/describe/home" TOPO_VALIDATE_LOGS="$work/describe/home/Library/Logs/
 long="$(sed -n 's/.* -f description=//p' "$GH_CALLS" | awk '{ if (length($0) > 140) n++ } END { print n + 0 }')"
 is "descriptions: none over 140 characters" "$long" 0
 is "descriptions: each says what ran" "$(grep -c "description=.* lane, 0 min on .*; logs \|description=Parakeet heard the fixture on .*; logs " "$GH_CALLS")" 4
-is "descriptions: each names the commit's logs" "$(grep -c "description=.*logs ~/Library/Logs/topo-validate/$sha\$" "$GH_CALLS")" 4
+is "descriptions: each names the commit's logs" "$(grep -c "description=.*logs ~/Library/Logs/topo-validate/$sha\$" "$GH_CALLS")" 5
+# topo_ui without its microphone part says so.
+scratch describe-quiet Apps/Client/Quiet.swift
+mkdir -p "$work/describe-quiet/home"
+HOME="$work/describe-quiet/home" TOPO_VALIDATE_LOGS="$work/describe-quiet/home/Library/Logs/topo-validate" validate
+grep -q "context=local/topo_ui -f state=success -f description=topo_ui passed, fast lane, quiet part, 0 min on " "$GH_CALLS" \
+  && ok "descriptions: topo_ui's quiet part alone says quiet part" || fail "descriptions: $(grep 'context=local/topo_ui' "$GH_CALLS")"
 # A logs root too long for the 140 characters: the description is the path, or its end.
 for long in "$work/describe/$(printf 'l%.0s' $(seq 40))" "$work/describe/$(printf 'l%.0s' $(seq 120))"; do
   scratch describe-long Apps/Client/Ear.swift
   TOPO_VALIDATE_LOGS="$long" validate
   is "a long logs root (${#long}): exits 0" "$status" 0
   is "a long logs root (${#long}): none over 140 characters" "$(sed -n 's/.* -f description=//p' "$GH_CALLS" | awk '{ if (length($0) > 140) n++ } END { print n + 0 }')" 0
-  is "a long logs root (${#long}): each ends in the commit" "$(grep -c "description=logs .*/$sha\$" "$GH_CALLS")" 4
+  is "a long logs root (${#long}): each ends in the commit" "$(grep -c "description=logs .*/$sha\$" "$GH_CALLS")" 5
   rm -rf "$work/describe-long"
 done
 
@@ -1100,7 +1135,7 @@ is "a host named: it was asked whether it can run each" "$(tr '\n' ' ' < "$FAKE_
 is "a host named: the microphone's part ran here" "$(recorded checkout)" "$(cd "$TOPO_VALIDATE_CACHE/slots/1/checkout" && pwd -P)"
 is "a host named: its checkout is at the commit" "$(git -C "$(there laptop)" rev-parse HEAD 2>/dev/null)" "$sha"
 is "a host named: pushed" "$(origin_head)" "$sha"
-is "a host named: one success per suite" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "a host named: one success per suite" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
 is "a host named: topo_unit's status names it" "$(said_on topo_unit)" laptop
 is "a host named: others' status names it" "$(said_on others)" laptop
 is "a host named: topo_ui's one status names both Macs, the quiet part's first" "$(sed -n 's|.*context=local/topo_ui .*description=\(topo_ui [^;]*\);.*|\1|p' "$GH_CALLS")" "topo_ui passed, fast lane, 0 min on laptop + 0 on $(hostname -s)"
@@ -1109,7 +1144,7 @@ is "a host named: neither part is asked of the Mac as topo_ui, nor the microphon
 # The full lane: the real ear rides on the two parts' one success.
 scratch host-ear Apps/Client/SettingsView.swift
 TOPO_VALIDATE_HOSTS=laptop validate --suites topo_ui --lane full
-is "a host named, the full lane: topo_ui and the real ear" "$status:$(posted)" "0:local/topo_ui=success local/real_ear=success "
+is "a host named, the full lane: topo_ui and the real ear" "$status:$(posted)" "0:local/topo_ui=success local/real_ear=success local/mic=success "
 is "a host named, the full lane: both parts on that lane" "$(recorded suites):$(recorded lane)" "topo_ui:quiet topo_ui:mic:full"
 # A red part is a red topo_ui, whichever, and the other still runs; nothing is said of the real ear.
 for part in quiet mic; do
@@ -1151,12 +1186,12 @@ holder=$!
 for _ in $(seq 100); do [ -s "$work/host-ui-busy/held" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
 TOPO_VALIDATE_HOSTS=laptop validate
 is "a host busy, topo_ui: whole here, in its place" "$status:$(recorded suites)" "0:topo_unit topo_ui others"
-is "a host busy, topo_ui: one success per suite" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "a host busy, topo_ui: one success per suite" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
 kill "$(cat "$work/host-ui-busy/held")" "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 scratch host-ui-lost Apps/Client/SettingsView.swift
 FAKE_LOST_IN=/hosts/laptop/ TOPO_VALIDATE_HOSTS=laptop validate --suites topo_ui
 is "a host that lost the quiet part: topo_ui whole here" "$status:$(recorded suites)" "0:topo_ui"
-is "a host that lost the quiet part: one success" "$(posted)" "local/topo_ui=success "
+is "a host that lost the quiet part: one success" "$(posted)" "local/topo_ui=success local/mic=success "
 is "a host that lost the quiet part: asked once" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 1
 # With no Mac named, topo_ui is one call.
 scratch host-none Apps/Client/SettingsView.swift
@@ -1283,7 +1318,14 @@ scratch away-ui Apps/Client/SettingsView.swift
 FAKE_MIC=0 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
 is "kept out, topo_ui: exits 2, nothing run" "$status:$(recorded suites)" "2:"
 is "kept out, topo_ui: no Mac asked, nothing posted" "$(grep -c . "$SSH_CALLS"):$(posted)" "0:"
-case "$out" in *"needs topo_ui, whose microphone part runs on buddybox alone"*) ok "kept out, topo_ui: said" ;; *) fail "kept out, topo_ui: $out" ;; esac
+case "$out" in *"needs topo_ui's microphone part, which runs on buddybox alone"*) ok "kept out, topo_ui: said" ;; *) fail "kept out, topo_ui: $out" ;; esac
+# Off the press path on the fast lane, topo_ui is its quiet part alone: kept out, it goes to the
+# lent Mac like any suite, nothing is refused, and local/topo_ui is posted with no local/mic.
+scratch away-quiet Apps/Client/Quiet.swift
+FAKE_MIC=0 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out, quiet part alone: exits 0" "$status" 0
+is "kept out, quiet part alone: every suite asked of the laptop" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 3
+is "kept out, quiet part alone: posted, with no microphone part" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
 # A value that is neither.
 TOPO_VALIDATE_HERE=no TOPO_VALIDATE_HOSTS=laptop validate
 is "TOPO_VALIDATE_HERE=no: exits 2" "$status" 2
@@ -1811,7 +1853,7 @@ rm -f "$TOPO_VALIDATE_CACHE/hosts"
 # topo_ui waiting here when a Mac is lent: it goes as its two parts, the quiet one there at
 # once and the microphone's here once topo_ui's name is free, one status.
 scratch host-lent-ui Apps/Client/SettingsView.swift
-sibling host-lent-ui theirs Apps/Client/Other.swift; theirs="$other"
+sibling host-lent-ui theirs Apps/Client/SettingsView.swift Apps/Client/Other.swift; theirs="$other"
 there="$FAKE_HOSTS/laptop/Library/Caches/topo-validate"
 begin "$repo" "$work/host-lent-ui/first" "$work/host-lent-ui/first.hold" FAKE_HOLD_SUITE=topo_ui; first=$run
 (cd "$theirs" && exec env PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-lent-ui/second" scripts/validate-and-push.sh > "$work/host-lent-ui/second.out" 2>&1) &
@@ -2257,7 +2299,7 @@ is "two runs' suites on the Mac: the third ran here, in the one slot" "$(ran_in 
 release "$work/slot-suite/second.hold"; wait "$second"; is "the second run on the Mac: exits 0" "$?" 0
 release "$work/slot-suite/first.hold"; wait "$first"; is "the run that went between the Macs: exits 0" "$?" 0
 is "the run that went between the Macs: every suite, the microphone's part last" "$(sed -n 's/^suites=//p' "$work/slot-suite/first")" "topo_unit topo_ui:quiet others topo_ui:mic"
-is "the run that went between the Macs: one success per suite" "$(posted)" "local/topo_unit=success local/topo_ui=success local/others=success "
+is "the run that went between the Macs: one success per suite" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
 is "the line: empty when all are done" "$(tickets)" ""
 rm -f "$there_cache/slots.count"
 

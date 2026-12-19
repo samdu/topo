@@ -538,6 +538,8 @@ pair "the workflow, a rule added to SUITE_RULES" "$SCRIPTS" "only comments, SUIT
   "$(yq_set '(.jobs.select.steps[] | select(.id == "suites") | .env.SUITE_RULES) |= ("Nothing/* none\n" + .)' .github/workflows/pr-validate.yaml)"
 pair "the workflow, a path added to VOICE_PATHS" "$SCRIPTS" "only comments, SUITE_RULES" \
   "$(yq_set '(.jobs.select.steps[] | select(.id == "lane") | .env.VOICE_PATHS) |= (. + "Apps/Client/New.swift\n")' .github/workflows/pr-validate.yaml)"
+pair "the workflow, a path added to PRESS_PATHS" "$SCRIPTS" "only comments, SUITE_RULES" \
+  "$(yq_set '(.jobs.select.steps[] | select(.id == "lane") | .env.PRESS_PATHS) |= (. + "Apps/Client/New.swift\n")' .github/workflows/pr-validate.yaml)"
 pair "the workflow, a review job" "$SCRIPTS" "the review jobs" "$(yq_set '.jobs.codex.timeout-minutes = 99' .github/workflows/pr-validate.yaml)"
 pair "the workflow, the test job" "$ALL" "job test" "$(yq_set '.jobs.test.timeout-minutes = 99' .github/workflows/pr-validate.yaml)"
 pair "the workflow, the select step's script" "$ALL" "job select" \
