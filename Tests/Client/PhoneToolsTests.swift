@@ -701,7 +701,7 @@ final class PhoneToolsTests: XCTestCase {
         let scheduler = Scheduler()
         let noon = noon
         let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
-                              now: { noon }, makeID: { "topo-abc" })
+                              now: { noon }, makeID: { "topo-abc" }, buttonsHeld: false)
         let reply = await tool.run(["Start the sprint?", "Seven items", "--action", "ok:OK", "--action=later:Not now", "--in", "5m"])
         XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
         XCTAssertTrue(reply.text.hasSuffix(" | buttons ok, later\n"), reply.text)
@@ -716,7 +716,7 @@ final class PhoneToolsTests: XCTestCase {
         // Every form of the send carries them: now, at a time, after a span.
         for (index, timing) in [[], ["--at", "2026-09-27T10:00"], ["--in", "90s"]].enumerated() {
             let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
-                                  now: { noon }, makeID: { "topo-t\(index)" })
+                                  now: { noon }, makeID: { "topo-t\(index)" }, buttonsHeld: false)
             let sent = await tool.run(["x", "--action", "ok:OK"] + timing)
             XCTAssertEqual(sent.status, ToolReply.ok, sent.text)
             XCTAssertEqual(scheduler.buttons["topo-t\(index)"]?.buttons.map(\.id), ["ok"], "\(timing)")
@@ -728,7 +728,7 @@ final class PhoneToolsTests: XCTestCase {
     /// form that is not a send.
     func testNotifyRefusesAButtonItCannotCarry() async {
         let scheduler = Scheduler()
-        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker())
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(), buttonsHeld: false)
         let five = (1...5).flatMap { ["--action", "b\($0):B\($0)"] }
         for arguments in [["x"] + five, ["x", "--action", "ok:OK", "--action", "ok:Yes"], ["x", "--action", "OK:OK"],
                           ["x", "--action", "a.b:OK"], ["x", "--action", "ok"], ["x", "--action", "ok:"],
@@ -749,7 +749,7 @@ final class PhoneToolsTests: XCTestCase {
         let scheduler = Scheduler()
         let noon = noon
         let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
-                              now: { noon }, makeID: { "topo-abc" })
+                              now: { noon }, makeID: { "topo-abc" }, buttonsHeld: false)
         let reply = await tool.run(["Open the door?", "--action", "yes:Yes", "--action", "no:No", "--unlock"])
         XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
         let buttons = try XCTUnwrap(scheduler.buttons["topo-abc"])
@@ -760,7 +760,7 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(read.buttons, flagged)
         XCTAssertEqual(read.actions(on: .phone).map(\.options), [.authenticationRequired, .authenticationRequired])
         let plain = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
-                               now: { noon }, makeID: { "topo-def" })
+                               now: { noon }, makeID: { "topo-def" }, buttonsHeld: false)
         _ = await plain.run(["x", "--action", "ok:OK"])
         XCTAssertEqual(scheduler.buttons["topo-def"]?.buttons.map(\.unlock), [false])
         let count = scheduler.scheduled.count
@@ -769,6 +769,26 @@ final class PhoneToolsTests: XCTestCase {
             XCTAssertEqual(refused.status, ToolReply.usage, "\(arguments): \(refused.text)")
         }
         XCTAssertEqual(scheduler.scheduled.count, count)
+    }
+
+    /// Every build holds a notice's buttons back until the watch can answer (#967): `--action` and
+    /// `--unlock` are refused with the reason and nothing is scheduled, and a plain notification
+    /// still goes. The tool as the app makes it is the one asked, so a build that lets a button
+    /// through fails here.
+    func testEveryBuildHoldsANoticesButtons() async {
+        XCTAssertTrue(NoticeButtons.held)
+        let scheduler = Scheduler()
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker())
+        for arguments in [["x", "--action", "ok:OK"], ["x", "--action=ok:OK", "--in", "5m"], ["x", "--action", "yes:Yes", "--unlock"], ["x", "--unlock"]] {
+            let reply = await tool.run(arguments)
+            XCTAssertEqual(reply.status, ToolReply.failed, "\(arguments): \(reply.text)")
+            XCTAssertTrue(reply.text.contains(NotifyTool.heldRefusal), reply.text)
+        }
+        XCTAssertTrue(scheduler.scheduled.isEmpty)
+        let plain = await tool.run(["Stretch"])
+        XCTAssertEqual(plain.status, ToolReply.ok, plain.text)
+        XCTAssertEqual(scheduler.scheduled.count, 1)
+        XCTAssertTrue(scheduler.buttons.isEmpty)
     }
 
     /// `topo notify taps` lists the notices' taps the app kept, newest first, as ids and statuses
