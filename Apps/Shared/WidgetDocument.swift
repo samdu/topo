@@ -629,6 +629,51 @@ indirect enum WidgetNode: Equatable, Sendable {
         var dateStyle: DateStyle = .relative
         /// What `minutes` draws once the date has come, in place of 0.
         var past: String?
+        /// The time now in a named zone, which the system keeps current by itself; a text has a
+        /// clock or a date, not both.
+        var clock: Clock?
+
+        /// A clock: the time in `zone`, to the minute, in one of a few fixed formats.
+        struct Clock: Equatable, Sendable {
+            enum Format: String, CaseIterable, Sendable {
+                case hours24 = "HH:mm", hours24Short = "H:mm", hours12 = "h:mm a", hours12Bare = "h:mm"
+            }
+            var zone: TimeZone
+            var format: Format = .hours24
+
+            /// A zone this system names: an IANA identifier it knows, or UTC or GMT.
+            static func zone(_ name: String) -> TimeZone? {
+                guard name == "UTC" || name == "GMT" || TimeZone.knownTimeZoneIdentifiers.contains(name) else { return nil }
+                return TimeZone(identifier: name)
+            }
+
+            /// What draws the clock, with the zone and the format fixed in it, so what the widget
+            /// shows and what a suite reads are the one style. `locale` says only the am and pm.
+            func style(locale: Locale) -> Date.VerbatimFormatStyle {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = zone
+                let format: Date.FormatString = switch self.format {
+                case .hours24: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)"
+                case .hours24Short: "\(hour: .defaultDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)"
+                case .hours12: "\(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)):\(minute: .twoDigits) \(dayPeriod: .standard(.abbreviated))"
+                case .hours12Bare: "\(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)):\(minute: .twoDigits)"
+                }
+                return Date.VerbatimFormatStyle(format: format, locale: locale, timeZone: zone, calendar: calendar)
+            }
+
+            /// The widest the clock draws, in figures of one width: the room it is given, since a
+            /// text that keeps time by itself takes every point of width it is offered.
+            func widest(locale: Locale) -> String {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.locale = locale
+                let period = [calendar.amSymbol, calendar.pmSymbol].max { $0.count < $1.count } ?? "PM"
+                return switch format {
+                case .hours24, .hours24Short: "00:00"
+                case .hours12: "00:00 \(period)"
+                case .hours12Bare: "00:00"
+                }
+            }
+        }
 
         /// What `minutes` draws at `now`: the whole minutes left to `date`, rounded down, at most
         /// `furthest`'s, and once it has come `past`, or 0. Not the system's own timer format, which at a minute's
@@ -890,6 +935,10 @@ extension WidgetNode {
             object["design"] = text.design.rawValue
             if let colour = text.colour { object["colour"] = colour.json }
             if let lines = text.lines { object["lines"] = lines }
+            if let clock = text.clock {
+                object["clock"] = clock.zone.identifier
+                object["format"] = clock.format.rawValue
+            }
             if let date = text.date {
                 object["date"] = WidgetReader.dates.string(from: date)
                 object["dateStyle"] = text.dateStyle.rawValue
@@ -1243,8 +1292,10 @@ final class WidgetReader {
         text.design = fields.named("design", WidgetNode.Text.Design.self) ?? .default
         text.colour = fields.colour("colour")
         text.lines = fields.number("lines", in: 1...8, "a whole number of lines from 1 to 8", whole: true).map { Int($0) }
+        text.clock = clock(fields)
         if let raw = fields.take("date") {
-            if let date = date(raw) { text.date = date } else { fields.note("date", Self.notADate) }
+            if text.clock != nil { fields.note("date", "is not drawn: this text is a clock, which shows the time now") }
+            else if let date = date(raw) { text.date = date } else { fields.note("date", Self.notADate) }
         }
         text.dateStyle = fields.named("dateStyle", WidgetNode.Text.DateStyle.self) ?? .relative
         let past = words(fields, "past")
@@ -1257,6 +1308,31 @@ final class WidgetReader {
             fields.note("past", "is what a date drawn as minutes says once it has come, and this text draws none, so it was not read")
         }
         return text
+    }
+
+    /// A text's clock: a zone this system knows and a format, the format alone noted.
+    private func clock(_ fields: Fields) -> WidgetNode.Text.Clock? {
+        typealias Clock = WidgetNode.Text.Clock
+        guard let raw = fields.take("clock") else {
+            if fields.take("format") != nil { fields.note("format", "is a clock's, and this text has no clock, so it was not read") }
+            return nil
+        }
+        guard let name = raw as? String, let zone = Clock.zone(name) else {
+            fields.note("clock", "is \((raw as? String).map { "\"\($0)\"" } ?? "not text"), not a time zone this system knows (an IANA name such as Europe/London, or UTC), so this text draws its words alone")
+            _ = fields.take("format")
+            return nil
+        }
+        var clock = Clock(zone: zone)
+        if let format = fields.take("format") {
+            if let text = format as? String, let known = Clock.Format(rawValue: text) { clock.format = known }
+            else { fields.note("format", "is not one of \(Clock.Format.allCases.map(\.rawValue).joined(separator: ", ")) (no seconds), so the clock is HH:mm") }
+        }
+        #if os(watchOS)
+        if #unavailable(watchOS 11) {
+            fields.note("clock", "is drawn as of this watch's last reload: watchOS 10 has no text that keeps time by itself, so the clock does not keep time here")
+        }
+        #endif
+        return clock
     }
 
     /// A text's words, cut to the family's length with a note.

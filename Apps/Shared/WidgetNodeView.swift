@@ -72,6 +72,8 @@ struct WidgetNodeView: View {
     let context: WidgetContext
     /// Where this node is, as child indexes from the root.
     var path = "0"
+    /// Whose am and pm a clock draws.
+    @Environment(\.locale) private var locale
 
     var body: some View {
         switch node {
@@ -133,7 +135,7 @@ struct WidgetNodeView: View {
     ]
 
     private func textView(_ text: WidgetNode.Text) -> some View {
-        words(text)
+        drawn(text)
             .font(.system(Self.styles[text.style] ?? .body, design: Self.designs[text.design] ?? .default)
                 .weight(text.weight.flatMap { Self.weights[$0] } ?? .regular))
             .foregroundStyle(text.colour?.color ?? Theme.text)
@@ -142,7 +144,32 @@ struct WidgetNodeView: View {
             .accessibilityIdentifier("widget-text-\(path)")
     }
 
+    /// A clock where the system has a text that keeps time by itself: its own words, then the time
+    /// now, in figures of one width, laid over the widest it can draw, hidden, since such a text
+    /// takes every point of width it is offered. Every other text is its `words`.
+    @ViewBuilder
+    private func drawn(_ text: WidgetNode.Text) -> some View {
+        if let clock = text.clock, #available(watchOS 11, *) {
+            let time = Text(.currentDate, format: clock.style(locale: locale))
+            Text(verbatim: prefixed(text, clock.widest(locale: locale)))
+                .hidden()
+                .overlay(alignment: .leading) { text.text.isEmpty ? time : Text(verbatim: text.text + " ") + time }
+                .monospacedDigit()
+        } else {
+            words(text)
+        }
+    }
+
+    private func prefixed(_ text: WidgetNode.Text, _ time: String) -> String {
+        text.text.isEmpty ? time : text.text + " " + time
+    }
+
+    /// A text's words, its date drawn by its style, or its clock as of the entry's moment where
+    /// the system has no text that keeps time (watchOS 10).
     private func words(_ text: WidgetNode.Text) -> Text {
+        if let clock = text.clock {
+            return Text(verbatim: prefixed(text, clock.style(locale: locale).format(context.now)))
+        }
         guard let date = text.date else { return Text(verbatim: text.text) }
         let drawn = text.dateStyle == .minutes && !(context.standsAlone && date > context.now)
             ? Text(verbatim: text.minutes(to: date, at: context.now))

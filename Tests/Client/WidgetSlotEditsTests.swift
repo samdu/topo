@@ -111,6 +111,25 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(rewrite.status, ToolReply.ok, rewrite.text)
     }
 
+    /// #1041: a clock in a zone this system does not know is refused at the set with the zone
+    /// named, as the phone's tool and the hub's both answer it (they share this set), and the rest
+    /// of the slot is written; a known zone is taken without a word.
+    func testAnUnknownZoneIsRefusedAtTheSetWithTheZoneNamed() async throws {
+        let told = Told()
+        let clocks = #"{"version": 1, "families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "text", "text": "London", "clock": "Europe/Lodnon"}, {"kind": "text", "text": "Chicago", "clock": "America/Chicago", "format": "h:mm a"}]}}}"#
+        let reply = await edits(told).set("clocks", clocks) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+        XCTAssertTrue(reply.text.contains(#"clock is "Europe/Lodnon", not a time zone this system knows"#), reply.text)
+        let kept = try XCTUnwrap(store.read(slot: "clocks")).document
+        guard case .stack(let stack) = try XCTUnwrap(kept.families[.systemSmall]),
+              case .text(let london) = stack.children[0], case .text(let chicago) = stack.children[1] else { return XCTFail("not two texts") }
+        XCTAssertNil(london.clock)
+        XCTAssertEqual(london.text, "London")
+        XCTAssertEqual(chicago.clock, .init(zone: TimeZone(identifier: "America/Chicago")!, format: .hours12))
+        let known = await edits(Told()).set("clocks", clocks.replacingOccurrences(of: "Lodnon", with: "London")) { _ in .ok }
+        XCTAssertEqual(known.status, ToolReply.ok, known.text)
+    }
+
     func testARefusedRunOpensTopoInsteadAndAnUncheckedOneIsSaid() async throws {
         let told = Told()
         let controls = #"""
