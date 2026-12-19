@@ -438,6 +438,12 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(both.minY, tick.minY, accuracy: 0.5, "the label is not under its tick")
         XCTAssertGreaterThan(both.maxY, tick.maxY + 4, "the label is not under its tick")
         XCTAssertEqual(both.midX, tick.midX, accuracy: 1, "the label is not centred on its tick")
+        // At the longest tick the label is still wholly past it: the row under the plot keeps the
+        // tick's length as well as the label's height.
+        let long = try ink(in: ticked(12, ticks: 12), matching: grey).box
+        let label = try ink(in: ticked(12, text: "12", ticks: nil), matching: grey).box
+        let under = try ink(in: ticked(12, text: "12", ticks: 12), matching: grey).box
+        XCTAssertGreaterThanOrEqual(under.maxY, long.maxY + label.height, "the label is drawn over its 12 pt tick")
 
         var level = Chart(series: [.init(points: [.init(x: 0, y: 5), .init(x: 10, y: 5)], colour: Self.green)], x: Self.tenth, y: Self.tenth)
         level.y.labels = [.init(at: 5, text: " ")]
@@ -449,8 +455,9 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     /// #1056: a marker's words never print over an axis label, wherever its dot is and on either
-    /// side, at every family's size and with the plot squeezed to a few points; and a label they
-    /// do not meet is drawn. Without the step that moves the words or drops the label they meet,
+    /// side, at every family's size and with the plot squeezed to a few points; a label is dropped
+    /// only when they print over it; they lie over a tick only when both sides of the dot meet a
+    /// label or a tick; and a label they do not meet is drawn. Without the step that moves the words or drops the label they meet,
     /// a marker on the plot's floor writes over the label under it, and this fails.
     func testAMarkersWordsAndALabelNeverShareAPoint() {
         let label = CGSize(width: 12, height: 11), words = CGSize(width: 22, height: 12)
@@ -460,15 +467,30 @@ final class WidgetSnapshotTests: XCTestCase {
                 let plot = CGRect(x: 20, y: 0, width: size.width - 20, height: max(0, plotHeight))
                 let xs = stride(from: 0, through: plot.width, by: plot.width / 6).map { (at: $0, size: label) }
                 let ys = [0, plot.height / 2, plot.height].map { (at: $0, size: label) }
+                let clear = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, markers: [])
                 for column in xs.map(\.at) + [plot.width / 12] {
                     for floor in [plot.minY, plot.midY, plot.maxY] {
                         for (side, ticks) in [(ChartMarks.Side.above, (x: CGFloat(0), y: CGFloat(0))), (.below, (0, 0)), (.above, (4, 4)), (.below, (12, 12))] {
                             let dot = CGPoint(x: plot.minX + column, y: floor)
                             let placed = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, ticks: ticks,
                                                           markers: [(dot: dot, side: side, size: words)])
+                            let unmet = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, ticks: ticks, markers: []).labels
+                            let drawnWords = placed.markers[0], at = "\(family.rawValue), plot \(plotHeight) high, ticks \(ticks.x): words at \(dot) \(side)"
                             for case let drawn? in placed.labels {
-                                XCTAssertFalse(ChartMarks.overlap(drawn, placed.markers[0]),
-                                               "\(family.rawValue), plot \(plotHeight) high: words at \(dot) \(side) meet a label at \(drawn)")
+                                XCTAssertFalse(ChartMarks.overlap(drawn, drawnWords), "\(at) meet a label at \(drawn)")
+                            }
+                            // A label is given up only to words that print over it.
+                            for (index, drawn) in placed.labels.enumerated() where drawn == nil {
+                                XCTAssertTrue(unmet[index].map { ChartMarks.overlap($0, drawnWords) } ?? false, "\(at): label \(index) dropped, not met")
+                            }
+                            // Words lie over a tick only where both sides of the dot meet a label or one.
+                            let ticked = ChartMarks.tickRects(plot: plot, x: xs.map(\.at), y: ys.map(\.at), ticks: ticks)
+                            if ticked.contains(where: { ChartMarks.overlap($0, drawnWords) }) {
+                                for each in [ChartMarks.Side.above, .below] {
+                                    let bare = ChartMarks.place(frame: frame, plot: plot, x: [], y: [], markers: [(dot: dot, side: each, size: drawnWords.size)]).markers[0]
+                                    XCTAssertTrue(unmet.contains { $0.map { ChartMarks.overlap($0, bare) } ?? false } || ticked.contains { ChartMarks.overlap($0, bare) },
+                                                  "\(at) lie over a tick with the \(each) side clear")
+                                }
                             }
                             for rect in placed.labels.compactMap({ $0 }) + placed.markers {
                                 XCTAssertTrue(frame.insetBy(dx: -0.01, dy: -0.01).contains(rect), "\(rect) is past the chart")
@@ -476,8 +498,25 @@ final class WidgetSnapshotTests: XCTestCase {
                         }
                     }
                 }
-                let clear = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, markers: [])
                 XCTAssertFalse(clear.labels.contains(nil), "a label no words meet was not drawn")
+            }
+        }
+    }
+
+    /// A y label at the column's full width stays before its tick: it is offered the column less
+    /// the tick, so at the share's cap it ends where the gap before the tick begins. Offered the
+    /// whole column, it is pushed back into the frame over its tick, and this fails.
+    func testAYLabelAtTheCapStaysOffItsTick() {
+        for (family, size) in Self.families {
+            for length in [CGFloat(4), 12] {
+                let plotWidth = size.width * (1 - WidgetChartView.yLabelShare) - WidgetChartView.labelGap
+                let plot = CGRect(x: size.width - plotWidth, y: 0, width: plotWidth, height: size.height)
+                let width = ChartMarks.yLabelWidth(beside: plotWidth, ticks: length)
+                let placed = ChartMarks.place(frame: CGRect(origin: .zero, size: size), plot: plot, x: [],
+                                              y: [(at: plot.height / 2, size: CGSize(width: width, height: 11))], ticks: (0, length), markers: [])
+                let tick = ChartMarks.tickRects(plot: plot, x: [], y: [plot.height / 2], ticks: (0, length))[0]
+                XCTAssertLessThanOrEqual(placed.labels[0]?.maxX ?? .infinity, tick.minX - WidgetChartView.labelGap + 0.01,
+                                         "\(family.rawValue), ticks \(length): the label reaches its tick")
             }
         }
     }

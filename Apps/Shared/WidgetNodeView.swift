@@ -382,7 +382,7 @@ struct WidgetChartView: View {
     /// The room between a marker's dot and its words.
     nonisolated static let markerGap: CGFloat = 1
     /// How thick an axis's ticks are drawn.
-    static let tickWidth: CGFloat = 1
+    nonisolated static let tickWidth: CGFloat = 1
 
     private var plot: some View {
         Chart {
@@ -415,9 +415,9 @@ struct WidgetChartView: View {
         }
     }
 
-    /// The chart, with the room its labels are drawn in: a column as wide as the widest y label,
-    /// up to `yLabelShare` of the chart's width, beside the plot, and a line of x labels under it,
-    /// each held by the labels themselves, hidden. Over it all, the labels and the markers' words
+    /// The chart, with the room its labels are drawn in: a column as wide as the widest y label
+    /// and its tick, up to `yLabelShare` of the chart's width, beside the plot, and a line of x
+    /// labels under it, below the x ticks, each held by the labels themselves, hidden. Over it all, the labels and the markers' words
     /// where `ChartMarks` puts them, a label wider than its room cut short, so words never take
     /// the plot's room or reach past the chart.
     var body: some View {
@@ -540,14 +540,18 @@ private struct LabelledRow: Layout {
 /// Where a chart's labels and its markers' words go, apart from any view so a suite can hold it to
 /// the plot's scale. Every rectangle is in the chart's frame, from its corner.
 ///
-/// - An x label is centred under the plot at its number's position, a y label beside it centred
-///   on its number's, each moved in just far enough to stay inside the frame.
+/// - An axis with ticks has one at each label's number, from the plot's edge out by its length,
+///   drawn whether its label is or not.
+/// - An x label is centred under the plot at its number's position, past its tick, a y label
+///   beside it centred on its number's, before its tick, each moved in just far enough to stay
+///   inside the frame. A y label is offered the column less its tick, so it never reaches it.
 /// - A y label is held to the plot's height where it fits, so the lowest stays clear of the x labels.
 /// - A marker's words are on their side of its dot, moved in to stay inside the frame (in a plot
-///   too short for them, over the dot). Where they would meet a label they go on the other side;
-///   where that meets one too they stay on the side asked for, and only the labels they meet
-///   there are not drawn: the marker's value is the data, the label the scale. Words wider or
-///   taller than the frame sit at its corner and are clipped with it.
+///   too short for them, over the dot). Where they would meet a label or a tick they go on the
+///   other side; where that meets one too they stay on the side asked for, and only the labels
+///   they print over there are not drawn, their ticks staying: the marker's value is the data,
+///   the label the scale. Words wider or taller than the frame sit at its corner and are clipped
+///   with it.
 enum ChartMarks {
     enum Side: Sendable { case above, below }
 
@@ -570,14 +574,7 @@ enum ChartMarks {
             inside(CGRect(x: plot.minX - ticks.y - gap - size.width, y: plot.minY + at - size.height / 2, width: size.width, height: size.height),
                    plot.height >= size.height ? CGRect(x: frame.minX, y: plot.minY, width: frame.width, height: plot.height) : frame)
         }
-        // What a marker's words keep off: each label, with its tick.
-        let held: [CGRect] = labels.indices.map { index in
-            guard let label = labels[index] else { return .null }
-            guard index < x.count ? ticks.x > 0 : ticks.y > 0 else { return label }
-            return index < x.count
-                ? label.union(CGRect(x: plot.minX + x[index].at - 0.5, y: plot.maxY, width: 1, height: ticks.x))
-                : label.union(CGRect(x: plot.minX - ticks.y, y: plot.minY + y[index - x.count].at - 0.5, width: ticks.y, height: 1))
-        }
+        let ticked = tickRects(plot: plot, x: x.map(\.at), y: y.map(\.at), ticks: ticks)
         let reach = WidgetChartView.markerArea.squareRoot() / 2 + WidgetChartView.markerGap
         var placed: [CGRect] = []
         for (dot, side, size) in markers {
@@ -585,13 +582,28 @@ enum ChartMarks {
                 inside(CGRect(x: dot.x - size.width / 2, y: side == .above ? dot.y - reach - size.height : dot.y + reach,
                               width: size.width, height: size.height), frame)
             }
-            func meets(_ rect: CGRect) -> [Int] { labels.indices.filter { labels[$0] != nil && overlap(rect, held[$0]) } }
+            // A label still drawn, or any tick, which is drawn whatever its label.
+            func meets(_ rect: CGRect) -> Bool {
+                labels.contains { $0.map { overlap(rect, $0) } ?? false } || ticked.contains { overlap(rect, $0) }
+            }
             let asked = words(side), other = words(side == .above ? .below : .above)
-            let rect = meets(asked).isEmpty || !meets(other).isEmpty ? asked : other
-            for index in meets(rect) { labels[index] = nil }
+            let rect = !meets(asked) || meets(other) ? asked : other
+            for index in labels.indices where labels[index].map({ overlap(rect, $0) }) ?? false { labels[index] = nil }
             placed.append(rect)
         }
         return Placed(labels: labels, markers: placed)
+    }
+
+    /// Each label's tick as drawn, the x labels' then the y labels'; none where its axis has no ticks.
+    static func tickRects(plot: CGRect, x: [CGFloat], y: [CGFloat], ticks: (x: CGFloat, y: CGFloat)) -> [CGRect] {
+        let width = WidgetChartView.tickWidth
+        return (ticks.x > 0 ? x.map { CGRect(x: plot.minX + $0 - width / 2, y: plot.maxY, width: width, height: ticks.x) } : [])
+            + (ticks.y > 0 ? y.map { CGRect(x: plot.minX - ticks.y, y: plot.minY + $0 - width / 2, width: ticks.y, height: width) } : [])
+    }
+
+    /// The width a y label is offered beside a plot this wide: the column less its tick.
+    static func yLabelWidth(beside plot: CGFloat, ticks: CGFloat) -> CGFloat {
+        max(0, LabelledRow.column(beside: plot) - ticks)
     }
 
     /// Each axis's ticks, one at each label's number on the scale, from the plot's edge out by
@@ -642,7 +654,7 @@ enum ChartMarks {
 
         func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
             let frame = CGRect(origin: .zero, size: bounds.size)
-            let column = LabelledRow.column(beside: plot.width)
+            let column = ChartMarks.yLabelWidth(beside: plot.width, ticks: ticks.y)
             let widths = x.map { _ in plot.width } + y.map { _ in column } + markers.map { _ in frame.width }
             let proposals = widths.map { ProposedViewSize(width: max(0, $0), height: nil) }
             let sizes = zip(subviews, proposals).map { $0.sizeThatFits($1) }

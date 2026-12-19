@@ -195,7 +195,6 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(moreNotes.count, 3 + WidgetDocument.markLimit, "a note for each cut label's text: \(moreNotes)")
     }
 
-    /// A chart with nothing to draw is dropped, and its neighbours stand.
     /// An axis's ticks: true is the design's length, a number its own within 1 to 12 points,
     /// false none; anything else is noted and draws none, the axis standing. Kept as read.
     func testAnAxissTicksAreReadAndKept() throws {
@@ -222,6 +221,7 @@ final class WidgetDocumentTests: XCTestCase {
         }
     }
 
+    /// A chart with nothing to draw is dropped, and its neighbours stand.
     func testAChartWithNothingToDrawIsDropped() throws {
         let reading = read(#"{"kind": "vstack", "children": [{"kind": "chart", "series": []}, {"kind": "divider"}]}"#)
         XCTAssertEqual(try children(tree(reading)), [.divider])
