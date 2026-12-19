@@ -134,6 +134,18 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(kept.controls["b"]?.action, .run(["notify", "hi"]))
     }
 
+    /// A chart whose x axis runs past its lines is set as written, with status 0 and an advice line,
+    /// which the slot's notes keep.
+    func testAStretchedChartIsSetWithAdvice() async throws {
+        let told = Told()
+        let chart = #"{"version": 1, "families": {"systemSmall": {"kind": "chart", "series": [{"points": [[0, 10], [7, 14], [14, 18]]}], "band": {"points": [[0, 8, 12], [24, 9, 14]]}}}}"#
+        let reply = await edits(told).set("demo", chart) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let advice = "advice: families.systemSmall.x runs 0.0 to 24.0 for the band, past the series' 0.0 to 14.0, so the lines stop short of the plot's sides; with the band, the markers and x's min and max within 0.0 to 14.0 they reach them"
+        XCTAssertEqual(reply.text, "set: demo, revision 1\n\(advice)\n")
+        XCTAssertEqual(store.notes(slot: "demo"), [advice])
+    }
+
     /// A run the judge finds sensitive keeps its call and asks for unlock, said with status 0, as
     /// does a request, which asks whatever the judge says; the kept document carries it.
     func testAnUnlockIsSaidAndKept() async throws {

@@ -96,6 +96,17 @@ public enum TurnAttachment {
 
     public static func recordID(nonce: String) -> RecordID { RecordID("attachment/" + nonce.lowercased()) }
 
+    /// `record` as a listing of the zone holds it (`records(ofType:)`, every store alike): an
+    /// `Attachment`'s fields without its file, whose bytes a fetch by ID alone brings. A listing is
+    /// kept, in memory and on disk, by every device that reads the zone, and a file kept there
+    /// would stand on every one of them and be written again with every change to the zone.
+    public static func listed(_ record: Record) -> Record {
+        guard record.type == recordType, record.fields["file"] != nil else { return record }
+        var listed = record
+        listed.fields["file"] = nil
+        return listed
+    }
+
     /// The record for `line`'s file.
     public static func record(_ line: AttachmentLine, data: Data, by device: DeviceID, at: Date = Date()) -> Record {
         Record(type: recordType, id: recordID(nonce: line.nonce), fields: [
