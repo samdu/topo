@@ -460,9 +460,13 @@ struct WidgetChartView: View {
     private func scale(_ proxy: ChartProxy) -> Placing? {
         guard let plot = proxy.plotFrame else { return nil }
         return Placing(plot: plot,
-                       x: chart.x.labels.map { proxy.position(forX: $0.at) ?? 0 },
-                       y: chart.y.labels.map { proxy.position(forY: $0.at) ?? 0 },
-                       dots: chart.markers.map { CGPoint(x: proxy.position(forX: $0.at.x) ?? 0, y: proxy.position(forY: $0.at.y) ?? 0) })
+                       // A position the scale does not give is left out, so the counts differ and
+                       // `marks` draws nothing rather than put a label or words at the corner.
+                       x: chart.x.labels.compactMap { proxy.position(forX: $0.at) },
+                       y: chart.y.labels.compactMap { proxy.position(forY: $0.at) },
+                       dots: chart.markers.compactMap { marker in
+                           proxy.position(forX: marker.at.x).flatMap { x in proxy.position(forY: marker.at.y).map { CGPoint(x: x, y: $0) } }
+                       })
     }
 
     /// The labels, then the markers' words, in `ChartMarks.Layout`; nothing while the positions
