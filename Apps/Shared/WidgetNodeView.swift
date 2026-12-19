@@ -376,7 +376,7 @@ struct WidgetChartView: View {
     let chart: WidgetNode.Chart
 
     /// A marker's dot covers this many square points, which is how Swift Charts sizes one.
-    static let markerArea: CGFloat = 36
+    nonisolated static let markerArea: CGFloat = 36
     static let markerText = Font.system(size: 10, weight: .semibold)
     static let axisText = Font.system(size: 9)
     /// The room between a marker's dot and its words.
@@ -465,8 +465,16 @@ struct WidgetChartView: View {
                        dots: chart.markers.map { CGPoint(x: proxy.position(forX: $0.at.x) ?? 0, y: proxy.position(forY: $0.at.y) ?? 0) })
     }
 
-    /// The labels, then the markers' words, in `ChartMarks.Layout`.
+    /// The labels, then the markers' words, in `ChartMarks.Layout`; nothing while the positions
+    /// read off the scale are not one for each label and marker.
+    @ViewBuilder
     private func marks(plot: CGRect, scale: Placing) -> some View {
+        if scale.x.count == chart.x.labels.count, scale.y.count == chart.y.labels.count, scale.dots.count == chart.markers.count {
+            placed(plot: plot, scale: scale)
+        }
+    }
+
+    private func placed(plot: CGRect, scale: Placing) -> some View {
         let markers = chart.markers.enumerated().compactMap { index, marker in marker.text.map { (index, marker, $0) } }
         return ChartMarks.Layout(plot: plot, x: scale.x, y: scale.y,
                                  markers: markers.map { index, marker, _ in
@@ -523,9 +531,12 @@ private struct LabelledRow: Layout {
 ///
 /// - An x label is centred under the plot at its number's position, a y label beside it centred
 ///   on its number's, each moved in just far enough to stay inside the frame.
-/// - A marker's words are on their side of its dot, inside the frame. Where they would meet a
-///   label they go on the other side; where that meets one too they stay on their own side, and
-///   each label they meet is not drawn: the marker's value is the data, the label the scale.
+/// - A y label is held to the plot's height where it fits, so the lowest stays clear of the x labels.
+/// - A marker's words are on their side of its dot, moved in to stay inside the frame (in a plot
+///   too short for them, over the dot). Where they would meet a label they go on the other side;
+///   where that meets one too they stay on the side asked for, and only the labels they meet
+///   there are not drawn: the marker's value is the data, the label the scale. Words wider or
+///   taller than the frame sit at its corner and are clipped with it.
 enum ChartMarks {
     enum Side: Sendable { case above, below }
 
@@ -543,7 +554,10 @@ enum ChartMarks {
         var labels: [CGRect?] = x.map { at, size in
             inside(CGRect(x: plot.minX + at - size.width / 2, y: plot.maxY + gap, width: size.width, height: size.height), frame)
         } + y.map { at, size in
-            inside(CGRect(x: plot.minX - gap - size.width, y: plot.minY + at - size.height / 2, width: size.width, height: size.height), frame)
+            // Held to the plot's height where it fits, so the lowest y label stays clear of the
+            // x labels' row at the corner they share.
+            inside(CGRect(x: plot.minX - gap - size.width, y: plot.minY + at - size.height / 2, width: size.width, height: size.height),
+                   plot.height >= size.height ? CGRect(x: frame.minX, y: plot.minY, width: frame.width, height: plot.height) : frame)
         }
         let reach = WidgetChartView.markerArea.squareRoot() / 2 + WidgetChartView.markerGap
         var placed: [CGRect] = []
@@ -561,7 +575,8 @@ enum ChartMarks {
         return Placed(labels: labels, markers: placed)
     }
 
-    /// `rect` moved in just far enough to be inside `frame` on each side it fits.
+    /// `rect` moved in just far enough to be inside `frame`; one larger than `frame` on a side is
+    /// put at its start on that side.
     static func inside(_ rect: CGRect, _ frame: CGRect) -> CGRect {
         var rect = rect
         rect.origin.x = max(frame.minX, min(rect.minX, frame.maxX - rect.width))
