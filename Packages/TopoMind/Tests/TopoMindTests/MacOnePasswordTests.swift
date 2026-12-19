@@ -258,6 +258,18 @@ private struct Scratch {
         }
     }
 
+    /// A wait whose condition holds looks no more: one look past the last that failed, not one
+    /// for every pass left.
+    @Test func aWaitThatIsMetLooksNoMore() async throws {
+        var looks = 0
+        try await Self.waitUntil {
+            looks += 1
+            return looks >= 3
+        }
+        // Mutant: `for _ in 0..<200 where !met() { … }`, which looks 200 times.
+        #expect(looks == 3)
+    }
+
     /// What `op` started in its group goes with it, at the bound and at a cancel.
     @Test func whatOpStartedInItsGroupIsEndedWithIt() async throws {
         let scratch = try Scratch()
@@ -301,15 +313,20 @@ private struct Scratch {
         }
     }
 
-    /// Waits until `ps` lists at least `count` processes whose command line names `text`, and
-    /// returns as soon as it does, or without failing after 200 looks 10 ms apart. Each look runs
-    /// `ps` on the task's thread, and `swift test` runs on a one-thread pool in validation
-    /// (`mac-suite.sh`), where every other task in the process waits while it runs: a `for … where`
-    /// loop goes on looking, with no suspension, for every pass left once its condition fails,
-    /// about ten seconds of `ps` on a Mac with a thousand processes, every other task held back.
+    /// Waits until `ps` lists at least `count` processes whose command line names `text`.
     static func waitForProcesses(mentioning text: String, count: Int = 1) async throws {
+        try await waitUntil { try processes(mentioning: text).count >= count }
+    }
+
+    /// Looks at `met` until it holds, and returns as soon as it does, or without failing after 200
+    /// looks 10 ms apart. A look runs on the task's thread (`ps`, for `waitForProcesses`), and
+    /// `swift test` runs on a one-thread pool in validation (`mac-suite.sh`), where every other
+    /// task in the process waits while it runs: a `for … where` loop goes on looking, with no
+    /// suspension, for every pass left once its condition fails, about ten seconds of `ps` on a
+    /// Mac with a thousand processes, every other task held back.
+    static func waitUntil(_ met: () throws -> Bool) async throws {
         for _ in 0..<200 {
-            if try processes(mentioning: text).count >= count { return }
+            if try met() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
     }
