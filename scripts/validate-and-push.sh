@@ -99,7 +99,8 @@
 #      on it.
 #
 # Each status's description says pass or fail, the lane, the minutes and where the logs are:
-# ~/Library/Logs/topo-validate/<sha>/ on this Mac, one directory per run inside it (named for
+# this Mac, by its name, and ~/Library/Logs/topo-validate/<sha>/ on it (the Mac alone where
+# the two would pass GitHub's 140 characters, cut at its end where even that would), one directory per run inside it (named for
 # when the run began, UTC), so a head run again after a red
 # keeps the red run's logs. The ten newest commits are kept, and each one's five newest runs. It exits 0
 # when every suite passed and the statuses are posted, 1 on a red suite, 2 on anything that
@@ -440,7 +441,9 @@ fi
 
 commit_logs="$logs_root/$sha"
 logs=""   # this run's own directory under the commit's, made once the slot is held
-host="$(hostname -s)"
+# The Mac the run began on, as ssh names it: lent Macs are named in lower case, and macOS may
+# answer with a laptop's name capitalised.
+host="$(hostname -s | tr '[:upper:]' '[:lower:]')"
 results=""   # `<suite>=success|failure` lines, as mac-suite.sh wrote them
 took=""      # `<suite>=<minutes>` lines
 minutes=0
@@ -1452,11 +1455,11 @@ fi
 # green run the gate cannot see.
 post() {
   local try said="$3${where:+ logs $where}"
-  # GitHub keeps 140 characters. A path too long for them keeps its end, which is the commit.
-  if [ "${#said}" -gt 140 ]; then
-    said="logs $where"
-    [ "${#said}" -le 140 ] || said="logs ...${where: -132}"
-  fi
+  # GitHub keeps 140 characters. Over them, the logs are named by their Mac alone, after what
+  # ran, and a description too long even so (a Mac with a long name) is cut at its end, so what
+  # ran is always kept.
+  [ "${#said}" -le 140 ] || [ -z "${where-}" ] || said="$3 logs on $host"
+  [ "${#said}" -le 140 ] || said="${said:0:137}..."
   for try in 1 2 3; do
     if gh api --silent -X POST "repos/$repo_slug/statuses/$sha" \
          -f context="$1" -f state="$2" -f description="$said" >/dev/null; then
@@ -1467,12 +1470,13 @@ post() {
   done
   die "could not post $1 to $short; run again with --no-push once GitHub answers."
 }
-# The logs as a description names them: the commit's directory and not the run's inside it,
-# which under the default root would take the description past the 140 characters.
-# Carried results name no logs: no run here made any, and the green head's statuses, which
-# they name, keep their own.
+# The logs as a description names them: the Mac the run began on, which holds them whichever
+# Mac ran the suites, and the commit's directory and not the run's inside it, which under the
+# default root would take the description past the 140 characters. Carried results name no
+# logs: no run here made any, and the green head's statuses, which they name, keep their own.
 where="~${commit_logs#"$HOME"}"
 [ "$where" != "~$commit_logs" ] || where="$commit_logs"
+where="$host:$where"
 [ -z "${carried-}" ] || where=""
 for suite in ${chosen[@]+"${chosen[@]}"}; do
   if [ -n "${carried-}" ]; then
