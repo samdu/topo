@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Chooses the PR check's lane from the paths a change touches: `full` when any of them is on the
 # voice path, `fast` otherwise. The full lane is the fast one plus the real ear: Parakeet's models
-# and the UI test in which Parakeet hears the fixture through the microphone. The input-capable
-# audio lane and the press tests over the stub and loading ears run in both.
+# and the UI test in which Parakeet hears the fixture through the microphone. The select step runs
+# it a second time over the press path (PRESS_PATHS given as VOICE_PATHS): `full` there, or the
+# full lane, is topo_ui's microphone part, the input-capable audio lane and the press tests over
+# the stub and loading ears; `fast` on both is topo_ui's quiet part alone.
 #
 #   VOICE_PATHS="$patterns" scripts/ci-select-lane.sh --git HEAD^1 HEAD
 #   git diff --name-only HEAD^1 HEAD | VOICE_PATHS="$patterns" scripts/ci-select-lane.sh

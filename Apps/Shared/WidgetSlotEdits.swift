@@ -64,23 +64,41 @@ struct WidgetSlotEdits: Sendable {
 
     // MARK: Set
 
-    /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
-    /// control's `run` judged by `judge` (a refused one opens Topo instead): the whole document,
-    /// replacing whatever the slot held, whoever wrote it.
-    func set(_ slot: String, _ text: String, judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
-        if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
+    /// A document as `set` judged it, before anything is written: the document as it would be kept
+    /// (a refused `run` rewritten to open Topo, a sensitive one's `unlock` set), the reader's and
+    /// the judge's notes, the runs left unchecked and the controls that ask for unlock.
+    struct Judged {
+        var document: WidgetDocument
+        var notes: [String]
+        var unchecked: [String]
+        var advice: [String]
+        var unlocks: [String]
+    }
+
+    enum Judging {
+        case judged(Judged)
+        case answered(ToolReply)
+    }
+
+    /// `set`'s whole judging of `text` for `slot`, which writes nothing: the slot's name
+    /// (`_default` refused), the slot limit counted over the person's slots, the reader, and each
+    /// control's `run` judged by `judge`. The one judging of a set, so whatever else is made of a
+    /// document from it is the document the set would keep.
+    func judge(_ slot: String, _ text: String, judge: (WidgetControl) async -> WidgetRunVerdict) async -> Judging {
+        if let refusal = Self.refusal(slot: slot) { return .answered(.refused("topo: \(refusal)\n")) }
         if !store.slots().contains(slot), store.slots().count >= WidgetDocument.slotLimit {
-            return .refused("topo: there are \(WidgetDocument.slotLimit) slots already; clear one first\n")
+            return .answered(.refused("topo: there are \(WidgetDocument.slotLimit) slots already; clear one first\n"))
         }
         let reading = WidgetDocument.read(text, from: .mind)
         guard case .read = reading.state else {
-            if case .unreadable(let why) = reading.state { return .usage("topo: the document \(why); nothing was written\n") }
-            return .usage("topo: the document could not be read; nothing was written\n")
+            if case .unreadable(let why) = reading.state { return .answered(.usage("topo: the document \(why); nothing was written\n")) }
+            return .answered(.usage("topo: the document could not be read; nothing was written\n"))
         }
         var document = reading.document
         var notes = reading.notes
         var unchecked: [String] = []
         var unlocks: [String] = []
+        let advice = reading.advice.map { "advice: \($0)" }
         for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
             var unlock = control.unlock ? (control.action.unlockReason ?? "the document asks for it") : nil
             let verdict = await judge(control)
@@ -97,6 +115,19 @@ struct WidgetSlotEdits: Sendable {
             }
             if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
         }
+        return .judged(Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks))
+    }
+
+    /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
+    /// control's `run` judged by `judge` (a refused one opens Topo instead): the whole document,
+    /// replacing whatever the slot held, whoever wrote it.
+    func set(_ slot: String, _ text: String, judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
+        let judged: Judged
+        switch await self.judge(slot, text, judge: judge) {
+        case .answered(let reply): return reply
+        case .judged(let done): judged = done
+        }
+        let (document, notes, unchecked, advice, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.advice, judged.unlocks)
         if let refused = await expecting([slot], .whole) { return refused }
         let revision: Int
         do {
@@ -108,13 +139,14 @@ struct WidgetSlotEdits: Sendable {
         // The document is written, so its record is owed a save whatever happens to the notes.
         await changed([slot], .whole)
         do {
-            try store.writeNotes(notes + unchecked, slot: slot)
+            try store.writeNotes(notes + unchecked + advice, slot: slot)
         } catch {
             return .failed("topo: the slot was written, its notes could not be: \(error.localizedDescription)\n")
         }
         var lines = ["set: \(slot), revision \(revision)"]
         lines += notes.map { "refused: \($0)" }
         lines += unchecked
+        lines += advice
         lines += unlocks
         let said = lines.joined(separator: "\n") + "\n"
         return notes.isEmpty ? .ok(said) : .refused(said)
@@ -283,6 +315,7 @@ struct WidgetSlotEdits: Sendable {
     "band": {"points": [[x, low, high], …], "colour"} shaded behind them, "markers": up to \(WidgetDocument.markLimit) of
     {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}]}.
     x and y are plain numbers within a billion of 0 (an hour, a degree; not seconds since 1970), at most \(WidgetDocument.pointLimit) points a line; a range left out is the points' own.
+    The x axis holds the band and markers too, so either reaching past the lines' ends, or an x "min" or "max" past them, leaves the lines short of the plot's sides; set says so on an advice: line, with the lines' range, and takes the chart as written.
     A marker's or a label's text is at most \(WidgetDocument.markTextLimit) characters, and a label wider than its room (an x label the plot's width, a y label four tenths of the chart's) is cut short.
     A marker's words need about 14 points past its dot, so give y a "max" above the highest one's, and a "min" below the lowest one's that is "below". A chart shares the
     room with what is beside it, words included, which may wrap or be cut: give it a row of its own. It has no height of

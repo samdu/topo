@@ -4,6 +4,7 @@
 #   scripts/validate-host.sh on <host> [hours] [slots]
 #   scripts/validate-host.sh off <host>
 #   scripts/validate-host.sh status
+#   scripts/validate-host.sh here off|on
 #
 # `on` names the Mac (an ssh alias) in ~/Library/Caches/topo-validate/hosts on this one, which
 # is where scripts/validate-and-push.sh reads the Macs it may send `topo_unit`, `others` and
@@ -29,6 +30,15 @@
 # `scripts/mac-suite.sh --check` refuses of the suites it takes (its disk, say), which stops
 # every run from sending it a suite. `on` again starts the hours
 # afresh. One `on` or `off` runs at a time on this Mac.
+#
+# `here off` keeps this Mac out of validation: it writes here.off in the cache, and while that
+# stands scripts/validate-and-push.sh runs no suite and no hold on this Mac. Every suite goes to a
+# lent Mac and a run waits for one rather than come back here; a run with suites to run and no
+# Mac lent, or that needs `topo_ui`, whose microphone part runs here alone, is refused before it
+# waits. A run or a hold from a worktree whose branch does not have this yet runs its own copy of
+# validate-and-push.sh, which does not read the file. It is for
+# a buddybox wanted for other work, with the laptops lent. `here on` takes the file away, and
+# `status` says so while it stands. A run reads it at each look, so a run waiting already goes by it.
 set -euo pipefail
 
 cache="${TOPO_VALIDATE_CACHE:-$HOME/Library/Caches/topo-validate}"
@@ -36,7 +46,7 @@ DEFAULT_HOURS=6
 MAX_HOURS=12
 
 die() { echo "error: $*" >&2; exit 2; }
-usage() { sed -n '4,6s/^#   //p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '4,7s/^#   //p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 # The lock is this script's alone: nothing a connection starts holds it.
 ssh_to() { ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 "$@" 9>&-; }
 # The names in the file, one a line: any number to a line, a `#` and what follows it no name.
@@ -194,7 +204,23 @@ case "$what" in
 esac
 '
 
+# That this Mac is kept out of validation, as `status` says it first while here.off stands, and
+# nothing while it does not: no colon and space in it, which the janitor reads as a Mac's name
+# and what is said of it.
+here_said() {
+  [ ! -e "$cache/here.off" ] || echo "No suite or hold runs on this Mac while $cache/here.off stands (\`scripts/validate-host.sh here on\` takes it away)."
+}
+
 case "${1-}" in
+  here)
+    case "${2-}" in
+      off) alone; : > "$cache/here.off" || die "could not write $cache/here.off."
+        echo "This Mac is kept out of validation: no suite or hold runs here while $cache/here.off stands, and runs wait for a lent Mac. \`$0 here on\` takes it away." ;;
+      on) alone; rm -f "$cache/here.off" || die "could not remove $cache/here.off."
+        echo "This Mac runs suites again, when no lent Mac takes them." ;;
+      *) usage ;;
+    esac
+    ;;
   on)
     host="${2-}"; hours="${3:-$DEFAULT_HOURS}"; slots="${4:-1}"
     check_name "$host"
@@ -235,6 +261,7 @@ case "${1-}" in
     esac
     ;;
   status)
+    here_said
     [ -n "$(named)" ] || { echo "No Mac is named in $cache/hosts."; exit 0; }
     named | while IFS= read -r host; do
       case "$host" in *[!A-Za-z0-9._-]* | -*) echo "$host: not a host"; continue ;; esac

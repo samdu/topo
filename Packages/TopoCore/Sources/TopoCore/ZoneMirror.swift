@@ -17,7 +17,8 @@ public struct ZoneFeedPage: Sendable {
 }
 
 /// A zone as the process last read it, kept so that reading it again costs what changed and not
-/// the whole of it: every record of every type, and the feed's token after the last page taken.
+/// the whole of it: every record of every type, as a listing holds it (`TurnAttachment.listed`),
+/// and the feed's token after the last page taken.
 /// A read asks the feed from that token, folds the pages in, and answers from what it holds, so
 /// it returns what a walk of the feed from the beginning would, as of the same moment.
 ///
@@ -46,7 +47,7 @@ public actor ZoneMirror {
         }
     }
 
-    private struct Kept: Codable {
+    struct Kept: Codable {
         static let version = 1
         var version = Kept.version
         var owner: Data
@@ -94,7 +95,8 @@ public actor ZoneMirror {
             try? FileManager.default.removeItem(at: store.file)
             return
         }
-        records = Dictionary(kept.records.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        // A copy kept with an attachment's file in it is taken without the file.
+        records = Dictionary(kept.records.map { ($0.id, TurnAttachment.listed($0)) }, uniquingKeysWith: { _, new in new })
         token = kept.token
         Perf.mark("zone.loaded records=\(records.count) bytes=\(data.count)")
     }
@@ -153,7 +155,7 @@ public actor ZoneMirror {
             // The zone was forgotten while the page was on its way: it is the page of a token
             // that is gone, and nothing of it is held or kept.
             guard began == forgotten else { throw CancellationError() }
-            for record in page.changed { records[record.id] = record }
+            for record in page.changed { records[record.id] = TurnAttachment.listed(record) }
             for id in page.deleted { records[id] = nil }
             if !page.changed.isEmpty || !page.deleted.isEmpty { changed = true }
             token = page.token

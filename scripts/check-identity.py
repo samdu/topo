@@ -11,7 +11,7 @@ one, or the one `--identity` names (Distribution/TopoTest.xcconfig).
 
 Off the plists: each bundle's ID, the identity it tells Swift (`TopoID`, `TopoName`, `TopoScheme`),
 its name and its icon, the URL schemes it takes, the background tasks it may run and the phone app a
-watch app belongs to, each whole and not merely among them; and no app or extension but the seven. Off the signatures, where there are any: the application identifier, the app
+watch app belongs to, each whole and not merely among them; and no app or extension but the eight. Off the signatures, where there are any: the application identifier, the app
 groups, the keychain groups and the containers, each exactly and not merely among them, since the
 team's profiles grant every keychain group of the team's and so signing refuses no wrong one. And
 the CloudKit environment: an identity that is not the released one is a development build, whose
@@ -33,7 +33,8 @@ RELEASED = {"TOPO_ID": "zone.hexagon.topo", "TOPO_NAME": "Topo", "TOPO_SCHEME": 
 
 WATCH = [("", ".watch"), ("PlugIns/TopoWatchWidgets.appex", ".watch.widgets")]
 PHONE = [("", ""), ("PlugIns/TopoWidgets.appex", ".widgets"), ("PlugIns/TopoShare.appex", ".share"),
-         ("PlugIns/TopoBroadcast.appex", ".broadcast"), ("Extensions/TopoAssets.appex", ".assets")]
+         ("PlugIns/TopoBroadcast.appex", ".broadcast"), ("PlugIns/TopoNotice.appex", ".notice"),
+         ("Extensions/TopoAssets.appex", ".assets")]
 
 
 def identity(path):
@@ -102,7 +103,11 @@ def check(bundle, suffix, want, must_sign, wrong):
             wrong(f"{name} is signed with {key} {got if got is not None else 'absent'}, not {expected}")
 
     exactly("application-identifier", f"{TEAM}.{topo}{suffix}")
-    exactly("com.apple.security.application-groups", [group])
+    # The notices' extension reads and writes nothing shared, so it is in no group (`TopoNotice`).
+    if suffix == ".notice":
+        exactly("com.apple.security.application-groups", None)
+    else:
+        exactly("com.apple.security.application-groups", [group])
     if suffix == "":
         exactly("keychain-access-groups", [f"{TEAM}.{topo}", f"{TEAM}.{topo}.connections"])
     else:
