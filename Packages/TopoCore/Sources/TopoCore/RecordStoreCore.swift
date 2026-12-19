@@ -129,7 +129,7 @@ package struct RecordStoreCore: Sendable {
     }
 
     package func records(ofType type: String) -> [Record] {
-        records.values.filter { $0.type == type }.sorted { $0.id.name < $1.id.name }
+        records.values.filter { $0.type == type }.map(TurnAttachment.listed).sorted { $0.id.name < $1.id.name }
     }
 
     package func changes(ofType type: String, since token: Data?) throws -> RecordChanges {

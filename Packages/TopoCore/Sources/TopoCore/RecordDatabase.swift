@@ -62,7 +62,8 @@ public protocol RecordDatabase: Sendable {
     /// Every record of the type in the zone, read from the zone's change
     /// feed rather than a query: it needs no index, so it works on a schema
     /// nobody has touched, and it sees every record however malformed, so a
-    /// reader can report what it cannot parse.
+    /// reader can report what it cannot parse. An `Attachment` comes without its file
+    /// (`TurnAttachment.listed`): its bytes come by `fetch` alone.
     func records(ofType type: String) async throws -> [Record]
     /// This database with every save and fetch by ID bounded: one not answered within
     /// `seconds` throws `unavailable`, though it may still be applied. For a caller that

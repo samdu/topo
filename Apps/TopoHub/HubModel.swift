@@ -94,6 +94,8 @@ final class HubModel {
     private let mindConfiguration: NativeBrain.Configuration
     private let launch: HubLaunch
     private var hubMind: HubMind?
+    /// The hourly sweep of the reply pictures past their retention (`ReplyPictures.keepSweeping`).
+    private var pictureSweep: Task<Void, Never>?
     private var mindSwitch: MindSwitch?
     private var server: LeaseProbeServer?
     /// This launch's key for the nudge's channel, at its listener's port, and whether its record
@@ -589,6 +591,16 @@ final class HubModel {
                 }
             }
         }
+        // The pictures this Mac's replies name, read from beneath the mind's working directory
+        // and sent beside them; the hourly sweep lets them go past their retention.
+        let pictures = (database as? any ZoneDatabase).map {
+            ReplyPictures(root: made.workingDirectory, database: $0, zone: $0, device: device)
+        }
+        made.pictures = pictures
+        if let pictures {
+            pictureSweep?.cancel()
+            pictureSweep = Task { await pictures.keepSweeping() }
+        }
         let configuration = made
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory
@@ -611,6 +623,7 @@ final class HubModel {
                     Perf.mark("hub.reply.alert.failed")
                 }
             },
+            pictures: pictures,
             observe: { [weak self] snapshot in
                 Task { @MainActor in
                     guard let self else { return }
