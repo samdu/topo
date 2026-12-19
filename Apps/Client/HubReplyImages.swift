@@ -98,13 +98,14 @@ final class HubReplyImages {
         return pictures[id]
     }
 
-    /// The picture for `path` in the reply under `nonce`, fetched by its record's ID.
-    func fetch(nonce: String, path: String) async -> Fetched {
+    /// The picture for `path` in the reply under `nonce`, fetched by its record's ID and given
+    /// `within` at most.
+    func fetch(nonce: String, path: String, within: TimeInterval = HubReplyImages.patience) async -> Fetched {
         let id = ReplyImageSources.recordID(nonce: nonce, path: path)
         if let held = pictures[id] { return .picture(held) }
         let epoch = login.epoch
         guard let database = database(),
-              let record = try? await database.answering(within: Self.patience).fetch(id),
+              let record = try? await database.answering(within: min(within, Self.patience)).fetch(id),
               epoch.isCurrent,
               let data = Self.picture(in: record, path: path) else { return .none }
         pictures[id] = data
@@ -119,25 +120,30 @@ final class HubReplyImages {
         return data
     }
 
-    /// Whether a picture not there yet is still to be asked for: within `window` of this
-    /// device's first asking, which a first call marks.
-    func waiting(nonce: String, path: String) -> Bool {
+    /// This device asks for the picture: its window starts now, before anything is awaited for
+    /// it, unless an earlier asking started it.
+    func beginAsking(nonce: String, path: String) {
         let id = ReplyImageSources.recordID(nonce: nonce, path: path)
-        guard let first = firstAsked[id] else {
-            firstAsked[id] = now()
-            return true
-        }
-        return now().timeIntervalSince(first) < Self.window
+        if firstAsked[id] == nil { firstAsked[id] = now() }
     }
 
-    /// Whether a reply made at `at` is past the time its pictures stand.
+    /// How long a fetch of the picture begun now is given: what is left of its window, so no
+    /// fetch carries "On its way" past it, and `patience` past the window, for the one asking an
+    /// appearance makes then.
+    func patienceNow(nonce: String, path: String) -> TimeInterval {
+        guard let first = firstAsked[ReplyImageSources.recordID(nonce: nonce, path: path)] else { return Self.patience }
+        let left = Self.window - now().timeIntervalSince(first)
+        return left > 0 ? min(left, Self.patience) : Self.patience
+    }
+
     /// Whether a picture not there yet is asked for still, read without marking a first asking:
-    /// what a row draws before its first fetch answers.
+    /// what a row draws before its first fetch answers, and what a fetch that found nothing says.
     func stillAsking(nonce: String, path: String) -> Bool {
         guard let first = firstAsked[ReplyImageSources.recordID(nonce: nonce, path: path)] else { return true }
         return now().timeIntervalSince(first) < Self.window
     }
 
+    /// Whether a reply made at `at` is past the time its pictures stand.
     func pastRetention(_ at: Date) -> Bool { now().timeIntervalSince(at) > Self.retention }
 
     /// A login has ended: nothing taken under it is kept.

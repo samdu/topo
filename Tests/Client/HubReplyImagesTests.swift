@@ -161,7 +161,7 @@ final class HubReplyImagesTests: XCTestCase {
         guard case .picture = drawn?.drawn else { return XCTFail("the picture was not drawn") }
     }
 
-    func testTheGuestsOwnRowsReadTheGuestAndAStreamReadsNothing() {
+    func testTheGuestsOwnRowsHaveNoOriginAndAStreamsRowIsMarked() {
         // The guest's reply being written and one it wrote unsaved have no origin: the guest reads them.
         let writing = Turn(ref: TurnRef(device: DeviceID("writing"), sequence: 0), parents: [], role: .assistant,
                            text: "![a](a.png)", at: Date(), nonce: TranscriptView.writingNonce)
@@ -174,13 +174,65 @@ final class HubReplyImagesTests: XCTestCase {
         XCTAssertFalse(origin(mac).isStreaming)
     }
 
-    func testStillAskingMarksNothing() {
+    func testACaptionCheckMarksNothingAndTheWindowRunsFromTheFirstAsking() {
         let images = images(over: db)
         XCTAssertTrue(images.stillAsking(nonce: nonce, path: "a.png"))
-        XCTAssertTrue(images.stillAsking(nonce: nonce, path: "a.png"))
-        XCTAssertTrue(images.waiting(nonce: nonce, path: "a.png"))
+        // Checks long before the first asking start no window: a marking one would be past it here.
         clock += HubReplyImages.window + 1
+        XCTAssertTrue(images.stillAsking(nonce: nonce, path: "a.png"))
+        images.beginAsking(nonce: nonce, path: "a.png")
+        clock += HubReplyImages.window - 1
+        XCTAssertTrue(images.stillAsking(nonce: nonce, path: "a.png"))
+        // A later asking moves nothing.
+        images.beginAsking(nonce: nonce, path: "a.png")
+        clock += 2
         XCTAssertFalse(images.stillAsking(nonce: nonce, path: "a.png"))
+    }
+
+    func testAFetchIsGivenWhatIsLeftOfTheWindow() {
+        let images = images(over: db)
+        XCTAssertEqual(images.patienceNow(nonce: nonce, path: "a.png"), HubReplyImages.patience)
+        images.beginAsking(nonce: nonce, path: "a.png")
+        XCTAssertEqual(images.patienceNow(nonce: nonce, path: "a.png"), HubReplyImages.patience)
+        clock += HubReplyImages.window - 10
+        XCTAssertEqual(images.patienceNow(nonce: nonce, path: "a.png"), 10, accuracy: 0.001)
+        // Past the window, an appearance's one asking is given the whole patience.
+        clock += 20
+        XCTAssertEqual(images.patienceNow(nonce: nonce, path: "a.png"), HubReplyImages.patience)
+    }
+
+    func testTheWindowStartsBeforeTheFetchIsAwaited() async throws {
+        let holding = HoldingDatabase(db)
+        let images = images(over: holding)
+        // The writer known first, so the held request is the record's.
+        _ = await images.writer(of: origin(mac).ref)
+        holding.holdNextFetch()
+        let asking = Task { await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images) }
+        let deadline = Date() + 5
+        while !holding.holding, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(holding.holding, "the record's fetch was never made")
+        XCTAssertEqual(holding.bounds.last, HubReplyImages.patience)
+        // The window ran out while the fetch was out: the answer says so, and asks no more.
+        clock += HubReplyImages.window + 1
+        holding.release()
+        let answer = await asking.value
+        XCTAssertEqual(answer?.drawn, .missing(.notSent))
+        XCTAssertEqual(answer?.again, false)
+    }
+
+    func testAStreamsRowAsksNothing() async {
+        let holding = HoldingDatabase(db)
+        let images = images(over: holding)
+        let row = Turn(ref: TurnRef(device: ReplyOrigin.streaming, sequence: 0), parents: [], role: .assistant,
+                       text: "![a](a.png)", at: Date(), nonce: TranscriptView.writingNonce)
+        guard let streaming = ReplyOrigin.of(row) else { return XCTFail("a stream's row has no origin") }
+        let answer = await ReplyImage.fromWriter("a.png", origin: streaming, hub: images)
+        XCTAssertEqual(answer?.drawn, .missing(.onItsWay))
+        XCTAssertEqual(answer?.again, false)
+        XCTAssertTrue(holding.bounds.isEmpty, "a stream's row asked for a record")
+        XCTAssertNil(images.known(streaming.ref), "a stream's row looked its writer up")
+        clock += HubReplyImages.window + 1
+        XCTAssertTrue(images.stillAsking(nonce: streaming.nonce, path: "a.png"), "a stream's row started a window")
     }
 
     func testALoginsEndKeepsNothing() async throws {

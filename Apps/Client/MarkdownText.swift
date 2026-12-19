@@ -389,6 +389,10 @@ struct ReplyImage: View {
     /// What a Mac's reply's picture at `path` is drawn as now, and whether to ask again, or nil
     /// where the reply is this device's own and the guest reads it.
     static func fromWriter(_ path: String, origin: ReplyOrigin, hub: HubReplyImages) async -> (drawn: Drawn, again: Bool)? {
+        // A hub's reply still streaming reads nothing: its record is asked for once it lands.
+        if origin.isStreaming { return (.missing(.onItsWay), false) }
+        // The window runs from this asking, before the writer or the record is awaited.
+        hub.beginAsking(nonce: origin.nonce, path: path)
         switch await hub.writer(of: origin.ref) {
         case .me:
             return nil
@@ -396,14 +400,16 @@ struct ReplyImage: View {
             return (.missing(.notHere), false)
         case .unknown:
             // Neither a Mac nor this device until its record is read.
-            return (.missing(.notHere), hub.waiting(nonce: origin.nonce, path: path))
+            return (.missing(.notHere), hub.stillAsking(nonce: origin.nonce, path: path))
         case .mac:
-            if case .picture(let data) = await hub.fetch(nonce: origin.nonce, path: path), let image = decoded(data) {
+            let within = hub.patienceNow(nonce: origin.nonce, path: path)
+            if case .picture(let data) = await hub.fetch(nonce: origin.nonce, path: path, within: within),
+               let image = decoded(data) {
                 return (.picture(image), false)
             }
             if hub.pastRetention(origin.at) { return (.missing(.noLongerKept), false) }
-            let waiting = hub.waiting(nonce: origin.nonce, path: path)
-            return (.missing(waiting ? .onItsWay : .notSent), waiting)
+            let asking = hub.stillAsking(nonce: origin.nonce, path: path)
+            return (.missing(asking ? .onItsWay : .notSent), asking)
         }
     }
 
@@ -488,8 +494,6 @@ struct ReplyImage: View {
         // drawn before the guest has its home has no picture yet, and gets it then.
         .task(id: Asked(source: source, epoch: images.epoch)) {
             if let origin, let hub = images.hub, case .file(let path) = Markdown.place(ofImage: source) {
-                // A hub's reply still streaming: its record is asked for once it lands.
-                if origin.isStreaming { return }
                 while !Task.isCancelled {
                     guard let answer = await Self.fromWriter(path, origin: origin, hub: hub) else { break }
                     if Task.isCancelled { return }
