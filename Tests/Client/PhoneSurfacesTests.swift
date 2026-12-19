@@ -369,7 +369,8 @@ final class PhoneSurfacesTests: XCTestCase {
         let writes = SurfaceWrites(records: { records }, runner: Self.hub, ensureZone: {},
                                    compose: { slot, owed, read in hub.target(slot: slot, owed: owed, over: read) },
                                    owed: [:], keep: { _ in }, saved: { slot, revision in try? hub.noteRevision(revision, slot: slot) })
-        XCTAssertTrue(hub.follow(all: try await records.all(), me: Self.hub, owes: { _ in false }))
+        let reads = try await records.all()
+        XCTAssertTrue(hub.follow(all: reads, me: Self.hub, owes: { _ in false }))
         await cache().fetch()
         try phoneSets("news", "the phone's")
         await sync.flush()

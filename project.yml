@@ -278,8 +278,8 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
   # The mind's widgets on the home screen and the lock screen (docs/widgets.md): one kind that
-  # draws a slot's document out of the app group, and nothing else — no tool service, no guest,
-  # no network. Topo himself is drawn by the same engine the chat draws him with.
+  # draws a slot's document out of the app group, and fetches a polled slot's document — no tool
+  # service, no guest. Topo himself is drawn by the same engine the chat draws him with.
   TopoWidgets:
     type: app-extension
     platform: iOS

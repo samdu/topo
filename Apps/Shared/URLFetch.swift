@@ -71,9 +71,10 @@ struct URLFetch: Sendable {
 
     var deadline: Duration
     var cap: Int
-    /// Asks for the body plain (`Accept-Encoding: identity`) and refuses a compressed one before
-    /// a byte of it is read: the session inflates a compressed body ahead of the cap, so a small
-    /// answer could unpack to far more than a widget extension's memory allows.
+    /// Asks for the body plain (`Accept-Encoding: identity`) and refuses a compressed one once its
+    /// headers are read, so nothing compressed is kept. The system's stack has inflated a buffer's
+    /// worth of it by then, which no disposition of `URLSession`'s stops (`docs/widgets.md`, *A
+    /// compressed answer's memory*).
     var plain = false
 
     /// The body of a 2xx within the cap, or why there is none. `timedOut` is the deadline's, which

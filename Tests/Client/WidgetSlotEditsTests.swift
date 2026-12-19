@@ -276,9 +276,11 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: url, every: 20))
         XCTAssertEqual(store.read(slot: "demo")?.document.revision, 1, "the revision moved, staling every tap drawn")
 
+        // The same poll again is owed again: the record may hold another device's poll since.
         let again = await edits(told).poll("demo", .init(url: url, every: "20"))
         XCTAssertEqual(again.text, "poll: demo, https://example.com/n every 20 min\n")
-        XCTAssertEqual(told.lines.count, 4, "the same poll again owed a write")
+        XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts poll demo on disk", "owe parts poll demo on disk"])
+        XCTAssertEqual(told.lines.count, 6)
 
         let off = await edits(told).poll("demo", nil)
         XCTAssertEqual(off.text, "poll: demo, off\n")

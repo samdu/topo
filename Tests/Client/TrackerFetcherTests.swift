@@ -16,6 +16,8 @@ private final class TrackerServer: @unchecked Sendable {
         /// A 200 declaring `declared` bytes that sends `sent` of them, then holds the connection
         /// open (`close` false) or closes it.
         case partial(declared: Int, sent: Int, close: Bool)
+        /// A 200 with these bytes as its body and these headers.
+        case bytes(Data, headers: [String: String])
     }
 
     private let listener: NWListener
@@ -26,6 +28,9 @@ private final class TrackerServer: @unchecked Sendable {
     let behaviour: Behaviour
     private(set) var port: UInt16 = 0
     var requests: Int { lock.withLock { _requests } }
+    private var _lastRequest = ""
+    /// The last request's head as it came.
+    var lastRequest: String { lock.withLock { _lastRequest } }
 
     init(_ behaviour: Behaviour) async throws {
         self.behaviour = behaviour
@@ -52,8 +57,11 @@ private final class TrackerServer: @unchecked Sendable {
     private func accept(_ connection: NWConnection) {
         lock.withLock { connections.append(connection) }
         connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] _, _, _, _ in
-            lock.withLock { _requests += 1 }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, _, _ in
+            lock.withLock {
+                _requests += 1
+                _lastRequest = data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            }
             respond(connection)
         }
     }
@@ -63,6 +71,10 @@ private final class TrackerServer: @unchecked Sendable {
         case .answer(let status, let body, let headers):
             let lines = ["HTTP/1.1 \(status) Status", "Content-Length: \(body.utf8.count)", "Connection: close"] + headers.map { "\($0.key): \($0.value)" }
             connection.send(content: Data((lines.joined(separator: "\r\n") + "\r\n\r\n" + body).utf8),
+                            completion: .contentProcessed { _ in connection.cancel() })
+        case .bytes(let body, let headers):
+            let lines = ["HTTP/1.1 200 OK", "Content-Length: \(body.count)", "Connection: close"] + headers.map { "\($0.key): \($0.value)" }
+            connection.send(content: Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8) + body,
                             completion: .contentProcessed { _ in connection.cancel() })
         case .endless:
             let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -224,10 +236,15 @@ final class URLFetchTests: XCTestCase {
     /// read, since the session would inflate it ahead of the cap; one that does not, the activity's,
     /// takes it as ever.
     func testACompressedBodyIsRefusedWherePlainIsAsked() async throws {
-        let server = try await server(.answer(200, body: "{}", headers: ["Content-Encoding": "br"]))
+        // gzip of `{}`.
+        let gzip = Data([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0xab, 0xae, 0x05, 0x00, 0x43, 0xbf, 0xa6, 0xa3, 0x02, 0x00, 0x00, 0x00])
+        let server = try await server(.bytes(gzip, headers: ["Content-Encoding": "gzip", "Content-Type": "application/json"]))
         let plain = await URLFetch(deadline: .seconds(5), cap: 16 * 1024, plain: true).get(server.url)
         XCTAssertEqual(plain, .failure(.encoded))
+        XCTAssertTrue(server.lastRequest.lowercased().contains("accept-encoding: identity\r\n"), server.lastRequest)
         XCTAssertEqual(URLFetch.Failure.encoded.words, "answered compressed, and only a plain body is taken")
+        let inflated = await URLFetch(deadline: .seconds(5), cap: 16 * 1024).get(server.url)
+        XCTAssertEqual(inflated, .success(Data("{}".utf8)), "the activity's fetch takes it as ever")
         let identity = try await self.server(.answer(200, body: "{}", headers: ["Content-Encoding": "identity"]))
         let taken = await URLFetch(deadline: .seconds(5), cap: 16 * 1024, plain: true).get(identity.url)
         XCTAssertEqual(taken, .success(Data("{}".utf8)))

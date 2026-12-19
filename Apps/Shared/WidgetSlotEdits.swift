@@ -231,8 +231,9 @@ struct WidgetSlotEdits: Sendable {
     /// Sets the slot's poll to `poll`, or takes it away with nil, laid on the slot's document as it
     /// is: that poll alone is owed, laid on the slot's record as it is when it is saved, so a write
     /// another device made meanwhile keeps everything else. The slot keeps its revision, since what
-    /// changed is where its drawing comes from, not its design. A URL the reader refuses writes
-    /// nothing (status 2); `every` outside its range is the bound, with a note (status 6).
+    /// changed is where its drawing comes from, not its design. The same poll the copy holds is
+    /// owed again too, since the record may hold another device's since. A URL the reader refuses
+    /// writes nothing (status 2); `every` outside its range is the bound, with a note (status 6).
     func poll(_ slot: String, _ poll: Poll?) async -> ToolReply {
         if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
         guard let reading = store.read(slot: slot) else { return .failed("topo: there is no slot \(slot); set it first\n") }
@@ -249,7 +250,6 @@ struct WidgetSlotEdits: Sendable {
         }
         let said = (next.map { "poll: \(slot), \($0.url) every \($0.every) min" } ?? "poll: \(slot), off") + "\n"
             + notes.map { "refused: \($0)\n" }.joined()
-        guard reading.document.poll != next else { return notes.isEmpty ? .ok(said) : .refused(said) }
         if let refused = await expecting([slot], .poll) { return refused }
         let set: Bool
         do {

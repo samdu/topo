@@ -4,7 +4,7 @@
 import Foundation
 
 /// Fetches a slot's `poll` and keeps what it answers in the slot's store (`SurfaceStore`'s
-/// `_polled/` and `_polls.json`), which `SurfaceProvider` draws from.
+/// `_polls.json`), which `SurfaceProvider` draws from.
 ///
 /// - A fetch is made only when one is due (`SurfaceStore.markPoll`): none was made of the URL, or
 ///   the last was `every` minutes ago or more. The try is marked before the request, so an
@@ -12,8 +12,8 @@ import Foundation
 ///   on one slot, or one slot's families, make one fetch between them. Asks for one slot in one
 ///   process while its fetch is out wait for that fetch (`Flights`).
 /// - A 2xx is read by the reader `topo widget set` uses, as a polled document
-///   (`WidgetDocument.read(_:from:polled:)`), and kept whole with its notes, only while the slot
-///   still polls that URL.
+///   (`WidgetDocument.read(_:from:polled:)`), and kept whole with its notes, only while its try is
+///   still the slot's last and the slot still polls that URL (`SurfaceStore.keepPolled`).
 /// - Anything else, an answer that is not a 2xx, no answer by the deadline, no network, a body past
 ///   the reader's budget or compressed, a redirect, a document the reader cannot take, keeps the
 ///   last document fetched as it is and records only why (`SurfaceStore.endPoll`). Nothing a
@@ -23,9 +23,10 @@ import Foundation
 /// The URL, the body and why a fetch failed are said nowhere but the slot's listing.
 struct SlotPoll: Sendable {
     let store: SurfaceStore
-    var fetch: @Sendable (URL) async -> Result<Data, URLFetch.Failure> = {
-        await URLFetch(deadline: WidgetPoll.deadline, cap: WidgetDocument.byteLimit, plain: true).get($0)
-    }
+    /// The fetch a slot's poll makes: the whole within `WidgetPoll.deadline`, no more than the
+    /// reader's budget, and plain.
+    static let request = URLFetch(deadline: WidgetPoll.deadline, cap: WidgetDocument.byteLimit, plain: true)
+    var fetch: @Sendable (URL) async -> Result<Data, URLFetch.Failure> = { await SlotPoll.request.get($0) }
     var now: @Sendable () -> Date = { Date() }
     var flights: Flights = .shared
 

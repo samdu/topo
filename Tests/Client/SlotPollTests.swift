@@ -60,6 +60,13 @@ final class SlotPollTests: XCTestCase {
         }
     }
 
+    private final class Done: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func set() { lock.withLock { done = true } }
+        var isSet: Bool { lock.withLock { done } }
+    }
+
     private final class Clock: @unchecked Sendable {
         private let lock = NSLock()
         private var date: Date
@@ -225,11 +232,15 @@ final class SlotPollTests: XCTestCase {
         await server.gate.close()
         let poller = poller()
         let poll = try XCTUnwrap(store.read(slot: "news")?.document.poll)
-        async let first: Void = poller.refresh(slot: "news", poll: poll)
-        async let second: Void = poller.refresh(slot: "news", poll: poll)
+        let first = Task { await poller.refresh(slot: "news", poll: poll) }
         for _ in 0..<200 where server.asked.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let done = Done()
+        let second = Task { await poller.refresh(slot: "news", poll: poll); done.set() }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(done.isSet, "the second ask did not wait for the fetch out")
         await server.gate.release()
-        _ = await (first, second)
+        await first.value
+        await second.value
         XCTAssertEqual(server.asked, [a])
         XCTAssertEqual(drawn("news"), "fetched")
     }
@@ -247,8 +258,7 @@ final class SlotPollTests: XCTestCase {
         try store.remove(slot: "news")
         await server.gate.release()
         await cleared.value
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.polledURL(slot: "news").path))
-        XCTAssertNil(store.polls()["news"])
+        XCTAssertNil(store.polls()["news"], "a fetch the clear overtook kept its document")
 
         await server.gate.close()
         try set("news", "set", polling: a)
@@ -261,16 +271,58 @@ final class SlotPollTests: XCTestCase {
         XCTAssertEqual(drawn("news"), "set")
     }
 
+    /// A slow fetch landing after the poll moved away and back is not kept as the later try's:
+    /// what a URL fetched is drawn only under the try that fetched it.
+    func testASlowFetchLandingAfterThePollMovedAwayAndBackIsNotKept() async throws {
+        try set("news", "set", polling: a)
+        server.answer(a, text: Self.document("from a"))
+        try await refresh("news")
+        XCTAssertTrue(try store.setPoll(WidgetPoll(url: b, every: 15), slot: "news"))
+        server.answer(b, text: Self.document("from b, late"))
+        await server.gate.close()
+        let poller = poller()
+        let slow = Task { await poller.refresh(slot: "news", poll: WidgetPoll(url: b, every: 15)) }
+        for _ in 0..<200 where server.asked.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(try store.setPoll(WidgetPoll(url: a, every: 15), slot: "news"))
+        XCTAssertTrue(try store.markPoll(slot: "news", url: a, every: 15, at: clock.now + 1), "a's try, marked meanwhile")
+        XCTAssertTrue(try store.setPoll(WidgetPoll(url: b, every: 15), slot: "news"))
+        await server.gate.release()
+        await slow.value
+        XCTAssertNotEqual(drawn("news"), "from b, late")
+        XCTAssertTrue(try store.setPoll(WidgetPoll(url: a, every: 15), slot: "news"))
+        XCTAssertNotEqual(drawn("news"), "from b, late", "b's document drawn under a")
+    }
+
+    /// A fetched document with no tree for the family drawn falls back to the set document's,
+    /// never the default.
+    func testAFamilyTheFetchedDocumentLacksDrawsTheSetDocument() async throws {
+        try set("news", "set", polling: a)
+        server.answer(a, text: #"{"version": 1, "families": {"systemMedium": {"kind": "text", "text": "medium"}}}"#)
+        try await refresh("news")
+        XCTAssertEqual(drawn("news"), "set")
+        guard case .drawn(let node, _, _, _) = SurfaceProvider.surface(slot: "news", family: .systemMedium, at: clock.now, store: store),
+              case .text(let text) = node else { return XCTFail("not drawn") }
+        XCTAssertEqual(text.text, "medium")
+    }
+
     /// A slot cleared takes what its poll fetched with it.
     func testAClearTakesThePolledDocument() async throws {
         try set("news", "set", polling: a)
         server.answer(a, text: Self.document("fetched"))
         try await refresh("news")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.polledURL(slot: "news").path))
+        XCTAssertNotNil(store.polls()["news"]?.document)
         try store.remove(slot: "news")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.polledURL(slot: "news").path))
         XCTAssertNil(store.polls()["news"])
         XCTAssertEqual(store.slots(), [])
+    }
+
+    /// The fetch a slot's poll makes unless a test gives its own: 8 s for the whole, the reader's
+    /// 16 KB, and the body plain.
+    func testThePollsOwnFetchIsBoundedAndPlain() {
+        XCTAssertEqual(SlotPoll.request.deadline, .seconds(8))
+        XCTAssertEqual(WidgetPoll.deadline, .seconds(8))
+        XCTAssertEqual(SlotPoll.request.cap, WidgetDocument.byteLimit)
+        XCTAssertTrue(SlotPoll.request.plain)
     }
 
     // MARK: Per slot
