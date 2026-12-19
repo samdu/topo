@@ -545,7 +545,7 @@ final class WidgetSnapshotTests: XCTestCase {
 
     /// Labels are centred on the scale's positions and held inside the frame; words that meet a
     /// label go to the other side when it is clear there, so the label stays.
-    func testChartMarksCentreAndHoldEachLabel() {
+    func testChartMarksCentreAndHoldEachLabel() throws {
         let frame = CGRect(x: 0, y: 0, width: 200, height: 100), plot = CGRect(x: 0, y: 0, width: 200, height: 88)
         let size = CGSize(width: 10, height: 10)
         let placed = ChartMarks.place(frame: frame, plot: plot, x: [(at: 0, size: size), (at: 100, size: size), (at: 198, size: size)],
@@ -556,6 +556,14 @@ final class WidgetSnapshotTests: XCTestCase {
                                      markers: [(dot: CGPoint(x: 100, y: 84), side: .below, size: size)])
         XCTAssertNotNil(moved.labels[0], "the label was dropped where the words fit above")
         XCTAssertLessThan(moved.markers[0].maxY, 84)
+        // The corner the axes share: a y label at the plot's foot is held within its height, so it
+        // and an x label at its start share no point. Held only to the frame, they overlap.
+        let corner = CGRect(x: 20, y: 0, width: 180, height: 50)
+        let both = ChartMarks.place(frame: frame, plot: corner, x: [(at: 0, size: CGSize(width: 12, height: 11))],
+                                    y: [(at: 50, size: CGSize(width: 12, height: 11))], markers: [])
+        let (x, y) = (try XCTUnwrap(both.labels[0]), try XCTUnwrap(both.labels[1]))
+        XCTAssertFalse(ChartMarks.overlap(x, y), "the lowest y label at \(y) meets the first x label at \(x)")
+        XCTAssertLessThanOrEqual(y.maxY, corner.maxY)
     }
 
     /// #1056 as the widget draws it: a chart left a few points under a tall row, and one with room,
@@ -592,12 +600,43 @@ final class WidgetSnapshotTests: XCTestCase {
         }
     }
 
+    private static let still = Date(timeIntervalSince1970: 1_907_150_400)
+
+    /// #1056 itself: `topo widget example`'s medium widget, drawn whole at the medium size. The
+    /// ink "19°" adds is apart from the ink each drawn x label adds, and "06" and "24", which it
+    /// is nowhere near, are drawn. Which labels are drawn is said in the log.
+    func testTheExamplesMarkerPrintsOverNoLabel() throws {
+        let document = WidgetDocument.read(WidgetSlotEdits.example).document
+        let tree = try XCTUnwrap(document.tree(for: .systemMedium))
+        guard case .stack(var root) = tree, case .chart(let chart) = root.children.last else { return XCTFail("the example's chart moved") }
+        func with(_ change: (inout WidgetNode.Chart) -> Void) -> WidgetNode {
+            var changed = chart
+            change(&changed)
+            root.children[root.children.count - 1] = .chart(changed)
+            return .stack(root)
+        }
+        let medium = try XCTUnwrap(Self.families.first { $0.0 == .systemMedium }?.1)
+        let words = try added(in: with { _ in }, past: with { $0.markers[0].text = nil }, family: .systemMedium, size: medium)
+        XCTAssertFalse(words.isNull, "the example's marker draws no words")
+        var drawn: [String] = []
+        for (index, label) in chart.x.labels.enumerated() {
+            // The ink this label adds to the whole widget: none where it is not drawn.
+            let ink = try added(in: with { _ in }, past: with { $0.x.labels.remove(at: index) }, family: .systemMedium, size: medium)
+            if !ink.isNull {
+                drawn.append(label.text)
+                XCTAssertFalse(ChartMarks.overlap(ink, words), "19° at \(words) prints over \(label.text) at \(ink)")
+            }
+            if index == 0 || index == chart.x.labels.count - 1 { XCTAssertFalse(ink.isNull, "\(label.text) was not drawn") }
+        }
+        print("EXAMPLE-LABELS: drawn \(drawn), words at \(words)")
+    }
+
     /// Where `node` draws ink that `base`, the same tree less something, does not: the box of the
     /// pixels that differ, in points from the widget's padding.
-    private func added(in node: WidgetNode, past base: WidgetNode) throws -> CGRect {
-        let size = CGSize(width: 170, height: 170)
-        let image = try Self.render(node, family: .systemSmall, size: size, dark: false)
-        let with = Self.pixels(image), without = Self.pixels(try Self.render(base, family: .systemSmall, size: size, dark: false))
+    private func added(in node: WidgetNode, past base: WidgetNode, family: WidgetFamilyName = .systemSmall,
+                       size: CGSize = CGSize(width: 170, height: 170)) throws -> CGRect {
+        let image = try Self.render(node, family: family, size: size, dark: false, now: Self.still)
+        let with = Self.pixels(image), without = Self.pixels(try Self.render(base, family: family, size: size, dark: false, now: Self.still))
         var (left, right, top, bottom) = (Int.max, Int.min, Int.max, Int.min)
         for y in 0..<image.height {
             for x in 0..<image.width {
