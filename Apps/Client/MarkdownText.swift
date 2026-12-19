@@ -396,6 +396,10 @@ struct ReplyImage: View {
         // The window runs from this asking, before the writer or the record is awaited.
         hub.beginAsking(nonce: origin.nonce, path: path)
         if again, !hub.stillAsking(nonce: origin.nonce, path: path) {
+            // A picture another row of the reply took meanwhile is drawn.
+            if let data = hub.kept(nonce: origin.nonce, path: path), let image = decoded(data) {
+                return (.picture(image), false)
+            }
             switch hub.known(origin.ref) {
             case .mac: return (.missing(hub.pastRetention(origin.at) ? .noLongerKept : .notSent), false)
             case .me: return nil

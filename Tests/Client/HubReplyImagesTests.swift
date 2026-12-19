@@ -232,6 +232,21 @@ final class HubReplyImagesTests: XCTestCase {
         XCTAssertEqual(holding.bounds.count, asked + 1)
     }
 
+    func testARowPastItsWindowDrawsAPictureAnotherRowTook() async throws {
+        let holding = HoldingDatabase(db)
+        let images = images(over: holding)
+        _ = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images)
+        clock += HubReplyImages.window + 1
+        // Another row naming the same picture took it meanwhile.
+        try await save(Self.png(4), path: "a.png")
+        _ = await images.fetch(nonce: nonce, path: "a.png")
+        let asked = holding.bounds.count
+        let again = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images, again: true)
+        guard case .picture = again?.drawn else { return XCTFail("a picture another row took was not drawn") }
+        XCTAssertEqual(again?.again, false)
+        XCTAssertEqual(holding.bounds.count, asked, "a row asked again past its window")
+    }
+
     func testTheWindowStartsBeforeTheFetchIsAwaited() async throws {
         let holding = HoldingDatabase(db)
         let images = images(over: holding)

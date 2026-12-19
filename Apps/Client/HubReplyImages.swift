@@ -19,6 +19,9 @@ import TopoCore
 final class HubReplyImages {
     /// The most bytes a picture may be: the chat's read limit, which is the hub's too.
     nonisolated static let limit = 8 * 1024 * 1024
+    /// The most bytes and pictures kept at once, as the guest's image store keeps.
+    nonisolated static let keptBytes = 32 * 1024 * 1024
+    nonisolated static let keptCount = 256
     /// How long one fetch of a record is given, as long as the guest's read.
     nonisolated static let patience: TimeInterval = 25
     /// How long a reply's picture stands in iCloud before its hub lets it go.
@@ -55,7 +58,14 @@ final class HubReplyImages {
 
     /// Each writer's kind, once its record has been read: a device's kind does not change.
     private var kinds: [DeviceID: Bool] = [:]
-    private var pictures: [RecordID: Data] = [:]
+    /// The pictures taken, by record ID, within the guest's store's bounds and let go under
+    /// memory pressure (`NSCache`): one let go is fetched again when its row is drawn again.
+    private let pictures: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = HubReplyImages.keptBytes
+        cache.countLimit = HubReplyImages.keptCount
+        return cache
+    }()
     /// When this device first asked for each picture.
     private var firstAsked: [RecordID: Date] = [:]
 
@@ -95,20 +105,20 @@ final class HubReplyImages {
     /// The picture already taken for `path` in the reply under `nonce`, with no waiting.
     func kept(nonce: String, path: String) -> Data? {
         let id = ReplyImageSources.recordID(nonce: nonce, path: path)
-        return pictures[id]
+        return pictures.object(forKey: id.name as NSString) as Data?
     }
 
     /// The picture for `path` in the reply under `nonce`, fetched by its record's ID and given
     /// `within` at most.
     func fetch(nonce: String, path: String, within: TimeInterval = HubReplyImages.patience) async -> Fetched {
         let id = ReplyImageSources.recordID(nonce: nonce, path: path)
-        if let held = pictures[id] { return .picture(held) }
+        if let held = pictures.object(forKey: id.name as NSString) { return .picture(held as Data) }
         let epoch = login.epoch
         guard let database = database(),
               let record = try? await database.answering(within: min(within, Self.patience)).fetch(id),
               epoch.isCurrent,
               let data = Self.picture(in: record, path: path) else { return .none }
-        pictures[id] = data
+        pictures.setObject(data as NSData, forKey: id.name as NSString, cost: data.count)
         return .picture(data)
     }
 
@@ -160,7 +170,7 @@ final class HubReplyImages {
     /// A login has ended: nothing taken under it is kept.
     func forget() {
         kinds = [:]
-        pictures = [:]
+        pictures.removeAllObjects()
         firstAsked = [:]
     }
 }
