@@ -389,8 +389,8 @@ final class WidgetSnapshotTests: XCTestCase {
 
     /// #1040: an x label is centred on its number where the chart's own scale puts it, which a
     /// marker's dot at the same x shows, and is moved in only where centring would take it past
-    /// the chart. Pinned at the fraction of its width its number is along the axis, as it was, "15"
-    /// and "21" sit points off their dots and this fails.
+    /// the chart. Pinned at the fraction of its width its number is along the axis, the labels from
+    /// 6 to 21 sit points off their dots and this fails.
     func testAnXLabelIsCentredOnItsNumberOnThePlotsScale() throws {
         typealias Chart = WidgetNode.Chart
         let grey: (UInt8, UInt8, UInt8) -> Bool = { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
@@ -497,28 +497,57 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertLessThan(moved.markers[0].maxY, 84)
     }
 
-    /// #1056 as the widget draws it: a chart left a few points under a tall row, a marker at the
-    /// top of its range, and its words beside the label at its x rather than over it.
+    /// #1056 as the widget draws it: a chart left a few points under a tall row, and one with room,
+    /// with a marker at the top of its range whose words go above it (the example's "19°" over
+    /// "12") and one on its floor whose words go below it, into the label row. The words' own ink
+    /// (what the marker with words draws past the same marker without) is apart from every drawn
+    /// label's ink. With room, the floor's words go above their dot and every label is drawn;
+    /// squeezed, both sides meet "12", which is not drawn, and the other three are. With the words
+    /// left on their side and no label dropped, the floor's words print over "12", and this fails.
     func testAMarkersWordsStayOffALabelInASqueezedChart() throws {
         typealias Chart = WidgetNode.Chart
-        var chart = Chart(series: [.init(points: [.init(x: 6, y: 12), .init(x: 12, y: 19), .init(x: 24, y: 11)], colour: Self.blue)],
-                          markers: [.init(at: .init(x: 12, y: 19), text: "19°", colour: Self.green)],
-                          x: .init(min: 6, max: 24), y: .init(min: 8, max: 21))
-        chart.x.labels = [6, 12, 18, 24].map { .init(at: Double($0), text: String(format: "%02d", $0)) }
-        let tree = WidgetNode.stack(.init(axis: .vstack, children: [.shape(.init(colour: Self.blue, height: 116)), .chart(chart)], spacing: 0))
         let grey: (UInt8, UInt8, UInt8) -> Bool = { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
-        let words = try ink(in: tree) { $1 > 180 && $0 < 90 && $2 < 90 }.box, labels = try ink(in: tree, matching: grey)
-        XCTAssertFalse(words.isNull)
-        XCTAssertGreaterThan(labels.area, 0, "no label was drawn")
-        // Every grey pixel's box, label by label, is apart from the words.
-        for hour in [6, 12, 18, 24] {
-            var alone = chart
-            alone.x.labels = chart.x.labels.filter { $0.at == Double(hour) }
-            let one = try ink(in: WidgetNode.stack(.init(axis: .vstack, children: [.shape(.init(colour: Self.blue, height: 116)), .chart(alone)],
-                                                         spacing: 0)), matching: grey).box
-            guard !one.isNull else { continue }
-            XCTAssertFalse(ChartMarks.overlap(one.insetBy(dx: 0.5, dy: 0.5), words.insetBy(dx: 0.5, dy: 0.5)), "the words print over \(hour)")
+        for (row, y, side, labels) in [(116.0, 19.0, Chart.Marker.Side.above, 3), (116, 8, .below, 3), (80, 8, .below, 4)] {
+            func squeezed(_ chart: Chart) -> WidgetNode {
+                .stack(.init(axis: .vstack, children: [.shape(.init(colour: Self.blue, height: row)), .chart(chart)], spacing: 0))
+            }
+            var chart = Chart(series: [.init(points: [.init(x: 6, y: 12), .init(x: 12, y: 19), .init(x: 24, y: 11)], colour: Self.blue)],
+                              markers: [.init(at: .init(x: 12, y: y), text: "\(Int(y))°", side: side, colour: Self.green)],
+                              x: .init(min: 6, max: 24), y: .init(min: 8, max: 21))
+            var drawn = 0
+            for hour in [6, 12, 18, 24] {
+                chart.x.labels = [.init(at: Double(hour), text: String(format: "%02d", hour))]
+                var bare = chart
+                bare.markers[0].text = nil
+                let label = try ink(in: squeezed(chart), matching: grey).box
+                // A label not drawn shares no point with anything.
+                guard !label.isNull else { continue }
+                drawn += 1
+                let words = try added(in: squeezed(chart), past: squeezed(bare))
+                XCTAssertFalse(words.isNull, "\(side): no words drawn")
+                XCTAssertFalse(ChartMarks.overlap(label, words), "\(side): the words at \(words) print over \(hour) at \(label)")
+            }
+            XCTAssertEqual(drawn, labels, "\(row) pt row, \(side): \(drawn) labels drawn")
         }
+    }
+
+    /// Where `node` draws ink that `base`, the same tree less something, does not: the box of the
+    /// pixels that differ, in points from the widget's padding.
+    private func added(in node: WidgetNode, past base: WidgetNode) throws -> CGRect {
+        let size = CGSize(width: 170, height: 170)
+        let image = try Self.render(node, family: .systemSmall, size: size, dark: false)
+        let with = Self.pixels(image), without = Self.pixels(try Self.render(base, family: .systemSmall, size: size, dark: false))
+        var (left, right, top, bottom) = (Int.max, Int.min, Int.max, Int.min)
+        for y in 0..<image.height {
+            for x in 0..<image.width {
+                let at = (y * image.width + x) * 4
+                guard (0..<3).contains(where: { abs(Int(with[at + $0]) - Int(without[at + $0])) > 60 }) else { continue }
+                (left, right, top, bottom) = (min(left, x), max(right, x), min(top, y), max(bottom, y))
+            }
+        }
+        guard left <= right else { return .null }
+        return CGRect(x: CGFloat(left) / Self.scale - 16, y: CGFloat(top) / Self.scale - 16,
+                      width: CGFloat(right - left + 1) / Self.scale, height: CGFloat(bottom - top + 1) / Self.scale)
     }
 
     /// The fixtures hold every kind their family takes: all of them on the home screen.
