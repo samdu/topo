@@ -76,10 +76,12 @@ final class WidgetSnapshotTests: XCTestCase {
                        privateText: Bool = false, failed: Set<String> = [], now: Date = Date(), standsAlone: Bool = false) throws -> CGImage {
         let context = WidgetContext(slot: "fixture", revision: 1, family: family, images: ["photo": photo], privateText: privateText,
                                     failed: failed, now: now, standsAlone: standsAlone)
-        let view = WidgetNodeView(node: node, context: context)
+        // Drawn as the extension draws it (`SurfacePresentation`), inside the system's margins.
+        let surface = Surface.drawn(node: node, context: context, tint: nil, tap: nil)
+        let view = SurfacePresentation(surface: surface)
             .padding(family.isAccessory ? 0 : 16)
             .frame(width: size.width, height: size.height)
-            .background(Theme.surface)
+            .background(SurfacePresentation.containerColor(surface))
         let renderer = ImageRenderer(content: drawn(view, dark: dark))
         renderer.scale = scale
         return try XCTUnwrap(renderer.cgImage, "\(family.rawValue) rendered to nothing")

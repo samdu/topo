@@ -926,7 +926,7 @@ suite_scripts() {
     names=()
     started=()
     for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload hub-dev-build hub-release hub-mind \
-                suite-gate ci-require-tests check-built-plist check-identity check-app-ids check-built-assets maps-opens-nothing places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
+                suite-gate ci-require-tests check-built-plist check-identity check-app-ids check-built-assets maps-opens-nothing widget-extension-layout places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
                 model-manifest review-prompt review-cap review-carry validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall buildbot \
                 fetch-yq; do
       if [ ! -x "scripts/tests/$test-test.sh" ]; then
