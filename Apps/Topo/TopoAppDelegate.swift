@@ -1,3 +1,4 @@
+import TopoCore
 import UIKit
 import UserNotifications
 
@@ -33,7 +34,14 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UN
         let request = response.notification.request
         guard let tap = NoticeTaps.line(category: request.content.categoryIdentifier, notification: request.identifier,
                                         action: response.actionIdentifier, userInfo: request.content.userInfo, at: Date()) else { return }
-        try? SurfaceStore.shared()?.appendNoticeTap(tap)
+        // A tap not kept is said, by its ids alone, so `topo log` tells it from one never made.
+        guard let store = SurfaceStore.shared() else {
+            TopoLog(.tools).notice("notice tap not kept: no app group (\(tap.notice) \(tap.button ?? "-") \(tap.kind))")
+            return
+        }
+        do { try store.appendNoticeTap(tap) } catch {
+            TopoLog(.tools).notice("notice tap not kept (\(tap.notice) \(tap.button ?? "-") \(tap.kind)): \(CloudLog.code(error))")
+        }
     }
 
     /// A notification `topo notify` scheduled, come due with the app in front: shown as it would
