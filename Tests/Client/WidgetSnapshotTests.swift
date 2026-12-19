@@ -492,12 +492,43 @@ final class WidgetSnapshotTests: XCTestCase {
         }
     }
 
+    private static let still = Date(timeIntervalSince1970: 1_907_150_400)
+
+    /// #1056 itself: `topo widget example`'s medium widget, drawn whole at the medium size. The
+    /// ink "19°" adds is apart from the ink each drawn x label adds, and "06" and "24", which it
+    /// is nowhere near, are drawn. Which labels are drawn is said in the log.
+    func testTheExamplesMarkerPrintsOverNoLabel() throws {
+        let document = WidgetDocument.read(WidgetSlotEdits.example).document
+        let tree = try XCTUnwrap(document.tree(for: .systemMedium))
+        guard case .stack(var root) = tree, case .chart(let chart) = root.children.last else { return XCTFail("the example's chart moved") }
+        func with(_ change: (inout WidgetNode.Chart) -> Void) -> WidgetNode {
+            var changed = chart
+            change(&changed)
+            root.children[root.children.count - 1] = .chart(changed)
+            return .stack(root)
+        }
+        let medium = try XCTUnwrap(Self.families.first { $0.0 == .systemMedium }?.1)
+        let words = try added(in: with { _ in }, past: with { $0.markers[0].text = nil }, family: .systemMedium, size: medium)
+        XCTAssertFalse(words.isNull, "the example's marker draws no words")
+        var drawn: [String] = []
+        for (index, label) in chart.x.labels.enumerated() {
+            // The ink this label adds to the whole widget: none where it is not drawn.
+            let ink = try added(in: with { _ in }, past: with { $0.x.labels.remove(at: index) }, family: .systemMedium, size: medium)
+            if !ink.isNull {
+                drawn.append(label.text)
+                XCTAssertFalse(ChartMarks.overlap(ink, words), "19° at \(words) prints over \(label.text) at \(ink)")
+            }
+            if index == 0 || index == chart.x.labels.count - 1 { XCTAssertFalse(ink.isNull, "\(label.text) was not drawn") }
+        }
+        print("EXAMPLE-LABELS: drawn \(drawn), words at \(words)")
+    }
+
     /// Where `node` draws ink that `base`, the same tree less something, does not: the box of the
     /// pixels that differ, in points from the widget's padding.
-    private func added(in node: WidgetNode, past base: WidgetNode) throws -> CGRect {
-        let size = CGSize(width: 170, height: 170)
-        let image = try Self.render(node, family: .systemSmall, size: size, dark: false)
-        let with = Self.pixels(image), without = Self.pixels(try Self.render(base, family: .systemSmall, size: size, dark: false))
+    private func added(in node: WidgetNode, past base: WidgetNode, family: WidgetFamilyName = .systemSmall,
+                       size: CGSize = CGSize(width: 170, height: 170)) throws -> CGRect {
+        let image = try Self.render(node, family: family, size: size, dark: false, now: Self.still)
+        let with = Self.pixels(image), without = Self.pixels(try Self.render(base, family: family, size: size, dark: false, now: Self.still))
         var (left, right, top, bottom) = (Int.max, Int.min, Int.max, Int.min)
         for y in 0..<image.height {
             for x in 0..<image.width {
