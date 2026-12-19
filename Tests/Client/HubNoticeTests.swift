@@ -28,6 +28,13 @@ final class HubNoticeTests: XCTestCase {
 
     /// The push names the notice by `head`'s first item and the buttons by their place, with their
     /// flags, so the extension and the watch set `hub-….1` and `hub-….2`.
+    /// With Topo in front a hub notice is shown as any notification is, with its buttons: only a
+    /// reply's alert is kept off the screen, since the reply is already on it.
+    func testAHubNoticeIsShownWithTopoInFront() {
+        XCTAssertFalse(ReplyPush.isReply(push(fields)))
+        XCTAssertNotNil(NoticeButtons.read(hubPush: push(fields)))
+    }
+
     func testAHubPushNamesItsButtonsByPlace() throws {
         let read = try XCTUnwrap(NoticeButtons.read(hubPush: push(fields)))
         XCTAssertEqual(read.notice, "hub-1a2b3c4d")
@@ -157,6 +164,8 @@ final class HubNoticeTests: XCTestCase {
         // The push's own words and lists, the most a notice sends, well inside the 4 KB.
         let pushed = [most.title, most.body, most.head, most.titles, most.flags].map(\.utf8.count).reduce(0, +)
         XCTAssertLessThan(pushed, 1_200)
+        // The bounds themselves, whatever characters fill them: two alert fields and three lists.
+        XCTAssertLessThan(2 * Notice.alertByteLimit + 3 * Notice.listLimit, 1_200)
         // A real hub's id is `mac-` and a UUID; with slice 5's expiry and default beside it the
         // head is still within what the push carries whole.
         let realHub = "mac-" + UUID().uuidString.lowercased()

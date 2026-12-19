@@ -220,7 +220,7 @@ struct AlertTool: Tool {
             // The save may have landed: a second send would be a second notice.
             return .failed("topo: iCloud did not answer in time, so the notification may or may not have been sent; sending it again may show it twice\n")
         } catch RecordDatabaseError.rejected {
-            return .failed("topo: iCloud refused the notification (a store without the Notice type refuses a notice until it is deployed)\n")
+            return .failed("topo: iCloud refused the notification (with buttons, a store without the Notice type deployed refuses it)\n")
         } catch {
             return .failed("topo: iCloud could not be reached for the notification\n")
         }
