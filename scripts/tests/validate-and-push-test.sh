@@ -1161,6 +1161,17 @@ is "a host named: topo_ui's one status names both Macs, the quiet part's first" 
 is "a host named: a description too long for its path names the logs' Mac alone" "$(grep -c "context=local/topo_ui .*description=topo_ui passed, .*; logs on $this_mac\$" "$GH_CALLS")" 1
 is "a host named: neither part is asked of the Mac as topo_ui, nor the microphone's at all" "$(grep -c '^laptop bash -s .* topo_ui\(:mic\)\{0,1\} ' "$SSH_CALLS")" 0
 [ -f "$TOPO_VALIDATE_LOGS/$sha"/*/laptop/suites.txt ] && ok "a host named: its results are in the run's logs" || fail "a host named: no results from it in the logs"
+# The same split under a Mac with a long name: too long even with that Mac alone, topo_ui's
+# status is cut at its end and still says what ran on each Mac.
+scratch host-long Apps/Client/SettingsView.swift
+mkdir -p "$work/host-long/home" "$work/host-long/bin"
+long_mac="$(printf 'l%.0s' $(seq 63))"
+printf '#!/bin/sh\necho %s\n' "$long_mac" > "$work/host-long/bin/hostname"
+chmod +x "$work/host-long/bin/hostname"
+HOME="$work/host-long/home" TOPO_VALIDATE_LOGS="$work/host-long/home/Library/Logs/topo-validate" TOPO_VALIDATE_HOSTS=laptop PATH="$work/host-long/bin:$PATH" validate
+is "a host named, this Mac's name long: exits 0" "$status" 0
+is "a host named, this Mac's name long: none over 140 characters" "$(sed -n 's/.* -f description=//p' "$GH_CALLS" | awk '{ if (length($0) > 140) n++ } END { print n + 0 }')" 0
+is "a host named, this Mac's name long: topo_ui's status still names both Macs and what ran, cut at its end" "$(grep -c "context=local/topo_ui .*description=topo_ui passed, fast lane, 0 min on laptop + 0 on $long_mac;.*\.\.\.\$" "$GH_CALLS")" 1
 # The full lane: the real ear rides on the two parts' one success.
 scratch host-ear Apps/Client/SettingsView.swift
 TOPO_VALIDATE_HOSTS=laptop validate --suites topo_ui --lane full
