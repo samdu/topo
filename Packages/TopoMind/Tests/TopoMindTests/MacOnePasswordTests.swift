@@ -306,8 +306,7 @@ private struct Scratch {
     /// `ps` on the task's thread, and `swift test` runs on a one-thread pool in validation
     /// (`mac-suite.sh`), where every other task in the process waits while it runs: a `for … where`
     /// loop goes on looking, with no suspension, for every pass left once its condition fails,
-    /// about ten seconds of `ps` on a Mac with a thousand processes, which holds back every other
-    /// test's waits and bounds as long.
+    /// about ten seconds of `ps` on a Mac with a thousand processes, every other task held back.
     static func waitForProcesses(mentioning text: String, count: Int = 1) async throws {
         for _ in 0..<200 {
             if try processes(mentioning: text).count >= count { return }
