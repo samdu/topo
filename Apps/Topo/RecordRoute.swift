@@ -13,8 +13,8 @@ import TopoCore
 /// state (`available`, `restricted`, `temporarilyUnavailable`) is CloudKit, as is any install
 /// that has decided its role without a file: a phone that has been on iCloud and is signed out
 /// of it later stays on iCloud, whose refusal says so, rather than starting a second log on the
-/// phone. A status CloudKit cannot give (`couldNotDetermine`, a throw) decides nothing: it is
-/// asked again, backing off, and every call waits for an answer rather than failing for want of
+/// phone. A status CloudKit cannot give (`couldNotDetermine`, a throw, or an ask that has not
+/// answered within `accountPatience`) decides nothing: it is asked again, backing off, and every call waits for an answer rather than failing for want of
 /// one, so the first reads' bound (`RoleSelector.firstReadBound`) runs out on it as on a store
 /// that has not answered, and nothing is claimed or kept over a store nobody chose.
 ///
@@ -28,6 +28,7 @@ actor RecordRoute {
     private let decided: @Sendable () -> Bool
     private let account: @Sendable () async throws -> CKAccountStatus
     private let pause: @Sendable (Int) async -> Void
+    private let patience: TimeInterval
     private var resolving: Task<Resolved, any Error>?
     private var resolved: Resolved?
 
@@ -42,17 +43,25 @@ actor RecordRoute {
         }
     }
 
+    /// How long one ask of the account is given. One that has not answered by then decides
+    /// nothing, as `couldNotDetermine` does, and its answer, when it comes, goes nowhere: the
+    /// route is never left waiting on an ask that does not come back.
+    static let accountPatience: TimeInterval = 10
+
     /// - Parameter pause: the wait before asking the account again, after that many asks that
     ///   decided nothing.
+    /// - Parameter patience: how long one ask is given (`accountPatience`).
     init(file: URL, decided: @escaping @Sendable () -> Bool,
          account: @escaping @Sendable () async throws -> CKAccountStatus,
          pause: @escaping @Sendable (Int) async -> Void = { asked in
              try? await Task.sleep(for: .seconds(min(pow(2, Double(min(asked, 5))), 30)))
-         }) {
+         },
+         patience: TimeInterval = RecordRoute.accountPatience) {
         self.file = file
         self.decided = decided
         self.account = account
         self.pause = pause
+        self.patience = patience
     }
 
     /// The route, once it is decided.
@@ -69,8 +78,8 @@ actor RecordRoute {
 
     private func resolve() async throws -> Resolved {
         if let resolved { return resolved }
-        let task = resolving ?? Task { [file, decided, account, pause] in
-            try await Self.decide(file: file, decided: decided, account: account, pause: pause)
+        let task = resolving ?? Task { [file, decided, account, pause, patience] in
+            try await Self.decide(file: file, decided: decided, account: account, pause: pause, patience: patience)
         }
         resolving = task
         do {
@@ -90,13 +99,13 @@ actor RecordRoute {
     }
 
     private static func decide(file: URL, decided: @Sendable () -> Bool,
-                               account: @Sendable () async throws -> CKAccountStatus,
-                               pause: @Sendable (Int) async -> Void) async throws -> Resolved {
+                               account: @escaping @Sendable () async throws -> CKAccountStatus,
+                               pause: @Sendable (Int) async -> Void, patience: TimeInterval) async throws -> Resolved {
         if FileManager.default.fileExists(atPath: file.path) { return .local(try await open(file)) }
         if decided() { return .cloud }
         var asked = 0
         while true {
-            switch try? await account() {
+            switch await Self.ask(account, within: patience) {
             case .noAccount?:
                 // Read again at the answer: a role kept while the account was being asked, or
                 // one the defaults could not show until now (a launch before first unlock reads
@@ -111,6 +120,31 @@ actor RecordRoute {
                 TopoLog(.cloud).notice("records: the iCloud account could not be told (ask \(asked)); asking again")
                 await pause(asked)
             }
+        }
+    }
+
+    /// The account's status if an ask answers it within `seconds`, and nil for a throw or an ask
+    /// that has not answered by then. The ask is not cancellable, so it is not waited for past the
+    /// bound: its answer, when it comes, goes nowhere.
+    private static func ask(_ account: @escaping @Sendable () async throws -> CKAccountStatus,
+                            within seconds: TimeInterval) async -> CKAccountStatus? {
+        let answered = OSAllocatedUnfairLock(initialState: false)
+        var tasks: [Task<Void, Never>] = []
+        defer { tasks.forEach { $0.cancel() } }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<CKAccountStatus?, Never>) in
+            let answer: @Sendable (CKAccountStatus?) -> Void = { status in
+                let first = answered.withLock { done in
+                    defer { done = true }
+                    return !done
+                }
+                if first { continuation.resume(returning: status) }
+            }
+            tasks.append(Task { answer(try? await account()) })
+            tasks.append(Task {
+                guard (try? await Task.sleep(for: .seconds(seconds))) != nil else { return }
+                TopoLog(.cloud).notice("records: the iCloud account did not answer within \(Int(seconds)) s")
+                answer(nil)
+            })
         }
     }
 

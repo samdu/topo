@@ -12,9 +12,9 @@ final class RoleSelectorTests: XCTestCase {
     private func defaults() -> UserDefaults { UserDefaults(suiteName: "topo.tests.\(UUID().uuidString)")! }
 
     private func selector(_ database: any RecordDatabase, defaults: UserDefaults? = nil,
-                          signedIn: Bool = false) -> RoleSelector {
+                          signedIn: Bool = false, offline: Bool = false) -> RoleSelector {
         RoleSelector(database: database, device: me, defaults: defaults ?? self.defaults(), isSignedIn: { signedIn },
-                     ensureZone: {})
+                     ensureZone: {}, offline: { offline })
     }
 
     private func lease(_ database: InMemoryRecordDatabase, holder: DeviceID) async throws {
@@ -177,7 +177,7 @@ final class RoleSelectorTests: XCTestCase {
         let s = selector(Failing(), signedIn: true)
         await s.decide()
         XCTAssertEqual(s.role, .primary)
-        XCTAssertNil(s.trouble)
+        XCTAssertNil(s.undecided)
     }
 
     /// #436: iCloud that does not answer leaves the role open, with a login in the keychain or
@@ -197,13 +197,13 @@ final class RoleSelectorTests: XCTestCase {
                                      await bounds.add(bound)
                                      // Run out at once while the store stalls; once it answers, never.
                                      if await slow.answers { try await Task.sleep(for: .seconds(3600)) }
-                                 })
+                                 }, offline: { false })
             await s.decide()
             XCTAssertNil(s.role, "signed in: \(signedIn)")
-            XCTAssertEqual(s.trouble, "iCloud hasn't answered in 5 seconds. Topo will keep asking.")
+            XCTAssertEqual(s.undecided, .notAnswering)
             await s.decide()
             XCTAssertNil(s.role)
-            XCTAssertEqual(s.trouble, "iCloud hasn't answered in 10 seconds. Topo will keep asking.")
+            XCTAssertEqual(s.undecided, .notAnswering)
             let saves = await slow.saves
             XCTAssertEqual(saves, 0, "a read that ran out wrote something")
             let made = await zones.all
@@ -214,7 +214,7 @@ final class RoleSelectorTests: XCTestCase {
             await slow.answer()
             await s.decide()
             XCTAssertEqual(s.role, .viewer, "signed in: \(signedIn)")
-            XCTAssertNil(s.trouble)
+            XCTAssertNil(s.undecided)
             let asked = await bounds.all
             XCTAssertEqual(asked, [5, 10, 20])
         }
@@ -233,10 +233,10 @@ final class RoleSelectorTests: XCTestCase {
                              deadline: { _ in
                                  // Run out only once the lease read is the one waiting.
                                  for _ in 0..<6000 { if await slow.stalled > 0 { break }; try await Task.sleep(for: .milliseconds(5)) }
-                             })
+                             }, offline: { false })
         await s.decide()
         XCTAssertNil(s.role, "a login was taken as the evidence over a lease read that ran out")
-        XCTAssertEqual(s.trouble, "iCloud hasn't answered in 5 seconds. Topo will keep asking.")
+        XCTAssertEqual(s.undecided, .notAnswering)
         let saves = await slow.saves
         XCTAssertEqual(saves, 0)
         let reached = await slow.stalled
@@ -253,7 +253,7 @@ final class RoleSelectorTests: XCTestCase {
                                  })
         await fresh.decide()
         XCTAssertNil(fresh.role)
-        XCTAssertNotNil(fresh.trouble)
+        XCTAssertNotNil(fresh.undecided)
         let staked = await empty.current(Lease.recordID)
         XCTAssertNil(staked, "a claim was staked after the zone ran out")
         let asked = await zone.waiting
@@ -547,7 +547,79 @@ final class RoleSelectorTests: XCTestCase {
         let s = selector(Failing())
         await s.decide()
         XCTAssertNil(s.role)
-        XCTAssertNotNil(s.trouble)
+        XCTAssertEqual(s.undecided, .notAnswering)
+    }
+
+    // Slice 0 of #1068: a first launch with no route says what is the matter, by kind.
+
+    /// Airplane mode: CloudKit answers `networkUnavailable` at once. With no login the role stays
+    /// open, nothing is written, and the trouble is the device being offline, not iCloud silent.
+    func testAReadThatFindsNoNetworkIsOfflineAndDecidesNothing() async throws {
+        for code in [CKError.Code.networkUnavailable, .networkFailure] {
+            let db = InMemoryRecordDatabase()
+            let s = selector(Throwing(db, RecordDatabaseError.unavailable(underlying: CKError(code))))
+            await s.decide()
+            XCTAssertNil(s.role, "\(code)")
+            XCTAssertEqual(s.undecided?.kind, .offline, "\(code)")
+            let lease = await db.current(Lease.recordID)
+            XCTAssertNil(lease, "a claim was staked over a read that found no network")
+        }
+    }
+
+    /// A read that runs out, or iCloud unavailable for another reason, is offline when the device
+    /// has no network path, and iCloud not answering when it has one.
+    func testARunOutIsOfflineOnlyWithNoNetworkPath() async throws {
+        for offline in [true, false] {
+            let s = RoleSelector(database: Stalling(InMemoryRecordDatabase()), device: me, defaults: defaults(),
+                                 isSignedIn: { false }, ensureZone: {}, deadline: { _ in }, offline: { offline })
+            await s.decide()
+            XCTAssertNil(s.role)
+            XCTAssertEqual(s.undecided?.kind, offline ? .offline : .notAnswering, "offline: \(offline)")
+
+            let busy = selector(Throwing(InMemoryRecordDatabase(), RecordDatabaseError.unavailable(underlying: CKError(.serviceUnavailable))),
+                                offline: offline)
+            await busy.decide()
+            XCTAssertEqual(busy.undecided?.kind, offline ? .offline : .notAnswering, "offline: \(offline)")
+        }
+    }
+
+    /// No iCloud account on a route that chose CloudKit, and a refusal, are each said as
+    /// themselves.
+    func testNoAccountAndARefusalAreToldApart() async {
+        let none = selector(Throwing(InMemoryRecordDatabase(), RecordDatabaseError.rejected(underlying: CKError(.notAuthenticated))))
+        await none.decide()
+        XCTAssertNil(none.role)
+        XCTAssertEqual(none.undecided?.kind, .noAccount)
+
+        let refused = selector(Throwing(InMemoryRecordDatabase(), RecordDatabaseError.rejected(underlying: CKError(.permissionFailure))))
+        await refused.decide()
+        XCTAssertNil(refused.role)
+        XCTAssertEqual(refused.undecided?.kind, .failed)
+    }
+
+    /// The loop the root runs while the role is open: a store that finds no network, then
+    /// answers, decides the role on the attempt after it answers, clears the trouble, and asks no
+    /// more once a role is kept.
+    func testKeepDecidingGoesOnByItselfWhenTheRouteReturns() async throws {
+        let db = InMemoryRecordDatabase()
+        let down = Throwing(db, RecordDatabaseError.unavailable(underlying: CKError(.networkUnavailable)))
+        let s = selector(down)
+        let pauses = Slept()
+        await s.keepDeciding(pause: {
+            await pauses.add(0)
+            let count = await pauses.all.count
+            if count == 1 {
+                // The first attempt has failed offline: the screen has its trouble.
+                let kind = await MainActor.run { s.undecided?.kind }
+                XCTAssertEqual(kind, .offline)
+                await down.heal()
+            }
+            if count > 5 { throw CancellationError() }
+        })
+        XCTAssertEqual(s.role, .primary, "the loop stopped before the route returned")
+        XCTAssertNil(s.undecided)
+        let paused = await pauses.all.count
+        XCTAssertEqual(paused, 1, "the loop went on asking after a role was kept")
     }
 }
 
@@ -655,4 +727,22 @@ private func lapsing(_ db: InMemoryRecordDatabase, _ slept: Slept? = nil) -> @Se
 private actor Slept {
     private(set) var all: [TimeInterval] = []
     func add(_ seconds: TimeInterval) { all.append(seconds) }
+}
+
+/// A database that throws `error` on every call until `heal()`, then is `base`.
+private actor Throwing: ForwardingDatabase {
+    let wrapped: InMemoryRecordDatabase
+    let error: any Error
+    nonisolated var base: any RecordDatabase { wrapped }
+    private var healed = false
+    init(_ wrapped: InMemoryRecordDatabase, _ error: any Error) {
+        self.wrapped = wrapped
+        self.error = error
+    }
+    func heal() { healed = true }
+    private func check() throws { if !healed { throw error } }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] { try check(); return try await base.save(records) }
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] { try check(); return try await base.fetch(ids) }
+    func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] { try check(); return try await base.query(query) }
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] { try check(); return try await base.records(ofType: type) }
 }

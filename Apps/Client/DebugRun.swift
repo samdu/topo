@@ -643,7 +643,7 @@ extension DebugRun {
             if takeRefused || Task.isCancelled { return false }
             if role.role == nil, !said {
                 said = true
-                say("role: waiting for the role to be decided\(role.trouble.map { ": \($0)" } ?? "")")
+                say("role: waiting for the role to be decided\(role.undecided.map { ": \($0.words)" } ?? "")")
             }
             try? await Task.sleep(for: poll)
         }

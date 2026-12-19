@@ -8,6 +8,9 @@ import TopoAuth
 /// "advanced" link is where an API key, another provider or a custom endpoint will go.
 struct SignInView: View {
     @Environment(SignIn.self) private var signIn
+    /// Shown, not pressable: a first launch whose role is still open, under the root's line saying
+    /// why (`RootView.Screen.signInHeld`). The guest still gets ready behind it.
+    var held = false
     @State private var webAuth = WebAuth()
     @State private var pasted = ""
 
@@ -75,6 +78,7 @@ struct SignInView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(Theme.teal)
+        .disabled(held)
     }
 
     private var pasteField: some View {

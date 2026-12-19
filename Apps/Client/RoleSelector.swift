@@ -30,7 +30,10 @@ final class RoleSelector {
     }
 
     private(set) var role: Role?
-    /// Why the last attempt to decide did not, in words for the screen.
+    /// Why the last attempt to decide did not, as a kind and in words for the screen
+    /// (`RouteTrouble`): nil until an attempt has run out or failed, and once a role is kept.
+    private(set) var undecided: RouteTrouble?
+    /// Why the last takeover did not go through, in words for the viewer's screen.
     private(set) var trouble: String?
     /// Where a deliberate takeover is, in words, while it runs. Nil otherwise.
     private(set) var taking: String?
@@ -43,6 +46,9 @@ final class RoleSelector {
     private let timing: LeaseTiming
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     private let deadline: @Sendable (TimeInterval) async throws -> Void
+    /// True when the device has no network path now (`NetworkPath`), which says a read that ran
+    /// out or iCloud unavailable as the device being offline.
+    private let offline: @Sendable () -> Bool
     /// Attempts to decide that ran out of time, which lengthen the next one's bound.
     private var ranOut = 0
     nonisolated private static let key = "topo.role"
@@ -62,8 +68,10 @@ final class RoleSelector {
          ensureZone: @escaping @Sendable () async throws -> Void = { try await TopoCloudKit.ensureZone() },
          timing: LeaseTiming = .standard,
          sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
-         deadline: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
+         deadline: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+         offline: @escaping @Sendable () -> Bool = { NetworkPath.shared.offline }) {
         self.deadline = deadline
+        self.offline = offline
         self.database = database
         self.device = device
         self.defaults = defaults
@@ -77,15 +85,19 @@ final class RoleSelector {
     }
 
     /// Decides the role if it is not decided yet. A decision is kept; a failure to read leaves it
-    /// open for the next call, with `trouble` saying why.
+    /// open for the next call, with `undecided` saying why (`RouteTrouble`: offline, iCloud not
+    /// answering, no iCloud account, or the read failed).
     ///
     /// The reads it is decided from — this device's role record, the lease record and, before a
     /// first claim, the zone — are given `firstReadBound(after:)` together, and one that runs out
-    /// is never taken for an answer: the role stays open, nothing is claimed, and `trouble` says
-    /// iCloud has not answered, whether or not the keychain holds a login. The zone is the one
+    /// is never taken for an answer: the role stays open, nothing is claimed, and `undecided` says
+    /// iCloud has not answered, or the device is offline when it has no network path, whether or
+    /// not the keychain holds a login. The zone is the one
     /// write under the bound, and a request that ran out may still land; it is the empty zone a
-    /// claim needs, made again harmlessly at every claim, and decides nobody's role. A read that fails is a different thing, and with
-    /// a login the login is the evidence there is. A read that ran out may be one whose record
+    /// claim needs, made again harmlessly at every claim, and decides nobody's role. A read that
+    /// fails is a different thing, and with a login the login is the evidence there is. That login
+    /// is only ever one the keychain kept from an earlier install: the root holds the sign-in while
+    /// the role is open (`RootView.Screen`), so none is made before a role is kept. A read that ran out may be one whose record
     /// names another device, and a phone and a pad answer no probe, so taking it as that evidence
     /// would make two primaries. The claim itself is the lease's (`PrimaryLease`), which bounds its
     /// own requests.
@@ -101,7 +113,7 @@ final class RoleSelector {
             }
         } catch is RanOut {
             ranOut += 1
-            trouble = "iCloud hasn't answered in \(Int(bound)) seconds. Topo will keep asking."
+            undecided = RouteTrouble.of(nil, ranOut: true, offline: offline())
             return
         } catch {
             // With a login and no record to read, the login is the evidence there is. A journal
@@ -110,7 +122,7 @@ final class RoleSelector {
             if signedIn, !LocalRecordDatabase.isJournalFailure(error) {
                 keep(.primary)
             } else {
-                trouble = TranscriptStore.message(for: error)
+                undecided = RouteTrouble.of(error, offline: offline())
             }
             return
         }
@@ -127,8 +139,19 @@ final class RoleSelector {
             do {
                 keep(try await stake() ? .primary : .viewer)
             } catch {
-                trouble = TranscriptStore.message(for: error)
+                undecided = RouteTrouble.of(error, offline: offline())
             }
+        }
+    }
+
+    /// Asks `decide()` until a role is kept, pausing between attempts, for as long as the caller's
+    /// task runs: the root runs it while the role is open, behind whichever screen it shows, so a
+    /// first launch with no route goes on by itself once the route returns.
+    func keepDeciding(pause: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }) async {
+        while role == nil, !Task.isCancelled {
+            await decide()
+            guard role == nil else { return }
+            do { try await pause() } catch { return }
         }
     }
 
@@ -329,6 +352,7 @@ final class RoleSelector {
     private func keep(_ role: Role) {
         self.role = role
         trouble = nil
+        undecided = nil
         defaults.set(role.rawValue, forKey: Self.key)
     }
 }

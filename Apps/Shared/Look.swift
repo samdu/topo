@@ -52,6 +52,9 @@ struct Look: Equatable, Sendable {
     var setup = Setup()
     /// The row under a person's turn saying what the guest did before it answered.
     var work = Work()
+    /// A first launch while the role is open: the screen that checks iCloud, and the line that
+    /// says what is the matter when it has not answered (`RouteNotice`).
+    var launch = Launch()
 
     init(_ screen: Screen = .current) {
         transcript = Transcript(screen)
@@ -869,6 +872,21 @@ extension Look {
         var font: Font = .body
         static let largestFont: Double = 34
         var ink = Theme.textMuted
+    }
+
+    /// A first launch while the role is open (`DecidingView`, `RouteNotice`).
+    struct Launch: Equatable, Sendable {
+        /// Topo's mark over the checking screen and the waiting one.
+        var markSize: CGFloat = 64
+        /// Between the mark, the spinner and the words.
+        var spacing: CGFloat = 12
+        /// What is the matter and what the person can do, and the checking screen's words.
+        var font: Font = .callout
+        var ink = Theme.textMuted
+        /// The widest the line is set, so it reads as a paragraph on an iPad.
+        var maximumWidth: CGFloat = 320
+        /// Around the line, so it is not set against the screen's edge.
+        var padding: CGFloat = 16
     }
 
     /// The work row (`WorkRow`): closed, one line of a glyph per step and the count of calls;

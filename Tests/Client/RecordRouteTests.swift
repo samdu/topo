@@ -67,6 +67,52 @@ final class RecordRouteTests: XCTestCase {
         }
     }
 
+    /// An ask of the account that never comes back is given its patience and asked again, and
+    /// the route is decided by the ask that answers (#1068, slice 0).
+    func testAnAskThatNeverAnswersIsAskedAgain() async throws {
+        let asks = Asked()
+        let r = RecordRoute(file: file, decided: { false }, account: {
+            _ = await asks.next([.success(.available)])
+            if await asks.count == 1 {
+                // The first ask hangs, as one CloudKit never answers would; let go only when the
+                // bound cancels it, and then a late `noAccount` that must go nowhere.
+                try? await Task.sleep(for: .seconds(3600))
+                return .noAccount
+            }
+            return .available
+        }, pause: { _ in await Task.yield() }, patience: 0.2)
+        let store = try await withThrowingTaskGroup(of: RecordRoute.Store?.self) { group in
+            group.addTask { try await r.store() }
+            group.addTask { try await Task.sleep(for: .seconds(10)); return nil }
+            let first = try await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        XCTAssertEqual(store, .cloud, "the route waited on an ask that never answered")
+        let count = await asks.count
+        XCTAssertEqual(count, 2)
+    }
+
+    /// An ask that ran out and answers `noAccount` late makes no journal: its answer goes
+    /// nowhere, and the next ask decides.
+    func testALateNoAccountFromAnAskThatRanOutMakesNoJournal() async throws {
+        let asks = Asked()
+        let r = RecordRoute(file: file, decided: { false }, account: {
+            _ = await asks.next([.success(.available)])
+            if await asks.count == 1 {
+                try await Task.sleep(for: .milliseconds(600))
+                return .noAccount
+            }
+            return .available
+        }, pause: { _ in try? await Task.sleep(for: .seconds(1)) }, patience: 0.2)
+        let store = try await r.store()
+        XCTAssertEqual(store, .cloud)
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "a late noAccount made a journal")
+        let decided = await r.decidedStore
+        XCTAssertEqual(decided, .cloud)
+    }
+
     /// A route that cannot be told waits; a bounded caller is told `unavailable`, as for a store
     /// that has not answered, never an answer from a store nobody chose.
     func testABoundedCallOnARouteNotDecidedRunsOutAsUnavailable() async throws {
@@ -268,7 +314,7 @@ final class RecordRouteTests: XCTestCase {
                                     device: me, defaults: defaults, isSignedIn: { false }, ensureZone: {})
         await selector.decide()
         XCTAssertEqual(selector.role, .primary)
-        XCTAssertNil(selector.trouble)
+        XCTAssertNil(selector.undecided)
         XCTAssertTrue(RoleSelector.hasDecided(defaults))
         let relaunched = try LocalRecordDatabase(file: file)
         let record = try await relaunched.fetch(Lease.recordID)
@@ -336,7 +382,9 @@ final class RecordRouteTests: XCTestCase {
         await selector.decide()
         XCTAssertNil(selector.role)
         XCTAssertFalse(RoleSelector.hasDecided(defaults))
-        XCTAssertEqual(selector.trouble?.hasPrefix("Topo couldn't read or write the conversation"), true, selector.trouble ?? "nil")
+        XCTAssertEqual(selector.undecided?.kind, .failed)
+        XCTAssertEqual(selector.undecided?.words.hasPrefix("Topo couldn't read or write the conversation"), true,
+                       selector.undecided?.words ?? "nil")
     }
 
     /// On the journal a phone that is signed in is primary by its first claim, as on CloudKit.
