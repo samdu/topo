@@ -281,7 +281,8 @@ final class SlotPollTests: XCTestCase {
         server.answer(b, text: Self.document("from b, late"))
         await server.gate.close()
         let poller = poller()
-        let slow = Task { await poller.refresh(slot: "news", poll: WidgetPoll(url: b, every: 15)) }
+        let late = WidgetPoll(url: b, every: 15)
+        let slow = Task { await poller.refresh(slot: "news", poll: late) }
         for _ in 0..<200 where server.asked.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(try store.setPoll(WidgetPoll(url: a, every: 15), slot: "news"))
         XCTAssertTrue(try store.markPoll(slot: "news", url: a, every: 15, at: clock.now + 1), "a's try, marked meanwhile")
