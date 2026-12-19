@@ -389,8 +389,9 @@ struct ReplyImage: View {
     /// What a Mac's reply's picture at `path` is drawn as now, and whether to ask again, or nil
     /// where the reply is this device's own and the guest reads it. `again` is a row asking again
     /// after a pause, which past the window asks nothing; an appearance past it asks once, with
-    /// the whole patience. An asking begun inside the window asks nothing once the window has
-    /// ended under it, the writer's lookup included, and its fetch is given what is left.
+    /// the whole patience. An asking begun inside the window gives the writer's lookup and the
+    /// record's fetch each what is left of it (`HubReplyImages.bound`), and asks nothing once it
+    /// has ended.
     static func fromWriter(_ path: String, origin: ReplyOrigin, hub: HubReplyImages,
                            again: Bool = false) async -> (drawn: Drawn, again: Bool)? {
         // A hub's reply still streaming reads nothing: its record is asked for once it lands.
@@ -399,7 +400,10 @@ struct ReplyImage: View {
         hub.beginAsking(nonce: origin.nonce, path: path)
         let inside = hub.stillAsking(nonce: origin.nonce, path: path)
         if again, !inside { return windowEnded(path, origin: origin, hub: hub) }
-        switch await hub.writer(of: origin.ref) {
+        guard let lookup = hub.bound(nonce: origin.nonce, path: path, inside: inside) else {
+            return windowEnded(path, origin: origin, hub: hub)
+        }
+        switch await hub.writer(of: origin.ref, within: lookup) {
         case .me:
             return nil
         case .other:
@@ -408,10 +412,9 @@ struct ReplyImage: View {
             // Neither a Mac nor this device until its record is read.
             return (.missing(.notHere), hub.stillAsking(nonce: origin.nonce, path: path))
         case .mac:
-            if inside, !hub.stillAsking(nonce: origin.nonce, path: path) {
+            guard let within = hub.bound(nonce: origin.nonce, path: path, inside: inside) else {
                 return windowEnded(path, origin: origin, hub: hub)
             }
-            let within = inside ? hub.patienceNow(nonce: origin.nonce, path: path) : HubReplyImages.patience
             if case .picture(let data) = await hub.fetch(nonce: origin.nonce, path: path, within: within),
                let image = decoded(data) {
                 return (.picture(image), false)

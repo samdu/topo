@@ -86,13 +86,13 @@ final class HubReplyImages {
     }
 
     /// Who wrote the reply `ref` names.
-    func writer(of ref: TurnRef) async -> Writer {
+    func writer(of ref: TurnRef, within: TimeInterval = HubReplyImages.patience) async -> Writer {
         if ref.device == me() { return .me }
         if let known = kinds[ref.device] { return known ? .mac : .other }
         guard let database = database() else { return .unknown }
         let epoch = login.epoch
         do {
-            let found = try await DeviceDirectory(database: database.answering(within: Self.patience)).device(ref.device)
+            let found = try await DeviceDirectory(database: database.answering(within: min(within, Self.patience))).device(ref.device)
             guard epoch.isCurrent else { return .unknown }
             let mac = found?.kind == .mac
             kinds[ref.device] = mac
@@ -140,12 +140,14 @@ final class HubReplyImages {
         if firstAsked[id] == nil { firstAsked[id] = now() }
     }
 
-    /// How long a fetch of the picture begun now is given: what is left of its window, a second
-    /// at the least, so no fetch carries "On its way" past it by more than that; and `patience`
-    /// past the window, for the one asking an appearance makes then.
-    func patienceNow(nonce: String, path: String) -> TimeInterval {
+    /// How long a request for the picture made now is given, read off the clock once: for an
+    /// asking begun inside the window (`inside`), what is left of it, a second at the least, or
+    /// nil once it has ended, when nothing more is asked; for an appearance begun past it, the
+    /// whole `patience`, for its one asking.
+    func bound(nonce: String, path: String, inside: Bool) -> TimeInterval? {
+        guard inside else { return Self.patience }
         let left = windowLeft(nonce: nonce, path: path)
-        return left > 0 ? min(max(left, 1), Self.patience) : Self.patience
+        return left > 0 ? min(max(left, 1), Self.patience) : nil
     }
 
     /// How long a row waits before it asks again: `every`, cut to what is left of the window, so
