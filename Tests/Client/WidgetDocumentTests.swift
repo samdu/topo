@@ -270,24 +270,24 @@ final class WidgetDocumentTests: XCTestCase {
         for zone in [#""Europe/Lodnon""#, #""PST""#, #""""#, "4"] {
             let reading = read(#"{"kind": "text", "text": "London", "clock": \#(zone), "format": "HH:mm"}"#)
             XCTAssertEqual(reading.notes.count, 1, "\(zone): \(reading.notes)")
-            XCTAssertTrue(reading.notes[0].contains("clock is"), "\(reading.notes)")
-            XCTAssertTrue(reading.notes[0].contains("not a time zone this system knows"), "\(reading.notes)")
-            if zone.hasPrefix("\"") { XCTAssertTrue(reading.notes[0].contains(zone), "the note does not name \(zone): \(reading.notes)") }
+            XCTAssertTrue(reading.notes.first?.contains("clock is") ?? false, "\(reading.notes)")
+            XCTAssertTrue(reading.notes.first?.contains("not a time zone this system knows") ?? false, "\(reading.notes)")
+            if zone.hasPrefix("\"") { XCTAssertTrue(reading.notes.first?.contains(zone) ?? false, "the note does not name \(zone): \(reading.notes)") }
             XCTAssertNil(try clock(reading))
             XCTAssertEqual(try text(reading).text, "London")
         }
         for format in [#""HH:mm:ss""#, #""h:mm:ss a""#, #""hh:mm""#, "24"] {
             let reading = read(#"{"kind": "text", "clock": "Europe/London", "format": \#(format)}"#)
             XCTAssertEqual(reading.notes.count, 1, "\(format): \(reading.notes)")
-            XCTAssertTrue(reading.notes[0].contains("format is not one of HH:mm, H:mm, h:mm a, h:mm"), "\(reading.notes)")
+            XCTAssertTrue(reading.notes.first?.contains("format is not one of HH:mm, H:mm, h:mm a, h:mm") ?? false, "\(reading.notes)")
             XCTAssertEqual(try clock(reading)?.format, .hours24, format)
         }
         let alone = read(#"{"kind": "text", "text": "x", "format": "HH:mm"}"#)
         XCTAssertEqual(alone.notes.count, 1, "\(alone.notes)")
-        XCTAssertTrue(alone.notes[0].contains("format is a clock's"), "\(alone.notes)")
+        XCTAssertTrue(alone.notes.first?.contains("format is a clock's") ?? false, "\(alone.notes)")
         let both = read(#"{"kind": "text", "clock": "UTC", "date": "2026-12-14T20:07:00Z", "dateStyle": "time"}"#)
         XCTAssertEqual(both.notes.count, 1, "\(both.notes)")
-        XCTAssertTrue(both.notes[0].contains("date is not drawn"), "\(both.notes)")
+        XCTAssertTrue(both.notes.first?.contains("date is not drawn") ?? false, "\(both.notes)")
         XCTAssertNil(try text(both).date)
         XCTAssertNotNil(try clock(both))
     }
