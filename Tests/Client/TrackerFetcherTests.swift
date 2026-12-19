@@ -70,7 +70,10 @@ private final class TrackerServer: @unchecked Sendable {
         case .stall:
             break
         case .partial(let declared, let sent, let close):
-            let head = "HTTP/1.1 200 OK\r\nContent-Length: \(declared)\r\n\r\n" + String(repeating: "z", count: sent)
+            // A content type, so URLSession hands over the response without waiting for 512 bytes
+            // to sniff one.
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(declared)\r\n\r\n"
+                + String(repeating: "z", count: sent)
             connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in if close { connection.cancel() } })
         }
     }
