@@ -169,7 +169,8 @@ The images cover every region or family the document fills, plus the fallback a 
 **What is checked how, in slice 2's Proof:**
 
 - **By the suite:** the tiles, the canvas and the files.
-- **On the simulator, in a signed-in run:** that the guest's Claude Code Read shows it a PNG **(guess)**. The same run checks a render made with the app in the background **(guess)**.
+- **On the simulator, in the guest of a simulator of its own** (`simulator-run.sh --userland`, never the shared signed-in one, which a run shuts down): that the preview draws there and the guest's Claude Code Read shows it each PNG **(guess)**.
+- **In slice 4's measurement:** that a render made with the app in the background matches the foreground's (§5), since a hub's preview is where a render runs in a background wake.
 - **On the device:** that the picture matches the live surface (the device box).
 
 ## 5. The surface
