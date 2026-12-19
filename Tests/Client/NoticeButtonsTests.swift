@@ -185,9 +185,10 @@ final class NoticeButtonsTests: XCTestCase {
                     let request = response.notification.request
                     guard let tap = NoticeTaps.line(category: request.content.categoryIdentifier, notification: request.identifier,
                                                     action: response.actionIdentifier, userInfo: request.content.userInfo, at: Date()) else { return }
-                    try? SurfaceStore.shared()?.appendNoticeTap(tap)
-                }
-            """), "the response is not taken, written and answered on the main actor")
+            """), "the response is not taken and answered on the main actor")
+        // The one tap line is written in that same body, and a write that fails is said, not dropped.
+        XCTAssertTrue(source.contains("do { try store.appendNoticeTap(tap) } catch {"), "the tap line is not written there")
+        XCTAssertFalse(source.contains("try? SurfaceStore.shared()?.appendNoticeTap"), "a tap line that fails is dropped unsaid")
         XCTAssertFalse(source.contains("didReceive response: UNNotificationResponse) async"), "the async form answers off the main thread")
     }
 }
