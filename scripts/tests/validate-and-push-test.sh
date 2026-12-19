@@ -1122,6 +1122,22 @@ for long in "$work/describe/$(printf 'l%.0s' $(seq 40))" "$work/describe/$(print
   is "a long logs root (${#long}): each says what ran and names the Mac alone" "$(grep -c "description=.*; logs on $this_mac\$" "$GH_CALLS")" 5
   rm -rf "$work/describe-long"
 done
+# The Mac as the script names it: in lower case, whatever case the Mac answers in, and a name
+# too long for the 140 characters cuts the description's end and keeps what ran.
+for name in Thicc-Boi "$(printf 'L%.0s' $(seq 63))"; do
+  scratch describe-name Apps/Client/Ear.swift
+  mkdir -p "$work/describe-name/bin" "$work/describe-name/home"
+  printf '#!/bin/sh\necho %s\n' "$name" > "$work/describe-name/bin/hostname"
+  chmod +x "$work/describe-name/bin/hostname"
+  lower="$(printf %s "$name" | tr '[:upper:]' '[:lower:]')"
+  HOME="$work/describe-name/home" TOPO_VALIDATE_LOGS="$work/describe-name/home/Library/Logs/topo-validate" PATH="$work/describe-name/bin:$PATH" validate
+  is "a Mac named ${name:0:12} (${#name}): exits 0" "$status" 0
+  is "a Mac named ${name:0:12} (${#name}): none over 140 characters" "$(sed -n 's/.* -f description=//p' "$GH_CALLS" | awk '{ if (length($0) > 140) n++ } END { print n + 0 }')" 0
+  is "a Mac named ${name:0:12} (${#name}): each says what ran" "$(grep -c "description=\(topo_unit\|topo_ui\|others\) passed, full lane, 0 min on $lower\|description=Parakeet heard the fixture on $lower\|description=the microphone part passed on $lower" "$GH_CALLS")" 5
+  is "a Mac named ${name:0:12} (${#name}): never in the case it answered in" "$(grep -c "$name" "$GH_CALLS")" 0
+  [ "$name" != Thicc-Boi ] || is "a Mac named Thicc-Boi: each names its logs on thicc-boi" "$(grep -c "description=.* logs \(thicc-boi:~/Library/Logs/topo-validate/$sha\|on thicc-boi\)\$" "$GH_CALLS")" 5
+  rm -rf "$work/describe-name"
+done
 
 # Another Mac, named: `topo_unit`, `others` and the quiet part of `topo_ui` run there at the
 # commit, the microphone's part here and last, and each status says where.

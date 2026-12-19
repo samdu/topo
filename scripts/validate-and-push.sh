@@ -100,7 +100,7 @@
 #
 # Each status's description says pass or fail, the lane, the minutes and where the logs are:
 # this Mac, by its name, and ~/Library/Logs/topo-validate/<sha>/ on it (the Mac alone where
-# the two would pass GitHub's 140 characters), one directory per run inside it (named for
+# the two would pass GitHub's 140 characters, cut at its end where even that would), one directory per run inside it (named for
 # when the run began, UTC), so a head run again after a red
 # keeps the red run's logs. The ten newest commits are kept, and each one's five newest runs. It exits 0
 # when every suite passed and the statuses are posted, 1 on a red suite, 2 on anything that
@@ -1456,12 +1456,10 @@ fi
 post() {
   local try said="$3${where:+ logs $where}"
   # GitHub keeps 140 characters. Over them, the logs are named by their Mac alone, after what
-  # ran; a description too long even so is the path alone, or its end, which is the commit.
+  # ran, and a description too long even so (a Mac with a long name) is cut at its end, so what
+  # ran is always kept.
   [ "${#said}" -le 140 ] || [ -z "${where-}" ] || said="$3 logs on $host"
-  if [ "${#said}" -gt 140 ]; then
-    said="logs $where"
-    [ "${#said}" -le 140 ] || said="logs ...${where: -132}"
-  fi
+  [ "${#said}" -le 140 ] || said="${said:0:137}..."
   for try in 1 2 3; do
     if gh api --silent -X POST "repos/$repo_slug/statuses/$sha" \
          -f context="$1" -f state="$2" -f description="$said" >/dev/null; then
