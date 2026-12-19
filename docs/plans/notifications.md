@@ -132,7 +132,7 @@ topo notify cancel ID            withdraws it, pending or shown
     - A `turn` is a turn only because the document names one. It is a phone notice's alone.
 - **`--expires SPAN --default ID`:** an unanswered notice is answered `ID`, marked `expired` (*Lifetime*). `ID` is one of the notice's buttons, since a hub notice's push names the default by its position.
 - **`wait`** waits 60 s by default. It answers by reading the record every 2 s, and earlier when the answer's push wakes it. The phone's `topo` call is bounded at 90 s (`ToolService.defaultBound`) and the hub's at 190 s, so 60 s fits both. An asker that will wait longer calls it again.
-- **Reserved titles:** `answer`, `answers` and `wait` join `list`, `cancel`, `delivered` and `settings` as words a notification is not titled.
+- **Reserved titles:** `answer`, `answers` and `wait` join `list`, `cancel`, `delivered`, `settings` and `taps` as words a notification is not titled.
 - **`topo decide`**, the issue comment's name for this, is not a second tool. A decision is `topo notify` with `--action`, and help says so.
 - **The hub's forms** are the same, less `--at` and `--in`, which the hub has never had (`docs/hub.md`), and less `turn`, `url` and `open` (*Both sides*).
 - **A notice the hub sends by remote call** (`topo --device iphone notify`) is held to the hub's forms: no `turn`, `url` or `open`, as Review Focus 8 judges it.
@@ -346,6 +346,8 @@ Hours are an engineer's, and exclude the suites' wall time.
     - The hub's `topo notify --action` sending one.
     - The detail put in the app group when the phone reads the record.
     - The tap still writes only a tap line, on both kinds of notice.
+    - `topo notify taps`, which lists the tap lines (ids, kind and status), so the round can see where a tap landed.
+    - `--unlock` on both sends, setting each button's unlock flag and nothing more, so question 7 has a button to ask with; the judging stays in slice 4.
     - Device boxes: the seven questions of *The category and its buttons*, each worded for the person holding the phone and the watch.
     - The verdict goes to the PM before slice 4 starts, and the plan is amended if the fallback is taken.
 3. **The answer record** (about 6 h).
