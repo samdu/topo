@@ -67,7 +67,7 @@ The logic is in Swift packages under `Packages/`: `TopoCore` (the log, the lease
 | The home-screen and lock-screen widgets, the watch's complications, `topo widget`, the widget extensions | `docs/widgets.md` |
 | Installing on Sam's phone, republishing the install page on merge, TestFlight | `docs/install.md`, `docs/testflight.md` |
 | The janitor: the merge, reruns, the install page, worktrees, what it reports | `docs/janitor.md` |
-| What waits for buddybox and what goes on without it: builds, releases, the janitor | `docs/without-buddybox.md` |
+| What waits for buddybox and what goes on without it: builds, releases, the janitor, a validation begun on a laptop | `docs/without-buddybox.md` |
 | Sprints: the milestone, the labels, the work order and the ledger | `docs/sprints.md` |
 | Icons and the stone | `Design/README.md` |
 | Womble | `Womble/README.md` |
@@ -78,7 +78,7 @@ The process — who plans, who builds, who reviews, and in what order — is `do
 
 - Every change lands as a PR on a `buddy/<topic>` branch from its own worktree, opened as a draft. The description is the contract: what was done, and a **Proof** section as a checklist of what was verified. A test only a physical device can show is an unchecked `- [ ] device: …` box, worded for a person holding the device, or `- [ ] device(2): …` when it wants two independent verifications; the janitor's merge waits until it is ticked.
 - Sam tests a PR once, when it is all ready, so its device build is cut only once the PR is otherwise final: up to date with main, every suite green, its Codex round passed, and no further push planned (`docs/process.md`, *Device checks*). After he ticks a box the PR merges; a push after his test that touches what he tested is a defect to avoid, not a retest to ask for.
-- When a build has device boxes to run, it is one dev build per PR and one issue for the build (`docs/process.md`, *Device checks*): publish with `publish-topo.sh --dev <PR>`, which puts it in that PR's own slot on the install page; open `Build <number> (<commit>)` in samdu/topo-link with a `## check:` section per box; tell the PM the build and the issue, and it cards Sam with both. Topo answers on the issue from the device, and the janitor ticks a box its results verify.
+- When a build has device boxes to run, it is one dev build per PR, or one batch build for several final PRs the PM names, and one issue for the build (`docs/process.md`, *Device checks*): publish with `publish-topo.sh --dev <PR>`, which puts it in that PR's own slot on the install page, or a batch with `publish-topo.sh --integration <batch branch> <PR>...`; open `Build <number> (<commit>)` in samdu/topo-link with a `## check:` section per box; tell the PM the build and the issue, and it cards Sam with both. Topo answers on the issue from the device, and the janitor ticks a box its results verify.
 - One concern per PR; a finding on an open PR is fixed on that branch, never in a second PR.
 - A PR that changes `.github/`, `scripts/review-*` or `scripts/ci-select-*` validates itself, so the janitor never merges it: it needs an admin merge pinned to its reviewed head. Ask the PM for one as soon as its review is clean, saying the head (`docs/process.md`, *Merge*).
 - Push with `scripts/validate-and-push.sh`, from a worktree on buddybox: it runs the suites the commit needs, pushes only a green commit, and posts the result to it, which is what the PR's `test` check reads (`docs/testing.md`). A commit pushed with a bare `git push` has no result and holds its PR red.
