@@ -71,7 +71,6 @@ struct ChatView: View {
     /// How many times `jumpShown` has changed, which a UI suite reads to see a scroll tell the
     /// chat of a crossing and of nothing else.
     @State private var jumpCrossings = 0
-    @State private var jumpProbe: [Double] = [] // PROBE
     #endif
     #if DEBUG
     /// What a tap on a reply's link asked to be opened, over a fixture transcript.
@@ -502,7 +501,6 @@ struct ChatView: View {
                                                         presence: panePresence,
                                                         contentBottom: contentBottomInTranscript,
                                                         jumpCrossings: jumpCrossings,
-                                                        jumpProbe: jumpProbe + [jumpShown ? 1 : 0], // PROBE
                                                         opened: debugOpened,
                                                         guestHome: GuestImages.Mounts.shared.home,
                                                         model: harness.model))
@@ -639,12 +637,6 @@ struct ChatView: View {
                 jumpCrossings += 1
                 #endif
             }
-            #if DEBUG
-            .onScrollGeometryChange(for: [Double].self) { g in // PROBE
-                [g.contentSize.height, g.contentOffset.y, g.contentInsets.top, g.contentInsets.bottom, g.containerSize.height,
-                 g.visibleRect.minY, g.visibleRect.maxY, g.visibleRect.height, g.bounds.minY, g.bounds.height].map(Double.init)
-            } action: { _, now in jumpProbe = now } // PROBE
-            #endif
             .topEdge(in: Self.space) { transcriptTop = $0 }
     }
 
