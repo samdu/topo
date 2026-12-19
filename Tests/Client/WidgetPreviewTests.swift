@@ -65,7 +65,7 @@ final class WidgetPreviewTests: XCTestCase {
         return WidgetTool(judge: WidgetRunJudge(home: nil, tools: { tools }), store: { store }, reloader: { reloader },
                           sync: { sync }, home: { home }, placed: { [] }, askLocal: { [unowned self] in asked.append($0) },
                           appearance: { .light }, canvas: { Self.canvas },
-                          rendered: { [unowned self] in await MainActor.run { onRendered() } })
+                          rendered: { [unowned self] in onRendered() })
     }
 
     private func run(_ tool: WidgetTool, _ arguments: [String]) async -> ToolReply {
@@ -171,11 +171,17 @@ final class WidgetPreviewTests: XCTestCase {
     /// Mutant: the login judged before the render's and the encode's awaits, or not at all.
     func testEndedLoginWritesNothing() async throws {
         let store = store()
+        // An old picture of the tool's own, which a preview's sweep would take: nothing is taken
+        // under a login that ended either.
+        let old = try PreviewFiles.write([("systemSmall", Data("old".utf8))], slot: "demo", at: Date(timeIntervalSinceNow: -8 * 86400), under: home)
+        let oldFile = home.appendingPathComponent(PreviewFiles.folder).appendingPathComponent(try XCTUnwrap(old.first?.split(separator: "/").last.map(String.init)))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -8 * 86400)], ofItemAtPath: oldFile.path)
         onRendered = { [unowned self] in login.end() }
         let reply = await run(tool(store), ["preview", "demo", Self.document])
         XCTAssertEqual(reply.status, ToolReply.failed, reply.text)
         XCTAssertTrue(reply.text.contains("has ended"), reply.text)
-        XCTAssertEqual(pictures, [])
+        XCTAssertEqual(pictures.map(\.lastPathComponent), [oldFile.lastPathComponent], "a picture was written, or the sweep ran, under a login that ended")
+        try FileManager.default.removeItem(at: oldFile)
 
         // A call that carries no login draws nothing.
         onRendered = {}

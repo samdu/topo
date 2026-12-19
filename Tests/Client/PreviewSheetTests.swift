@@ -70,6 +70,10 @@ final class PreviewSheetTests: XCTestCase {
         let phone = PreviewSheet.Canvas.chat(screenWidth: 393, scale: 3)
         XCTAssertEqual(phone.column, 393 - 2 * 16 - 70)
         XCTAssertEqual(phone.maxHeight, 320)
+        // A turned phone or a pad: the transcript stops at its widest line, and the margins and
+        // the room beside Topo's turns come off that, not off the screen.
+        XCTAssertEqual(PreviewSheet.Canvas.chat(screenWidth: 852, scale: 3).column, 672 - 2 * 16 - 70)
+        XCTAssertEqual(PreviewSheet.Canvas.chat(screenWidth: 320, scale: 2).column, 320 - 2 * 16 - 70)
         for canvas in [phone, PreviewSheet.Canvas(column: 400, maxHeight: 320, scale: 2)] {
             for (family, tile) in try fixtures() {
                 let layout = PreviewSheet.layout(tile, on: canvas)

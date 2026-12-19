@@ -30,7 +30,7 @@ struct WidgetTool: Tool {
     var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas = { .phone }
     /// Awaited by a preview once its pictures are drawn and encoded, before the login is judged
     /// and the files written: a test ends the login there.
-    var rendered: @Sendable () async -> Void = {}
+    var rendered: @MainActor @Sendable () async -> Void = {}
 
     static let guestHome = "/home/topo"
     static let imageBytes = WidgetSlotEdits.imageBytes
@@ -169,8 +169,10 @@ struct WidgetTool: Tool {
         case .judged(let done): judged = done
         }
         let document = judged.document, now = now()
+        let judging = judged.notes.map { "refused: \($0)" } + judged.unchecked + judged.unlocks
         if let until = document.until, until <= now {
-            return .refused("topo: until has passed, so the slot would draw the default; nothing was drawn\n")
+            let lines = ["topo: until has passed, so the slot would draw the default; nothing was drawn"] + judging
+            return .refused(lines.joined(separator: "\n") + "\n")
         }
         let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
         let missing = WidgetPreview.missingImages(document, images: images)
@@ -194,10 +196,12 @@ struct WidgetTool: Tool {
         }
         await rendered()
         let home = home()
-        enum Written { case paths([String]), ended, failed(String) }
+        enum Written { case paths([String]), ended, givenUp, failed(String) }
         let written: Written = await MainActor.run {
-            // The login judged with nothing awaited between it and the first write.
+            // The login judged with nothing awaited between it and the first write, and a call
+            // the tool service gave up on writes nothing.
             guard login.isCurrent else { return .ended }
+            guard !Task.isCancelled else { return .givenUp }
             PreviewFiles.sweep(under: home)
             do {
                 return .paths(try PreviewFiles.write(drawn.pictures.map { ($0.surface, $0.png) }, slot: slot, at: now, under: home))
@@ -211,6 +215,7 @@ struct WidgetTool: Tool {
         switch written {
         case .paths(let made): paths = made
         case .ended: return .failed("topo: the login this call came from has ended; nothing was drawn\n")
+        case .givenUp: return .failed("topo: the call was given up on before its pictures were written; nothing was drawn\n")
         case .failed(let why): return .failed("topo: the pictures could not be written: \(why)\n")
         }
         var lines = ["preview: \(slot): nothing was set; topo widget set \(slot) with the same document puts it live"]
@@ -220,9 +225,7 @@ struct WidgetTool: Tool {
         }
         lines += drawn.blank
         lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }
-        lines += judged.notes.map { "refused: \($0)" }
-        lines += judged.unchecked
-        lines += judged.unlocks
+        lines += judging
         let said = lines.joined(separator: "\n") + "\n"
         return judged.notes.isEmpty && drawn.blank.isEmpty ? .ok(said) : .refused(said)
     }

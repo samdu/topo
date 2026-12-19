@@ -165,6 +165,12 @@ final class RemoteCallRunnerTests: XCTestCase {
         XCTAssertEqual(answered.state, .done)
         XCTAssertFalse(widget.entered, "a Mac's preview ran")
         XCTAssertEqual(answered.status, Int64(ToolReply.refused))
+        // With its flag, too.
+        let flagged = try await ask(["widget", "preview", "demo", "{}", "--appearance", "dark"], in: database)
+        await runner.check(via: "push")
+        let flaggedAnswer = try await flagged.value
+        XCTAssertFalse(widget.entered, "a Mac's preview with --appearance ran")
+        XCTAssertEqual(flaggedAnswer.status, Int64(ToolReply.refused))
         // The rest of `widget` is still a Mac's to ask for.
         let listing = try await ask(["widget"], in: database)
         await runner.check(via: "push")

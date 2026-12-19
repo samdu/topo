@@ -29,20 +29,24 @@ enum PreviewSheet {
         var maxHeight: CGFloat
         var scale: CGFloat
 
-        /// The phone's chat as the look draws a reply on a screen `width` points wide: the screen
-        /// less the transcript's margins and the room kept beside Topo's turns, no wider than the
-        /// column's widest. A look the person or the mind tuned may set the column otherwise.
+        /// The phone's chat as the look draws a reply in a window `width` points wide: the
+        /// transcript no wider than its widest line (`TranscriptView`), less its margins and the
+        /// room kept beside Topo's turns. A look the person or the mind tuned may set the column
+        /// otherwise.
         static func chat(screenWidth width: CGFloat, scale: CGFloat, look: Look = Look()) -> Canvas {
             let transcript = look.transcript
-            let column = min(transcript.maximumLineWidth,
-                             width - 2 * transcript.horizontalPadding - transcript.replyTrailingInset)
+            let column = min(transcript.maximumLineWidth, width)
+                - 2 * transcript.horizontalPadding - transcript.replyTrailingInset
             return Canvas(column: max(column, 1), maxHeight: look.markdown.imageMaxHeight, scale: scale)
         }
 
-        /// This phone's screen.
+        /// This phone's chat: its window's width inside the safe area (a split screen's or a
+        /// turned phone's), at the screen's scale.
         @MainActor static var phone: Canvas {
             let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-            return chat(screenWidth: scene?.screen.bounds.width ?? 393, scale: scene?.screen.scale ?? 3)
+            let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+            let width = window.map { $0.bounds.width - $0.safeAreaInsets.left - $0.safeAreaInsets.right }
+            return chat(screenWidth: width ?? scene?.screen.bounds.width ?? 393, scale: scene?.screen.scale ?? 3)
         }
     }
 
@@ -88,7 +92,8 @@ enum PreviewSheet {
         if scale < 1 { first += " · drawn at \(Int((scale * 100).rounded(.down)))%" }
         var lines = [first]
         if !tile.notes.isEmpty { lines.append(tile.notes.joined(separator: "; ")) }
-        if !tile.approximate.isEmpty { lines.append("approximate: " + tile.approximate.joined(separator: "; ")) }
+        // One line each, so none is cut short at the caption's width.
+        lines += tile.approximate.map { "approximate: " + $0 }
         return lines
     }
 
@@ -121,7 +126,8 @@ enum PreviewSheet {
               let ground = image(of: tile.ground.frame(width: size.width, height: size.height), scale: 1) else {
             return .failure(.unrendered)
         }
-        if !inked(alone, over: ground) { return .failure(.blank) }
+        guard let inked = inked(alone, over: ground) else { return .failure(.unrendered) }
+        if !inked { return .failure(.blank) }
         let layout = layout(tile, on: canvas)
         guard let picture = image(of: sheet(tile, layout), scale: canvas.scale) else { return .failure(.unrendered) }
         guard let png = UIImage(cgImage: picture).pngData() else { return .failure(.unrendered) }
@@ -165,10 +171,10 @@ enum PreviewSheet {
     }
 
     /// Whether `image` differs anywhere from `ground`, its background drawn alone, by more than
-    /// `inkTolerance` in a channel.
-    static func inked(_ image: CGImage, over ground: CGImage) -> Bool {
+    /// `inkTolerance` in a channel; nil when the two cannot be compared.
+    static func inked(_ image: CGImage, over ground: CGImage) -> Bool? {
         let drawn = pixels(image), bare = pixels(ground)
-        guard !drawn.isEmpty, drawn.count == bare.count else { return true }
+        guard !drawn.isEmpty, drawn.count == bare.count else { return nil }
         for index in drawn.indices where abs(Int(drawn[index]) - Int(bare[index])) > inkTolerance { return true }
         return false
     }

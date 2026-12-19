@@ -34,7 +34,7 @@ enum WidgetPreview {
     /// What every picture of `family` does not show as the surface will.
     static func approximate(_ family: WidgetFamilyName, node: WidgetNode) -> [String] {
         var what = family.isAccessory
-            ? ["the lock screen draws it in one tint over the wallpaper, not in full colour"]
+            ? ["drawn in full colour; the lock screen tints it"]
             : ["the system's corners and margins"]
         var timed = false
         node.walk { each in
@@ -88,11 +88,12 @@ enum WidgetPreview {
         return (tiles, unfilled)
     }
 
-    /// The names of the images `document` draws that `images` has no picture for, in order.
+    /// The names of the images the tiles of `document` draw that `images` has no picture for, in
+    /// order: the trees of the families drawn here, a family's own or the default's.
     static func missingImages(_ document: WidgetDocument, images: (String) -> Data?) -> [String] {
         var names: [String] = []
-        for family in WidgetFamilyName.allCases {
-            document.families[family]?.walk { node in
+        for (family, _, _) in families {
+            document.tree(for: family)?.walk { node in
                 if case .image(let image) = node, !names.contains(image.name), images(image.name) == nil { names.append(image.name) }
             }
         }

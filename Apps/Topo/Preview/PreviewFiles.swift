@@ -73,9 +73,21 @@ enum PreviewFiles {
         return written.map { "\(guestHome)/\(folder)/\($0)" }
     }
 
-    /// Takes away the pictures over `age` old, and only them.
+    /// Whether `name` is the hidden file `HomeFile.create` writes a picture into before it links
+    /// it under its own name, which an app killed in between leaves behind.
+    static func isPart(_ name: String) -> Bool {
+        guard name.hasPrefix("."), name.hasSuffix(".part") else { return false }
+        return UUID(uuidString: String(name.dropFirst().dropLast(5))) != nil
+    }
+
+    /// How old a write's hidden file is before it is taken for one left behind.
+    static let partLasts: TimeInterval = 60
+
+    /// Takes away the pictures over `age` old, and only them, and a write's hidden files left
+    /// behind.
     static func sweep(under home: URL, olderThan age: TimeInterval = lasts) {
         HomeFile.remove(in: [folder], under: home, olderThan: age, where: isOurs)
+        HomeFile.remove(in: [folder], under: home, olderThan: min(age, partLasts), where: isPart)
     }
 
     /// Takes away every picture a preview made.
@@ -83,7 +95,7 @@ enum PreviewFiles {
         sweep(under: home, olderThan: -1)
     }
 
-    /// Takes the pictures away when `login` ends, as the screen's copies go.
+    /// Takes the pictures away when `login` ends.
     @MainActor static func follow(_ login: LoginLife, home: @escaping @Sendable () -> URL) {
         login.onEnd { forget(under: home()) }
     }

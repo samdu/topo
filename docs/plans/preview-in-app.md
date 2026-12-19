@@ -62,7 +62,7 @@ Each entry is pinned to the test that catches it, in the slice named.
     - `SLOT` is required, so the attributes the budget counts are the start's. `started` is encoded at its longest, so a preview is never judged more leniently than the start that follows it.
     - Pin: `ActivityPreviewTests.previewsWhatStartWouldSend` (slice 3). It runs each of `ActivityTool.examples`, the labels-dropped tracker of `ActivityDocumentTests` and an over-budget document through both. It asserts that the drawn state is the fitted one (no labels) and that the two refusals match.
 2. **The widget's judging.**
-    - `widget preview` runs `set`'s whole judging (`WidgetSlotEdits`): the slot's name, `_default` refused, `slotLimit`, a refused `run` rewritten to `open` with `unlock` set. It draws the document as `set` would keep it.
+    - `widget preview` runs `set`'s whole judging (`WidgetSlotEdits`): the slot's name, `_default` refused, `slotLimit`, a refused `run` rewritten to `open` with its `unlock` cleared. It draws the document as `set` would keep it.
     - The families drawn are those the extension declares (`SurfacePresentation.families`) for which `tree(for:)` gives a tree. Each tile says whether its tree is the family's own or the `default`'s.
     - Pin: `WidgetPreviewTests.judgesAsSet` and `.drawsTheFamiliesSetWould` (slice 2).
 3. **Preview and live drawing differently.**
@@ -75,12 +75,12 @@ Each entry is pinned to the test that catches it, in the slice named.
     - It writes no slot, record (beyond slice 4's own) or app-group file, calls no `SurfaceWrites.expect`, reloads no timeline, asks for no local network access, makes no cue and runs no control.
     - Pin: `ActivityPreviewTests.previewTouchesNothing` and `WidgetPreviewTests.previewTouchesNothing`, over the fake host, the keeper, `SurfaceStore`, `SurfaceWrites` and the reloader (slices 3, 2).
 5. **A preview under an ended login.**
-    - Both tools take the call's mark (`ToolCall.context`). `WidgetTool` takes none today **(code)**, and the preview gains it.
+    - Both tools take the call's mark (`ToolCall.context`). `WidgetTool`'s preview takes it.
     - The mark is judged after the last await, the render's and the PNG encode's included, before the first file is written.
     - Pin: `ActivityPreviewTests.endedLoginWritesNothing` and `WidgetPreviewTests.endedLoginWritesNothing`, ending the login inside the poll and inside the encode (slices 3, 2).
 6. **The files.**
     - Each picture is written through `HomeFile` under `previews/`, named `<UTC to the second>-<slot>-<surface>-<8 random hex>.png`, never over a file already there. A name already taken is drawn again rather than answered with the old path, as `topo photos` does **(code)**.
-    - The tool removes only names of that pattern, one by one with no link followed, never by `HomeFile.clear`, which is only for a folder that holds nothing but the app's own **(code)**. It removes them at the login's end (`LoginLife.onEnd`, as the screen's copies go) and after 7 days.
+    - The tool removes only names of that pattern, one by one with no link followed, never by `HomeFile.clear`, which is only for a folder that holds nothing but the app's own **(code)**. It removes them at the login's end (`LoginLife.onEnd`) and after 7 days.
     - Pin: `PreviewFileTests.twoPreviewsInOneSecondAreTwoFiles`, `.removesOnlyItsOwn` (a guest file of another name left alone) and `.goesWithTheLogin` (slice 2).
 7. **A picture the person cannot read.** Each surface is its own image, drawn on a canvas as wide as the chat's column at that surface's true size, so the column's fit draws it at 1:1. A tile that does not fit is drawn smaller and its caption says by how much: `systemLarge`, taller than `imageMaxHeight`, and on a 393-point phone `systemMedium` too, since the reply column there is 291 points (the screen less the transcript's 16-point margins and the 70 kept beside Topo's replies) **(code)**. Pin: `PreviewSheetTests.canvasIsTheColumn` for every surface (slice 2).
 8. **A blank picture.** A tile with no ink is "preview drew nothing" for its surface, not a file. Pin: `PreviewSheetTests.blankIsAFailure`, with an empty node tree drawn off screen (slice 2).
@@ -115,7 +115,7 @@ The images cover every region or family the document fills, plus the fallback a 
 | Island compact leading, trailing | each within 52.33 × 36.67 (a ceiling; 62.33 wide on a 430-pt phone), drawn as a pair either side of a black pill | yes, pill approximate | `ActivityRegionView.compactBound` **(code)** |
 | Island minimal | within 45 × 36.67 | yes | `minimalBound` **(code)** |
 | Watch small (Smart Stack) | 165 × 72.5 (41 mm), 184 × 80.5 (45 mm) | yes, approximate (below) | #971's `WatchRenderTests.sizes` **(code)** |
-| `systemSmall`, `systemMedium`, `systemLarge` | 170², 364 × 170, 364 × 382 | yes; large drawn at 320/382 | `WidgetSnapshotTests.families` **(code)** |
+| `systemSmall`, `systemMedium`, `systemLarge` | 170², 364 × 170, 364 × 382 | yes; on a 393-point phone medium drawn at about 73% and large at about 64% | `WidgetSnapshotTests.families` **(code)** |
 | `accessoryCircular`, `accessoryRectangular`, `accessoryInline` | 76², 172 × 76, 257 × 26 | yes, colour approximate | `WidgetSnapshotTests.families` **(code)** |
 | Watch `accessoryRectangular`, `accessoryCircular`, `accessoryInline` | per 41/45 mm | yes, approximate (below) | sizes **(guess)**, read from Apple's specifications in slice 3 |
 | Watch `accessoryCorner` | — | **no**: its curved label is the watch face's, so the image says "not drawable here" | **(code: a watch-only family)** |
