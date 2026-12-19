@@ -37,6 +37,19 @@ final class LookDocumentTests: XCTestCase {
                              "the walk found too few fields to be walking the whole look")
     }
 
+    /// How far above the end the way back is offered is read from a quarter of a screen to twenty.
+    func testTheWayBacksLineIsReadInItsRange() {
+        for screens in [0.25, 20] {
+            XCTAssertEqual(LookDocument.read(#"{"composer": {"jumpScreens": \#(screens)}}"#).look.composer.jumpScreens, screens)
+        }
+        for value in ["0.2", "21", "-1", "\"far\"", "null"] {
+            let read = LookDocument.read(#"{"composer": {"jumpScreens": \#(value), "tintOpacity": 0.3}}"#)
+            XCTAssertEqual(read.look.composer.jumpScreens, Look().composer.jumpScreens, value)
+            XCTAssertEqual(read.look.composer.tintOpacity, 0.3, "the good field was taken down with \(value)")
+            XCTAssertEqual(read.notes.count, 1, value)
+        }
+    }
+
     /// The button a screen share is started from stays a size a finger takes.
     func testTheBroadcastButtonStaysInReach() {
         for side in [44.0, 88] {
