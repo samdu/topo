@@ -301,12 +301,13 @@ private struct Scratch {
         }
     }
 
-    /// Waits until `ps` lists `count` processes whose command line names `text`, two seconds at
-    /// most, and returns as soon as it does. Each look runs `ps` on the task's thread, and
-    /// `swift test` runs on a one-thread pool in validation (`mac-suite.sh`), where every other
-    /// task in the process waits while it runs: a `for … where` loop goes on looking, with no
-    /// suspension, for every pass left once the condition fails, about ten seconds of `ps` on a
-    /// Mac with a thousand processes, long enough for another test's bounded wait to run out.
+    /// Waits until `ps` lists at least `count` processes whose command line names `text`, and
+    /// returns as soon as it does, or without failing after 200 looks 10 ms apart. Each look runs
+    /// `ps` on the task's thread, and `swift test` runs on a one-thread pool in validation
+    /// (`mac-suite.sh`), where every other task in the process waits while it runs: a `for … where`
+    /// loop goes on looking, with no suspension, for every pass left once its condition fails,
+    /// about ten seconds of `ps` on a Mac with a thousand processes, which holds back every other
+    /// test's waits and bounds as long.
     static func waitForProcesses(mentioning text: String, count: Int = 1) async throws {
         for _ in 0..<200 {
             if try processes(mentioning: text).count >= count { return }
