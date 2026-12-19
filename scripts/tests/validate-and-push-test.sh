@@ -42,6 +42,11 @@
 #
 # And a shell with no microphone grant is refused a run with topo_ui before it waits for anything.
 #
+# And of this Mac kept out (TOPO_VALIDATE_HERE=off, or here.off): its suites run on a lent Mac and
+# never here; a busy or refusing Mac is waited for, a run that loses its last one or has none
+# exits 2, and one that needs topo_ui is refused before it waits; nothing is pushed or posted then;
+# a hold runs nothing; and its ticket holds up nobody here.
+#
 # And of the line for a slot: runs that wait have it in the order they began, whichever asks
 # oftener or reached the line first; a run's ticket taken from under it is back under its own name; a ticket of a pid
 # that is gone or another's, or one not whole, is removed and holds nobody, and a file that is
@@ -72,7 +77,7 @@ trap 'rm -rf "$work"' EXIT
 # What a session running this may have set for its own run is not this test's: every case
 # names what it means. A wait no case bounds is a minute, so a lock left held fails a case
 # and does not hang the test.
-unset TOPO_VALIDATE_SLOTS TOPO_VALIDATE_HOSTS TOPO_VALIDATE_REPO TOPO_VALIDATE_CACHE TOPO_VALIDATE_LOGS POST_RETRY \
+unset TOPO_VALIDATE_SLOTS TOPO_VALIDATE_HOSTS TOPO_VALIDATE_HERE TOPO_VALIDATE_REPO TOPO_VALIDATE_CACHE TOPO_VALIDATE_LOGS POST_RETRY \
   FAKE_MIC FAKE_DROP FAKE_CHECK_SEQ FAKE_CHECK_TIMES FAKE_SUITE_SLOW FAKE_LSTART FAKE_CHECK_SLOW FAKE_SUITES FAKE_HOLD FAKE_HOLD_SUITE FAKE_LEAVE FAKE_CHECK FAKE_CHECK_ONCE FAKE_LOST_IN FAKE_UNREACHABLE FAKE_POST FAKE_RUN FAKE_TEST_JOB \
   FAKE_SIM_RUNTIME FAKE_SIM_CREATE HOLD_SIM_BOUND FAKE_PS_HOME FAKE_PS_SILENT_PID FAKE_PS_NO_LISTING FAKE_PS_LISTING_FIRST \
   FAKE_PS_HIDE_ALL FAKE_PS_NO_START FAKE_PS_HIDE FAKE_PS_START_ONCE FAKE_PS_HIDE_HELD FAKE_PS_TURN
@@ -1201,6 +1206,82 @@ for case in "not reached|FAKE_UNREACHABLE=laptop" "cannot run it|FAKE_CHECK=no i
   is "a host ${case%%|*}: asked to run a suite at most once" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" "$([ "${case%%|*}" = "not reached" ] && echo 0 || echo 1)"
   rm -rf "$work/host-unusable"
 done
+# Kept out (TOPO_VALIDATE_HERE=off, or here.off in the cache): every suite runs on a lent Mac and
+# none here, a busy or refusing Mac is waited for and never fallen back from, and the wait is the
+# line's allowance; a run that loses its last lent Mac, has none, or needs topo_ui, whose
+# microphone part runs here alone, exits 2 with nothing run, pushed or posted; and a hold runs
+# nothing here.
+here_checkout() { [ -e "$TOPO_VALIDATE_CACHE/slots/1/checkout" ] && echo made || echo none; }
+scratch away Apps/TopoHub/HubModel.swift
+TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out: exits 0" "$status" 0
+is "kept out: the suite ran on the lent Mac" "$(recorded checkout)" "$(there laptop)"
+is "kept out: no checkout here" "$(here_checkout)" none
+is "kept out: pushed and posted, naming the Mac" "$(origin_head):$(posted):$(said_on others)" "$sha:local/others=success :laptop"
+case "$out" in *"on laptop alone, this Mac is kept out of validation (TOPO_VALIDATE_HERE=off)"*) ok "kept out: said" ;; *) fail "kept out: $out" ;; esac
+# By the file, as validate-host.sh writes it.
+scratch away-file Apps/TopoHub/HubModel.swift
+mkdir -p "$TOPO_VALIDATE_CACHE"; : > "$TOPO_VALIDATE_CACHE/here.off"
+TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out by the file: ran on the lent Mac, none here" "$status:$(recorded checkout):$(here_checkout)" "0:$(there laptop):none"
+# The variable set to on wins over the file, as for one run.
+FAKE_UNREACHABLE=laptop TOPO_VALIDATE_HERE=on TOPO_VALIDATE_HOSTS=laptop validate
+is "the file, the variable on: ran here" "$status:$(here_checkout)" "0:made"
+# The Mac not reached: nothing more to run anywhere, so it ends, nothing run here.
+scratch away-lost Apps/TopoHub/HubModel.swift
+FAKE_UNREACHABLE=laptop TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out, the Mac not reached: exits 2, nothing run" "$status:$(recorded suites):$(here_checkout)" "2::none"
+is "kept out, the Mac not reached: nothing pushed or posted" "$(origin_head):$(posted)" ":"
+case "$out" in *"no lent Mac is left to run others (dropped for this run: laptop)"*) ok "kept out, the Mac not reached: said" ;; *) fail "kept out, not reached: $out" ;; esac
+# The Mac refusing the suite: waited for, never run here, until the allowance runs out.
+scratch away-refused Apps/TopoHub/HubModel.swift
+FAKE_CHECK="no iPhone simulator" HOST_RETRY=0 HOST_REFUSED_RETRY=0 LOCK_WAIT=4 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out, the Mac refusing: exits 2 when the wait runs out" "$status" 2
+is "kept out, the Mac refusing: nothing ran here" "$(recorded suites):$(here_checkout)" ":none"
+is "kept out, the Mac refusing: asked again while it waited" "$([ "$(grep -c '^laptop bash -s' "$SSH_CALLS")" -ge 2 ] && echo yes)" yes
+is "kept out, the Mac refusing: nothing pushed or posted" "$(origin_head):$(posted)" ":"
+case "$out" in *"Waiting for a lent Mac (each of laptop is busy or cannot run others now, and this Mac is kept out"*) ok "kept out, the Mac refusing: the wait says why" ;; *) fail "kept out, refusing: $out" ;; esac
+is "kept out, the Mac refusing: no ticket is left" "$(tickets)" ""
+# The Mac busy with another validation: the same.
+scratch away-busy Apps/TopoHub/HubModel.swift
+mkdir -p "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/slots/1"
+lockf -k "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/slots/1/lock" sh -c "echo \$\$ > '$work/away-busy/held'; exec sleep 60" &
+holder=$!
+for _ in $(seq 100); do [ -s "$work/away-busy/held" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+HOST_RETRY=0 LOCK_WAIT=4 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out, the Mac busy: exits 2, nothing run here" "$status:$(recorded suites):$(here_checkout)" "2::none"
+kill "$(cat "$work/away-busy/held")" "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+# No Mac lent: refused before anything.
+scratch away-none Apps/TopoHub/HubModel.swift
+TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS= validate
+is "kept out, no Mac lent: exits 2, nothing run" "$status:$(recorded suites):$(here_checkout)" "2::none"
+case "$out" in *"no Mac is lent"*"kept out of validation"*) ok "kept out, no Mac lent: said" ;; *) fail "kept out, no Mac lent: $out" ;; esac
+# topo_ui: refused before any wait and any Mac is asked, whatever the microphone grant.
+scratch away-ui Apps/Client/SettingsView.swift
+FAKE_MIC=0 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out, topo_ui: exits 2, nothing run" "$status:$(recorded suites)" "2:"
+is "kept out, topo_ui: no Mac asked, nothing posted" "$(grep -c . "$SSH_CALLS"):$(posted)" "0:"
+case "$out" in *"needs topo_ui, whose microphone part runs on buddybox alone"*) ok "kept out, topo_ui: said" ;; *) fail "kept out, topo_ui: $out" ;; esac
+# A value that is neither.
+TOPO_VALIDATE_HERE=no TOPO_VALIDATE_HOSTS=laptop validate
+is "TOPO_VALIDATE_HERE=no: exits 2" "$status" 2
+# A hold runs nothing here.
+scratch away-hold Apps/TopoHub/HubModel.swift
+out="$(cd "$repo" && PATH="$work/bin:$PATH" TOPO_VALIDATE_HERE=off scripts/validate-and-push.sh --hold -- sh -c "echo ran > '$work/away-hold/ran'" 2>&1)" && status=0 || status=$?
+is "kept out, a hold: exits 2, its command not run" "$status:$([ -e "$work/away-hold/ran" ] && echo ran)" "2:"
+# A kept-out run's ticket (`-`) holds up nobody here; a hold's, with no names, does.
+scratch away-ticket Apps/TopoHub/HubModel.swift
+sleep 60 & waiter_pid=$!
+mkdir -p "$TOPO_VALIDATE_CACHE/queue"
+printf '%s\n%s\n%s\n-\n' "$waiter_pid" "$(env LC_ALL=C TZ=UTC ps -o lstart= -p "$waiter_pid")" "away x" > "$TOPO_VALIDATE_CACHE/queue/0000000000000001-$(printf '%07d' "$waiter_pid")"
+LOCK_WAIT=3 TOPO_VALIDATE_HOSTS= validate
+is "a kept-out run's ticket ahead: this run is not held up" "$status:$(here_checkout)" "0:made"
+printf '%s\n%s\n%s\n' "$waiter_pid" "$(env LC_ALL=C TZ=UTC ps -o lstart= -p "$waiter_pid")" "a hold" > "$TOPO_VALIDATE_CACHE/queue/0000000000000001-$(printf '%07d' "$waiter_pid")"
+echo w > "$repo/Apps/TopoHub/w"; g -C "$repo" add -A; g -C "$repo" commit -qm w; sha="$(git -C "$repo" rev-parse HEAD)"
+LOCK_WAIT=3 TOPO_VALIDATE_HOSTS= validate
+is "a hold's ticket ahead: this run waits for it" "$status" 2
+kill "$waiter_pid" 2>/dev/null; wait "$waiter_pid" 2>/dev/null
+rm -rf "$work"/away*
 # The check runs in a login shell, as the suite does: a python3 only the host's profile puts first
 # is the one judged, though the caller's PATH finds a good one.
 scratch host-profile Apps/TopoHub/HubModel.swift
