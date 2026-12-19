@@ -41,9 +41,24 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         SurfaceEntry(date: Date(), surface: Self.surface(slot: configuration.slot, family: WidgetFamilyName(context.family), at: Date()))
     }
 
+    /// A polled slot's fetch is made here, when one is due, before its entries (`SlotPoll`); the
+    /// snapshot never fetches, and draws what is kept.
     func timeline(for configuration: SurfaceConfiguration, in context: Context) async -> Timeline<SurfaceEntry> {
-        Self.timeline(slot: configuration.slot, family: WidgetFamilyName(context.family), now: Date())
+        #if os(iOS)
+        await Self.poll(slot: configuration.slot)
+        #endif
+        return Self.timeline(slot: configuration.slot, family: WidgetFamilyName(context.family), now: Date())
     }
+
+    #if os(iOS)
+    /// The fetch a timeline for `slot` makes first: its own poll's, when it polls, and nothing of
+    /// any other slot's, so two slots fetch two URLs and two widgets on one slot share its fetch.
+    static func poll(slot: String?, store: SurfaceStore? = SurfaceStore.shared(),
+                     poller: (SurfaceStore) -> SlotPoll = { SlotPoll(store: $0) }) async {
+        guard let slot, let store, let poll = store.read(slot: slot)?.document.poll else { return }
+        await poller(store).refresh(slot: slot, poll: poll)
+    }
+    #endif
 
     #if os(watchOS)
     /// A watch face has no configuration sheet, so each slot the watch holds is offered as a
@@ -82,8 +97,9 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     /// ahead, one at each moment its number changes (`minuteMoments`); and one at the slot's
     /// `until` when it has one, after which the default is drawn. The provider is asked again at
     /// the earliest of the caret's last entry, the last of minutes cut at `minuteEntries`, and
-    /// `until`, so what runs past its entries keeps moving under a later `until`. A document with
-    /// none of them, or whose times have all come, is read again only when the app reloads it.
+    /// `until`, so what runs past its entries keeps moving under a later `until`. A polled slot is
+    /// asked again by its poll's next fetch too (`pollDue`). A document with none of them, or
+    /// whose times have all come, is read again only when the app reloads it.
     static func timeline(slot: String?, family: WidgetFamilyName, now: Date,
                          store: SurfaceStore? = SurfaceStore.shared()) -> Timeline<SurfaceEntry> {
         let current = SurfaceEntry(date: now, surface: surface(slot: slot, family: family, at: now, store: store))
@@ -105,6 +121,7 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         let minutes = minuteMoments(current.surface, after: now, before: until ?? .distantFuture)
         moments.formUnion(minutes)
         if minutes.count == minuteEntries, let last = minutes.last { refresh = min(refresh ?? last, last) }
+        if let slot, let store, let due = pollDue(slot: slot, store: store, now: now) { refresh = min(refresh ?? due, due) }
         var entries = [current] + moments.sorted().map { SurfaceEntry(date: $0, surface: current.surface.at($0)) }
         if let until {
             entries.append(SurfaceEntry(date: until, surface: surface(slot: slot, family: family, at: until, store: store)))
@@ -138,6 +155,36 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         return every.count < minuteEntries ? every : moments(of: minuteTimes)
     }
 
+    /// The least time a polled slot's timeline is asked for again in, so a fetch that keeps failing
+    /// asks WidgetKit no more often than this.
+    static let pollLeast: TimeInterval = 60
+
+    /// When a polled slot's next fetch is due: its last try's time and `every` minutes, at least
+    /// `pollLeast` from now; nil for a slot that polls nothing, and on the watch, which fetches none.
+    static func pollDue(slot: String, store: SurfaceStore, now: Date) -> Date? {
+        #if os(watchOS)
+        return nil
+        #else
+        guard let poll = store.read(slot: slot)?.document.poll else { return nil }
+        let last = store.polls()[slot].flatMap { $0.url == poll.url ? $0.attempted : nil } ?? now
+        return max(last.addingTimeInterval(TimeInterval(poll.every * 60)), now.addingTimeInterval(pollLeast))
+        #endif
+    }
+
+    /// What a polled slot draws: the document its poll fetched, with the set document's revision,
+    /// whole-widget `tap`, `until`, `relevant` and `poll`, since a tap is judged against the slot
+    /// and its timeline ends at the slot's `until`.
+    static func drawing(_ polled: WidgetDocument, over set: WidgetDocument) -> WidgetDocument {
+        var drawn = polled
+        drawn.revision = set.revision
+        drawn.tap = set.tap
+        drawn.until = set.until
+        drawn.relevant = set.relevant
+        drawn.relevance = polled.relevance ?? set.relevance
+        drawn.poll = set.poll
+        return drawn
+    }
+
     /// The latest end of a mark still running after `now` in what is drawn, or nil.
     static func markEnd(_ surface: Surface, after now: Date) -> Date? {
         guard case .drawn(let node, _, _, _) = surface else { return nil }
@@ -151,19 +198,25 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     }
 
     /// The slot's tree for `family` while it has one and its `until` has not passed; the default's
-    /// otherwise; signed out when neither is there.
+    /// otherwise; signed out when neither is there. A polled slot draws the document its poll last
+    /// fetched from the URL it polls now (`drawing`), and its set document where none was, or
+    /// where the fetched one has no tree for the family: a poll that fails never takes the
+    /// slot's drawing away.
     static func surface(slot: String?, family: WidgetFamilyName, at date: Date,
                         store: SurfaceStore? = SurfaceStore.shared()) -> Surface {
         guard let store else { return .signedOut }
         for name in [slot, SurfaceStore.defaultSlot].compactMap({ $0 }) {
             guard let reading = store.read(slot: name), reading.readable else { continue }
-            let document = reading.document
+            let set = reading.document
             let isDefault = name == SurfaceStore.defaultSlot
-            if let surface = surface(document: document, slot: name, family: family, at: date,
-                                     images: { store.imageData(slot: name, name: $0) },
-                                     failed: { store.failed(slot: name, revision: document.revision) },
-                                     privateText: isDefault && !family.isAccessory) {
-                return surface
+            let polled = set.poll.flatMap { store.polled(slot: name, url: $0.url) }.map { drawing($0.document, over: set) }
+            for document in [polled, set].compactMap({ $0 }) {
+                if let surface = surface(document: document, slot: name, family: family, at: date,
+                                         images: { store.imageData(slot: name, name: $0) },
+                                         failed: { store.failed(slot: name, revision: document.revision) },
+                                         privateText: isDefault && !family.isAccessory) {
+                    return surface
+                }
             }
         }
         return .signedOut

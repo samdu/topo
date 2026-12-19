@@ -47,6 +47,10 @@ struct WidgetDocument: Equatable, Sendable {
     /// When the slot matters, any one of which makes it so: the watch's Smart Stack brings the
     /// slot up then, placed or not. The phone keeps it and draws nothing from it.
     var relevant: [WidgetRelevant] = []
+    /// Where the phone's widget extension fetches the slot's drawing from, and how often it asks
+    /// to (`SlotPoll`). The document it is a field of is the slot's own, drawn until a fetch
+    /// answers and kept for its `tap`, its `until` and its controls' revision.
+    var poll: WidgetPoll?
 
     /// The tree drawn for `family`: its own, or the document's `default`, its texts cut to the
     /// family's limit, since `default` is read with the home screen's, and on `accessoryInline`
@@ -151,7 +155,12 @@ struct WidgetDocument: Equatable, Sendable {
         var readable: Bool { if case .read = state { true } else { false } }
     }
 
-    static func read(_ text: String, from source: Source = .mind) -> Reading {
+    /// `polled` reads a document a slot's poll fetched (`SlotPoll`): as the mind's, held to the
+    /// byte budget with no revision read, and with nothing a tap or the slot's own timeline is
+    /// judged by, since those are the slot's set document's: a control, `tap`, `until`,
+    /// `relevant` and `poll` are refused with a note, and so is an image, since a polled document
+    /// has no slot of images of its own.
+    static func read(_ text: String, from source: Source = .mind, polled: Bool = false) -> Reading {
         let empty = WidgetDocument()
         // The kept copy is the app's own writing of a document already judged, so only the
         // mind's is held to the byte budget; the node budgets bound both.
@@ -171,6 +180,7 @@ struct WidgetDocument: Equatable, Sendable {
             }
         }
         let reader = WidgetReader(source: source)
+        reader.polled = polled
         let document = reader.document(root)
         guard !document.families.isEmpty else {
             return Reading(document: document, state: .unreadable("draws no family: \(reader.notes.first ?? "families is missing")"),
@@ -181,6 +191,37 @@ struct WidgetDocument: Equatable, Sendable {
 }
 
 // MARK: The values
+
+/// A slot's poll: the https URL the phone's widget extension fetches the slot's document from,
+/// and how often it asks to, in minutes, which the system grants within its budget.
+struct WidgetPoll: Equatable, Sendable {
+    var url: String
+    var every: Int
+
+    static let urlLimit = 512
+    static let minutes: ClosedRange<Int> = 5...1440
+    static let everyDefault = 15
+    /// The whole of one fetch, inside the extension's timeline call (`SlotPoll`): WidgetKit
+    /// documents no bound on that call, only that the system may stop an extension that takes
+    /// too long, and a fetch cut short keeps the last document, so a slow server costs freshness
+    /// and never a drawing.
+    static let deadline: Duration = .seconds(8)
+
+    /// Why `url` is not one a slot polls, or nil: https alone (App Transport Security refuses
+    /// anything else in the extension), a host, on one line, at most `urlLimit` characters, and
+    /// no user or password, since a poll carries no secret.
+    static func refusal(_ url: String) -> String? {
+        guard url.count <= urlLimit else { return "is \(url.count) characters, over the \(urlLimit) a poll's URL may be" }
+        guard !url.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
+            return "is not one line with no spaces"
+        }
+        guard let components = URLComponents(string: url), let scheme = components.scheme else { return "is not a URL" }
+        guard scheme.lowercased() == "https" else { return "is \(scheme), and a poll is https alone" }
+        guard let host = components.host, !host.isEmpty else { return "names no host" }
+        guard !ControlRequest.hasUserinfo(url) else { return "carries a user or a password, and a poll carries no secret" }
+        return nil
+    }
+}
 
 /// One context in which a slot matters, as RelevanceKit names them. A context the running
 /// watchOS lacks is skipped there, not refused here.
@@ -866,6 +907,7 @@ extension WidgetDocument {
         if let tap { object["tap"] = tap.json }
         if let relevance { object["relevance"] = relevance }
         if !relevant.isEmpty { object["relevant"] = relevant.map(\.json) }
+        if let poll { object["poll"] = ["url": poll.url, "every": poll.every] }
         return object
     }
 
@@ -991,6 +1033,8 @@ final class WidgetReader {
     /// no control and no image, since an activity's tap hands on nothing and it has no slot of
     /// images.
     private var activity = false
+    /// Reading a document a slot's poll fetched (`WidgetDocument.read(_:from:polled:)`).
+    var polled = false
 
     init(source: WidgetDocument.Source) {
         self.source = source
@@ -1025,8 +1069,15 @@ final class WidgetReader {
 
     func document(_ root: [String: Any]) -> WidgetDocument {
         var document = WidgetDocument()
-        let known: Set<String> = ["version", "revision", "families", "tint", "until", "tap", "relevance", "relevant"]
+        let known: Set<String> = ["version", "revision", "families", "tint", "until", "tap", "relevance", "relevant", "poll"]
         for key in root.keys.sorted() where !known.contains(key) { note(key, "is not a field of a widget") }
+        if polled {
+            // The slot's own, the set document's: a tap is judged against its controls and its
+            // revision, and its timeline ends at its `until`.
+            for key in ["tap", "until", "relevant", "poll"] where root[key] != nil {
+                note(key, "is the slot's own, kept from the document set on it, and was not read")
+            }
+        }
         if let revision = root["revision"] {
             switch source {
             case .mind: note("revision", "is the app's to write, and was not read")
@@ -1038,10 +1089,10 @@ final class WidgetReader {
         if let tint = root["tint"] {
             if let colour = WidgetColour(tint) { document.tint = colour } else { note("tint", Self.notAColour) }
         }
-        if let until = root["until"] {
+        if !polled, let until = root["until"] {
             if let date = date(until) { document.until = date } else { note("until", Self.notADate) }
         }
-        if let tap = root["tap"] {
+        if !polled, let tap = root["tap"] {
             // The whole widget's tap is a URL the system opens, which carries no intent.
             document.tap = action(tap, "tap", allowing: ["turn", "open"])
         }
@@ -1049,7 +1100,8 @@ final class WidgetReader {
             if let number = finite(relevance), (0...1).contains(number) { document.relevance = number }
             else { note("relevance", "is not a number between 0 and 1") }
         }
-        if let relevant = root["relevant"] { document.relevant = self.relevant(relevant) }
+        if !polled, let relevant = root["relevant"] { document.relevant = self.relevant(relevant) }
+        if !polled, let poll = root["poll"] { document.poll = self.poll(poll) }
         guard let trees = root["families"] else { note("families", "is missing"); return document }
         guard let object = trees as? [String: Any] else { note("families", "is not an object"); return document }
         // The default first, so a family written after it counts against the same budget in a
@@ -1086,6 +1138,39 @@ final class WidgetReader {
             _ = inline(fallback, "families.default, on accessoryInline,")
         }
         return document
+    }
+
+    /// A slot's `poll`, `{"url": "https://…", "every": minutes}`: a URL `WidgetPoll.refusal`
+    /// refuses polls nothing, with a note, and the rest of the document stands; `every` is
+    /// `WidgetPoll.everyDefault` where it is missing, and outside `WidgetPoll.minutes` is the bound.
+    func poll(_ raw: Any, _ path: String = "poll") -> WidgetPoll? {
+        let shape = "{\"url\": \"https://…\", \"every\": minutes}"
+        guard let object = raw as? [String: Any] else {
+            note(path, "is not a poll: \(shape), and the slot polls nothing")
+            return nil
+        }
+        for key in object.keys.sorted() where !["url", "every"].contains(key) { note("\(path).\(key)", "is not a field of a poll") }
+        guard let url = object["url"] as? String else {
+            note("\(path).url", "is missing or not a string, and the slot polls nothing")
+            return nil
+        }
+        if let why = WidgetPoll.refusal(url) {
+            note("\(path).url", why + ", and the slot polls nothing")
+            return nil
+        }
+        var every = WidgetPoll.everyDefault
+        if let raw = object["every"] {
+            let range = WidgetPoll.minutes
+            if let minutes = integer(raw) {
+                every = min(max(minutes, range.lowerBound), range.upperBound)
+                if every != minutes {
+                    note("\(path).every", "is \(minutes) minutes, outside \(range.lowerBound) to \(range.upperBound), and is \(every)")
+                }
+            } else {
+                note("\(path).every", "is not a whole number of minutes, and is \(every)")
+            }
+        }
+        return WidgetPoll(url: url, every: every)
     }
 
     /// `relevant`: at most `relevantLimit` contexts, each read on its own, so one that lies is
@@ -1293,6 +1378,11 @@ final class WidgetReader {
     private func image(_ fields: Fields) -> WidgetNode? {
         guard !activity else {
             fields.note("kind", "is image, and an activity has no images, so it was dropped")
+            fields.skip(["name", "fit", "corner"])
+            return nil
+        }
+        guard !polled else {
+            fields.note("kind", "is image, and a polled document has no images of its own, so it was dropped")
             fields.skip(["name", "fit", "corner"])
             return nil
         }
@@ -1509,6 +1599,11 @@ final class WidgetReader {
     private func control(_ kind: WidgetControl.Kind, _ fields: Fields, depth: Int) -> WidgetNode? {
         guard !activity else {
             fields.note("kind", "is \(kind.rawValue), and an activity draws no control, so it was dropped")
+            fields.skip(["id", "label", "action", "on", "unlock"])
+            return nil
+        }
+        guard !polled else {
+            fields.note("kind", "is \(kind.rawValue), and a polled document draws no control, since a tap is judged against the slot's set document, so it was dropped")
             fields.skip(["id", "label", "action", "on", "unlock"])
             return nil
         }
