@@ -72,7 +72,12 @@
 #      and asked again (a minute on, then every ten), its suites running here meanwhile; one
 #      that is not reached or loses the suite partway is said and runs nothing more of this
 #      validation. Neither is ever a red suite: the suite runs here. A pass counts only when the connection outlived it. A red result the Mac
-#      wrote is red, as this Mac's would be, whatever there made it so.
+#      wrote is red, as this Mac's would be, whatever there made it so. With this Mac kept out
+#      (TOPO_VALIDATE_HERE=off, or here.off in the cache, which `validate-host.sh here off`
+#      writes) nothing runs here: every suite waits for a lent Mac, in the same allowance, out of
+#      the line with a mark in waiting/; a run that needs topo_ui, or has suites and no lent Mac,
+#      is refused before it waits, one that loses its last lent Mac or still has topo_ui's
+#      microphone part when the switch is made exits 2, and a hold is refused, waiting or not.
 #   4. Pushes the commit to its branch on origin, without force, only when every suite passed.
 #      A red suite pushes nothing. --no-push never pushes. A push to a PR that is ready and whose
 #      newest Codex verdict read an earlier head is refused before any suite runs, since it
@@ -191,6 +196,23 @@ fi
 case "$SLOTS" in "" | *[!0-9]* | 0) echo "TOPO_VALIDATE_SLOTS is '$SLOTS': a count of checkouts, one or more" >&2; exit 2 ;; esac
 
 die() { echo "error: $*" >&2; exit 2; }
+# Whether this Mac is kept out of validation: TOPO_VALIDATE_HERE=off for one run, or here.off in
+# the cache while the variable is not set, which `scripts/validate-host.sh here off` writes. Kept
+# out, no suite and no hold runs here: every suite goes to a lent Mac and waits for one, and none
+# comes back here. Read again at each look, as the hosts are.
+case "${TOPO_VALIDATE_HERE-}" in "" | on | off) ;; *) die "TOPO_VALIDATE_HERE is '$TOPO_VALIDATE_HERE': on or off" ;; esac
+here_off() {
+  case "${TOPO_VALIDATE_HERE-}" in
+    off) return 0 ;;
+    on) return 1 ;;
+    *) [ -e "$cache/here.off" ] ;;
+  esac
+}
+if [ -n "${TOPO_VALIDATE_HERE-}" ]; then
+  kept_out="this Mac is kept out of validation (TOPO_VALIDATE_HERE=$TOPO_VALIDATE_HERE)"
+else
+  kept_out="this Mac is kept out of validation ($cache/here.off, which \`scripts/validate-host.sh here on\` takes away)"
+fi
 # When a pid began, as ps's lstart gives it in one zone and one locale whatever the caller's are,
 # so two runs from two sessions read the same words. Empty for a pid that is not running.
 # A command is given its locale through env, never as an assignment of the shell's own: bash
@@ -297,7 +319,7 @@ if [ "$hold" = no ]; then
   # in this worktree would choose here what the workflow does not.
   selectors="$(mktemp -d -t topo-validate-select)" || die "could not make a directory for the commit's selectors."
   # A run's mark on its logs stands until the run is over, its push and its statuses included.
-  trap 'rm -rf "$selectors"; [ -z "${logs-}" ] || rm -f "$logs/running"; [ -z "${ticket-}" ] || rm -f "$ticket"' EXIT
+  trap 'rm -rf "$selectors"; [ -z "${logs-}" ] || rm -f "$logs/running"; [ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "${away-}" ] || rm -f "$away"' EXIT
   for selector in ci-select-suites.sh ci-select-lane.sh; do
     git show "$sha:scripts/$selector" > "$selectors/$selector" || die "$short has no scripts/$selector."
   done
@@ -372,6 +394,11 @@ if [ "$hold" = no ]; then
     fi
   fi
 
+  # Kept out, topo_ui is refused before any wait: its microphone part runs only on the Mac with
+  # the audio lane, which is this one, and never on a lent Mac (scripts/mac-suite.sh --check).
+  case "$carried: ${chosen[*]-} " in
+    ": "*" topo_ui "*) ! here_off || die "$short needs topo_ui, whose microphone part runs on buddybox alone, and $kept_out. Run it once buddybox takes suites again. Nothing is pushed or posted." ;;
+  esac
   # topo_ui's microphone lane runs here whatever else is named, and hears only with the
   # microphone granted to the process macOS holds responsible for this shell, which over ssh is
   # sshd-keygen-wrapper and never has it (docs/simulator.md). Asked before any wait, so such a
@@ -465,6 +492,9 @@ read_hosts() {  # read_hosts <die|skip>: $hosts, a name that is no ssh alias ref
   set +f
 }
 read_hosts die
+if [ "$hold" = no ] && [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ] && [ -z "$hosts" ] && here_off; then
+  die "no Mac is lent ($cache/hosts names none, or TOPO_VALIDATE_HOSTS is empty) and $kept_out, so nothing can run. Nothing is pushed or posted."
+fi
 ran_on=""   # `<suite>=<host>` lines, for a suite that ran on another Mac
 # Every connection gives up on a Mac that stops answering within a minute, so one that fell
 # asleep is found out and not waited on; and each is a connection of its own, since one
@@ -680,17 +710,35 @@ queue="$cache/queue"
 ticket=""
 wants=""   # the suites' names this run waits to run here, its ticket's fourth line
 mine=""    # the name whose lock this run holds as it asks for a slot
-ticket_in() {
-  local body
-  [ -n "$ticket" ] || ticket="$queue/$(printf '%016d-%07d' "$arrived" "$$")"
+# A run's record in a directory of them, as a ticket is: named for when the run began and its
+# pid, holding the pid, when it began and who it is, then what else is given, one a line. Written
+# whole or not at all: under a name no reader takes for a record, then its own; a record that
+# already says so is left. False when it could not be written.
+record_in() {  # record_in <file> [<line>...]
+  local body dir="${1%/*}"
   body="$(printf '%s\n%s\n%s' "$$" "$(began_of $$)" "$branch $short")"
-  [ -z "$wants" ] || body="$(printf '%s\n%s' "$body" "$wants")"
-  [ "$(cat "$ticket" 2>/dev/null)" != "$body" ] || return 0
-  # Whole or not at all: under a name no reader takes for a ticket, then its own.
-  mkdir -p "$queue" && printf '%s\n' "$body" > "$queue/.new.$$" \
-    && mv -f "$queue/.new.$$" "$ticket" || die "could not take a place in $queue."
+  [ $# -lt 2 ] || body="$(printf '%s\n' "$body" "${@:2}")"
+  [ "$(cat "$1" 2>/dev/null)" != "$body" ] || return 0
+  mkdir -p "$dir" && printf '%s\n' "$body" > "$dir/.new.$$" && mv -f "$dir/.new.$$" "$1"
+}
+record_name() { printf '%016d-%07d' "$arrived" "$$"; }
+ticket_in() {
+  [ -n "$ticket" ] || ticket="$queue/$(record_name)"
+  # shellcheck disable=SC2086 # the names are one line
+  record_in "$ticket" ${wants:+"$wants"} || die "could not take a place in $queue."
 }
 ticket_out() { [ -z "$ticket" ] || rm -f "$ticket"; }
+# A run kept out of this Mac waits for a lent one and for nothing here, so it is not in the line:
+# its mark is in $cache/waiting, a pid, when it began and who it is, as a ticket's first three
+# lines, there while it waits and gone while it asks a Mac. No run reads it, so it holds up
+# nobody here, whatever copy of this script that run is; the janitor reads it as a run waiting.
+# The line's directory is made too, which the wait reads.
+away=""
+away_in() {
+  [ -n "$away" ] || away="$cache/waiting/$(record_name)"
+  mkdir -p "$queue" && record_in "$away" || die "could not mark this run as waiting in $cache/waiting."
+}
+away_out() { [ -z "$away" ] || rm -f "$away"; }
 # Whether a suite's name is free here for a run that waits for it: its lock not held, the one
 # this run holds itself counted free, and no suite of the name on record in a slot. The lock is
 # asked without waiting and let go at once, under the line's lock (queue_in) like every take of
@@ -1010,6 +1058,7 @@ run_here() {
 # nothing else. It is kept as a suite is, so nothing it leaves running holds the slot, and
 # one a SIGKILL of this script left running is on the slot's record for the next run to find.
 if [ "$hold" = yes ]; then
+  ! here_off || die "$kept_out, so a hold runs nothing here. Run it from a worktree on a lent Mac, where it takes that Mac's slot."
   mkdir -p "$cache/slots"
   # The slot's holder goes as the hold ends, however it ends, while its lock is still this
   # run's: the lock itself is the kernel's to drop at exit, and a holder left behind would name a
@@ -1094,8 +1143,11 @@ if [ "$hold" = yes ]; then
   trap 'trap "" TERM INT HUP; [ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "$timer" ] || kill "$timer" 2>/dev/null || true; [ -z "$slot" ] || { rm -f "$slot_dir/group.$$"; release_slot; hold_simulator_gone; }' EXIT
   trap 'exit 143' TERM INT HUP
   while [ -z "$slot" ]; do
+    ! here_off || die "$kept_out, so a hold runs nothing here. Run it from a worktree on a lent Mac, where it takes that Mac's slot."
     if queue_in; then
       take_slot; queue_out
+      # The slot this took is let go by the exit as it ends, should the Mac be kept out since.
+      [ -z "$slot" ] || ! here_off || die "$kept_out, so a hold runs nothing here. Run it from a worktree on a lent Mac, where it takes that Mac's slot."
       [ -n "$slot" ] || waiting "a checkout" "$slot_held"
     else
       waiting "a checkout" "$slot_held" "$QUEUE_WAIT"
@@ -1148,14 +1200,35 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   logs="$commit_logs/$(date -u +%Y%m%dT%H%M%SZ)-$$"
   mkdir "$logs" || die "could not make $logs."
   printf '%s\n%s\n' "$$" "$(began_of $$)" > "$logs/running"
-  echo "Running ${chosen[*]} (lane $lane) at $short${hosts:+, here or on $hosts}; logs in $logs"
+  if here_off; then
+    echo "Running ${chosen[*]} (lane $lane) at $short on $hosts alone, $kept_out; logs in $logs"
+  else
+    echo "Running ${chosen[*]} (lane $lane) at $short${hosts:+, here or on $hosts}; logs in $logs"
+  fi
   started=$SECONDS
 
+  # Whether this Mac is kept out now, in $off: and kept out, a run with nowhere left to run what
+  # it has (its lent Macs all taken back or dropped, or topo_ui's microphone part still to run,
+  # which runs here alone) ends now rather than wait for what cannot come.
+  off=no
+  kept_out_check() {
+    local lost
+    off=no
+    here_off || return 0
+    off=yes
+    case "$remaining" in
+      *" topo_ui "* | *" topo_ui:mic "*) die "topo_ui's microphone part is still to run, which runs on buddybox alone, and $kept_out. Nothing is pushed or posted." ;;
+    esac
+    if [ -z "$hosts" ]; then
+      lost="$(echo $dropped)"
+      die "no lent Mac is left to run $(echo $remaining)${lost:+ (dropped for this run: $lost)}, and $kept_out. Nothing is pushed or posted."
+    fi
+  }
   remaining=" ${chosen[*]} "
   hosts_at=0   # when a host found busy is asked again
   refused_once=""   # the hosts whose --check has refused a suite once already
   while [ "$remaining" != " " ]; do
-    suite=""
+    suite="" look_began=$SECONDS
     # The Macs lent now: one lent since the last look is asked at once. With one named, a
     # topo_ui not yet begun is its two parts: the quiet one, which may leave this Mac as any
     # suite may, and the microphone's, which never does and is the last thing the run does.
@@ -1168,6 +1241,9 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     if [ -n "$hosts" ]; then
       case "$remaining" in *" topo_ui "*) remaining="${remaining/ topo_ui / topo_ui:quiet }topo_ui:mic " ;; esac
     fi
+    # Kept out, nothing runs here, so a run whose lent Macs are all gone (taken back, or dropped
+    # for this run) has nowhere to run what it has left, and ends rather than wait for nothing.
+    kept_out_check
     # Another Mac first, when any is named: the first that is free takes the first suite still
     # to run that may leave this one.
     if [ -n "$hosts" ] && [ "$SECONDS" -ge "$hosts_at" ]; then
@@ -1178,7 +1254,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
           # Out of the line for as long as this takes: the Mac says it is busy on the same
           # connection that would start the suite, and nobody waits here behind a run that
           # is running there.
-          ticket_out
+          ticket_out; away_out
           outcome=0
           run_on "$at" "$candidate" || outcome=$?
           case "$outcome" in
@@ -1198,7 +1274,10 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     for candidate in $remaining; do
       case " $wants " in *" ${candidate%%:*} "*) ;; *) wants="$wants${wants:+ }${candidate%%:*}" ;; esac
     done
-    if [ -z "$suite" ]; then
+    # Read again after asking the Macs, which can take a whole suite: a switch made meanwhile
+    # holds from here. Kept out, the run waits for a lent Mac alone.
+    [ -n "$suite" ] || kept_out_check
+    if [ -z "$suite" ] && [ "$off" = no ]; then
       for candidate in $remaining; do
         # A part of topo_ui holds topo_ui's name here, the lane being one a Mac; and with both
         # parts still to run here they are the suite whole, in one call.
@@ -1240,6 +1319,12 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
           held="$held; $candidate: $(cat "$cache/suite-$name.holder" 2>/dev/null || echo unknown)"
           continue
         fi
+        # And once more holding the line's lock, the last moment before a slot is taken.
+        if here_off; then
+          queue_out; exec 6>&-
+          kept_out_check
+          break
+        fi
         take_slot --line-read
         queue_out
         if [ -n "$slot" ]; then
@@ -1256,8 +1341,17 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     fi
     if [ -z "$suite" ]; then
       # Waiting for a suite's name is waiting in the line too, in this run's own place: its
-      # ticket names what it waits for, and holds nobody up while none of those is free.
-      ticket_in
+      # ticket names what it waits for, and holds nobody up while none of those is free. Kept
+      # out, the run waits for a lent Mac and is out of the line, its mark in $cache/waiting.
+      if [ "$off" = yes ]; then
+        # The look is counted whole, its asks of the lent Macs (each up to a slow connection
+        # and --check) and the pause after them, so the allowance is time on the clock.
+        ticket_out; away_in
+        sleep "$LOCK_POLL"
+        wanted="a lent Mac" held="; each of $hosts is busy or cannot run $(echo $remaining) now, and $kept_out" waited_for="$((SECONDS - look_began))"
+      else
+        away_out; ticket_in
+      fi
       waiting "$wanted" "${held#; }" $waited_for
       continue
     fi
