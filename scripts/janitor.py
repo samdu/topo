@@ -2356,7 +2356,7 @@ class Shell:
 
     def validation_waiting(self):
         """Whether a run waits for a slot on buddybox or holds one: a ticket in
-        the line, or a slot's suite record, whose pid is running and began when
+        the line, a kept-out run's mark in `waiting/`, or a slot's suite record, whose pid is running and began when
         the record says (its second line, `ps -o lstart=` in UTC), as
         validate-and-push.sh reads them, so a pid reused since is no run. A pid
         that is running and whose start `ps` does not answer is read as live,
@@ -2366,6 +2366,11 @@ class Shell:
         queue, slots = os.path.join(cache, "queue"), os.path.join(cache, "slots")
         records = [os.path.join(queue, n) for n in (sorted(os.listdir(queue)) if os.path.isdir(queue) else [])]
         records += [os.path.join(slots, n, "suite") for n in (sorted(os.listdir(slots)) if os.path.isdir(slots) else [])]
+        # A run kept out of buddybox (`validate-host.sh here off`) waits for a lent Mac with its
+        # mark in `waiting/`, out of the line, in the same form as a ticket.
+        waiting = os.path.join(cache, "waiting")
+        records += [os.path.join(waiting, n) for n in (sorted(os.listdir(waiting)) if os.path.isdir(waiting) else [])
+                    if not n.startswith(".")]
         for path in records:
             try:
                 with open(path) as f:
