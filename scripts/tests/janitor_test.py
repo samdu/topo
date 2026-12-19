@@ -1561,6 +1561,11 @@ class DeviceBoxes(unittest.TestCase):
         self.assertEqual(self.ticks([result()], b=build(checks=(("log", 8, HEAD[:7], BOX),))), [], "a PR that is not open")
         self.assertEqual(janitor.build_checks("## check: log\npr: samdu/other#7 at abc1234\nbox: x\n"), {}, "another repository's PR")
         self.assertEqual(janitor.build_checks("## check: log\nbox: x\n"), {}, "no PR line")
+        # A batch build's issue: its intro lists each PR at the head it carried, and each check names its own PR.
+        batch = ("Batch of main at 1234567 on batch/x.\npr: samdu/topo#7 at abc1234\npr: samdu/topo#8 at fedcba9\n\n"
+                 "## check: one\npr: samdu/topo#7 at abc1234\nbox: a\n\n## check: two\npr: samdu/topo#8 at fedcba9\nbox: b\n")
+        self.assertEqual(janitor.build_checks(batch), {"one": {"number": 7, "head": "abc1234", "box": " a"},
+                                                       "two": {"number": 8, "head": "fedcba9", "box": " b"}})
         self.assertEqual(janitor.build_checks("## check: log\npr: samdu/topo#7\nbox: a\n\n## check: log\npr: samdu/topo#7 at abc1234\nbox: b\n"), {},
                          "a name given twice is none, whichever section is whole")
         self.assertEqual(janitor.build_checks("## check: log\npr: samdu/topo#7 at abc1234\n"), {}, "no box line")
