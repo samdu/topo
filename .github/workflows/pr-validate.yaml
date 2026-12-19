@@ -1,7 +1,8 @@
 # The merge gate. No hosted runner runs the suites: they run on buddybox, at
 # the commit being pushed, and scripts/validate-and-push.sh posts each one's
 # result to that commit as a status (`local/topo_unit`, `local/topo_ui`,
-# `local/others`, `local/scripts`, and `local/real_ear` on the full lane). Here `select` says
+# `local/others`, `local/scripts`, `local/real_ear` on the full lane, and
+# `local/mic` when topo_ui's microphone part was called for). Here `select` says
 # which of them the PR's paths need, `test` reads those statuses off the PR
 # head and is red on one that is missing or failed, and Codex reviews every
 # non-draft PR whose `test` is green; its verdict is what gates. `review_gate`
@@ -147,8 +148,14 @@ jobs:
   # suite, `topo_ui`, and in one thing: the full lane fetches Parakeet's
   # models and runs the UI test in which the real ear hears the fixture
   # through the microphone; the fast lane deselects that test by name.
-  # Everything else — the audio loopback, the press tests over the stub and
-  # loading ears, every other suite — runs in both.
+  #
+  # `mic` says whether `topo_ui` takes its microphone part (the press tests,
+  # behind the audio lane on buddybox alone): `true` on the full lane, or when
+  # a changed path is on the press path below (scripts/ci-select-lane.sh again,
+  # over that list), `false` otherwise, and then `topo_ui` is its quiet part
+  # alone, which runs on any Mac. The two lists stand apart: the voice path
+  # picks the lane and the real ear, the press path the press tests, and an
+  # entry on both is on both so that narrowing one leaves the other whole.
   #
   # The suites are the ones the changed paths need
   # (scripts/ci-select-suites.sh against SUITE_RULES below, whose test reads
@@ -175,6 +182,7 @@ jobs:
     outputs:
       lane: ${{ steps.lane.outputs.lane }}
       reason: ${{ steps.lane.outputs.reason }}
+      mic: ${{ steps.lane.outputs.mic }}
       topo_unit: ${{ steps.suites.outputs.topo_unit }}
       topo_ui: ${{ steps.suites.outputs.topo_ui }}
       others: ${{ steps.suites.outputs.others }}
@@ -216,6 +224,47 @@ jobs:
             scripts/mac-suite.sh
             scripts/validate-and-push.sh
             .github/workflows/pr-validate.yaml
+          # The press path: a change to any of these runs topo_ui's
+          # microphone part (MicrophonePressTests, behind the audio lane) on a
+          # fast-lane PR too. The press tests' sources and the harness they
+          # run under. One bash glob per line; `*` crosses `/`.
+          PRESS_PATHS: |
+            Apps/Client/AudioSession.swift
+            Apps/Client/BundleStore.swift
+            Apps/Client/ChatView.swift
+            Apps/Client/Composer.swift
+            Apps/Client/Conversation.swift
+            Apps/Client/DebugRun.swift
+            Apps/Client/Dictation.swift
+            Apps/Client/Ear.swift
+            Apps/Client/Earcons.swift
+            Apps/Client/Endpoint.swift
+            Apps/Client/InputEngine.swift
+            Apps/Client/MascotView.swift
+            Apps/Client/ModelDownloads.swift
+            Apps/Client/ModelHousekeeping.swift
+            Apps/Client/SmartTurn.swift
+            Apps/Client/Speaker.swift
+            Apps/Client/TopoBadge.swift
+            Apps/Client/TranscriptView.swift
+            Apps/Client/Voice.swift
+            Apps/Client/VoiceInput.swift
+            Tests/ClientUI/AccountAlert.swift
+            Tests/ClientUI/ChatReading.swift
+            Tests/ClientUI/MicrophonePressTests.swift
+            Tests/ClientUI/QuietLaneTests.swift
+            Tests/ClientUI/TopoLaunch.swift
+            Tests/Fixtures/*
+            Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+            project.yml
+            scripts/ci-audio-feeder.swift
+            scripts/ci-audio-lane.sh
+            scripts/ci-audio-meter.swift
+            scripts/ci-require-tests.sh
+            scripts/ci-select-lane.sh
+            scripts/mac-suite.sh
+            scripts/validate-and-push.sh
+            .github/workflows/pr-validate.yaml
         run: |
           set -euo pipefail
           # A diff that cannot be read selects full, inside the script.
@@ -225,6 +274,14 @@ jobs:
           reason="$(sed -n 's/^reason=//p' "$RUNNER_TEMP/lane.txt")"
           echo "::notice title=Lane: $lane::$reason"
           echo "**Lane: $lane** — $reason" >> "$GITHUB_STEP_SUMMARY"
+          # The microphone part: the full lane, or a changed path on the press
+          # path. Anything but `fast` over the press path (an unread diff
+          # included) is `true`.
+          press="$(VOICE_PATHS="$PRESS_PATHS" scripts/ci-select-lane.sh --git HEAD^1 HEAD | sed -n 's/^lane=//p')"
+          if [ "$lane" = fast ] && [ "$press" = fast ]; then mic=false; else mic=true; fi
+          echo "mic=$mic" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Microphone part: $mic::lane $lane; press path: $([ "$press" = fast ] && echo untouched || echo touched)"
+          echo "**Microphone part: $mic** — lane $lane; press path $([ "$press" = fast ] && echo untouched || echo touched)" >> "$GITHUB_STEP_SUMMARY"
       - name: Choose the suites
         id: suites
         env:
@@ -362,6 +419,7 @@ jobs:
             scripts/tests/fetch-phonon-test.sh scripts
             scripts/tests/mac-suite-test.sh scripts
             scripts/tests/maps-opens-nothing-test.sh scripts
+            scripts/tests/widget-extension-layout-test.sh scripts
             scripts/tests/places-no-call-test.sh scripts
             scripts/model-manifest.sh others
             scripts/tests/model-manifest-test.sh scripts
@@ -395,13 +453,14 @@ jobs:
   # a red suite out. The suites ran on buddybox before the push, and
   # scripts/validate-and-push.sh posted one commit status per suite to the
   # commit it ran: `local/topo_unit`, `local/topo_ui`, `local/others`,
-  # `local/scripts`, and `local/real_ear` when the UI tests took the full
-  # lane. This job is green
+  # `local/scripts`, `local/real_ear` when the UI tests took the full
+  # lane, and `local/mic` when they took their microphone part. This job is green
   # only when every one of those `select` says the PR needs is `success` on
   # the PR's head (`pull_request.head.sha`, never the merge commit), and it
   # names each that is not. A suite `select` output `false` for needs no
   # status; an output that is neither `true` nor `false`, or a `select` that
-  # did not pass, is red. A lane that is not `fast` requires the real ear's.
+  # did not pass, is red. A lane that is not `fast` requires the real ear's,
+  # and a `mic` that is not `false` the microphone part's.
   #
   # The script posts straight after its push, so a status is normally there
   # before this job starts; it waits STATUS_WAIT seconds for one that is not,
@@ -435,6 +494,7 @@ jobs:
             others=${{ needs.select.outputs.others }}
             scripts=${{ needs.select.outputs.scripts }}
           LANE: ${{ needs.select.outputs.lane }}
+          MIC: ${{ needs.select.outputs.mic }}
           SUITES_REASON: ${{ needs.select.outputs.suites_reason }}
           STATUS_WAIT: "120"
         run: |
@@ -460,6 +520,10 @@ jobs:
           # The real ear, unless select said `fast` in so many words.
           case " $required " in
             *" local/topo_ui "*) [ "$LANE" = fast ] || required="$required local/real_ear" ;;
+          esac
+          # The microphone part, unless select said `false` in so many words.
+          case " $required " in
+            *" local/topo_ui "*) [ "$MIC" = false ] || required="$required local/mic" ;;
           esac
           if [ -z "$required" ]; then
             echo "No suite is needed, so no status is required."

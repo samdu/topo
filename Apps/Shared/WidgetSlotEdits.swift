@@ -64,18 +64,34 @@ struct WidgetSlotEdits: Sendable {
 
     // MARK: Set
 
-    /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
-    /// control's `run` judged by `judge` (a refused one opens Topo instead): the whole document,
-    /// replacing whatever the slot held, whoever wrote it.
-    func set(_ slot: String, _ text: String, judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
-        if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
+    /// A document as `set` judged it, before anything is written: the document as it would be kept
+    /// (a refused `run` rewritten to open Topo, a sensitive one's `unlock` set), the reader's and
+    /// the judge's notes, the runs left unchecked and the controls that ask for unlock.
+    struct Judged {
+        var document: WidgetDocument
+        var notes: [String]
+        var unchecked: [String]
+        var unlocks: [String]
+    }
+
+    enum Judging {
+        case judged(Judged)
+        case answered(ToolReply)
+    }
+
+    /// `set`'s whole judging of `text` for `slot`, which writes nothing: the slot's name
+    /// (`_default` refused), the slot limit counted over the person's slots, the reader, and each
+    /// control's `run` judged by `judge`. The one judging of a set, so whatever else is made of a
+    /// document from it is the document the set would keep.
+    func judge(_ slot: String, _ text: String, judge: (WidgetControl) async -> WidgetRunVerdict) async -> Judging {
+        if let refusal = Self.refusal(slot: slot) { return .answered(.refused("topo: \(refusal)\n")) }
         if !store.slots().contains(slot), store.slots().count >= WidgetDocument.slotLimit {
-            return .refused("topo: there are \(WidgetDocument.slotLimit) slots already; clear one first\n")
+            return .answered(.refused("topo: there are \(WidgetDocument.slotLimit) slots already; clear one first\n"))
         }
         let reading = WidgetDocument.read(text, from: .mind)
         guard case .read = reading.state else {
-            if case .unreadable(let why) = reading.state { return .usage("topo: the document \(why); nothing was written\n") }
-            return .usage("topo: the document could not be read; nothing was written\n")
+            if case .unreadable(let why) = reading.state { return .answered(.usage("topo: the document \(why); nothing was written\n")) }
+            return .answered(.usage("topo: the document could not be read; nothing was written\n"))
         }
         var document = reading.document
         var notes = reading.notes
@@ -98,6 +114,19 @@ struct WidgetSlotEdits: Sendable {
             }
             if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
         }
+        return .judged(Judged(document: document, notes: notes, unchecked: unchecked, unlocks: unlocks))
+    }
+
+    /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
+    /// control's `run` judged by `judge` (a refused one opens Topo instead): the whole document,
+    /// replacing whatever the slot held, whoever wrote it.
+    func set(_ slot: String, _ text: String, judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
+        let judged: Judged
+        switch await self.judge(slot, text, judge: judge) {
+        case .answered(let reply): return reply
+        case .judged(let done): judged = done
+        }
+        let (document, notes, unchecked, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.unlocks)
         if let refused = await expecting([slot], .whole) { return refused }
         let revision: Int
         do {

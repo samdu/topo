@@ -98,6 +98,10 @@ public actor NativeBrain: Brain {
         /// the turn needs it.
         /// Answers whether they went; one that did not is asked again at the next reply.
         public var attachmentsDone: (@Sendable ([String]) async -> Bool)?
+        /// Sends the pictures a reply names beside it (`ReplyPictures`): read before the reply is
+        /// handed back to be appended, saved once it has landed. The hub sets it over its database;
+        /// nil sends none.
+        public var pictures: ReplyPictures?
 
         public static let defaultClaude = URL(fileURLWithPath: NSHomeDirectory()).appending(path: ".local/bin/claude")
 
@@ -222,14 +226,17 @@ public actor NativeBrain: Brain {
                 switch pending.state {
                 case .answered:
                     // Answered and not yet in the log: the same words, not asked again.
+                    await configuration.pictures?.take(pending.text ?? "", nonce: request.nonce)
                     return Reply(text: pending.text ?? "", model: model, context: 0, outputTokens: 0)
                 case .unresolved:
                     throw NativeBrainError.unresolved("this turn was cut off earlier")
                 case .sent, .received:
                     if let resident, !resident.stalled, !resident.process.hasExited, resident.sent.contains(pending.input) {
                         // Still with the process that has it: listened to again, not sent again.
-                        return try await listen(pending.input, begun: pending.state == .received, to: resident.process,
-                                                epoch: epoch, model: model)
+                        let reply = try await listen(pending.input, begun: pending.state == .received, to: resident.process,
+                                                     epoch: epoch, model: model)
+                        await configuration.pictures?.take(reply.text, nonce: request.nonce)
+                        return reply
                     }
                     if pending.state == .received {
                         ledger.pending?.state = .unresolved
@@ -290,11 +297,15 @@ public actor NativeBrain: Brain {
         stages?(.written)
         try current(epoch)
         resident?.sent.insert(id)
-        return try await listen(id, begun: false, to: process, epoch: epoch, model: model)
+        let reply = try await listen(id, begun: false, to: process, epoch: epoch, model: model)
+        // The pictures the reply names are read before it is handed back to be appended.
+        await configuration.pictures?.take(reply.text, nonce: request.nonce)
+        return reply
     }
 
     public func landed(_ reply: Turn, nonce: String) async {
         defer { letAttachmentsGo() }
+        await configuration.pictures?.landed(reply, nonce: nonce)
         guard readLedger(), let pending = ledger.pending, pending.nonce == nonce else { return }
         // Another device's reply under the nonce, for an input never known taken up, counts nothing.
         if pending.state != .sent { count(pending) }
