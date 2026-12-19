@@ -48,7 +48,7 @@ struct SlotPoll: Sendable {
             let reading = WidgetDocument.read(String(decoding: body, as: UTF8.self), polled: true)
             switch reading.state {
             case .read:
-                if (try? store.keepPolled(reading.document, notes: reading.notes + reading.advice.map { "advice: $0" }, slot: slot, url: poll.url, attempted: attempted)) == true {
+                if (try? store.keepPolled(reading.document, notes: reading.notes + reading.advice.map { "advice: \($0)" }, slot: slot, url: poll.url, attempted: attempted)) == true {
                     return
                 }
                 why = "the document could not be kept"
