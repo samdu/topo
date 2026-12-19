@@ -11,7 +11,8 @@
 # `on` stops the crash reporter of the uid it reaches (disabled, then booted out), `off` starts it
 # (enabled, then bootstrapped), each judged by whether it is loaded after and saying one that
 # is not as asked, a Mac refused is left as it was, and `status` says one running under a hold
-# or not running without one, whatever its disable says.
+# or not running without one, whatever its disable says. `here off` writes the file that keeps
+# this Mac out of validation, `status` says it first while it stands, and `here on` takes it away.
 #
 #   scripts/tests/validate-host-test.sh
 set -uo pipefail
@@ -322,5 +323,28 @@ run off stale
 is "off: a record whose hours are up ends nothing" "$(args "$old")" "/usr/bin/caffeinate -dimsu -t 3600"
 kill "$old" 2>/dev/null; wait "$old" 2>/dev/null
 is "nothing this test started is left" "$(holds)" "$before"
+
+# `here off` keeps this Mac out of validation by a file a run reads; `status` says so first while
+# it stands, and nothing of it while it does not; `here on` takes it away. Nothing is asked of
+# any other Mac.
+calls="$(grep -c . "$SSH_CALLS")"
+run here off
+is "here off: exits 0" "$status" 0
+[ -e "$TOPO_VALIDATE_CACHE/here.off" ] && ok "here off: the file stands" || fail "here off: no file: $out"
+run status
+case "$out" in "No suite or hold runs on this Mac while $TOPO_VALIDATE_CACHE/here.off stands"*) ok "status: kept out is said first" ;; *) fail "status, kept out: $out" ;; esac
+case "$out" in *": "*) fail "status, kept out: a colon and space, which the janitor reads as a Mac: $out" ;; *) ok "status: kept out reads as no Mac to the janitor" ;; esac
+run here off
+is "here off again: exits 0, the file still there" "$status:$([ -e "$TOPO_VALIDATE_CACHE/here.off" ] && echo there)" "0:there"
+run here on
+is "here on: exits 0" "$status" 0
+[ ! -e "$TOPO_VALIDATE_CACHE/here.off" ] && ok "here on: the file is gone" || fail "here on: the file stands"
+run status
+case "$out" in *"here.off"*) fail "status, here on: $out" ;; *) ok "status: nothing said of here.off while it is not there" ;; esac
+run here
+is "here with neither: usage" "$status" 2
+run here maybe
+is "here maybe: usage" "$status" 2
+is "here: no other Mac was asked anything" "$(grep -c . "$SSH_CALLS")" "$calls"
 
 [ "$failures" = 0 ] && echo "all passed" || { echo "$failures failure(s)"; exit 1; }
