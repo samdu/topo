@@ -1227,8 +1227,21 @@ class Stuck(unittest.TestCase):
                  {"slot": "pr-9", "commit": "1234567"}, {"slot": "main", "commit": "aaaaaaa"}, "junk",
                  {"slot": "pr-10", "commit": None}]
         prs = [pr(), pr(number=8), pr(number=11), pr(number=10)]
-        self.assertEqual([(p_["number"], c) for p_, c in janitor.decide_slots(prs, slots)], [(7, "2ebe731")])
+        self.assertEqual([(p_["number"], c, sl) for p_, c, sl in janitor.decide_slots(prs, slots)], [(7, "2ebe731", "pr-7")])
         self.assertEqual(janitor.decide_slots(prs, {"x": 1}), [])
+
+    # A batch build carries each PR it lists at that PR's head; the newest build carrying a PR is the one it is tested on.
+    def test_a_batch_build_carries_each_pr_it_lists_at_its_head(self):
+        other = "fedcba9" + "1" * 33
+        batch = {"slot": "integration", "commit": "abcdef0", "prs": [
+            {"pr": 7, "head": other}, {"pr": 8, "head": HEAD}, {"pr": True, "head": HEAD}, {"pr": 12, "head": "nope"}, "junk"]}
+        slots = [batch, {"slot": "pr-7", "commit": HEAD[:7]}, {"slot": "pr-9", "commit": "1234567"}]
+        self.assertEqual(janitor.carried_slots(slots), {7: (other, "integration"), 8: (HEAD, "integration"), 9: ("1234567", "pr-9")})
+        prs = [pr(), pr(number=8), pr(number=12)]
+        self.assertEqual([(p_["number"], c, sl) for p_, c, sl in janitor.decide_slots(prs, slots)], [(7, other, "integration")])
+        # Its own pr-7 build, newer than the batch, is the one #7 is tested on.
+        self.assertEqual(janitor.decide_slots(prs, [slots[1], batch]), [])
+        self.assertEqual(janitor.served_slots(slots), {7: HEAD[:7], 9: "1234567"}, "the batch is no PR's own slot")
 
 
 class TickedFirst(unittest.TestCase):
@@ -1873,7 +1886,9 @@ elif tool == "git":
     if "diff" in a:
         # Exactly what `git diff -z --name-only` writes: each path ended by a NUL, no newline.
         if unknown & set(a[-2:]): print("fatal: bad object", file=sys.stderr); sys.exit(128)
-        if a[-2] in {v.get("commit") for v in S.get("slots", []) if isinstance(v, dict)}:
+        built = {v.get("commit") for v in S.get("slots", []) if isinstance(v, dict)}
+        built |= {p.get("head") for v in S.get("slots", []) if isinstance(v, dict) for p in v.get("prs", []) if isinstance(p, dict)}
+        if a[-2] in built:
             if S.get("slot_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
             sys.stdout.buffer.write(b"".join(os.fsencode(p) + b"\0" for p in S.get("slot_diff", ["Apps/Client/ChatView.swift"]))); sys.exit(0)
         if S.get("hub_unknown"): print("fatal: bad object", file=sys.stderr); sys.exit(128)
@@ -4878,6 +4893,29 @@ class WholePass(unittest.TestCase):
             p, calls = self.run_pass(dict(s, **kw))
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(said(), 0, kw)
+
+    def test_a_pr_in_the_batch_build_has_a_build_and_one_that_moved_past_it_is_said(self):
+        batch = {"slot": "integration", "commit": "abcdef0", "prs": [{"pr": 7, "head": HEAD}]}
+        s = self.scripted(prs=[pr(body="- [x] suite\n- [ ] device: the phone")], runs={HEAD: [run_at(timedelta(hours=3))]},
+                          slots=[batch], gate={HEAD: 0}, final={"7": 0})
+        p, calls = self.run_pass(s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("no dev build", self.texts(), "the batch build carries it")
+        self.assertNotIn("batch build", self.texts(), "at its head")
+        other = "fedcba9" + "1" * 33
+        moved = dict(s, prs=[pr(headRefOid=other, body="- [ ] device: the phone")], runs={other: [run_at(timedelta(hours=3))]},
+                     gate={other: 0}, slot_diff=["Apps/Client/ChatView.swift"])
+        lock = os.path.join(self.work, "github", "topo-ota-dev.pr", "integration.lock")
+        os.makedirs(lock)
+        self.run_pass(moved)
+        self.assertNotIn("batch build", self.texts(), "a batch being cut")
+        os.rmdir(lock)
+        self.run_pass(moved)
+        self.assertIn(f"#7 (buddy/x): the batch build in the integration slot carries it at {HEAD[:7]}, but its head is fedcba9", self.texts())
+        self.assertNotIn("no dev build", self.texts())
+        n = len(Bridge.received)
+        self.run_pass(moved)
+        self.assertNotIn("batch build", self.texts(n), "once a head")
 
     def test_a_slot_whose_pr_has_merged_is_said_once_and_forgotten_with_the_slot(self):
         s = self.scripted(prs=[pr(isDraft=True)], runs={}, slots=[{"slot": "pr-858", "commit": "2653d87"}],
