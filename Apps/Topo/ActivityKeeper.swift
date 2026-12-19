@@ -122,9 +122,9 @@ final class ActivityKitHost: ActivityHost {
     }
 }
 
-/// Fetches a tracker's JSON from where `poll` names: one request on an ephemeral session under an
-/// absolute deadline, no redirect followed, the body read no further than the cap. The URL, the
-/// body and why a fetch failed go nowhere: not a log line, not an answer.
+/// Fetches a tracker's JSON from where `poll` names, through `URLFetch`: one request on an
+/// ephemeral session under an absolute deadline, no redirect followed, the body read no further
+/// than the cap. The URL, the body and why a fetch failed go nowhere: not a log line, not an answer.
 protocol TrackerFetcher: Sendable {
     /// The body of a 2xx within the cap, or nil.
     func fetch(_ url: URL) async -> Data?
@@ -138,65 +138,8 @@ struct URLTrackerFetcher: TrackerFetcher {
     var cap = URLTrackerFetcher.cap
 
     func fetch(_ url: URL) async -> Data? {
-        await Self.fetch(url, deadline: deadline, cap: cap)
+        try? await URLFetch(deadline: deadline, cap: cap).get(url).get()
     }
-
-    private static func fetch(_ url: URL, deadline: Duration, cap: Int) async -> Data? {
-        let request: URLRequest = {
-            var made = URLRequest(url: url)
-            made.httpMethod = "GET"
-            made.setValue("application/json", forHTTPHeaderField: "Accept")
-            return made
-        }()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.waitsForConnectivity = false
-        let seconds = Double(deadline.components.seconds) + Double(deadline.components.attoseconds) / 1e18
-        configuration.timeoutIntervalForRequest = seconds
-        configuration.timeoutIntervalForResource = seconds
-        let session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        return await withTaskGroup(of: Data??.self) { group in
-            group.addTask {
-                do {
-                    let (bytes, response) = try await session.bytes(for: request)
-                    guard let code = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) else { return .some(nil) }
-                    if let length = (response as? HTTPURLResponse)?.expectedContentLength, length > Int64(cap) { return .some(nil) }
-                    var body = Data()
-                    body.reserveCapacity(min(Int(response.expectedContentLength.clamped), cap))
-                    for try await byte in bytes {
-                        body.append(byte)
-                        if body.count > cap { return .some(nil) }
-                    }
-                    return .some(body)
-                } catch {
-                    return Task.isCancelled ? nil : .some(nil)
-                }
-            }
-            group.addTask {
-                try? await Task.sleep(for: deadline)
-                return Task.isCancelled ? nil : .some(nil)
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? nil
-        }
-    }
-
-    /// A 3xx is the answer: the redirect is declined.
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest) async -> URLRequest? {
-            nil
-        }
-    }
-}
-
-private extension Int64 {
-    /// An expected length as a count to reserve: unknown (-1) and absurd ones as 0.
-    var clamped: Int64 { (0...Int64(URLTrackerFetcher.cap)).contains(self) ? self : 0 }
 }
 
 /// Keeps the activities while Topo runs: polls each one's tracker and updates it, ends it when its
