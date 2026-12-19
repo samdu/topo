@@ -3,7 +3,8 @@ import Foundation
 /// One GET of a document another service composes: a request on an ephemeral session (no cache,
 /// no cookies, no waiting for connectivity) under an absolute deadline, no redirect followed, the
 /// body read no further than the cap. A Live Activity's `poll` is fetched through it
-/// (`URLTrackerFetcher`). What it answers on a failure is the failure's kind, never the URL or a
+/// (`URLTrackerFetcher`), and a widget slot's (`SlotPoll`), which takes the body plain alone
+/// (`plain`). What it answers on a failure is the failure's kind, never the URL or a
 /// word of the body.
 struct URLFetch: Sendable {
     /// Why a fetch gave no body.
@@ -12,6 +13,8 @@ struct URLFetch: Sendable {
         case status(Int)
         /// A body, or a declared length, past the cap (bytes).
         case overCap(Int)
+        /// A compressed body where a plain one was asked for (`plain`).
+        case encoded
         /// No whole answer by the deadline (seconds, rounded up).
         case timedOut(Int)
         /// The caller was cancelled before an answer came.
@@ -38,6 +41,7 @@ struct URLFetch: Sendable {
             case .status(let code): "answered \(code)"
             case .overCap(let cap) where cap >= 1024 && cap % 1024 == 0: "answered more than \(cap / 1024) KB"
             case .overCap(let cap): "answered more than \(cap) bytes"
+            case .encoded: "answered compressed, and only a plain body is taken"
             case .timedOut(let seconds): "no answer within \(seconds) s"
             case .cancelled: "cancelled"
             case .offline: "no network"
@@ -67,6 +71,10 @@ struct URLFetch: Sendable {
 
     var deadline: Duration
     var cap: Int
+    /// Asks for the body plain (`Accept-Encoding: identity`) and refuses a compressed one before
+    /// a byte of it is read: the session inflates a compressed body ahead of the cap, so a small
+    /// answer could unpack to far more than a widget extension's memory allows.
+    var plain = false
 
     /// The body of a 2xx within the cap, or why there is none. `timedOut` is the deadline's, which
     /// bounds the whole fetch: the connection, the answer and the body.
@@ -75,6 +83,7 @@ struct URLFetch: Sendable {
             var made = URLRequest(url: url)
             made.httpMethod = "GET"
             made.setValue(accept, forHTTPHeaderField: "Accept")
+            if plain { made.setValue("identity", forHTTPHeaderField: "Accept-Encoding") }
             return made
         }()
         let configuration = URLSessionConfiguration.ephemeral
@@ -90,6 +99,7 @@ struct URLFetch: Sendable {
         defer { session.invalidateAndCancel() }
         let cap = cap
         let deadline = deadline
+        let plain = plain
         // Nil from a task is one the group cancelled: the other answered first.
         return await withTaskGroup(of: Result<Data, Failure>?.self) { group in
             group.addTask {
@@ -97,6 +107,10 @@ struct URLFetch: Sendable {
                     let (bytes, response) = try await session.bytes(for: request)
                     guard let http = response as? HTTPURLResponse else { return .failure(.failed(URLError.badServerResponse.rawValue)) }
                     guard (200..<300).contains(http.statusCode) else { return .failure(.status(http.statusCode)) }
+                    if plain, let encoding = http.value(forHTTPHeaderField: "Content-Encoding"),
+                       !encoding.isEmpty, encoding.lowercased() != "identity" {
+                        return .failure(.encoded)
+                    }
                     if http.expectedContentLength > Int64(cap) { return .failure(.overCap(cap)) }
                     var body = Data()
                     body.reserveCapacity((0...Int64(cap)).contains(http.expectedContentLength) ? Int(http.expectedContentLength) : 0)
@@ -112,6 +126,9 @@ struct URLFetch: Sendable {
                     return Task.isCancelled ? nil : .failure(.failed(URLError.unknown.rawValue))
                 }
             }
+            // The session's timeouts end the request on the session's clock; this ends the call,
+            // so the caller has its answer at the deadline however long the session takes to
+            // give up a body it is still reading.
             group.addTask {
                 try? await Task.sleep(for: deadline)
                 return Task.isCancelled ? nil : .failure(timedOut)
@@ -123,8 +140,9 @@ struct URLFetch: Sendable {
         }
     }
 
-    /// A 3xx is the answer: the redirect is declined.
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    /// A 3xx is the answer: the redirect is declined, and the response it came in is returned.
+    /// A widget's `request` declines them by the same delegate (`ControlRequest`).
+    final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest) async -> URLRequest? {
             nil

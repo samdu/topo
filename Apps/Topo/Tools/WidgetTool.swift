@@ -37,6 +37,11 @@ struct WidgetTool: Tool {
                                                  judged only at the tap, and which placed widgets show it
         topo widget set SLOT JSON                write a slot's document (status 6 with the notes when part of it was
                                                  refused and the rest kept, 2 when none of it could be read)
+        topo widget set SLOT JSON --poll URL [--every MINUTES]
+                                                 the same, the slot drawing what URL answers, fetched by this phone
+        topo widget poll SLOT URL [--every MINUTES]
+                                                 the slot draws what URL answers, its document kept for tap and until
+        topo widget poll SLOT off                the slot draws its own document again
         topo widget image SLOT NAME PATH         copy a PNG, JPEG or HEIC from under \(Self.guestHome) into the slot, for an
                                                  image node named NAME: at most \(Self.imageBytes / 1024) KB, \(Self.imagePixels) px on its long side,
                                                  \(WidgetDocument.imageLimit) a slot
@@ -61,8 +66,12 @@ struct WidgetTool: Tool {
         switch (arguments.first, arguments.count) {
         case (nil, _):
             return .ok(await list(store))
-        case ("set", 3):
-            return await set(arguments[1], arguments[2], store)
+        case ("set", _), ("poll", _):
+            switch WidgetSlotEdits.Call(arguments) {
+            case .set(let slot, let text, let poll)?: return await set(slot, text, poll: poll, store)
+            case .poll(let slot, let poll)?: return await self.poll(slot, poll, store)
+            case nil: return .usage("topo: widget \(arguments[0]) takes \(arguments[0] == "set" ? "SLOT JSON [--poll URL [--every MINUTES]]" : "SLOT URL [--every MINUTES], or SLOT off")\n\n\(usage)\n")
+            }
         case ("image", 4):
             return await image(slot: arguments[1], name: arguments[2], path: arguments[3], store)
         case ("clear", 1), ("clear", 2):
@@ -70,7 +79,7 @@ struct WidgetTool: Tool {
         case ("taps", 1), ("taps", 2):
             return taps(arguments.count == 2 ? arguments[1] : nil, store)
         default:
-            return .usage("topo: widget takes nothing, set, image, clear, taps or example\n\n\(usage)\n")
+            return .usage("topo: widget takes nothing, set, poll, image, clear, taps or example\n\n\(usage)\n")
         }
     }
 
@@ -87,7 +96,8 @@ struct WidgetTool: Tool {
         let placed = await placed()
         var lines: [String] = []
         for slot in slots {
-            lines += WidgetSlotEdits.lines(slot: slot, store: store, behind: behind.contains(slot) ? "the other devices have not got this yet" : nil)
+            lines += WidgetSlotEdits.lines(slot: slot, store: store, behind: behind.contains(slot) ? "the other devices have not got this yet" : nil,
+                                           fetches: true)
             let shown = placed.filter { $0.slot == slot }.map(\.family)
             lines.append("  placed: " + (shown.isEmpty ? "on no widget" : shown.joined(separator: ", ")))
         }
@@ -111,16 +121,27 @@ struct WidgetTool: Tool {
                         unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
     }
 
-    private func set(_ slot: String, _ text: String, _ store: SurfaceStore) async -> ToolReply {
-        let reply = await edits(store).set(slot, text) { await judge.judge($0) }
-        // A request to the home network asks for local network access now, as a control's does.
-        let urls = (store.read(slot: slot)?.document.controls.values).map { controls in
+    private func set(_ slot: String, _ text: String, poll: WidgetSlotEdits.Poll?, _ store: SurfaceStore) async -> ToolReply {
+        let reply = await edits(store).set(slot, text, poll: poll) { await judge.judge($0) }
+        // A request to the home network asks for local network access now, as a control's does,
+        // and so does a poll there: the extension shares the app's access, and is never asked.
+        let document = store.read(slot: slot)?.document
+        let urls = (document?.controls.values).map { controls in
             controls.flatMap { control -> [URL] in
                 guard case .request(let request) = control.action else { return [] }
                 return request.forms.compactMap { URL(string: $0.url) }
             }
         } ?? []
-        await MainActor.run { urls.filter(LocalNetworkAccess.mayBeLocal).forEach(askLocal) }
+        let polled = document?.poll.flatMap { URL(string: $0.url) }
+        await MainActor.run { (urls + [polled].compactMap { $0 }).filter(LocalNetworkAccess.mayBeLocal).forEach(askLocal) }
+        return reply
+    }
+
+    private func poll(_ slot: String, _ poll: WidgetSlotEdits.Poll?, _ store: SurfaceStore) async -> ToolReply {
+        let reply = await edits(store).poll(slot, poll)
+        if let url = store.read(slot: slot)?.document.poll.flatMap({ URL(string: $0.url) }), LocalNetworkAccess.mayBeLocal(url) {
+            await MainActor.run { askLocal(url) }
+        }
         return reply
     }
 

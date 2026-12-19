@@ -298,6 +298,10 @@ targets:
       # A timer's metadata, which the countdown is drawn from (docs/widgets.md, *Timers*).
       - Apps/Shared/TopoAlarmMetadata.swift
       - Apps/Shared/SurfaceStore.swift
+      # A polled slot's fetch, made as WidgetKit asks for the slot's timeline (docs/widgets.md,
+      # *A slot that polls*).
+      - Apps/Shared/SlotPoll.swift
+      - Apps/Shared/URLFetch.swift
       - Apps/Shared/Theme.swift
       - Apps/Shared/OctopusMark.swift
       - path: Design/topo-mark.svg

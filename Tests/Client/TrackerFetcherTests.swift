@@ -189,6 +189,13 @@ final class URLFetchTests: XCTestCase {
         XCTAssertEqual(got, .failure(.status(302)))
         XCTAssertEqual(target.requests, 0)
         XCTAssertEqual(URLFetch.Failure.status(302).words, "answered 302, a redirect, not followed")
+    }
+
+    /// A 304 is a 3xx that is no redirect: its status, said as one.
+    func testANotModifiedIsItsStatusAndNoRedirect() async throws {
+        let server = try await server(.answer(304, body: ""))
+        let got = await fetch.get(server.url)
+        XCTAssertEqual(got, .failure(.status(304)))
         XCTAssertEqual(URLFetch.Failure.status(304).words, "answered 304")
     }
 
@@ -211,6 +218,19 @@ final class URLFetchTests: XCTestCase {
         let got = await URLFetch(deadline: .seconds(10), cap: 1000).get(server.url)
         XCTAssertEqual(got, .failure(.overCap(1000)))
         XCTAssertLessThan(ContinuousClock.now - began, .seconds(5), "refused at the declared length, not at the deadline")
+    }
+
+    /// A fetch that takes the body plain alone refuses a compressed one before a byte of it is
+    /// read, since the session would inflate it ahead of the cap; one that does not, the activity's,
+    /// takes it as ever.
+    func testACompressedBodyIsRefusedWherePlainIsAsked() async throws {
+        let server = try await server(.answer(200, body: "{}", headers: ["Content-Encoding": "br"]))
+        let plain = await URLFetch(deadline: .seconds(5), cap: 16 * 1024, plain: true).get(server.url)
+        XCTAssertEqual(plain, .failure(.encoded))
+        XCTAssertEqual(URLFetch.Failure.encoded.words, "answered compressed, and only a plain body is taken")
+        let identity = try await self.server(.answer(200, body: "{}", headers: ["Content-Encoding": "identity"]))
+        let taken = await URLFetch(deadline: .seconds(5), cap: 16 * 1024, plain: true).get(identity.url)
+        XCTAssertEqual(taken, .success(Data("{}".utf8)))
     }
 
     func testABodyExactlyAtTheCapIsTheBody() async throws {
@@ -242,7 +262,9 @@ final class URLFetchTests: XCTestCase {
         let began = ContinuousClock.now
         let got = await URLFetch(deadline: .seconds(1), cap: 1024).get(server.url)
         XCTAssertEqual(got, .failure(.timedOut(1)))
-        XCTAssertLessThan(ContinuousClock.now - began, .seconds(4))
+        let took = ContinuousClock.now - began
+        XCTAssertGreaterThanOrEqual(took, .milliseconds(900), "timed out before the deadline")
+        XCTAssertLessThan(took, .seconds(4))
         XCTAssertEqual(URLFetch.Failure.timedOut(8).words, "no answer within 8 s")
     }
 
