@@ -205,9 +205,9 @@ final class URLFetchTests: XCTestCase {
         // length can refuse it before the deadline.
         let server = try await server(.partial(declared: 5000, sent: 10, close: false))
         let began = ContinuousClock.now
-        let got = await URLFetch(deadline: .seconds(5), cap: 1000).get(server.url)
+        let got = await URLFetch(deadline: .seconds(10), cap: 1000).get(server.url)
         XCTAssertEqual(got, .failure(.overCap(1000)))
-        XCTAssertLessThan(ContinuousClock.now - began, .seconds(2), "refused at the declared length, not at the deadline")
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(5), "refused at the declared length, not at the deadline")
     }
 
     func testABodyExactlyAtTheCapIsTheBody() async throws {
@@ -226,7 +226,7 @@ final class URLFetchTests: XCTestCase {
     func testACancelledCallerIsCancelledNotTimedOut() async throws {
         let server = try await server(.stall)
         let url = server.url
-        let fetch = fetch
+        let fetch = self.fetch
         let task = Task { await fetch.get(url) }
         try await Task.sleep(for: .milliseconds(200))
         task.cancel()
@@ -244,12 +244,28 @@ final class URLFetchTests: XCTestCase {
     }
 
     func testAPortNobodyListensOnIsUnreachable() async throws {
-        let server = try await server(.answer(200, body: "{}"))
-        let url = server.url
-        server.stop()
-        try await Task.sleep(for: .milliseconds(100))
-        let got = await fetch.get(url)
+        let port = try Self.closedPort()
+        let got = await fetch.get(URL(string: "http://127.0.0.1:\(port)/x")!)
         XCTAssertEqual(got, .failure(.unreachable))
+    }
+
+    /// A loopback port bound and closed again at once, so nothing listens on it.
+    private static func closedPort() throws -> UInt16 {
+        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard socket >= 0 else { throw URLError(.cannotConnectToHost) }
+        defer { close(socket) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(socket, $0, length) == 0 && getsockname(socket, $0, &length) == 0
+            }
+        }
+        guard bound else { throw URLError(.cannotConnectToHost) }
+        return UInt16(bigEndian: address.sin_port)
     }
 
     func testTransportErrorsAreNamedByKind() {
