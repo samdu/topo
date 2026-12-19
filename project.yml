@@ -288,6 +288,9 @@ targets:
       - Apps/Shared/WidgetDocument.swift
       - Apps/Shared/ControlDocument.swift
       - Apps/Shared/WidgetNodeView.swift
+      # What a widget and an activity's regions are drawn inside, which the app compiles too.
+      - Apps/Shared/SurfacePresentation.swift
+      - Apps/Shared/ActivityPresentation.swift
       # The Live Activity's document, its tracker and the views that draw them (docs/widgets.md).
       - Apps/Shared/ActivityDocument.swift
       - Apps/Shared/ProgressTracker.swift
@@ -538,6 +541,7 @@ targets:
         excludes: [Info.plist, TopoWidgets.entitlements, TopoControls.swift]
       - Apps/Shared/WidgetDocument.swift
       - Apps/Shared/WidgetNodeView.swift
+      - Apps/Shared/SurfacePresentation.swift
       - Apps/Shared/SurfaceStore.swift
       - Apps/Shared/Theme.swift
       - Apps/Shared/OctopusMark.swift

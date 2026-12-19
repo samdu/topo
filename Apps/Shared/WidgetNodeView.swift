@@ -51,6 +51,15 @@ struct WidgetContext: Sendable {
     /// No entry comes after this one (the watch's Smart Stack card), so `minutes` would stand still:
     /// to a time still ahead it is drawn `relative`, which the system ticks.
     var standsAlone = false
+    /// Topo is drawn as the mark, as a watch draws him, since the pixel engine is iOS only: true on
+    /// the watch, false elsewhere unless set.
+    var topoAsMark = WidgetContext.onWatch
+
+    #if os(watchOS)
+    static let onWatch = true
+    #else
+    static let onWatch = false
+    #endif
 }
 
 /// The one switch from a node to what draws it, the same on the home screen, on the lock screen
@@ -79,7 +88,10 @@ struct WidgetNodeView: View {
         case .chart(let chart): WidgetChartView(chart: chart)
         case .topo(let pose):
             // Pictures take the room the words and the controls leave.
-            WidgetMascotView(pose: pose).layoutPriority(-1)
+            Group {
+                if context.topoAsMark { OctopusMark() } else { WidgetMascotView(pose: pose) }
+            }
+            .layoutPriority(-1)
         case .spacer(let min): Spacer(minLength: min)
         case .divider: Divider()
         case .control(let control): controlView(control)

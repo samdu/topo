@@ -54,42 +54,26 @@ struct TopoSurfaceWidget: Widget {
         }
         .configurationDisplayName("Topo")
         .description("A widget Topo made for you, or what Topo last said.")
-        .supportedFamilies(Self.families)
+        .supportedFamilies(SurfacePresentation.families)
     }
-
-    #if os(watchOS)
-    static let families: [WidgetFamily] = [.accessoryCircular, .accessoryRectangular, .accessoryInline, .accessoryCorner]
-    #else
-    static let families: [WidgetFamily] = [.systemSmall, .systemMedium, .systemLarge,
-                                           .accessoryCircular, .accessoryRectangular, .accessoryInline]
-    #endif
 }
 
+/// An entry as the extension draws it: `SurfacePresentation`, with WidgetKit's own calls round it
+/// and no layout of its own (`scripts/tests/widget-extension-layout-test.sh`).
 struct SurfaceEntryView: View {
     let entry: SurfaceEntry
 
     var body: some View {
-        switch entry.surface {
-        case .drawn(let node, let context, let tint, let tap):
-            WidgetNodeView(node: node, context: context)
-                .widgetURL(tap.flatMap { Self.url($0, context) })
-                .containerBackground(for: .widget) { (tint?.color ?? Theme.surface) }
-        case .signedOut:
-            VStack(spacing: 6) {
-                OctopusMark().frame(maxWidth: 44, maxHeight: 44)
-                Text(Self.signedOut).font(.caption).multilineTextAlignment(.center)
-            }
-            .containerBackground(for: .widget) { Theme.surface }
-        }
+        SurfacePresentation(surface: entry.surface)
+            .widgetURL(Self.url(entry.surface))
+            .containerBackground(for: .widget) { SurfacePresentation.containerColor(entry.surface) }
     }
 
-    /// What a widget says with nothing to draw: on the phone, no login; on the watch, an app never
-    /// opened to fetch anything.
-    #if os(watchOS)
-    static let signedOut = "Open Topo"
-    #else
-    static let signedOut = "Sign in on your phone"
-    #endif
+    /// The whole widget's link: its document's `tap`, where it has one a link can carry.
+    static func url(_ surface: Surface) -> URL? {
+        guard case .drawn(_, let context, _, let tap) = surface else { return nil }
+        return tap.flatMap { url($0, context) }
+    }
 
     static func url(_ action: WidgetAction, _ context: WidgetContext) -> URL? {
         switch action {

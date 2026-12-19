@@ -34,9 +34,9 @@ final class WatchRenderTests: XCTestCase {
         }
         XCTAssertFalse(states.isEmpty)
         for (name, state) in states {
-            let tint = state.layout.map(ActivityLayout.read)?.tint?.color
+            let tint = ActivityPresentation.tint(state)
             for (sizeName, size) in Self.sizes {
-                let view = ActivityRegionView(region: .small, slot: "s", state: state)
+                let view = ActivityPresentation(region: .small, slot: "s", state: state)
                     .frame(width: size.width, height: size.height)
                     .background(tint ?? Color(white: 0.15))
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
