@@ -1340,8 +1340,9 @@ final class WidgetReader {
         case "button", "toggle", "link": WidgetArchive.control
         default: nil
         }
-        // A control dropped after its label was read gives back its label's bytes with its own.
-        let before = weight
+        // A control dropped after its label was read gives back its label's bytes with its own,
+        // and a node dropped or cut takes its charts' advice with it: none of them is drawn.
+        let before = weight, advised = advice.count
         if let holder, !charge(holder, path) { return nil }
         let fields = Fields(object, path, self)
         let made: WidgetNode?
@@ -1362,11 +1363,13 @@ final class WidgetReader {
         fields.finish()
         guard let made else {
             weight = before
+            advice.removeSubrange(advised...)
             return nil
         }
         if holder == nil, !charge(WidgetArchive.cost(made), path) {
             // An image cut for the archive is not one of the document's images.
             if case .image = made { images -= 1 }
+            advice.removeSubrange(advised...)
             return nil
         }
         nodes += 1

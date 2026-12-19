@@ -118,6 +118,23 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
     }
 
+    /// A chart cut for the archive takes its advice with it: of two stretched charts beside a
+    /// mark, the one kept is advised on and the one cut is not, so `set` says nothing of a chart
+    /// it does not draw.
+    func testAChartCutForTheArchiveTakesItsAdviceWithIt() throws {
+        let line = "[" + (0..<100).map { "[\($0),\(($0 * 37) % 100)]" }.joined(separator: ",") + "]"
+        let chart = #"{"kind": "chart", "series": [\#(Array(repeating: #"{"points": \#(line)}"#, count: 4).joined(separator: ", "))], "x": {"min": -10}}"#
+        let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
+        let reading = read(#"{"kind": "vstack", "children": [\#([mark, chart, chart, chart].joined(separator: ", "))]}"#, family: "systemLarge")
+        let kept = try tree(reading, .systemLarge)
+        XCTAssertLessThan(count(kept, "chart"), 3, "nothing was cut: \(reading.notes)")
+        XCTAssertGreaterThan(count(kept, "chart"), 0)
+        XCTAssertEqual(reading.advice.count, count(kept, "chart"), "\(reading.advice)")
+        for (index, advice) in reading.advice.enumerated() {
+            XCTAssertTrue(advice.hasPrefix("families.systemLarge.children[\(index + 1)].x runs -10.0 to 99.0 for x.min"), advice)
+        }
+    }
+
     /// A text counted in `minutes` makes the entries as a mark does, here as a button's label
     /// written as one node rather than a list: the gauges beside it are cut as they are beside a
     /// mark, so what `set` says is what every device's read of the kept copy draws.
