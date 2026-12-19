@@ -127,13 +127,24 @@ final class HubReplyImages {
         if firstAsked[id] == nil { firstAsked[id] = now() }
     }
 
-    /// How long a fetch of the picture begun now is given: what is left of its window, so no
-    /// fetch carries "On its way" past it, and `patience` past the window, for the one asking an
-    /// appearance makes then.
+    /// How long a fetch of the picture begun now is given: what is left of its window, a second
+    /// at the least, so no fetch carries "On its way" past it by more than that; and `patience`
+    /// past the window, for the one asking an appearance makes then.
     func patienceNow(nonce: String, path: String) -> TimeInterval {
-        guard let first = firstAsked[ReplyImageSources.recordID(nonce: nonce, path: path)] else { return Self.patience }
-        let left = Self.window - now().timeIntervalSince(first)
-        return left > 0 ? min(left, Self.patience) : Self.patience
+        let left = windowLeft(nonce: nonce, path: path)
+        return left > 0 ? min(max(left, 1), Self.patience) : Self.patience
+    }
+
+    /// How long a row waits before it asks again: `every`, cut to what is left of the window, so
+    /// a row whose window ends wakes then and draws so.
+    func pauseBeforeAsking(nonce: String, path: String) -> Duration {
+        let left = windowLeft(nonce: nonce, path: path)
+        return left >= Double(Self.every.components.seconds) ? Self.every : .milliseconds(Int(max(left, 0) * 1000))
+    }
+
+    private func windowLeft(nonce: String, path: String) -> TimeInterval {
+        guard let first = firstAsked[ReplyImageSources.recordID(nonce: nonce, path: path)] else { return Self.window }
+        return Self.window - now().timeIntervalSince(first)
     }
 
     /// Whether a picture not there yet is asked for still, read without marking a first asking:

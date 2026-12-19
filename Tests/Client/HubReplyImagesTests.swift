@@ -196,9 +196,40 @@ final class HubReplyImagesTests: XCTestCase {
         XCTAssertEqual(images.patienceNow(nonce: nonce, path: "a.png"), HubReplyImages.patience)
         clock += HubReplyImages.window - 10
         XCTAssertEqual(images.patienceNow(nonce: nonce, path: "a.png"), 10, accuracy: 0.001)
+        clock += 9.5
+        XCTAssertEqual(images.patienceNow(nonce: nonce, path: "a.png"), 1, accuracy: 0.001)
         // Past the window, an appearance's one asking is given the whole patience.
         clock += 20
         XCTAssertEqual(images.patienceNow(nonce: nonce, path: "a.png"), HubReplyImages.patience)
+    }
+
+    func testARowWakesAtTheWindowsEnd() {
+        let images = images(over: db)
+        images.beginAsking(nonce: nonce, path: "a.png")
+        XCTAssertEqual(images.pauseBeforeAsking(nonce: nonce, path: "a.png"), HubReplyImages.every)
+        clock += HubReplyImages.window - 2
+        XCTAssertEqual(images.pauseBeforeAsking(nonce: nonce, path: "a.png"), .seconds(2))
+        clock += 3
+        XCTAssertEqual(images.pauseBeforeAsking(nonce: nonce, path: "a.png"), .zero)
+    }
+
+    func testAskingAgainPastTheWindowAsksNothingAndAnAppearanceAsksOnce() async throws {
+        let holding = HoldingDatabase(db)
+        let images = images(over: holding)
+        let first = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images)
+        XCTAssertEqual(first?.drawn, .missing(.onItsWay))
+        let asked = holding.bounds.count
+        clock += HubReplyImages.window + 1
+        // The row's pause ended past the window: "Not sent" at once, with nothing asked.
+        let again = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images, again: true)
+        XCTAssertEqual(again?.drawn, .missing(.notSent))
+        XCTAssertEqual(again?.again, false)
+        XCTAssertEqual(holding.bounds.count, asked, "a row asked again past its window")
+        // The row appearing again asks once.
+        let appearing = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images)
+        XCTAssertEqual(appearing?.drawn, .missing(.notSent))
+        XCTAssertEqual(appearing?.again, false)
+        XCTAssertEqual(holding.bounds.count, asked + 1)
     }
 
     func testTheWindowStartsBeforeTheFetchIsAwaited() async throws {

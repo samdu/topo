@@ -387,12 +387,21 @@ struct ReplyImage: View {
     }
 
     /// What a Mac's reply's picture at `path` is drawn as now, and whether to ask again, or nil
-    /// where the reply is this device's own and the guest reads it.
-    static func fromWriter(_ path: String, origin: ReplyOrigin, hub: HubReplyImages) async -> (drawn: Drawn, again: Bool)? {
+    /// where the reply is this device's own and the guest reads it. `again` is a row asking again
+    /// after a pause: past the window it asks nothing and draws what the window's end says.
+    static func fromWriter(_ path: String, origin: ReplyOrigin, hub: HubReplyImages,
+                           again: Bool = false) async -> (drawn: Drawn, again: Bool)? {
         // A hub's reply still streaming reads nothing: its record is asked for once it lands.
         if origin.isStreaming { return (.missing(.onItsWay), false) }
         // The window runs from this asking, before the writer or the record is awaited.
         hub.beginAsking(nonce: origin.nonce, path: path)
+        if again, !hub.stillAsking(nonce: origin.nonce, path: path) {
+            switch hub.known(origin.ref) {
+            case .mac: return (.missing(hub.pastRetention(origin.at) ? .noLongerKept : .notSent), false)
+            case .me: return nil
+            case .other, .unknown, nil: return (.missing(.notHere), false)
+            }
+        }
         switch await hub.writer(of: origin.ref) {
         case .me:
             return nil
@@ -494,12 +503,14 @@ struct ReplyImage: View {
         // drawn before the guest has its home has no picture yet, and gets it then.
         .task(id: Asked(source: source, epoch: images.epoch)) {
             if let origin, let hub = images.hub, case .file(let path) = Markdown.place(ofImage: source) {
+                var again = false
                 while !Task.isCancelled {
-                    guard let answer = await Self.fromWriter(path, origin: origin, hub: hub) else { break }
+                    guard let answer = await Self.fromWriter(path, origin: origin, hub: hub, again: again) else { break }
                     if Task.isCancelled { return }
                     drawn = answer.drawn
                     guard answer.again else { return }
-                    try? await Task.sleep(for: HubReplyImages.every)
+                    try? await Task.sleep(for: hub.pauseBeforeAsking(nonce: origin.nonce, path: path))
+                    again = true
                 }
                 if Task.isCancelled { return }
             }
