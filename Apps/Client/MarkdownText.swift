@@ -26,6 +26,9 @@ struct MarkdownText: View {
     /// How many code blocks the reply has before these words, when they are a part of it drawn
     /// between its steps (`ReplyLayout`): each block's number is its number in the whole reply.
     var codeBefore = 0
+    /// The turn these words are, as its images ask for their pictures (`ReplyOrigin`): nil reads
+    /// every image as this device's own.
+    var origin: ReplyOrigin?
     @Environment(\.look) private var look
     @Environment(\.codeBlockAppeared) private var appeared
 
@@ -107,7 +110,7 @@ struct MarkdownText: View {
         case .table(let header, let rows):
             table(header: header, rows: rows, ink: ink(block))
         case .image(let source, let alt):
-            ReplyImage(source: source, alt: alt, bare: bare)
+            ReplyImage(source: source, alt: alt, bare: bare, origin: origin)
         case .rule:
             Rectangle()
                 .fill(look.markdown.marker)
@@ -316,9 +319,13 @@ private struct Capped: ViewModifier {
     }
 }
 
-/// An image in a reply. A source that is a path is read as the guest reads it, through the
-/// reader the environment carries (`replyImages`): the guest's own path, absolute or from its
-/// home, with its mounts and links, so a picture Claude Code could open is one the reply draws.
+/// An image in a reply. Which reader a path goes to is chosen by the reply's writer
+/// (`HubReplyImages.writer(of:)`). This device's own reply's path is read as the guest reads it,
+/// through the reader the environment carries (`replyImages`): the guest's own path, absolute or
+/// from its home, with its mounts and links, so a picture Claude Code could open is one the
+/// reply draws. A Mac's reply's picture is the record its hub saved beside it, fetched by ID
+/// (`HubReplyImages`) and asked for again every 5 s for 2 minutes until it comes; another
+/// device's reply reads nothing.
 /// A web address is never fetched. A file that reads and decodes is drawn as wide as the
 /// column, no taller than the look's `imageMaxHeight`, its corners cut to `imageCornerRadius`.
 /// Anything else is drawn as the image's alternative text, in a quote's style, over why there
@@ -330,6 +337,7 @@ struct ReplyImage: View {
     let source: String
     let alt: String
     var bare = true
+    var origin: ReplyOrigin?
     @Environment(\.look) private var look
     @Environment(\.replyImages) private var images
     @State private var drawn: Drawn?
@@ -346,12 +354,21 @@ struct ReplyImage: View {
         case notHere
         case onTheWeb(URL)
         case neither
+        /// A Mac's reply's picture that has not come yet, while it is still asked for.
+        case onItsWay
+        /// A Mac's reply's picture that did not come: the hub refused it, or never sent it.
+        case notSent
+        /// A Mac's reply's picture past the time its hub keeps it.
+        case noLongerKept
 
         var reason: String {
             switch self {
             case .notHere: "Not on this device"
             case .onTheWeb: "On the web, so not fetched"
             case .neither: "Not a file or a web address"
+            case .onItsWay: "On its way from the Mac"
+            case .notSent: "Not sent from the Mac"
+            case .noLongerKept: "No longer kept"
             }
         }
     }
@@ -366,6 +383,58 @@ struct ReplyImage: View {
         case .file(let path): kept(path).map { decoded($0).map(Drawn.picture) ?? .missing(.notHere) }
         case .web(let url): .missing(.onTheWeb(url))
         case .neither: .missing(.neither)
+        }
+    }
+
+    /// What a Mac's reply's picture at `path` is drawn as now, and whether to ask again, or nil
+    /// where the reply is this device's own and the guest reads it. `again` is a row asking again
+    /// after a pause, which past the window asks nothing; an appearance past it asks once, with
+    /// the whole patience. An asking begun inside the window gives the writer's lookup and the
+    /// record's fetch each what is left of it (`HubReplyImages.bound`), and asks nothing once it
+    /// has ended.
+    static func fromWriter(_ path: String, origin: ReplyOrigin, hub: HubReplyImages,
+                           again: Bool = false) async -> (drawn: Drawn, again: Bool)? {
+        // A hub's reply still streaming reads nothing: its record is asked for once it lands.
+        if origin.isStreaming { return (.missing(.onItsWay), false) }
+        // The window runs from this asking, before the writer or the record is awaited.
+        hub.beginAsking(nonce: origin.nonce, path: path)
+        let inside = hub.stillAsking(nonce: origin.nonce, path: path)
+        if again, !inside { return windowEnded(path, origin: origin, hub: hub) }
+        guard let lookup = hub.bound(nonce: origin.nonce, path: path, inside: inside) else {
+            return windowEnded(path, origin: origin, hub: hub)
+        }
+        switch await hub.writer(of: origin.ref, within: lookup) {
+        case .me:
+            return nil
+        case .other:
+            return (.missing(.notHere), false)
+        case .unknown:
+            // Neither a Mac nor this device until its record is read.
+            return (.missing(.notHere), hub.stillAsking(nonce: origin.nonce, path: path))
+        case .mac:
+            guard let within = hub.bound(nonce: origin.nonce, path: path, inside: inside) else {
+                return windowEnded(path, origin: origin, hub: hub)
+            }
+            if case .picture(let data) = await hub.fetch(nonce: origin.nonce, path: path, within: within),
+               let image = decoded(data) {
+                return (.picture(image), false)
+            }
+            if hub.pastRetention(origin.at) { return (.missing(.noLongerKept), false) }
+            let asking = hub.stillAsking(nonce: origin.nonce, path: path)
+            return (.missing(asking ? .onItsWay : .notSent), asking)
+        }
+    }
+
+    /// What a row whose window has ended draws, asking nothing: a picture another row of the
+    /// reply took meanwhile, else the reason by what the writer is known to be.
+    private static func windowEnded(_ path: String, origin: ReplyOrigin, hub: HubReplyImages) -> (drawn: Drawn, again: Bool)? {
+        if let data = hub.kept(nonce: origin.nonce, path: path), let image = decoded(data) {
+            return (.picture(image), false)
+        }
+        switch hub.known(origin.ref) {
+        case .mac: return (.missing(hub.pastRetention(origin.at) ? .noLongerKept : .notSent), false)
+        case .me: return nil
+        case .other, .unknown, nil: return (.missing(.notHere), false)
         }
     }
 
@@ -425,10 +494,42 @@ struct ReplyImage: View {
             }
         }
         .mascotObstacle(bare)
-        .onAppear { if drawn == nil { drawn = Self.settled(source, kept: images.kept) } }
+        .onAppear {
+            guard drawn == nil else { return }
+            guard let origin, let hub = images.hub, case .file(let path) = Markdown.place(ofImage: source) else {
+                drawn = Self.settled(source, kept: images.kept)
+                return
+            }
+            if origin.isStreaming {
+                drawn = .missing(.onItsWay)
+                return
+            }
+            switch hub.known(origin.ref) {
+            case .me: drawn = Self.settled(source, kept: images.kept)
+            case .other: drawn = .missing(.notHere)
+            case .mac:
+                drawn = hub.kept(nonce: origin.nonce, path: path).flatMap(Self.decoded).map(Drawn.picture)
+                    ?? .missing(hub.pastRetention(origin.at) ? .noLongerKept
+                                : hub.stillAsking(nonce: origin.nonce, path: path) ? .onItsWay : .notSent)
+            // Not yet known to be a Mac: true until it is, and the words are drawn meanwhile.
+            case .unknown, nil: drawn = .missing(.notHere)
+            }
+        }
         // Read again when the source changes and when what the guest can read does: a row
         // drawn before the guest has its home has no picture yet, and gets it then.
         .task(id: Asked(source: source, epoch: images.epoch)) {
+            if let origin, let hub = images.hub, case .file(let path) = Markdown.place(ofImage: source) {
+                var again = false
+                while !Task.isCancelled {
+                    guard let answer = await Self.fromWriter(path, origin: origin, hub: hub, again: again) else { break }
+                    if Task.isCancelled { return }
+                    drawn = answer.drawn
+                    guard answer.again else { return }
+                    try? await Task.sleep(for: hub.pauseBeforeAsking(nonce: origin.nonce, path: path))
+                    again = true
+                }
+                if Task.isCancelled { return }
+            }
             let read = images.read
             let resolved = await Self.resolve(source, read: read)
             if !Task.isCancelled { drawn = resolved }
@@ -484,8 +585,11 @@ struct ReplyImage: View {
     }()
 }
 
-/// How a reply's images are read: by the guest's own path.
+/// How a reply's images are read: by the guest's own path, or a Mac's reply's by its record.
 struct ReplyImages: Sendable {
+    /// The pictures a Mac's replies name (`HubReplyImages`); nil where there are none to ask for,
+    /// which reads every image as this device's own.
+    var hub: HubReplyImages?
     /// What is already in hand for a path, with no waiting: what a row is drawn with in its
     /// first frame.
     var kept: @Sendable (String) -> Data? = { _ in nil }
@@ -612,5 +716,32 @@ private struct NoScrollEdgeEffect: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// The reply an image is in, as the image's reader is chosen and its record named: the writer,
+/// the reply's nonce (`ReplyImageSources.recordID`), and when it was made.
+struct ReplyOrigin: Hashable, Sendable {
+    let ref: TurnRef
+    let nonce: String
+    let at: Date
+
+    /// The writer of the row a hub's reply is drawn in while it streams (`ChatView`), which is
+    /// no turn of the log's: its pictures are on their way, and nothing is read for them.
+    static let streaming = DeviceID("streaming")
+
+    /// Where `turn`'s pictures come from: nil for this device's guest's own reply that the log
+    /// does not hold, the one it is writing (`ChatView`'s `writing`) and one it wrote unsaved
+    /// (`UnsavedReply`), which the guest reads as the reply it wrote.
+    static func of(_ turn: Turn) -> ReplyOrigin? {
+        turn.ref.device == DeviceID("writing") || turn.ref.device == DeviceID("unsaved") ? nil : ReplyOrigin(turn)
+    }
+
+    var isStreaming: Bool { ref.device == Self.streaming }
+
+    init(_ turn: Turn) {
+        ref = turn.ref
+        nonce = turn.nonce
+        at = turn.at
     }
 }
