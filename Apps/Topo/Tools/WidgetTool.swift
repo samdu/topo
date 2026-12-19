@@ -215,7 +215,7 @@ struct WidgetTool: Tool {
         switch written {
         case .paths(let made): paths = made
         case .ended: return .failed("topo: the login this call came from has ended; nothing was drawn\n")
-        case .givenUp: return .failed("topo: the call was given up on before its pictures were written; nothing was drawn\n")
+        case .givenUp: return PhoneTool.late
         case .failed(let why): return .failed("topo: the pictures could not be written: \(why)\n")
         }
         var lines = ["preview: \(slot): nothing was set; topo widget set \(slot) with the same document puts it live"]

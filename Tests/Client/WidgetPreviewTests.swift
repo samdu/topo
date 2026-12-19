@@ -183,6 +183,17 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertEqual(pictures.map(\.lastPathComponent), [oldFile.lastPathComponent], "a picture was written, or the sweep ran, under a login that ended")
         try FileManager.default.removeItem(at: oldFile)
 
+        // A call the tool service gave up on (its task cancelled at the bound) after the encode
+        // writes nothing either, as `set` does (`PhoneTool.late`).
+        login = LoginLife()
+        onRendered = { withUnsafeCurrentTask { $0?.cancel() } }
+        // In a task of its own, so the cancel is the call's and not the test's.
+        let lateTool = tool(store)
+        let late = await Task { await run(lateTool, ["preview", "demo", Self.document]) }.value
+        XCTAssertEqual(late.status, PhoneTool.late.status, late.text)
+        XCTAssertEqual(late.text, PhoneTool.late.text)
+        XCTAssertEqual(pictures, [], "a call given up on wrote its pictures")
+
         // A call that carries no login draws nothing.
         onRendered = {}
         let bare = await tool(store).run(["preview", "demo", Self.document])
