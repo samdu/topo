@@ -261,7 +261,12 @@ final class WidgetSnapshotTests: XCTestCase {
 
     /// The same, for the pixels `matching` takes among those well off the ground's colour.
     private func ink(in chart: WidgetNode.Chart, matching: (UInt8, UInt8, UInt8) -> Bool) throws -> (box: CGRect, area: Double) {
-        let image = try Self.render(.chart(chart), family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false)
+        try ink(in: .chart(chart), matching: matching)
+    }
+
+    /// The same, for any tree drawn in a small widget.
+    private func ink(in node: WidgetNode, matching: (UInt8, UInt8, UInt8) -> Bool) throws -> (box: CGRect, area: Double) {
+        let image = try Self.render(node, family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false)
         let pixels = Self.pixels(image)
         let ground = Array(pixels[0..<3])
         var (left, right, top, bottom, count) = (Int.max, Int.min, Int.max, Int.min, 0)
@@ -380,6 +385,101 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(long.labels.minX, -0.5, "a label is drawn past the chart")
         XCTAssertLessThanOrEqual(long.labels.maxX, 138.5, "a label is drawn past the chart")
         XCTAssertLessThanOrEqual(long.labels.maxY, 138.5, "a label is drawn past the chart")
+    }
+
+    /// #1040: an x label is centred on its number where the chart's own scale puts it, which a
+    /// marker's dot at the same x shows, and is moved in only where centring would take it past
+    /// the chart. Pinned at the fraction of its width its number is along the axis, as it was, "15"
+    /// and "21" sit points off their dots and this fails.
+    func testAnXLabelIsCentredOnItsNumberOnThePlotsScale() throws {
+        typealias Chart = WidgetNode.Chart
+        let grey: (UInt8, UInt8, UInt8) -> Bool = { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
+        for hour in stride(from: 3, through: 21, by: 3) {
+            let at = Double(hour)
+            var chart = Chart(series: [.init(points: [.init(x: 3, y: 2), .init(x: 23, y: 2)], colour: Self.green)],
+                              markers: [.init(at: .init(x: at, y: 8), colour: Self.red)],
+                              x: .init(min: 3, max: 23), y: Self.tenth)
+            chart.x.labels = [.init(at: at, text: String(format: "%02d", hour))]
+            let label = try ink(in: chart, matching: grey).box, dot = try ink(0, in: chart).box
+            XCTAssertFalse(label.isNull, "\(hour) drew no label")
+            if dot.midX - label.width / 2 < 0 {
+                XCTAssertEqual(label.minX, 0, accuracy: 1.5, "\(hour) is not flush with the chart's start")
+            } else {
+                XCTAssertEqual(label.midX, dot.midX, accuracy: 1, "\(hour) is not centred on its dot")
+            }
+        }
+    }
+
+    /// #1056: a marker's words never print over an axis label, wherever its dot is and on either
+    /// side, at every family's size and with the plot squeezed to a few points; and a label they
+    /// do not meet is drawn. Without the step that moves the words or drops the label they meet,
+    /// a marker on the plot's floor writes over the label under it, and this fails.
+    func testAMarkersWordsAndALabelNeverShareAPoint() {
+        let label = CGSize(width: 12, height: 11), words = CGSize(width: 22, height: 12)
+        for (family, size) in Self.families {
+            for plotHeight in [2, 8, 20, size.height - label.height - WidgetChartView.labelGap] {
+                let frame = CGRect(origin: .zero, size: size)
+                let plot = CGRect(x: 20, y: 0, width: size.width - 20, height: max(0, plotHeight))
+                let xs = stride(from: 0, through: plot.width, by: plot.width / 6).map { (at: $0, size: label) }
+                let ys = [0, plot.height / 2, plot.height].map { (at: $0, size: label) }
+                for column in xs.map(\.at) + [plot.width / 12] {
+                    for floor in [plot.minY, plot.midY, plot.maxY] {
+                        for side in [ChartMarks.Side.above, .below] {
+                            let dot = CGPoint(x: plot.minX + column, y: floor)
+                            let placed = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, markers: [(dot: dot, side: side, size: words)])
+                            for case let drawn? in placed.labels {
+                                XCTAssertFalse(ChartMarks.overlap(drawn, placed.markers[0]),
+                                               "\(family.rawValue), plot \(plotHeight) high: words at \(dot) \(side) meet a label at \(drawn)")
+                            }
+                            for rect in placed.labels.compactMap({ $0 }) + placed.markers {
+                                XCTAssertTrue(frame.insetBy(dx: -0.01, dy: -0.01).contains(rect), "\(rect) is past the chart")
+                            }
+                        }
+                    }
+                }
+                let clear = ChartMarks.place(frame: frame, plot: plot, x: xs, y: ys, markers: [])
+                XCTAssertFalse(clear.labels.contains(nil), "a label no words meet was not drawn")
+            }
+        }
+    }
+
+    /// Labels are centred on the scale's positions and held inside the frame; words that meet a
+    /// label go to the other side when it is clear there, so the label stays.
+    func testChartMarksCentreAndHoldEachLabel() {
+        let frame = CGRect(x: 0, y: 0, width: 200, height: 100), plot = CGRect(x: 0, y: 0, width: 200, height: 88)
+        let size = CGSize(width: 10, height: 10)
+        let placed = ChartMarks.place(frame: frame, plot: plot, x: [(at: 0, size: size), (at: 100, size: size), (at: 198, size: size)],
+                                      y: [], markers: [])
+        XCTAssertEqual(placed.labels, [CGRect(x: 0, y: 90, width: 10, height: 10), CGRect(x: 95, y: 90, width: 10, height: 10),
+                                       CGRect(x: 190, y: 90, width: 10, height: 10)])
+        let moved = ChartMarks.place(frame: frame, plot: plot, x: [(at: 100, size: size)], y: [],
+                                     markers: [(dot: CGPoint(x: 100, y: 84), side: .below, size: size)])
+        XCTAssertNotNil(moved.labels[0], "the label was dropped where the words fit above")
+        XCTAssertLessThan(moved.markers[0].maxY, 84)
+    }
+
+    /// #1056 as the widget draws it: a chart left a few points under a tall row, a marker at the
+    /// top of its range, and its words beside the label at its x rather than over it.
+    func testAMarkersWordsStayOffALabelInASqueezedChart() throws {
+        typealias Chart = WidgetNode.Chart
+        var chart = Chart(series: [.init(points: [.init(x: 6, y: 12), .init(x: 12, y: 19), .init(x: 24, y: 11)], colour: Self.blue)],
+                          markers: [.init(at: .init(x: 12, y: 19), text: "19°", colour: Self.green)],
+                          x: .init(min: 6, max: 24), y: .init(min: 8, max: 21))
+        chart.x.labels = [6, 12, 18, 24].map { .init(at: Double($0), text: String(format: "%02d", $0)) }
+        let tree = WidgetNode.stack(.init(axis: .vstack, children: [.shape(.init(colour: Self.blue, height: 116)), .chart(chart)], spacing: 0))
+        let grey: (UInt8, UInt8, UInt8) -> Bool = { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
+        let words = try ink(in: tree) { $1 > 180 && $0 < 90 && $2 < 90 }.box, labels = try ink(in: tree, matching: grey)
+        XCTAssertFalse(words.isNull)
+        XCTAssertGreaterThan(labels.area, 0, "no label was drawn")
+        // Every grey pixel's box, label by label, is apart from the words.
+        for hour in [6, 12, 18, 24] {
+            var alone = chart
+            alone.x.labels = chart.x.labels.filter { $0.at == Double(hour) }
+            let one = try ink(in: WidgetNode.stack(.init(axis: .vstack, children: [.shape(.init(colour: Self.blue, height: 116)), .chart(alone)],
+                                                         spacing: 0)), matching: grey).box
+            guard !one.isNull else { continue }
+            XCTAssertFalse(ChartMarks.overlap(one.insetBy(dx: 0.5, dy: 0.5), words.insetBy(dx: 0.5, dy: 0.5)), "the words print over \(hour)")
+        }
     }
 
     /// The fixtures hold every kind their family takes: all of them on the home screen.

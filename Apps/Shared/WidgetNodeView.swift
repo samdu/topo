@@ -369,8 +369,9 @@ struct WidgetNodeView: View {
 }
 
 /// A line chart, drawn by Swift Charts: the band, the series over it in the document's order, then
-/// the markers. The ranges are the document's, which hold everything it draws, so nothing is
-/// rounded out to a tidier scale.
+/// the markers' dots. The ranges are the document's, which hold everything it draws, so nothing is
+/// rounded out to a tidier scale. The labels and the markers' words are the overlay's, placed by
+/// `ChartMarks` at the positions the chart's own scale gives their numbers.
 struct WidgetChartView: View {
     let chart: WidgetNode.Chart
 
@@ -378,6 +379,8 @@ struct WidgetChartView: View {
     static let markerArea: CGFloat = 36
     static let markerText = Font.system(size: 10, weight: .semibold)
     static let axisText = Font.system(size: 9)
+    /// The room between a marker's dot and its words.
+    nonisolated static let markerGap: CGFloat = 1
 
     private var plot: some View {
         Chart {
@@ -398,12 +401,6 @@ struct WidgetChartView: View {
                 PointMark(x: .value("x", marker.at.x), y: .value("y", marker.at.y))
                     .symbolSize(Self.markerArea)
                     .foregroundStyle(marker.colour?.color ?? Theme.text)
-                    .annotation(position: marker.side == .above ? .top : .bottom, spacing: 1,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                        if let text = marker.text {
-                            Text(verbatim: text).font(Self.markerText).foregroundStyle(marker.colour?.color ?? Theme.text)
-                        }
-                    }
             }
         }
         .chartXScale(domain: chart.x.min...chart.x.max)
@@ -412,18 +409,15 @@ struct WidgetChartView: View {
         .chartYAxis(.hidden)
         .chartLegend(.hidden)
         .chartOverlay { proxy in
-            GeometryReader { geometry in
-                if let anchor = proxy.plotFrame {
-                    labels(in: geometry[anchor])
-                }
-            }
+            Color.clear.anchorPreference(key: Scale.self, value: .bounds) { _ in scale(proxy) }
         }
     }
 
     /// The chart, with the room its labels are drawn in: a column as wide as the widest y label,
     /// up to `yLabelShare` of the chart's width, beside the plot, and a line of x labels under it,
-    /// each held by the labels themselves, hidden. A label wider than its room is cut short, so
-    /// words never take the plot's room or reach past the chart.
+    /// each held by the labels themselves, hidden. Over it all, the labels and the markers' words
+    /// where `ChartMarks` puts them, a label wider than its room cut short, so words never take
+    /// the plot's room or reach past the chart.
     var body: some View {
         VStack(spacing: Self.labelGap) {
             LabelledRow {
@@ -434,29 +428,55 @@ struct WidgetChartView: View {
             }
             if let first = chart.x.labels.first { label(first).hidden() }
         }
+        .overlayPreferenceValue(Scale.self) { scale in
+            if let scale {
+                GeometryReader { geometry in
+                    marks(plot: geometry[scale.plot], scale: scale)
+                }
+                .clipped()
+            }
+        }
     }
 
     nonisolated static let labelGap: CGFloat = 2
     /// The most of the chart's width its y labels take; the plot has the rest.
     nonisolated static let yLabelShare: CGFloat = 0.4
 
-    /// Each label at its number on the plot's edge, pinned at the same fraction of its own width or
-    /// height as its number is of the axis: an end's label is flush with that end, a middle one
-    /// centred on it. An x label is at most the plot's width and a y label its column's, so none
-    /// is drawn past the plot's ends.
-    private func labels(in plot: CGRect) -> some View {
-        let x = chart.x, y = chart.y, yLabelWidth = LabelledRow.column(beside: plot.width)
-        let spots = x.labels.map { label -> Pinned.Spot in
-            let along = (label.at - x.min) / (x.max - x.min)
-            return .init(point: CGPoint(x: plot.minX + plot.width * along, y: plot.maxY + Self.labelGap),
-                         anchor: UnitPoint(x: along, y: 0), width: plot.width)
-        } + y.labels.map { label -> Pinned.Spot in
-            let down = (y.max - label.at) / (y.max - y.min)
-            return .init(point: CGPoint(x: plot.minX - Self.labelGap, y: plot.minY + plot.height * down),
-                         anchor: UnitPoint(x: 1, y: down), width: yLabelWidth)
-        }
-        return Pinned(spots: spots) {
-            ForEach(Array((x.labels + y.labels).enumerated()), id: \.offset) { label($0.element) }
+    /// Where the plot is, and where the chart's own scale puts each label's and each marker's
+    /// number, from the plot's corner: read off Swift Charts, so no label is placed on a scale of
+    /// its own.
+    struct Placing {
+        var plot: Anchor<CGRect>
+        var x: [CGFloat]
+        var y: [CGFloat]
+        var dots: [CGPoint]
+    }
+
+    struct Scale: PreferenceKey {
+        static let defaultValue: Placing? = nil
+        static func reduce(value: inout Placing?, nextValue: () -> Placing?) { value = value ?? nextValue() }
+    }
+
+    private func scale(_ proxy: ChartProxy) -> Placing? {
+        guard let plot = proxy.plotFrame else { return nil }
+        return Placing(plot: plot,
+                       x: chart.x.labels.map { proxy.position(forX: $0.at) ?? 0 },
+                       y: chart.y.labels.map { proxy.position(forY: $0.at) ?? 0 },
+                       dots: chart.markers.map { CGPoint(x: proxy.position(forX: $0.at.x) ?? 0, y: proxy.position(forY: $0.at.y) ?? 0) })
+    }
+
+    /// The labels, then the markers' words, in `ChartMarks.Layout`.
+    private func marks(plot: CGRect, scale: Placing) -> some View {
+        let markers = chart.markers.enumerated().compactMap { index, marker in marker.text.map { (index, marker, $0) } }
+        return ChartMarks.Layout(plot: plot, x: scale.x, y: scale.y,
+                                 markers: markers.map { index, marker, _ in
+                                     (dot: CGPoint(x: plot.minX + scale.dots[index].x, y: plot.minY + scale.dots[index].y),
+                                      side: marker.side == .above ? ChartMarks.Side.above : .below)
+                                 }) {
+            ForEach(Array((chart.x.labels + chart.y.labels).enumerated()), id: \.offset) { label($0.element) }
+            ForEach(Array(markers.enumerated()), id: \.offset) { _, each in
+                Text(verbatim: each.2).font(Self.markerText).foregroundStyle(each.1.colour?.color ?? Theme.text).lineLimit(1)
+            }
         }
     }
 
@@ -498,25 +518,89 @@ private struct LabelledRow: Layout {
     }
 }
 
-/// Views placed each at its point, by the anchor given with it, at their own size up to the width
-/// given with it.
-private struct Pinned: Layout {
-    struct Spot {
-        let point: CGPoint
-        let anchor: UnitPoint
-        let width: CGFloat
+/// Where a chart's labels and its markers' words go, apart from any view so a suite can hold it to
+/// the plot's scale. Every rectangle is in the chart's frame, from its corner.
+///
+/// - An x label is centred under the plot at its number's position, a y label beside it centred
+///   on its number's, each moved in just far enough to stay inside the frame.
+/// - A marker's words are on their side of its dot, inside the frame. Where they would meet a
+///   label they go on the other side; where that meets one too they stay on their own side, and
+///   each label they meet is not drawn: the marker's value is the data, the label the scale.
+enum ChartMarks {
+    enum Side: Sendable { case above, below }
+
+    struct Placed: Equatable, Sendable {
+        /// The x labels' then the y labels', nil for one not drawn.
+        var labels: [CGRect?]
+        var markers: [CGRect]
     }
 
-    let spots: [Spot]
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
+    /// `x` and `y` are the scale's positions from the plot's corner; the sizes are each label's
+    /// and each marker's words', as drawn.
+    static func place(frame: CGRect, plot: CGRect, x: [(at: CGFloat, size: CGSize)], y: [(at: CGFloat, size: CGSize)],
+                      markers: [(dot: CGPoint, side: Side, size: CGSize)]) -> Placed {
+        let gap = WidgetChartView.labelGap
+        var labels: [CGRect?] = x.map { at, size in
+            inside(CGRect(x: plot.minX + at - size.width / 2, y: plot.maxY + gap, width: size.width, height: size.height), frame)
+        } + y.map { at, size in
+            inside(CGRect(x: plot.minX - gap - size.width, y: plot.minY + at - size.height / 2, width: size.width, height: size.height), frame)
+        }
+        let reach = WidgetChartView.markerArea.squareRoot() / 2 + WidgetChartView.markerGap
+        var placed: [CGRect] = []
+        for (dot, side, size) in markers {
+            func words(_ side: Side) -> CGRect {
+                inside(CGRect(x: dot.x - size.width / 2, y: side == .above ? dot.y - reach - size.height : dot.y + reach,
+                              width: size.width, height: size.height), frame)
+            }
+            func meets(_ rect: CGRect) -> [Int] { labels.indices.filter { labels[$0].map { overlap(rect, $0) } ?? false } }
+            let asked = words(side), other = words(side == .above ? .below : .above)
+            let rect = meets(asked).isEmpty || !meets(other).isEmpty ? asked : other
+            for index in meets(rect) { labels[index] = nil }
+            placed.append(rect)
+        }
+        return Placed(labels: labels, markers: placed)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (subview, spot) in zip(subviews, spots) {
-            subview.place(at: CGPoint(x: bounds.minX + spot.point.x, y: bounds.minY + spot.point.y), anchor: spot.anchor,
-                          proposal: ProposedViewSize(width: max(0, spot.width), height: nil))
+    /// `rect` moved in just far enough to be inside `frame` on each side it fits.
+    static func inside(_ rect: CGRect, _ frame: CGRect) -> CGRect {
+        var rect = rect
+        rect.origin.x = max(frame.minX, min(rect.minX, frame.maxX - rect.width))
+        rect.origin.y = max(frame.minY, min(rect.minY, frame.maxY - rect.height))
+        return rect
+    }
+
+    /// Whether two rectangles share any area: touching edges do not.
+    static func overlap(_ a: CGRect, _ b: CGRect) -> Bool {
+        a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY
+    }
+
+    /// The x labels, the y labels and the markers' words, as subviews in that order, placed by
+    /// `place`; one not drawn is put past the frame, which the chart clips.
+    struct Layout: SwiftUI.Layout {
+        let plot: CGRect
+        let x: [CGFloat]
+        let y: [CGFloat]
+        let markers: [(dot: CGPoint, side: Side)]
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            proposal.replacingUnspecifiedDimensions()
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let frame = CGRect(origin: .zero, size: bounds.size)
+            let column = LabelledRow.column(beside: plot.width)
+            let widths = x.map { _ in plot.width } + y.map { _ in column } + markers.map { _ in frame.width }
+            let proposals = widths.map { ProposedViewSize(width: max(0, $0), height: nil) }
+            let sizes = zip(subviews, proposals).map { $0.sizeThatFits($1) }
+            let placed = ChartMarks.place(frame: frame, plot: plot,
+                                          x: zip(x, sizes).map { (at: $0, size: $1) },
+                                          y: zip(y, sizes.dropFirst(x.count)).map { (at: $0, size: $1) },
+                                          markers: zip(markers, sizes.dropFirst(x.count + y.count)).map { (dot: $0.dot, side: $0.side, size: $1) })
+            let rects = placed.labels + placed.markers.map { Optional($0) }
+            for (index, subview) in subviews.enumerated() where index < rects.count {
+                let rect = rects[index] ?? CGRect(x: -frame.width - 100, y: -frame.height - 100, width: 0, height: 0)
+                subview.place(at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY), anchor: .topLeading, proposal: proposals[index])
+            }
         }
     }
 }
