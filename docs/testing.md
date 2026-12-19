@@ -70,7 +70,7 @@ What needs buddybox, and the way while it is away. "Kept out" is buddybox up and
 | `pr-validate.yaml`'s jobs | They run on `vm-linux`. | The pool is on the laptops too (dotfiles `tools/vm-runner`). |
 | Codex's transcript | `codex-upload` on buddybox holds the key it is encrypted to. | The artifact is kept 14 days and archived when buddybox is back; the key does not move. |
 | The signed-in simulator | Signed in on buddybox by a person. | The PR check does not use it. |
-| The install page's builds, TestFlight, the hub's release, installs over Wi-Fi | Signing identities and profiles, and the devices' pairing, are buddybox's. | They wait for buddybox. |
+| The install page's builds, TestFlight, the hub's release, installs over Wi-Fi | Signing identities and profiles, and the devices' pairing, are buddybox's. | They wait for buddybox (`docs/without-buddybox.md`). |
 
 ## What the UI tests can and cannot see
 
