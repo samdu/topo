@@ -676,11 +676,13 @@ indirect enum WidgetNode: Equatable, Sendable {
                 var calendar = Calendar(identifier: .gregorian)
                 calendar.timeZone = zone
                 let day = DateComponents(calendar: calendar, timeZone: zone, year: 2027, month: 1, day: 4, minute: 0)
-                return [10, 22].compactMap { hour in
+                let drawn = [10, 22].compactMap { hour -> String? in
                     var at = day
                     at.hour = hour
                     return at.date.map { style.format($0) }
                 }
+                // One of each: without a day period the two are the same drawing.
+                return drawn.enumerated().filter { !drawn[..<$0.offset].contains($0.element) }.map(\.element)
             }
         }
 
@@ -1303,14 +1305,17 @@ final class WidgetReader {
         text.design = fields.named("design", WidgetNode.Text.Design.self) ?? .default
         text.colour = fields.colour("colour")
         text.lines = fields.number("lines", in: 1...8, "a whole number of lines from 1 to 8", whole: true).map { Int($0) }
-        text.clock = clock(fields)
+        // A text given a clock is a clock whether or not its zone is known, so its date is set
+        // aside either way and a bad zone draws the words alone.
+        let given = clock(fields), clocked = given.0
+        text.clock = given.1
         if let raw = fields.take("date") {
-            if text.clock != nil { fields.note("date", "is not drawn: this text is a clock, which shows the time now") }
+            if clocked { fields.note("date", "is not drawn: this text is a clock, which shows the time now") }
             else if let date = date(raw) { text.date = date } else { fields.note("date", Self.notADate) }
         }
         let dateStyle = fields.named("dateStyle", WidgetNode.Text.DateStyle.self)
-        if text.clock != nil, dateStyle != nil { fields.note("dateStyle", "is not read: this text is a clock") }
-        text.dateStyle = dateStyle ?? .relative
+        if clocked, dateStyle != nil { fields.note("dateStyle", "is not read: this text is a clock") }
+        text.dateStyle = clocked ? .relative : dateStyle ?? .relative
         let past = words(fields, "past")
         if activity, text.dateStyle == .minutes {
             fields.note("dateStyle", "is minutes, which an activity has no timeline to count down by, so it is drawn relative, with no past; timer counts by itself")
@@ -1324,24 +1329,25 @@ final class WidgetReader {
     }
 
     /// A text's clock: a zone this system knows and a format, the format alone noted.
-    private func clock(_ fields: Fields) -> WidgetNode.Text.Clock? {
+    /// Whether the text was given a clock, and the clock, nil where its zone is not one.
+    private func clock(_ fields: Fields) -> (Bool, WidgetNode.Text.Clock?) {
         typealias Clock = WidgetNode.Text.Clock
         guard let raw = fields.take("clock") else {
             if fields.take("format") != nil { fields.note("format", "is a clock's, and this text has no clock, so it was not read") }
-            return nil
+            return (false, nil)
         }
         guard let name = raw as? String, let zone = Clock.zone(name) else {
             let named = (raw as? String).map { "\"\(String($0.prefix(64)).replacingOccurrences(of: "\n", with: " "))\"" } ?? "not text"
             fields.note("clock", "is \(named), not a time zone this system knows (an IANA name such as Europe/London, or UTC), so this text draws its words alone")
             _ = fields.take("format")
-            return nil
+            return (true, nil)
         }
         var clock = Clock(zone: zone)
         if let format = fields.take("format") {
             if let text = format as? String, let known = Clock.Format(rawValue: text) { clock.format = known }
             else { fields.note("format", "is not one of \(Clock.Format.allCases.map(\.rawValue).joined(separator: ", ")) (no seconds), so the clock is HH:mm") }
         }
-        return clock
+        return (true, clock)
     }
 
     /// A text's words, cut to the family's length with a note.

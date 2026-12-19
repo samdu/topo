@@ -343,6 +343,12 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertFalse(long.notes[0].contains(String(repeating: "x", count: 65)), "a zone's name past 64 characters was not cut")
         XCTAssertNil(try text(both).date)
         XCTAssertNotNil(try clock(both))
+        // A clock whose zone is not one still sets its date aside: the words are drawn alone.
+        let lost = read(#"{"kind": "text", "text": "London", "clock": "Europe/Lodnon", "date": "2027-01-01T00:00:00Z", "dateStyle": "time"}"#)
+        XCTAssertEqual(lost.notes.count, 3, "\(lost.notes)")
+        XCTAssertNil(try text(lost).date, "a bad clock's date is drawn beside its words")
+        XCTAssertNil(try clock(lost))
+        XCTAssertEqual(try text(lost).text, "London")
     }
 
     /// What a clock draws: the time in its zone, to the minute, across both of a zone's changes of
@@ -379,6 +385,7 @@ final class WidgetDocumentTests: XCTestCase {
             let drawn = clock.style(locale: posix).format(try XCTUnwrap(moments.date(from: moment)))
             XCTAssertEqual(drawn, expected, "\(zone) \(format.rawValue) at \(moment)")
             XCTAssertLessThanOrEqual(drawn.count, clock.widest(locale: posix).map(\.count).max() ?? 0, "\(drawn) is longer than the room it is given")
+            XCTAssertEqual(Set(clock.widest(locale: posix)).count, clock.widest(locale: posix).count, "\(format): a sample drawn twice")
         }
         for format in Clock.Format.allCases {
             let drawn = Clock(zone: TimeZone(identifier: "UTC")!, format: format).style(locale: posix).format(Date(timeIntervalSince1970: 1_800_000_045))
