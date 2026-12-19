@@ -176,7 +176,7 @@ Each entry is pinned to the test that catches it, in the slice named. "TopoCore'
 **Retention:**
 
 - The recommended retention is 24 hours (question 1).
-- The hub's sweep deletes its own pictures once that has passed (Review Focus 7).
+- The hub's sweep deletes every Mac's pictures once that has passed (Review Focus 7).
 - The phone keeps no copy on disk, so a reply scrolled back after the retention reads "No longer kept".
 
 ## The hub reading a file

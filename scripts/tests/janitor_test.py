@@ -944,6 +944,35 @@ class Lent(unittest.TestCase):
     def test_nothing_is_said_while_nobody_waits(self):
         self.assertEqual(janitor.decide_lent({"flat-boi": self.REFUSING}, False)[0], [])
 
+    def test_a_run_kept_out_of_buddybox_is_a_run_waiting(self):
+        """validate-and-push.sh's mark in `waiting/` for a run that `here off` keeps out: a live
+        pid that began when the mark says is a run waiting; a dead one, or the mark half written
+        (a dot file), is not."""
+        with tempfile.TemporaryDirectory() as cache:
+            os.makedirs(os.path.join(cache, "waiting"))
+            began = subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True,
+                                   env=dict(os.environ, LC_ALL="C", TZ="UTC")).stdout.strip()
+            mark = os.path.join(cache, "waiting", "0000000000000001-0000001")
+            old = os.environ.get("TOPO_VALIDATE_CACHE")
+            os.environ["TOPO_VALIDATE_CACHE"] = cache
+            try:
+                sh = janitor.Shell()
+                with open(os.path.join(cache, "waiting", ".new.1"), "w") as f:
+                    f.write(f"{os.getpid()}\n{began}\nhalf\n")
+                self.assertFalse(sh.validation_waiting())
+                with open(mark, "w") as f:
+                    f.write(f"{os.getpid()}\n{began}\ntopic abc1234\n")
+                self.assertTrue(sh.validation_waiting())
+                gone = subprocess.Popen(["true"]); gone.wait()
+                with open(mark, "w") as f:
+                    f.write(f"{gone.pid}\nMon Jan  1 00:00:00 2024\ntopic abc1234\n")
+                self.assertFalse(sh.validation_waiting())
+            finally:
+                if old is None:
+                    os.environ.pop("TOPO_VALIDATE_CACHE", None)
+                else:
+                    os.environ["TOPO_VALIDATE_CACHE"] = old
+
 
 class Holds(unittest.TestCase):
     """A --hold command on a slot's record is said once it stands HOLD_GRACE

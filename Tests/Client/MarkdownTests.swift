@@ -1,4 +1,5 @@
 import Foundation
+import TopoCore
 import XCTest
 
 @testable import Topo
@@ -436,6 +437,36 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(pictured("`![a](b.png)` and ![open](b.png"), ["![a](b.png) and ![open](b.png"])
         XCTAssertEqual(Speakable.text(from: "Look:\n\n![A chart of look.json](a.png)\n\n![](b.png)\n\n![Done.](c.png)"),
                        "Look:\nAn image: A chart of look dot json.\nAn image.\nAn image: Done.")
+    }
+
+    /// The images the chat draws are the ones the hub's finder finds (`ReplyImageSources`), so a
+    /// hub sends the picture of every image the phone draws and names its record alike.
+    func testTheImagesDrawnAreTheFindersImages() {
+        let replies = [
+            "![a](a.png)",
+            "# Heading ![h](h.png)\n\nwords ![p](<my chart.png>) and ![q](my%20other.png)",
+            "- one ![l](l.png)\n- two\n\n> ![quoted](q.png)",
+            "| x | y |\n|---|---|\n| ![cell](c.png) | 1 |",
+            "[![linked](linked.png)](https://example.com) and ![web](https://example.com/w.png)",
+            "`![code](no.png)` ![plot](plot(1).png)",
+            "![twice](t.png) ![again](t.png)",
+        ]
+        for reply in replies {
+            let drawn = Markdown.blocks(reply).compactMap { block -> ReplyImageSources.Written? in
+                guard case .image(let source, let alt) = block.kind else { return nil }
+                return ReplyImageSources.Written(source: source, alt: alt)
+            }
+            XCTAssertEqual(drawn, ReplyImageSources.find(in: reply), reply)
+            XCTAssertFalse(drawn.isEmpty, reply)
+            let nonce = "answer/" + String(repeating: "0", count: 64)
+            let drawnFiles = drawn.compactMap { image -> String? in
+                guard case .file(let path) = Markdown.place(ofImage: image.source) else { return nil }
+                return path
+            }
+            XCTAssertEqual(Set(drawnFiles.map { ReplyImageSources.recordID(nonce: nonce, path: $0) }),
+                           Set(ReplyImageSources.files(in: reply).map { ReplyImageSources.recordID(nonce: nonce, path: $0) }),
+                           reply)
+        }
     }
 
     /// What an image's source names: a path, as written with its escapes read, for the guest to
