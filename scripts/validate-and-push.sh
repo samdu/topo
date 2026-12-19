@@ -99,7 +99,7 @@
 #      on it.
 #
 # Each status's description says pass or fail, the lane, the minutes and where the logs are:
-# ~/Library/Logs/topo-validate/<sha>/ on this Mac, one directory per run inside it (named for
+# this Mac, by its name, and ~/Library/Logs/topo-validate/<sha>/ on it, one directory per run inside it (named for
 # when the run began, UTC), so a head run again after a red
 # keeps the red run's logs. The ten newest commits are kept, and each one's five newest runs. It exits 0
 # when every suite passed and the statuses are posted, 1 on a red suite, 2 on anything that

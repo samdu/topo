@@ -67,7 +67,7 @@ The logic is in Swift packages under `Packages/`: `TopoCore` (the log, the lease
 | The home-screen and lock-screen widgets, the watch's complications, `topo widget`, the widget extensions | `docs/widgets.md` |
 | Installing on Sam's phone, republishing the install page on merge, TestFlight | `docs/install.md`, `docs/testflight.md` |
 | The janitor: the merge, reruns, the install page, worktrees, what it reports | `docs/janitor.md` |
-| What waits for buddybox and what goes on without it: builds, releases, the janitor | `docs/without-buddybox.md` |
+| What waits for buddybox and what goes on without it: builds, releases, the janitor, a validation begun on a laptop | `docs/without-buddybox.md` |
 | Sprints: the milestone, the labels, the work order and the ledger | `docs/sprints.md` |
 | Icons and the stone | `Design/README.md` |
 | Womble | `Womble/README.md` |

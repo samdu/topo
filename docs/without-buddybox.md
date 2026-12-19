@@ -29,13 +29,16 @@ cd "$C/orchestrate-$SHA" && git rev-parse HEAD   # is $SHA
 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=flat-boi scripts/validate-and-push.sh --no-push
 ```
 
-The run takes as long as one on buddybox, so it goes in a tmux server of its own started from the ssh session (`tmux -L <name> new-session -d …`), which outlives the connection and keeps that session's `GH_TOKEN`, through which `gh` posts. `gh api user` says whether `gh` is signed in there; `gh auth status` exits 1 on a laptop whose keyring holds a stale login beside the token. With `here off` nothing runs on thicc-boi itself, and a PR that needs `topo_ui`'s microphone part is refused before anything runs (`docs/testing.md`, *Without buddybox*). The logs are on thicc-boi, and the statuses name it (`thicc-boi:~/Library/Logs/topo-validate/<sha>`).
+The run takes as long as one on buddybox, so it goes in a tmux server of its own started from the ssh session (`tmux -L <name> new-session -d …`), which outlives the connection and keeps that session's `GH_TOKEN`, through which `gh` posts. `gh api user` says whether `gh` is signed in there; `gh auth status` exits 1 on a laptop whose keyring holds a stale login beside the token. With `here off` nothing runs on thicc-boi itself, and a PR that needs `topo_ui`'s microphone part is refused before anything runs (`docs/testing.md`, *Without buddybox*). The logs are on thicc-boi, and the statuses name it: `thicc-boi:~/Library/Logs/topo-validate/<sha>`, or `logs on thicc-boi` where the path would take a description past GitHub's 140 characters, as it does `topo_ui`'s quiet part's.
 
-The run leaves three refs in the repository beside the `refs/validate/<sha>` ones validation writes there: `refs/heads/<branch>`, `refs/remotes/origin/main`, and `refs/remotes/origin/HEAD`, which the fetch of `origin` sets by itself. Once it has ended, its worktree and those three go, and a step that fails is stopped at and said, not stepped over:
+The run leaves three refs in the repository beside the `refs/validate/<sha>` ones validation writes there: `refs/heads/<branch>`, `refs/remotes/origin/main`, and `refs/remotes/origin/HEAD`, which the fetch of `origin` sets by itself. Once it has ended, its worktree and those three go, in this order, and a step that fails stops the rest and is said, so no ref is deleted under a worktree still standing:
 
 ```sh
-git -C "$R" worktree remove "$C/orchestrate-$SHA"
-for ref in "refs/heads/$B" refs/remotes/origin/main refs/remotes/origin/HEAD; do git -C "$R" update-ref -d "$ref" || { echo "could not delete $ref" >&2; break; }; done
+git -C "$R" worktree remove "$C/orchestrate-$SHA" \
+  && git -C "$R" update-ref -d "refs/heads/$B" \
+  && git -C "$R" update-ref -d refs/remotes/origin/main \
+  && git -C "$R" update-ref -d refs/remotes/origin/HEAD \
+  || echo "cleanup stopped; the worktree or a ref is still there" >&2
 git -C "$R" for-each-ref refs/heads refs/remotes   # prints nothing
 ```
 
