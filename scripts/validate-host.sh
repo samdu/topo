@@ -33,8 +33,10 @@
 #
 # `here off` keeps this Mac out of validation: it writes here.off in the cache, and while that
 # stands scripts/validate-and-push.sh runs no suite and no hold on this Mac. Every suite goes to a
-# lent Mac and a run waits for one rather than come back here; a run with no Mac lent, or that
-# needs `topo_ui`, whose microphone part runs here alone, is refused before it waits. It is for
+# lent Mac and a run waits for one rather than come back here; a run with suites to run and no
+# Mac lent, or that needs `topo_ui`, whose microphone part runs here alone, is refused before it
+# waits. A run or a hold from a worktree whose branch does not have this yet runs its own copy of
+# validate-and-push.sh, which does not read the file. It is for
 # a buddybox wanted for other work, with the laptops lent. `here on` takes the file away, and
 # `status` says so while it stands. A run reads it at each look, so a run waiting already goes by it.
 set -euo pipefail
@@ -206,7 +208,7 @@ esac
 # nothing while it does not: no colon and space in it, which the janitor reads as a Mac's name
 # and what is said of it.
 here_said() {
-  [ ! -e "$cache/here.off" ] || echo "No suite or hold runs on this Mac while $cache/here.off stands (\`$0 here on\` takes it away)."
+  [ ! -e "$cache/here.off" ] || echo "No suite or hold runs on this Mac while $cache/here.off stands (\`scripts/validate-host.sh here on\` takes it away)."
 }
 
 case "${1-}" in
