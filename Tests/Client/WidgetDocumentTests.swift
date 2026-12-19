@@ -298,7 +298,7 @@ final class WidgetDocumentTests: XCTestCase {
         let long = read(#"{"kind": "text", "clock": "\#(String(repeating: "x", count: 200))\nnext"}"#)
         XCTAssertEqual(long.notes.count, 1, "\(long.notes)")
         XCTAssertFalse(long.notes[0].contains("\n"), "a zone's name split a note")
-        XCTAssertLessThan(long.notes[0].count, 200)
+        XCTAssertFalse(long.notes[0].contains(String(repeating: "x", count: 65)), "a zone's name past 64 characters was not cut")
         XCTAssertNil(try text(both).date)
         XCTAssertNotNil(try clock(both))
     }
