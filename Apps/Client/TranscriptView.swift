@@ -242,17 +242,16 @@ struct TranscriptView: View {
 /// the scroll's numbers, so the chat reads it as a `Bool` off the scroll geometry and is told of a
 /// scroll only when it crosses the line, not at each of its frames.
 ///
-/// `offset` is the content's y at the top of the scroll view's frame and `top` and `bottom` the
-/// scroll view's content insets, which hold the bar over it and the pane under it: at the end,
-/// `offset` is `content + bottom - container` and nothing is below. A transcript that fits what is
-/// seen has no end to be away from, and a pull past either end is at that end and no further.
+/// What is seen is the scroll geometry's `visibleRect`, which SwiftUI makes of the offset, the
+/// insets that hold the bar over the transcript and the pane under it, and the container, so how
+/// those three are counted is SwiftUI's and not this function's: at the end the rect's bottom is
+/// the content's, and nothing is below. A transcript that fits what is seen has no end to be away
+/// from, and a pull past either end is at that end and no further.
 enum JumpToLatest {
-    static func shown(content: CGFloat, offset: CGFloat, top: CGFloat, bottom: CGFloat,
-                      container: CGFloat, screens: CGFloat) -> Bool {
-        guard [content, offset, top, bottom, container, screens].allSatisfy(\.isFinite) else { return false }
-        let seen = container - top - bottom
+    static func shown(content: CGFloat, seenBottom: CGFloat, seen: CGFloat, screens: CGFloat) -> Bool {
+        guard [content, seenBottom, seen, screens].allSatisfy(\.isFinite) else { return false }
         guard seen > 0, content > seen else { return false }
-        let below = min(content + bottom - container - offset, content - seen)
+        let below = min(content - seenBottom, content - seen)
         return below > max(screens, 0) * seen
     }
 

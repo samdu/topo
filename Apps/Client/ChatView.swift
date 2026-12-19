@@ -629,9 +629,8 @@ struct ChatView: View {
             // Whether the way back to the newest turn is offered: a `Bool` off the same geometry,
             // so the action runs when a scroll crosses the line and at none of its other frames.
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                JumpToLatest.shown(content: geometry.contentSize.height, offset: geometry.contentOffset.y,
-                                   top: geometry.contentInsets.top, bottom: geometry.contentInsets.bottom,
-                                   container: geometry.containerSize.height, screens: look.composer.jumpScreens)
+                JumpToLatest.shown(content: geometry.contentSize.height, seenBottom: geometry.visibleRect.maxY,
+                                   seen: geometry.visibleRect.height, screens: look.composer.jumpScreens)
             } action: { _, shown in
                 jumpShown = shown
                 #if DEBUG

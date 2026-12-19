@@ -118,33 +118,32 @@ final class PanePresenceTests: XCTestCase {
     }
     // MARK: The way back to the newest turn
 
-    /// A transcript 3000 points tall in a scroll view 800 tall, 100 of it under the bar and 120
-    /// of it under the pane, so 580 are seen; at its end the offset is 3000 + 120 − 800.
-    private func jump(_ offset: CGFloat, content: CGFloat = 3000, bottom: CGFloat = 120,
-                      screens: CGFloat = 1) -> Bool {
-        JumpToLatest.shown(content: content, offset: offset, top: 100, bottom: bottom, container: 800, screens: screens)
+    /// A transcript 3000 points tall, 580 of it seen at once; at its end the bottom of what is
+    /// seen is the content's, 3000.
+    private func jump(_ seenBottom: CGFloat, content: CGFloat = 3000, screens: CGFloat = 1) -> Bool {
+        JumpToLatest.shown(content: content, seenBottom: seenBottom, seen: 580, screens: screens)
     }
 
     /// Scrolled to the top of a long transcript, the way back is offered.
     func testFarAboveTheEndTheWayBackIsOffered() {
-        XCTAssertTrue(jump(-100), "at the top, 2420 points above the end")
-        XCTAssertTrue(jump(1739), "a point more than a screen above the end")
+        XCTAssertTrue(jump(580), "at the top, 2420 points above the end")
+        XCTAssertTrue(jump(2419), "a point more than a screen above the end")
     }
 
     /// At the end, pulled past it, and less than a screen above it, it is not.
     func testAtTheEndTheWayBackIsNotOffered() {
-        XCTAssertFalse(jump(2320), "at the end")
-        XCTAssertFalse(jump(2400), "pulled past the end")
-        XCTAssertFalse(jump(1740), "exactly a screen above the end")
-        XCTAssertFalse(jump(2000), "less than a screen above the end")
+        XCTAssertFalse(jump(3000), "at the end")
+        XCTAssertFalse(jump(3080), "pulled past the end")
+        XCTAssertFalse(jump(2420), "exactly a screen above the end")
+        XCTAssertFalse(jump(2680), "less than a screen above the end")
     }
 
     /// A transcript that fits what is seen has no end to be away from, however far it is pulled
     /// down from its top; nor does one a little taller, pulled down further than it is long.
     func testATranscriptThatFitsNeverOffersIt() {
-        XCTAssertFalse(jump(-100, content: 500, screens: 0.25), "resting")
-        XCTAssertFalse(jump(-400, content: 500, screens: 0.25), "pulled 300 points down from its top")
-        XCTAssertFalse(jump(-400, content: 600, screens: 0.25), "20 points taller than seen, pulled 300 down")
+        XCTAssertFalse(jump(580, content: 500, screens: 0.25), "resting")
+        XCTAssertFalse(jump(280, content: 500, screens: 0.25), "pulled 300 points down from its top")
+        XCTAssertFalse(jump(280, content: 600, screens: 0.25), "20 points taller than seen, pulled 300 down")
     }
 
     /// With Reduce Motion on, the way back neither fades nor scrolls in motion: both happen at once.
@@ -155,9 +154,9 @@ final class PanePresenceTests: XCTestCase {
 
     /// The look's line moves it, and a number that is not one offers nothing.
     func testTheLooksScreensAreTheLineAndANonNumberOffersNothing() {
-        XCTAssertTrue(jump(2000, screens: 0.5), "320 points above the end, over half a screen")
-        XCTAssertFalse(jump(-100, screens: 5), "2420 points above it, under five screens")
-        XCTAssertFalse(JumpToLatest.shown(content: .nan, offset: 0, top: 0, bottom: 0, container: 800, screens: 1))
-        XCTAssertFalse(JumpToLatest.shown(content: 3000, offset: .infinity, top: 0, bottom: 0, container: 800, screens: 1))
+        XCTAssertTrue(jump(2680, screens: 0.5), "320 points above the end, over half a screen")
+        XCTAssertFalse(jump(580, screens: 5), "2420 points above it, under five screens")
+        XCTAssertFalse(JumpToLatest.shown(content: .nan, seenBottom: 580, seen: 580, screens: 1))
+        XCTAssertFalse(JumpToLatest.shown(content: 3000, seenBottom: .infinity, seen: 580, screens: 1))
     }
 }
