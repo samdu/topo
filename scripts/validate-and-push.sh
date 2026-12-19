@@ -710,15 +710,22 @@ queue="$cache/queue"
 ticket=""
 wants=""   # the suites' names this run waits to run here, its ticket's fourth line
 mine=""    # the name whose lock this run holds as it asks for a slot
-ticket_in() {
-  local body
-  [ -n "$ticket" ] || ticket="$queue/$(printf '%016d-%07d' "$arrived" "$$")"
+# A run's record in a directory of them, as a ticket is: named for when the run began and its
+# pid, holding the pid, when it began and who it is, then what else is given, one a line. Written
+# whole or not at all: under a name no reader takes for a record, then its own; a record that
+# already says so is left. False when it could not be written.
+record_in() {  # record_in <file> [<line>...]
+  local body dir="${1%/*}"
   body="$(printf '%s\n%s\n%s' "$$" "$(began_of $$)" "$branch $short")"
-  [ -z "$wants" ] || body="$(printf '%s\n%s' "$body" "$wants")"
-  [ "$(cat "$ticket" 2>/dev/null)" != "$body" ] || return 0
-  # Whole or not at all: under a name no reader takes for a ticket, then its own.
-  mkdir -p "$queue" && printf '%s\n' "$body" > "$queue/.new.$$" \
-    && mv -f "$queue/.new.$$" "$ticket" || die "could not take a place in $queue."
+  [ $# -lt 2 ] || body="$(printf '%s\n' "$body" "${@:2}")"
+  [ "$(cat "$1" 2>/dev/null)" != "$body" ] || return 0
+  mkdir -p "$dir" && printf '%s\n' "$body" > "$dir/.new.$$" && mv -f "$dir/.new.$$" "$1"
+}
+record_name() { printf '%016d-%07d' "$arrived" "$$"; }
+ticket_in() {
+  [ -n "$ticket" ] || ticket="$queue/$(record_name)"
+  # shellcheck disable=SC2086 # the names are one line
+  record_in "$ticket" ${wants:+"$wants"} || die "could not take a place in $queue."
 }
 ticket_out() { [ -z "$ticket" ] || rm -f "$ticket"; }
 # A run kept out of this Mac waits for a lent one and for nothing here, so it is not in the line:
@@ -728,10 +735,8 @@ ticket_out() { [ -z "$ticket" ] || rm -f "$ticket"; }
 # The line's directory is made too, which the wait reads.
 away=""
 away_in() {
-  [ -n "$away" ] || away="$cache/waiting/$(printf '%016d-%07d' "$arrived" "$$")"
-  [ -s "$away" ] && return 0
-  mkdir -p "$cache/waiting" "$queue" && printf '%s\n%s\n%s\n' "$$" "$(began_of $$)" "$branch $short" > "$cache/waiting/.new.$$" \
-    && mv -f "$cache/waiting/.new.$$" "$away" || die "could not mark this run as waiting in $cache/waiting."
+  [ -n "$away" ] || away="$cache/waiting/$(record_name)"
+  mkdir -p "$queue" && record_in "$away" || die "could not mark this run as waiting in $cache/waiting."
 }
 away_out() { [ -z "$away" ] || rm -f "$away"; }
 # Whether a suite's name is free here for a run that waits for it: its lock not held, the one
@@ -1223,7 +1228,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   hosts_at=0   # when a host found busy is asked again
   refused_once=""   # the hosts whose --check has refused a suite once already
   while [ "$remaining" != " " ]; do
-    suite=""
+    suite="" look_began=$SECONDS
     # The Macs lent now: one lent since the last look is asked at once. With one named, a
     # topo_ui not yet begun is its two parts: the quiet one, which may leave this Mac as any
     # suite may, and the microphone's, which never does and is the last thing the run does.
@@ -1339,8 +1344,11 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
       # ticket names what it waits for, and holds nobody up while none of those is free. Kept
       # out, the run waits for a lent Mac and is out of the line, its mark in $cache/waiting.
       if [ "$off" = yes ]; then
+        # The look is counted whole, its asks of the lent Macs (each up to a slow connection
+        # and --check) and the pause after them, so the allowance is time on the clock.
         ticket_out; away_in
-        wanted="a lent Mac" held="; each of $hosts is busy or cannot run $(echo $remaining) now, and $kept_out" waited_for=""
+        sleep "$LOCK_POLL"
+        wanted="a lent Mac" held="; each of $hosts is busy or cannot run $(echo $remaining) now, and $kept_out" waited_for="$((SECONDS - look_began))"
       else
         away_out; ticket_in
       fi

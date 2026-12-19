@@ -1249,6 +1249,15 @@ is "kept out, the Mac refusing: asked again while it waited" "$([ "$(grep -c '^l
 is "kept out, the Mac refusing: nothing pushed or posted" "$(origin_head):$(posted)" ":"
 case "$out" in *"Waiting for a lent Mac (each of laptop is busy or cannot run others now, and this Mac is kept out"*) ok "kept out, the Mac refusing: the wait says why" ;; *) fail "kept out, refusing: $out" ;; esac
 is "kept out, the Mac refusing: no ticket is left" "$(ls "$TOPO_VALIDATE_CACHE/queue" 2>/dev/null | grep -cE '^[0-9]{16}-[0-9]{7}$')" 0
+# The allowance is time on the clock, its asks of a slow Mac counted: a check of three seconds
+# against an allowance of four is asked twice, where a count of pauses alone would ask it five
+# times and wait past the allowance.
+scratch away-slow Apps/TopoHub/HubModel.swift
+began_at=$SECONDS
+FAKE_CHECK_SLOW=1 FAKE_CHECK="no iPhone simulator" HOST_RETRY=0 HOST_REFUSED_RETRY=0 LOCK_WAIT=4 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out, a slow Mac refusing: exits 2" "$status" 2
+is "kept out, a slow Mac refusing: asked twice, its asks counted" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 2
+is "kept out, a slow Mac refusing: over in a few seconds past the allowance" "$([ $((SECONDS - began_at)) -le 15 ] && echo yes || echo "no, $((SECONDS - began_at)) s")" yes
 # The Mac busy with another validation: the same.
 scratch away-busy Apps/TopoHub/HubModel.swift
 mkdir -p "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/slots/1"
