@@ -65,7 +65,7 @@ What needs buddybox, and the way while it is away. "Kept out" is buddybox up and
 |---|---|---|
 | A suite | A suite no lent Mac takes runs on the Mac the run began on. | Kept out: `here off` (above), with a laptop lent. |
 | `topo_ui` (its microphone part) and `local/real_ear` | The audio lane installs BlackHole, restarts `coreaudiod` and takes the Mac's default input and output, from a shell holding the microphone grant (`docs/simulator.md`); `mac-suite.sh --check` refuses it on any other Mac. It runs on every lane. | None: a PR whose paths select `topo_ui` is the one kind that cannot go green without buddybox, and waits for it. |
-| The janitor's revalidation | Started in tmux on buddybox. | Kept out: it is a run like any other, so its suites go to the lent Macs, and one that needs `topo_ui` is refused and waits for buddybox. Gone: the janitor is gone with it, and nothing merges. |
+| The janitor's revalidation | Started in tmux on buddybox. | Kept out: it is a run like any other, so its suites go to the lent Macs. One that needs `topo_ui`, or finds no Mac lent, exits at once: the update line moves on to the next PR, and the head is left with no suite's status, which the janitor says a day on (`docs/janitor.md`, step 5, `UNVALIDATED`), until it is validated once buddybox takes suites again. Gone: the janitor is gone with it, and nothing merges. |
 | The line, the slots, the logs | Each run's are on the Mac it began on. | Kept out: unchanged. |
 | `pr-validate.yaml`'s jobs | They run on `vm-linux`. | The pool is on the laptops too (dotfiles `tools/vm-runner`). |
 | Codex's transcript | `codex-upload` on buddybox holds the key it is encrypted to. | The artifact is kept 14 days and archived when buddybox is back; the key does not move. |

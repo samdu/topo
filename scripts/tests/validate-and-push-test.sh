@@ -1297,26 +1297,33 @@ other_out="$(cd "$other" && PATH="$work/bin:$PATH" LOCK_WAIT=3 TOPO_VALIDATE_HOS
 is "a run here beside a kept-out one waiting: not held up" "$other_status:$(here_checkout)" "0:made"
 kill "$waiter_run" 2>/dev/null; wait "$waiter_run" 2>/dev/null
 is "kept out, ended: its mark is gone" "$(ls "$TOPO_VALIDATE_CACHE/waiting" 2>/dev/null | grep -cE '^[0-9]{16}-[0-9]{7}$')" 0
+# The switch made once the run has asked the lent Mac (its call logged as it starts), so after the
+# run's own start, while the ask or the suite there is under way.
+switch_on_ask() {
+  (for _ in $(seq 300); do grep -q '^laptop bash -s' "$SSH_CALLS" 2>/dev/null && break; perl -e 'select(undef,undef,undef,0.1)'; done
+   : > "$TOPO_VALIDATE_CACHE/here.off") &
+  switcher=$!
+}
 # Kept out after the run began, while it asks a Mac (its slow check refusing): nothing runs here.
 scratch away-flip Apps/TopoHub/HubModel.swift
 mkdir -p "$TOPO_VALIDATE_CACHE"
-(sleep 1; : > "$TOPO_VALIDATE_CACHE/here.off") &
+switch_on_ask
 FAKE_CHECK_SLOW=1 FAKE_CHECK="no iPhone simulator" HOST_RETRY=0 HOST_REFUSED_RETRY=0 LOCK_WAIT=4 TOPO_VALIDATE_HOSTS=laptop validate
-wait
+wait "$switcher"
 is "kept out while asking a Mac: exits 2, nothing run here" "$status:$(recorded suites):$(here_checkout)" "2::none"
 # And while a suite runs there that then loses its connection.
 scratch away-flip-drop Apps/TopoHub/HubModel.swift
 mkdir -p "$TOPO_VALIDATE_CACHE"
-(sleep 1; : > "$TOPO_VALIDATE_CACHE/here.off") &
+switch_on_ask
 FAKE_SUITE_SLOW=3 FAKE_DROP=1 TOPO_VALIDATE_HOSTS=laptop validate
-wait
+wait "$switcher"
 is "kept out while a suite there is lost: exits 2, not run here" "$status:$(here_checkout)" "2:none"
 # Kept out with topo_ui's microphone part still to run: ends at once, not at the allowance's end.
 scratch away-flip-ui Apps/Client/SettingsView.swift
 mkdir -p "$TOPO_VALIDATE_CACHE"
-(sleep 1; : > "$TOPO_VALIDATE_CACHE/here.off") &
+switch_on_ask
 FAKE_SUITE_SLOW=3 LOCK_WAIT=600 TOPO_VALIDATE_HOSTS=laptop validate
-wait
+wait "$switcher"
 is "kept out with the microphone's part to run: exits 2, nothing posted" "$status:$(posted)" "2:"
 case "$out" in *"microphone part is still to run"*) ok "kept out with the microphone's part to run: said" ;; *) fail "kept out, microphone part: $out" ;; esac
 # A hold waiting in the line when the Mac is kept out runs nothing.
