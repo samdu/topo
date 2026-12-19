@@ -1769,3 +1769,4 @@ final class WidgetReader {
     }
 }
 #endif
+// throwaway: S2 proof for #1039, do not merge
