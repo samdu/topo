@@ -74,6 +74,8 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$here/../.."
 work="$(mktemp -d -t validate-and-push-test)"
+# This Mac as the script names it in a status: in lower case, as ssh names a lent Mac.
+this_mac="$(hostname -s | tr '[:upper:]' '[:lower:]')"
 trap 'rm -rf "$work"' EXIT
 
 # What a session running this may have set for its own run is not this test's: every case
@@ -1103,21 +1105,38 @@ HOME="$work/describe/home" TOPO_VALIDATE_LOGS="$work/describe/home/Library/Logs/
 long="$(sed -n 's/.* -f description=//p' "$GH_CALLS" | awk '{ if (length($0) > 140) n++ } END { print n + 0 }')"
 is "descriptions: none over 140 characters" "$long" 0
 is "descriptions: each says what ran" "$(grep -c "description=.* lane, 0 min on .*; logs \|description=Parakeet heard the fixture on .*; logs " "$GH_CALLS")" 4
-is "descriptions: each names the commit's logs" "$(grep -c "description=.*logs ~/Library/Logs/topo-validate/$sha\$" "$GH_CALLS")" 5
+is "descriptions: each names the Mac and the commit's logs" "$(grep -c "description=.*logs $this_mac:~/Library/Logs/topo-validate/$sha\$" "$GH_CALLS")" 5
 # topo_ui without its microphone part says so.
 scratch describe-quiet Apps/Client/Quiet.swift
 mkdir -p "$work/describe-quiet/home"
 HOME="$work/describe-quiet/home" TOPO_VALIDATE_LOGS="$work/describe-quiet/home/Library/Logs/topo-validate" validate
 grep -q "context=local/topo_ui -f state=success -f description=topo_ui passed, fast lane, quiet part, 0 min on " "$GH_CALLS" \
   && ok "descriptions: topo_ui's quiet part alone says quiet part" || fail "descriptions: $(grep 'context=local/topo_ui' "$GH_CALLS")"
-# A logs root too long for the 140 characters: the description is the path, or its end.
+# A logs root too long for the 140 characters: the description says what ran and names the
+# logs' Mac alone.
 for long in "$work/describe/$(printf 'l%.0s' $(seq 40))" "$work/describe/$(printf 'l%.0s' $(seq 120))"; do
   scratch describe-long Apps/Client/Ear.swift
   TOPO_VALIDATE_LOGS="$long" validate
   is "a long logs root (${#long}): exits 0" "$status" 0
   is "a long logs root (${#long}): none over 140 characters" "$(sed -n 's/.* -f description=//p' "$GH_CALLS" | awk '{ if (length($0) > 140) n++ } END { print n + 0 }')" 0
-  is "a long logs root (${#long}): each ends in the commit" "$(grep -c "description=logs .*/$sha\$" "$GH_CALLS")" 5
+  is "a long logs root (${#long}): each says what ran and names the Mac alone" "$(grep -c "description=.*; logs on $this_mac\$" "$GH_CALLS")" 5
   rm -rf "$work/describe-long"
+done
+# The Mac as the script names it: in lower case, whatever case the Mac answers in, and a name
+# too long for the 140 characters cuts the description's end and keeps what ran.
+for name in Thicc-Boi "$(printf 'L%.0s' $(seq 63))"; do
+  scratch describe-name Apps/Client/Ear.swift
+  mkdir -p "$work/describe-name/bin" "$work/describe-name/home"
+  printf '#!/bin/sh\necho %s\n' "$name" > "$work/describe-name/bin/hostname"
+  chmod +x "$work/describe-name/bin/hostname"
+  lower="$(printf %s "$name" | tr '[:upper:]' '[:lower:]')"
+  HOME="$work/describe-name/home" TOPO_VALIDATE_LOGS="$work/describe-name/home/Library/Logs/topo-validate" PATH="$work/describe-name/bin:$PATH" validate
+  is "a Mac named ${name:0:12} (${#name}): exits 0" "$status" 0
+  is "a Mac named ${name:0:12} (${#name}): none over 140 characters" "$(sed -n 's/.* -f description=//p' "$GH_CALLS" | awk '{ if (length($0) > 140) n++ } END { print n + 0 }')" 0
+  is "a Mac named ${name:0:12} (${#name}): each says what ran" "$(grep -c "description=\(topo_unit\|topo_ui\|others\) passed, full lane, 0 min on $lower\|description=Parakeet heard the fixture on $lower\|description=the microphone part passed on $lower" "$GH_CALLS")" 5
+  is "a Mac named ${name:0:12} (${#name}): never in the case it answered in" "$(grep -c "$name" "$GH_CALLS")" 0
+  [ "$name" != Thicc-Boi ] || is "a Mac named Thicc-Boi: each names its logs on thicc-boi" "$(grep -c "description=.* logs \(thicc-boi:~/Library/Logs/topo-validate/$sha\|on thicc-boi\)\$" "$GH_CALLS")" 5
+  rm -rf "$work/describe-name"
 done
 
 # Another Mac, named: `topo_unit`, `others` and the quiet part of `topo_ui` run there at the
@@ -1138,9 +1157,21 @@ is "a host named: pushed" "$(origin_head)" "$sha"
 is "a host named: one success per suite" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
 is "a host named: topo_unit's status names it" "$(said_on topo_unit)" laptop
 is "a host named: others' status names it" "$(said_on others)" laptop
-is "a host named: topo_ui's one status names both Macs, the quiet part's first" "$(sed -n 's|.*context=local/topo_ui .*description=\(topo_ui [^;]*\);.*|\1|p' "$GH_CALLS")" "topo_ui passed, fast lane, 0 min on laptop + 0 on $(hostname -s)"
+is "a host named: topo_ui's one status names both Macs, the quiet part's first" "$(sed -n 's|.*context=local/topo_ui .*description=\(topo_ui [^;]*\);.*|\1|p' "$GH_CALLS")" "topo_ui passed, fast lane, 0 min on laptop + 0 on $this_mac"
+is "a host named: a description too long for its path names the logs' Mac alone" "$(grep -c "context=local/topo_ui .*description=topo_ui passed, .*; logs on $this_mac\$" "$GH_CALLS")" 1
 is "a host named: neither part is asked of the Mac as topo_ui, nor the microphone's at all" "$(grep -c '^laptop bash -s .* topo_ui\(:mic\)\{0,1\} ' "$SSH_CALLS")" 0
 [ -f "$TOPO_VALIDATE_LOGS/$sha"/*/laptop/suites.txt ] && ok "a host named: its results are in the run's logs" || fail "a host named: no results from it in the logs"
+# The same split under a Mac with a long name: too long even with that Mac alone, topo_ui's
+# status is cut at its end and still says what ran on each Mac.
+scratch host-long Apps/Client/SettingsView.swift
+mkdir -p "$work/host-long/home" "$work/host-long/bin"
+long_mac="$(printf 'l%.0s' $(seq 63))"
+printf '#!/bin/sh\necho %s\n' "$long_mac" > "$work/host-long/bin/hostname"
+chmod +x "$work/host-long/bin/hostname"
+HOME="$work/host-long/home" TOPO_VALIDATE_LOGS="$work/host-long/home/Library/Logs/topo-validate" TOPO_VALIDATE_HOSTS=laptop PATH="$work/host-long/bin:$PATH" validate
+is "a host named, this Mac's name long: exits 0" "$status" 0
+is "a host named, this Mac's name long: none over 140 characters" "$(sed -n 's/.* -f description=//p' "$GH_CALLS" | awk '{ if (length($0) > 140) n++ } END { print n + 0 }')" 0
+is "a host named, this Mac's name long: topo_ui's status still names both Macs and what ran, cut at its end" "$(grep -c "context=local/topo_ui .*description=topo_ui passed, fast lane, 0 min on laptop + 0 on $long_mac;.*\.\.\.\$" "$GH_CALLS")" 1
 # The full lane: the real ear rides on the two parts' one success.
 scratch host-ear Apps/Client/SettingsView.swift
 TOPO_VALIDATE_HOSTS=laptop validate --suites topo_ui --lane full
@@ -1238,7 +1269,7 @@ for case in "not reached|FAKE_UNREACHABLE=laptop" "cannot run it|FAKE_CHECK=no i
   is "a host ${case%%|*}: exits 0" "$status" 0
   is "a host ${case%%|*}: both suites ran" "$(recorded suites)" "topo_unit others"
   is "a host ${case%%|*}: the suite ran here" "$(recorded checkout)" "$(cd "$TOPO_VALIDATE_CACHE/slots/1/checkout" && pwd -P)"
-  is "a host ${case%%|*}: the status names this Mac" "$(said_on others)" "$(hostname -s)"
+  is "a host ${case%%|*}: the status names this Mac" "$(said_on others)" "$this_mac"
   case "$out" in *"laptop"*"${case%%|*}"*) ok "a host ${case%%|*}: it is said" ;; *) fail "a host ${case%%|*}: $out" ;; esac
   is "a host ${case%%|*}: asked to run a suite at most once" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" "$([ "${case%%|*}" = "not reached" ] && echo 0 || echo 1)"
   rm -rf "$work/host-unusable"
@@ -1425,7 +1456,7 @@ TOPO_VALIDATE_LOGS="$work/host-once/home/Library/Logs/topo-validate"
 HOME="$work/host-once/home" HOST_RETRY=0 FAKE_CHECK_ONCE="$work/host-once/refused" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others"
 is "a host refused once: exits 0" "$status" 0
 is "a host refused once: asked twice" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 2
-is "a host refused once: the first suite ran here" "$(said_on topo_unit)" "$(hostname -s)"
+is "a host refused once: the first suite ran here" "$(said_on topo_unit)" "$this_mac"
 is "a host refused once: the next ran there" "$(said_on others)" laptop
 case "$out" in *"laptop cannot run it now, and is asked once more"*"lid is closed"*) ok "a host refused once: it is said, with why" ;; *) fail "a host refused once: $out" ;; esac
 # The same with a cooldown of 5 s and suites of 3 s: no second ask before it ends, and the
@@ -1441,7 +1472,7 @@ is "a host in its cooldown: exits 0" "$status" 0
 is "a host in its cooldown: asked twice" "$(wc -l < "$work/host-cooldown/times" | tr -d ' ')" 2
 gap="$(awk 'NR == 1 { a = $1 } NR == 2 { print ($1 - a >= 4) ? "after" : "before" }' "$work/host-cooldown/times")"
 is "a host in its cooldown: asked again only once the cooldown was up" "$gap" after
-is "a host in its cooldown: the suites went on here meanwhile" "$(said_on topo_unit) $(said_on others)" "$(hostname -s) $(hostname -s)"
+is "a host in its cooldown: the suites went on here meanwhile" "$(said_on topo_unit) $(said_on others)" "$this_mac $this_mac"
 is "a host in its cooldown: the next went there" "$(said_on scripts)" laptop
 # Refused at both asks: not asked again until HOST_REFUSED_RETRY is up, and every suite runs here.
 scratch host-twice Apps/TopoHub/HubModel.swift Womble/x
@@ -1450,7 +1481,7 @@ TOPO_VALIDATE_LOGS="$work/host-twice/home/Library/Logs/topo-validate"
 HOME="$work/host-twice/home" HOST_RETRY=0 FAKE_CHECK="the lid is closed" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
 is "a host refused twice: exits 0" "$status" 0
 is "a host refused twice: asked twice and no more" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 2
-is "a host refused twice: every suite ran here" "$(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s)"
+is "a host refused twice: every suite ran here" "$(said_on others) $(said_on scripts)" "$this_mac $this_mac"
 case "$out" in *"laptop cannot run it again, for the same reasons, and is asked again every 600 s."*) ok "a host refused twice for the same reasons: it is said" ;; *) fail "a host refused twice: $out" ;; esac
 is "a host refused twice for the same reasons: the reasons said once" "$(grep -c 'the lid is closed' <<<"$out")" 1
 is "a host refused twice: the reasons kept for the next ask" "$(cat "$TOPO_VALIDATE_LOGS/$sha"/*/refusal-laptop 2>/dev/null | tail -n 1)" "error: the lid is closed"
@@ -1462,7 +1493,7 @@ TOPO_VALIDATE_LOGS="$work/host-again/home/Library/Logs/topo-validate"
 HOME="$work/host-again/home" HOST_RETRY=0 HOST_REFUSED_RETRY=0 FAKE_CHECK="the lid is closed" TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
 is "a host refused at every ask: exits 0" "$status" 0
 is "a host refused at every ask: asked for each suite" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 3
-is "a host refused at every ask: every suite ran here" "$(said_on topo_unit) $(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s) $(hostname -s)"
+is "a host refused at every ask: every suite ran here" "$(said_on topo_unit) $(said_on others) $(said_on scripts)" "$this_mac $this_mac $this_mac"
 is "a host refused at every ask: the same reasons said again once" "$(grep -c 'cannot run it again' <<<"$out")" 1
 # Reasons that change between the refusals are said with the new reasons, and kept.
 scratch host-changed Apps/TopoHub/HubModel.swift Womble/x
@@ -1484,7 +1515,7 @@ HOME="$work/host-mended/home" HOST_RETRY=0 HOST_REFUSED_RETRY=1 FAKE_SUITE_SLOW=
   TOPO_VALIDATE_HOSTS=laptop validate --suites "topo_unit others scripts"
 is "a host mended after two refusals: exits 0" "$status" 0
 is "a host mended after two refusals: asked three times" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 3
-is "a host mended after two refusals: the first two ran here, the third there" "$(said_on topo_unit) $(said_on others) $(said_on scripts)" "$(hostname -s) $(hostname -s) laptop"
+is "a host mended after two refusals: the first two ran here, the third there" "$(said_on topo_unit) $(said_on others) $(said_on scripts)" "$this_mac $this_mac laptop"
 # A pass the connection did not outlive is no result: the suite runs here, and is not red.
 scratch host-drop Apps/TopoHub/HubModel.swift
 FAKE_DROP=1 TOPO_VALIDATE_HOSTS=laptop validate
