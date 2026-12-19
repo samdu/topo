@@ -4,7 +4,7 @@ import Foundation
 /// no cookies, no waiting for connectivity) under an absolute deadline, no redirect followed, the
 /// body read no further than the cap. A Live Activity's `poll` is fetched through it
 /// (`URLTrackerFetcher`). What it answers on a failure is the failure's kind, never the URL or a
-/// word of the body, so `words` may be shown where the URL may not.
+/// word of the body.
 struct URLFetch: Sendable {
     /// Why a fetch gave no body.
     enum Failure: Error, Equatable, Sendable {
@@ -12,42 +12,54 @@ struct URLFetch: Sendable {
         case status(Int)
         /// A body, or a declared length, past the cap (bytes).
         case overCap(Int)
-        /// No whole answer by the deadline (seconds).
+        /// No whole answer by the deadline (seconds, rounded up).
         case timedOut(Int)
-        /// The device has no network, or lost it during the fetch.
+        /// The caller was cancelled before an answer came.
+        case cancelled
+        /// The device has no network.
         case offline
+        /// The connection dropped partway through.
+        case dropped
         /// The host's name did not resolve.
         case noHost
         /// The host refused the connection or could not be reached.
         case unreachable
         /// The TLS handshake failed: a certificate the system does not trust, or none.
         case insecure
+        /// App Transport Security refused the request: a plain http URL.
+        case notHTTPS
         /// Any other failure of the transport, by its `URLError` code.
         case failed(Int)
 
-        /// The failure in a few words, for a listing.
+        /// The failure in a few words.
         var words: String {
             switch self {
-            case .status(let code) where (300..<400).contains(code): "answered \(code), a redirect, not followed"
+            case .status(let code) where [301, 302, 303, 307, 308].contains(code): "answered \(code), a redirect, not followed"
             case .status(let code): "answered \(code)"
-            case .overCap(let cap): "answered more than \(cap / 1024) KB"
+            case .overCap(let cap) where cap >= 1024 && cap % 1024 == 0: "answered more than \(cap / 1024) KB"
+            case .overCap(let cap): "answered more than \(cap) bytes"
             case .timedOut(let seconds): "no answer within \(seconds) s"
+            case .cancelled: "cancelled"
             case .offline: "no network"
+            case .dropped: "connection dropped"
             case .noHost: "host not found"
             case .unreachable: "host not reachable"
             case .insecure: "TLS failed"
+            case .notHTTPS: "refused by App Transport Security: not https"
             case .failed(let code): "failed (URLError \(code))"
             }
         }
 
         init(_ error: URLError) {
             switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff: self = .offline
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: self = .offline
+            case .networkConnectionLost: self = .dropped
             case .cannotFindHost, .dnsLookupFailed: self = .noHost
             case .cannotConnectToHost: self = .unreachable
             case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
                  .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
-                 .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection: self = .insecure
+                 .clientCertificateRequired: self = .insecure
+            case .appTransportSecurityRequiresSecureConnection: self = .notHTTPS
             default: self = .failed(error.code.rawValue)
             }
         }
@@ -106,8 +118,8 @@ struct URLFetch: Sendable {
             }
             let first = await group.next() ?? nil
             group.cancelAll()
-            // Both nil only when the caller was cancelled, which is no answer by the deadline.
-            return first ?? .failure(timedOut)
+            // Both nil only when the caller was cancelled.
+            return first ?? .failure(.cancelled)
         }
     }
 

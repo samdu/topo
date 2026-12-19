@@ -13,6 +13,9 @@ private final class TrackerServer: @unchecked Sendable {
         case endless
         /// Reads the request and never answers.
         case stall
+        /// A 200 declaring `declared` bytes that sends `sent` of them, then holds the connection
+        /// open (`close` false) or closes it.
+        case partial(declared: Int, sent: Int, close: Bool)
     }
 
     private let listener: NWListener
@@ -66,6 +69,9 @@ private final class TrackerServer: @unchecked Sendable {
             connection.send(content: Data(head.utf8), completion: .contentProcessed { [self] _ in chunk(connection, 0) })
         case .stall:
             break
+        case .partial(let declared, let sent, let close):
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: \(declared)\r\n\r\n" + String(repeating: "z", count: sent)
+            connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in if close { connection.cancel() } })
         }
     }
 
@@ -141,8 +147,7 @@ final class TrackerFetcherTests: XCTestCase {
     }
 }
 
-/// `URLFetch` against the same server: each way a fetch gives no body says which it was, so a
-/// widget slot polling a URL can say why it is drawing an older document.
+/// `URLFetch` against the same server: each way a fetch gives no body says which it was.
 final class URLFetchTests: XCTestCase {
     private var servers: [TrackerServer] = []
 
@@ -157,7 +162,7 @@ final class URLFetchTests: XCTestCase {
         return made
     }
 
-    private let fetch = URLFetch(deadline: .seconds(2), cap: 16 * 1024)
+    private let fetch = URLFetch(deadline: .seconds(5), cap: 16 * 1024)
 
     func testATwoHundredIsTheBody() async throws {
         let server = try await server(.answer(200, body: "{\"version\": 1}"))
@@ -181,6 +186,7 @@ final class URLFetchTests: XCTestCase {
         XCTAssertEqual(got, .failure(.status(302)))
         XCTAssertEqual(target.requests, 0)
         XCTAssertEqual(URLFetch.Failure.status(302).words, "answered 302, a redirect, not followed")
+        XCTAssertEqual(URLFetch.Failure.status(304).words, "answered 304")
     }
 
     func testABodyPastTheCapIsOverCap() async throws {
@@ -188,9 +194,44 @@ final class URLFetchTests: XCTestCase {
         let got = await fetch.get(endless.url)
         XCTAssertEqual(got, .failure(.overCap(16 * 1024)))
         let declared = try await server(.answer(200, body: String(repeating: "y", count: 2000)))
-        let refused = await URLFetch(deadline: .seconds(2), cap: 1000).get(declared.url)
+        let refused = await URLFetch(deadline: .seconds(5), cap: 1000).get(declared.url)
         XCTAssertEqual(refused, .failure(.overCap(1000)))
         XCTAssertEqual(URLFetch.Failure.overCap(16 * 1024).words, "answered more than 16 KB")
+        XCTAssertEqual(URLFetch.Failure.overCap(1000).words, "answered more than 1000 bytes")
+    }
+
+    func testADeclaredLengthPastTheCapIsRefusedBeforeTheBody() async throws {
+        // The server sends 10 of the 5000 bytes it declares and holds on: only the declared
+        // length can refuse it before the deadline.
+        let server = try await server(.partial(declared: 5000, sent: 10, close: false))
+        let began = ContinuousClock.now
+        let got = await URLFetch(deadline: .seconds(5), cap: 1000).get(server.url)
+        XCTAssertEqual(got, .failure(.overCap(1000)))
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(2), "refused at the declared length, not at the deadline")
+    }
+
+    func testABodyExactlyAtTheCapIsTheBody() async throws {
+        let server = try await server(.answer(200, body: String(repeating: "y", count: 1000)))
+        let got = await URLFetch(deadline: .seconds(5), cap: 1000).get(server.url)
+        XCTAssertEqual(got, .success(Data(String(repeating: "y", count: 1000).utf8)))
+    }
+
+    func testAConnectionClosedMidBodyIsDropped() async throws {
+        let server = try await server(.partial(declared: 5000, sent: 100, close: true))
+        let got = await fetch.get(server.url)
+        XCTAssertEqual(got, .failure(.dropped))
+        XCTAssertEqual(URLFetch.Failure.dropped.words, "connection dropped")
+    }
+
+    func testACancelledCallerIsCancelledNotTimedOut() async throws {
+        let server = try await server(.stall)
+        let url = server.url
+        let fetch = fetch
+        let task = Task { await fetch.get(url) }
+        try await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        let got = await task.value
+        XCTAssertEqual(got, .failure(.cancelled))
     }
 
     func testAStallIsTimedOutAtTheDeadline() async throws {
@@ -213,7 +254,8 @@ final class URLFetchTests: XCTestCase {
 
     func testTransportErrorsAreNamedByKind() {
         XCTAssertEqual(URLFetch.Failure(URLError(.notConnectedToInternet)), .offline)
-        XCTAssertEqual(URLFetch.Failure(URLError(.networkConnectionLost)), .offline)
+        XCTAssertEqual(URLFetch.Failure(URLError(.networkConnectionLost)), .dropped)
+        XCTAssertEqual(URLFetch.Failure(URLError(.appTransportSecurityRequiresSecureConnection)), .notHTTPS)
         XCTAssertEqual(URLFetch.Failure(URLError(.cannotFindHost)), .noHost)
         XCTAssertEqual(URLFetch.Failure(URLError(.serverCertificateUntrusted)), .insecure)
         XCTAssertEqual(URLFetch.Failure(URLError(.badURL)), .failed(URLError.badURL.rawValue))
