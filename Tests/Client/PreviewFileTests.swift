@@ -53,11 +53,11 @@ final class PreviewFileTests: XCTestCase {
         let fresh = try PreviewFiles.write([("systemMedium", Data("fresh".utf8))], slot: "demo", at: moment, under: home)
         let oldName = try XCTUnwrap(old.first?.split(separator: "/").last.map(String.init))
         try age(oldName, days: 8)
-        // The guest's own: a picture of another name, one named like a preview but of the wrong
-        // shape, and a link named as a preview's to a file outside.
+        // The guest's own: a picture of another name, ones named like a preview but of the wrong
+        // shape (names apart in more than case, as the simulator's disk folds it), and a link named as a preview's to a file outside.
         // A name with the stamp's T and Z where they go and letters for its digits; a hidden
         // `.part` not of a write's shape.
-        for name in ["notes.png", "20261102T004600Z-demo-systemSmall-DEADBEEF.png", "20261102T004600Z-Demo-systemSmall-deadbeef.png",
+        for name in ["notes.png", "20261102T004600Z-demo-systemSmall-DEADBEEF.png", "20261102T004600Z-Demo-systemSmall-0badf00d.png",
                      "holidaysTbeacheZ-demo-beach-0badf00d.png", ".notes.part"] {
             try Data("guest".utf8).write(to: folder.appendingPathComponent(name))
             try age(name, days: 8)
@@ -78,7 +78,7 @@ final class PreviewFileTests: XCTestCase {
         XCTAssertFalse(names.contains(part), "a write's hidden file left behind stayed")
         XCTAssertTrue(names.contains(try XCTUnwrap(fresh.first?.split(separator: "/").last.map(String.init))), "a picture inside its time went")
         PreviewFiles.forget(under: home)
-        XCTAssertEqual(names, [".notes.part", "20261102T004600Z-Demo-systemSmall-deadbeef.png", "20261102T004600Z-demo-systemLarge-abcdef01.png",
+        XCTAssertEqual(names, [".notes.part", "20261102T004600Z-Demo-systemSmall-0badf00d.png", "20261102T004600Z-demo-systemLarge-abcdef01.png",
                                "20261102T004600Z-demo-systemSmall-DEADBEEF.png", "holidaysTbeacheZ-demo-beach-0badf00d.png", "notes.png"])
         XCTAssertEqual(try Data(contentsOf: outside), Data("outside".utf8))
     }
