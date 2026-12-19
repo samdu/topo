@@ -262,6 +262,12 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(again.notes, [])
         XCTAssertEqual(again.document.families, reading.document.families)
         XCTAssertEqual(try clock(read(#"{"kind": "text", "clock": "UTC"}"#))?.format, .hours24, "HH:mm is the default")
+        // Names the system makes a zone of but does not list are zones too.
+        for zone in ["Asia/Kolkata", "Etc/UTC", "GMT"] {
+            let named = read(#"{"kind": "text", "clock": "\#(zone)"}"#)
+            XCTAssertEqual(named.notes, [], zone)
+            XCTAssertNotNil(try clock(named), zone)
+        }
     }
 
     /// A zone this system does not know is refused with the zone named, and the text keeps its
@@ -286,8 +292,13 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(alone.notes.count, 1, "\(alone.notes)")
         XCTAssertTrue(alone.notes.first?.contains("format is a clock's") ?? false, "\(alone.notes)")
         let both = read(#"{"kind": "text", "clock": "UTC", "date": "2026-12-14T20:07:00Z", "dateStyle": "time"}"#)
-        XCTAssertEqual(both.notes.count, 1, "\(both.notes)")
-        XCTAssertTrue(both.notes.first?.contains("date is not drawn") ?? false, "\(both.notes)")
+        XCTAssertEqual(both.notes.count, 2, "\(both.notes)")
+        XCTAssertTrue(both.notes.contains { $0.contains("date is not drawn") }, "\(both.notes)")
+        XCTAssertTrue(both.notes.contains { $0.contains("dateStyle is not read") }, "\(both.notes)")
+        let long = read(#"{"kind": "text", "clock": "\#(String(repeating: "x", count: 200))\nnext"}"#)
+        XCTAssertEqual(long.notes.count, 1, "\(long.notes)")
+        XCTAssertFalse(long.notes[0].contains("\n"), "a zone's name split a note")
+        XCTAssertLessThan(long.notes[0].count, 200)
         XCTAssertNil(try text(both).date)
         XCTAssertNotNil(try clock(both))
     }
@@ -313,12 +324,19 @@ final class WidgetDocumentTests: XCTestCase {
             ("Australia/Melbourne", .hours24, "2027-04-03T15:59:00Z", "02:59"),
             ("Australia/Melbourne", .hours24, "2027-04-03T16:00:00Z", "02:00"),
             ("UTC", .hours24, "2027-01-01T00:00:59Z", "00:00"),
+            ("Europe/London", .hours24, "2027-01-04T00:15:00Z", "00:15"),
+            ("Europe/London", .hours24Short, "2027-01-04T00:15:00Z", "0:15"),
+            ("Europe/London", .hours24Short, "2027-01-04T15:05:00Z", "15:05"),
+            ("Europe/London", .hours12, "2027-01-04T00:15:00Z", "12:15 AM"),
+            ("Europe/London", .hours12, "2027-01-04T12:15:00Z", "12:15 PM"),
+            ("Europe/London", .hours12Bare, "2027-01-04T00:15:00Z", "12:15"),
+            ("America/Chicago", .hours12, "2027-06-01T22:30:00Z", "5:30 PM"),
         ]
         for (zone, format, moment, expected) in rows {
             let clock = Clock(zone: try XCTUnwrap(Clock.zone(zone)), format: format)
             let drawn = clock.style(locale: posix).format(try XCTUnwrap(moments.date(from: moment)))
             XCTAssertEqual(drawn, expected, "\(zone) \(format.rawValue) at \(moment)")
-            XCTAssertLessThanOrEqual(drawn.count, clock.widest(locale: posix).count, "\(drawn) is wider than the room it is given")
+            XCTAssertLessThanOrEqual(drawn.count, clock.widest(locale: posix).map(\.count).max() ?? 0, "\(drawn) is longer than the room it is given")
         }
         for format in Clock.Format.allCases {
             let drawn = Clock(zone: TimeZone(identifier: "UTC")!, format: format).style(locale: posix).format(Date(timeIntervalSince1970: 1_800_000_045))

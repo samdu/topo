@@ -382,6 +382,41 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertLessThanOrEqual(long.labels.maxY, 138.5, "a label is drawn past the chart")
     }
 
+    // MARK: A clock (#1041)
+
+    /// A clock is drawn in its own zone whatever zone the view is drawn in, and not in the view's:
+    /// Tokyo's clock is the same picture drawn under UTC and under Los Angeles, and another
+    /// picture than UTC's clock. Drawn by SwiftUI in the environment's zone, as it does a style
+    /// unless told, both clocks are the view's time, and this fails. The pictures are drawn within
+    /// one minute, and drawn again if a minute turned between them.
+    func testAClockDrawsItsOwnZonesTimeWhateverTheViewsZone() throws {
+        func clock(_ zone: String) throws -> WidgetNode {
+            .text(.init(text: "T", style: .title, clock: .init(zone: try XCTUnwrap(WidgetNode.Text.Clock.zone(zone)))))
+        }
+        func drawn(_ node: WidgetNode, in zone: String) throws -> [UInt8] {
+            let context = WidgetContext(slot: "fixture", revision: 1, family: .systemSmall, images: [:], privateText: false,
+                                        failed: [], now: Date(), standsAlone: false)
+            let view = SurfacePresentation(surface: .drawn(node: node, context: context, tint: nil, tap: nil))
+                .environment(\.timeZone, try XCTUnwrap(TimeZone(identifier: zone)))
+                .padding(16)
+                .frame(width: 170, height: 170)
+            let renderer = ImageRenderer(content: Self.drawn(view, dark: false))
+            renderer.scale = Self.scale
+            return Self.pixels(try XCTUnwrap(renderer.cgImage))
+        }
+        for attempt in 0..<3 {
+            let minute = Int(Date().timeIntervalSince1970 / 60)
+            let tokyoInUTC = try drawn(clock("Asia/Tokyo"), in: "UTC")
+            let tokyoInLA = try drawn(clock("Asia/Tokyo"), in: "America/Los_Angeles")
+            let utc = try drawn(clock("UTC"), in: "UTC")
+            guard Int(Date().timeIntervalSince1970 / 60) == minute else { continue }
+            XCTAssertEqual(Self.changed(tokyoInUTC, tokyoInLA), 0, "Tokyo's clock follows the view's zone")
+            XCTAssertGreaterThan(Self.changed(tokyoInUTC, utc), 0, "Tokyo's clock draws UTC's time")
+            return
+        }
+        XCTFail("a minute turned during every attempt")
+    }
+
     /// The fixtures hold every kind their family takes: all of them on the home screen.
     func testTheHomeScreenFixturesHoldEveryKind() throws {
         let every: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart", "topo",

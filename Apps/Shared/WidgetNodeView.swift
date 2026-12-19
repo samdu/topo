@@ -151,10 +151,21 @@ struct WidgetNodeView: View {
     private func drawn(_ text: WidgetNode.Text) -> some View {
         if let clock = text.clock, #available(watchOS 11, *) {
             let time = Text(.currentDate, format: clock.style(locale: locale))
-            Text(verbatim: prefixed(text, clock.widest(locale: locale)))
-                .hidden()
-                .overlay(alignment: .leading) { text.text.isEmpty ? time : Text(verbatim: text.text + " ") + time }
-                .monospacedDigit()
+            let live = text.text.isEmpty ? time : Text(verbatim: text.text + " ") + time
+            Group {
+                // An inline widget keeps one text, so there the clock is drawn alone, unframed.
+                if context.family == .accessoryInline {
+                    live
+                } else {
+                    ZStack(alignment: .leading) {
+                        ForEach(clock.widest(locale: locale), id: \.self) { Text(verbatim: prefixed(text, $0)) }
+                    }
+                    .hidden()
+                    .overlay(alignment: .leading) { live }
+                }
+            }
+            .monospacedDigit()
+            .environment(\.timeZone, clock.zone)
         } else {
             words(text)
         }

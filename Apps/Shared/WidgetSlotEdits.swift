@@ -311,7 +311,8 @@ struct WidgetSlotEdits: Sendable {
     A text's "clock" is the time now in a zone ("Europe/London", "America/Chicago", "UTC"), kept current by the system
     with no set, in its "format": HH:mm (the default), H:mm, h:mm a or h:mm, never seconds; its "text" goes before it
     ("London" draws "London 07:19"). A zone this system does not know is refused with a note naming it, and the text
-    draws its words alone.
+    draws its words alone. On a watch on watchOS 10 a clock shows the time of the complication's last reload and does
+    not keep time.
     A chart draws lines: "series": up to \(WidgetDocument.seriesLimit) of {"points": [[x, y], …], "colour", "width" (0.5 to 8), "dashed": true}, with
     "band": {"points": [[x, low, high], …], "colour"} shaded behind them, "markers": up to \(WidgetDocument.markLimit) of
     {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}]}.

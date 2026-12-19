@@ -641,14 +641,17 @@ indirect enum WidgetNode: Equatable, Sendable {
             var zone: TimeZone
             var format: Format = .hours24
 
-            /// A zone this system names: an IANA identifier it knows, or UTC or GMT.
+            /// A zone this system names: an IANA name it makes a zone of (`Region/City`, an `Etc/`
+            /// zone, or one it lists), or UTC or GMT. An abbreviation such as PST is refused, since
+            /// it says a standard offset and not the clock a place keeps.
             static func zone(_ name: String) -> TimeZone? {
-                guard name == "UTC" || name == "GMT" || TimeZone.knownTimeZoneIdentifiers.contains(name) else { return nil }
+                guard name == "UTC" || name == "GMT" || name.contains("/") || TimeZone.knownTimeZoneIdentifiers.contains(name) else { return nil }
                 return TimeZone(identifier: name)
             }
 
-            /// What draws the clock, with the zone and the format fixed in it, so what the widget
-            /// shows and what a suite reads are the one style. `locale` says only the am and pm.
+            /// What draws the clock, with the zone and the format fixed in it. `locale` says the am
+            /// and pm and the figures. A view drawing it sets its environment's zone to `zone` too,
+            /// since SwiftUI draws a style in the environment's zone, not the style's own.
             func style(locale: Locale) -> Date.VerbatimFormatStyle {
                 var calendar = Calendar(identifier: .gregorian)
                 calendar.timeZone = zone
@@ -661,16 +664,19 @@ indirect enum WidgetNode: Equatable, Sendable {
                 return Date.VerbatimFormatStyle(format: format, locale: locale, timeZone: zone, calendar: calendar)
             }
 
-            /// The widest the clock draws, in figures of one width: the room it is given, since a
-            /// text that keeps time by itself takes every point of width it is offered.
-            func widest(locale: Locale) -> String {
+            /// What the clock draws at its widest, in the locale's own figures: a two-figure hour in
+            /// the morning and in the afternoon, since am and pm draw at different widths. Laid
+            /// hidden under the clock, in figures of one width, they are its room, since a text
+            /// that keeps time by itself takes every point of width it is offered.
+            func widest(locale: Locale) -> [String] {
+                let style = style(locale: locale)
                 var calendar = Calendar(identifier: .gregorian)
-                calendar.locale = locale
-                let period = [calendar.amSymbol, calendar.pmSymbol].max { $0.count < $1.count } ?? "PM"
-                return switch format {
-                case .hours24, .hours24Short: "00:00"
-                case .hours12: "00:00 \(period)"
-                case .hours12Bare: "00:00"
+                calendar.timeZone = zone
+                let day = DateComponents(calendar: calendar, timeZone: zone, year: 2027, month: 1, day: 4, minute: 0)
+                return [10, 22].compactMap { hour in
+                    var at = day
+                    at.hour = hour
+                    return at.date.map { style.format($0) }
                 }
             }
         }
@@ -1297,7 +1303,9 @@ final class WidgetReader {
             if text.clock != nil { fields.note("date", "is not drawn: this text is a clock, which shows the time now") }
             else if let date = date(raw) { text.date = date } else { fields.note("date", Self.notADate) }
         }
-        text.dateStyle = fields.named("dateStyle", WidgetNode.Text.DateStyle.self) ?? .relative
+        let dateStyle = fields.named("dateStyle", WidgetNode.Text.DateStyle.self)
+        if text.clock != nil, dateStyle != nil { fields.note("dateStyle", "is not read: this text is a clock") }
+        text.dateStyle = dateStyle ?? .relative
         let past = words(fields, "past")
         if activity, text.dateStyle == .minutes {
             fields.note("dateStyle", "is minutes, which an activity has no timeline to count down by, so it is drawn relative, with no past; timer counts by itself")
@@ -1318,7 +1326,8 @@ final class WidgetReader {
             return nil
         }
         guard let name = raw as? String, let zone = Clock.zone(name) else {
-            fields.note("clock", "is \((raw as? String).map { "\"\($0)\"" } ?? "not text"), not a time zone this system knows (an IANA name such as Europe/London, or UTC), so this text draws its words alone")
+            let named = (raw as? String).map { "\"\(String($0.prefix(64)).replacingOccurrences(of: "\n", with: " "))\"" } ?? "not text"
+            fields.note("clock", "is \(named), not a time zone this system knows (an IANA name such as Europe/London, or UTC), so this text draws its words alone")
             _ = fields.take("format")
             return nil
         }
@@ -1327,11 +1336,6 @@ final class WidgetReader {
             if let text = format as? String, let known = Clock.Format(rawValue: text) { clock.format = known }
             else { fields.note("format", "is not one of \(Clock.Format.allCases.map(\.rawValue).joined(separator: ", ")) (no seconds), so the clock is HH:mm") }
         }
-        #if os(watchOS)
-        if #unavailable(watchOS 11) {
-            fields.note("clock", "is drawn as of this watch's last reload: watchOS 10 has no text that keeps time by itself, so the clock does not keep time here")
-        }
-        #endif
         return clock
     }
 
