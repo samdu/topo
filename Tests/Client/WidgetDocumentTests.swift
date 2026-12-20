@@ -1138,6 +1138,37 @@ extension WidgetDocumentTests {
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.k.value ") }, "a value a step's range moved was not said: \(notes)")
     }
 
+    /// A step is read over the node as kept, so a field the reader clamped there stays clamped
+    /// under the step, and the kept copy, which holds the clamped node, draws the same.
+    func testAStepIsReadOverTheNodeAsKept() throws {
+        let reading = document(#"{"systemSmall": {"kind": "gauge", "id": "g", "min": 0, "max": 10, "value": 50}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"g": {"max": 100}}}]"#)
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, [])
+        for document in [reading.document, kept.document] {
+            guard case .gauge(let gauge)? = document.tree(for: .systemSmall, at: moment(0)) else { return XCTFail("not a gauge") }
+            XCTAssertEqual([gauge.min, gauge.max, gauge.value], [0, 100, 10])
+        }
+    }
+
+    /// A step that sets nothing (an id no node carries, or a field the named node's kind does not
+    /// take) holds no place in the spacing or the limit, so the good step beside it stands.
+    func testAStepThatSetsNothingTakesNoOtherStepsPlace() throws {
+        let tree = #"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#
+        let close = document(tree, #"[{"at": "\#(at(0))", "set": {"nobody": {"text": "x"}}}, {"at": "\#(at(1))", "set": {"t": {"width": 4}}}, {"at": "\#(at(2))", "set": {"t": {"text": "good"}}}]"#)
+        XCTAssertTrue(close.notes.contains { $0.hasPrefix("timeline[0].set.nobody names no text") }, "\(close.notes)")
+        XCTAssertTrue(close.notes.contains { $0.hasPrefix("timeline[1].set.t.width is not a field a step sets on a text") }, "\(close.notes)")
+        XCTAssertFalse(close.notes.contains { $0.hasPrefix("timeline[2]") }, "\(close.notes)")
+        XCTAssertEqual(close.document.steps.map(\.at), [moment(2)])
+        let idle = (0..<WidgetDocument.stepLimit).map { #"{"at": "\#(at($0 * 10))", "set": {"nobody": {"text": "x"}}}"# }
+        let many = document(tree, "[" + (idle + [#"{"at": "\#(at(WidgetDocument.stepLimit * 10))", "set": {"t": {"text": "good"}}}"#]).joined(separator: ", ") + "]")
+        XCTAssertEqual(many.document.steps.map(\.at), [moment(WidgetDocument.stepLimit * 10)])
+        XCTAssertFalse(many.notes.contains { $0.contains("steps a timeline holds") }, "\(many.notes)")
+        for reading in [close, many] {
+            XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document, reading.document)
+        }
+    }
+
     /// Steps add up: what an earlier step set stands under a later one that sets other fields.
     func testStepsAddUp() throws {
         let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#,

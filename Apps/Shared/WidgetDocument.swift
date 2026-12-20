@@ -1341,6 +1341,10 @@ final class WidgetReader {
         let at: Date
         /// The fields as written, by id.
         let set: [String: [String: Any]]
+        /// Whether it names a node of the families as written with a field a step sets on that
+        /// node's kind, so it takes a place in the spacing and the limit; one that does not is
+        /// read only to be told why it sets nothing.
+        let counts: Bool
         /// The settable fields as written, by id, for each id a family's node took.
         var kept: [String: [String: Any]] = [:]
         var nodes: [WidgetFamilyName: [String: WidgetNode]] = [:]
@@ -1454,7 +1458,7 @@ final class WidgetReader {
         }
         if let relevant = root["relevant"] { document.relevant = self.relevant(relevant) }
         // Before the trees, so each node a step names is read with its steps.
-        if let timeline = root["timeline"] { pending = steps(timeline, until: document.until) }
+        if let timeline = root["timeline"] { pending = steps(timeline, until: document.until, targets: Self.targets(root["families"])) }
         guard let trees = root["families"] else { note("families", "is missing"); return document }
         guard let object = trees as? [String: Any] else { note("families", "is not an object"); return document }
         // The default first, so a family written after it counts against the same budget in a
@@ -1472,7 +1476,7 @@ final class WidgetReader {
                 note(path, "is not a node")
                 continue
             }
-            (entries, imaged, stepCounted) = Self.timeline(tree, steps: pending.map { Set($0.set.keys) })
+            (entries, imaged, stepCounted) = Self.timeline(tree, steps: pending.filter(\.counts).map { Set($0.set.keys) })
             weight = 0
             room = WidgetArchive.room(entries: entries, images: imaged)
             guard var node = self.node(tree, path, depth: 1) else { continue }
@@ -1576,12 +1580,31 @@ final class WidgetReader {
 
     // MARK: The timeline
 
+    /// The fields a step may set on each node id of the families as written, by the kinds of the
+    /// nodes that carry it, so a step that names none of them takes no other step's place. An id
+    /// on a control's label is not kept, so it is not counted.
+    static func targets(_ families: Any?) -> [String: Set<String>] {
+        var targets: [String: Set<String>] = [:]
+        func scan(_ object: [String: Any], label: Bool) {
+            if !label, let id = object["id"] as? String, let kind = object["kind"] as? String, let allowed = WidgetNode.settable[kind] {
+                targets[id, default: []].formUnion(allowed)
+            }
+            for child in (object["children"] as? [Any]) ?? [] { if let child = child as? [String: Any] { scan(child, label: false) } }
+            for child in object["label"].map({ ($0 as? [Any]) ?? [$0] }) ?? [] { if let child = child as? [String: Any] { scan(child, label: true) } }
+        }
+        for (key, tree) in (families as? [String: Any]) ?? [:] where WidgetFamilyName(rawValue: key) != nil {
+            if let tree = tree as? [String: Any] { scan(tree, label: false) }
+        }
+        return targets
+    }
+
     /// `timeline`'s steps, each read on its own so one that lies is dropped with a note and the
     /// rest stand: an `at` and a `set` of fields by id, before `until`, at least
     /// `WidgetDocument.stepSpacing` after the step read before it, and at most
-    /// `WidgetDocument.stepLimit` of them. What each id's fields are worth is judged with the node
-    /// it names (`stepped`).
-    private func steps(_ raw: Any, until: Date?) -> [PendingStep] {
+    /// `WidgetDocument.stepLimit` of them. Only a step that names one of `targets` with a field it
+    /// may set there is spaced and counted, so a step that sets nothing costs no other its place.
+    /// What each id's fields are worth is judged with the node it names (`stepped`).
+    private func steps(_ raw: Any, until: Date?, targets: [String: Set<String>]) -> [PendingStep] {
         guard let list = raw as? [Any] else {
             note("timeline", "is not a list of steps, and was not read")
             return []
@@ -1605,20 +1628,23 @@ final class WidgetReader {
                 set[id] = patch
             }
             guard !set.isEmpty else { note("\(path).set", "sets nothing, and the step was dropped"); continue }
-            read.append(PendingStep(index: index, at: at, set: set))
+            let counts = set.contains { id, patch in !(targets[id] ?? []).isDisjoint(with: patch.keys) }
+            read.append(PendingStep(index: index, at: at, set: set, counts: counts))
         }
-        var kept: [PendingStep] = []
+        var kept: [PendingStep] = [], counted: [PendingStep] = []
         for step in read.sorted(by: { ($0.at, $0.index) < ($1.at, $1.index) }) {
             let path = "timeline[\(step.index)]"
-            if let last = kept.last, step.at.timeIntervalSince(last.at) < WidgetDocument.stepSpacing {
+            guard step.counts else { kept.append(step); continue }
+            if let last = counted.last, step.at.timeIntervalSince(last.at) < WidgetDocument.stepSpacing {
                 note("\(path).at", "is \(Int(step.at.timeIntervalSince(last.at))) seconds after timeline[\(last.index)], and steps are at least \(Int(WidgetDocument.stepSpacing / 60)) minutes apart, so it was dropped")
                 continue
             }
-            guard kept.count < WidgetDocument.stepLimit else {
+            guard counted.count < WidgetDocument.stepLimit else {
                 note(path, "is past the \(WidgetDocument.stepLimit) steps a timeline holds, and was dropped")
                 continue
             }
             kept.append(step)
+            counted.append(step)
         }
         return kept
     }
@@ -1674,11 +1700,12 @@ final class WidgetReader {
         return id
     }
 
-    /// The node each step that names `id` draws in place of `object`, a node of `kind`, from its
+    /// The node each step that names `id` draws in place of `object`, a node of `kind` as kept
+    /// (`WidgetNode.json`, so a read of the kept copy lays the steps on the same fields), from its
     /// moment on: `object` with the fields of every step so far that names `id` laid over it, the
     /// later over the earlier, read as the node is in this family, so a field the reader refuses
     /// falls back to the reader's default as it does in the tree. What the reader says of the
-    /// step that it did not say of the node as written (a field refused, or a field the step's
+    /// step that it did not say of the node as kept (a field refused, or a field the step's
     /// fields put out of its range, such as a gauge's value under a new `max`) is said once,
     /// under the step's path. The fields kept are the step's own as written, so every read of the
     /// kept copy, in every family, judges them again as this one did.
@@ -1817,7 +1844,8 @@ final class WidgetReader {
             return nil
         }
         // A node a step names is charged at its heaviest, since every entry draws the whole tree.
-        let steps = id.map { stepped($0, kind, object) } ?? []
+        // Read over the node as kept, which is what the kept copy holds, so every read agrees.
+        let steps = id.map { id in pending.contains { $0.set[id] != nil } ? stepped(id, kind, made.json) : [] } ?? []
         let heaviest = steps.map { WidgetArchive.cost($0.node) }.max() ?? 0
         if holder == nil, !charge(max(WidgetArchive.cost(made), heaviest), path) {
             // An image cut for the archive is not one of the document's images.
