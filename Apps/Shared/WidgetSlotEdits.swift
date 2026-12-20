@@ -340,7 +340,7 @@ struct WidgetSlotEdits: Sendable {
     one count that many times over, a node a step changes at its heaviest; what passes is cut with a note.
     A document changes itself through the day with "timeline": up to \(WidgetDocument.stepLimit) steps {"at": ISO 8601, "set": {"ID": {fields}}}, at least
     \(Int(WidgetDocument.stepSpacing / 60)) minutes apart and before "until". From its "at" a step sets fields of each node whose "id" it names, read as that node's own
-    and replaced whole; the latest step before a moment holds. A node's "id" is [a-z0-9-], one per family, the same id in another family
+    and replaced whole; each step adds to those before it, and the latest at or before a moment holds. A node's "id" is [a-z0-9-], one per family, the same id in another family
     being the same node there. A step sets a text's text and colour; a glyph's symbol and colour; a gauge's value, min, max, label and
     colour; a progress's value and colour; a shape's colour, width and height. Nothing else: not a date or a mark, an image or a control.
     One timeline holds \(WidgetArchive.entryLimit) entries with the caret's and minutes' moments, the earliest kept; a step past them is drawn once WidgetKit

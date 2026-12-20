@@ -224,8 +224,8 @@ struct WidgetStep: Equatable, Sendable {
     /// Per family, the node drawn for each id from `at` on: that family's node read again with
     /// the step's fields laid over it, so each is judged as the tree's own nodes are.
     var nodes: [WidgetFamilyName: [String: WidgetNode]] = [:]
-    /// The fields the step sets, by id, as judged, written as JSON with sorted keys: what the kept
-    /// copy writes back.
+    /// The fields the step sets, by id, as written (those a step may set, of ids a node took),
+    /// as JSON with sorted keys: what the kept copy writes back, judged again at each read.
     var set = "{}"
 }
 
@@ -1341,7 +1341,7 @@ final class WidgetReader {
         let at: Date
         /// The fields as written, by id.
         let set: [String: [String: Any]]
-        /// The fields as judged, by id, from the first family that holds the id.
+        /// The settable fields as written, by id, for each id a family's node took.
         var kept: [String: [String: Any]] = [:]
         var nodes: [WidgetFamilyName: [String: WidgetNode]] = [:]
     }
@@ -1381,8 +1381,10 @@ final class WidgetReader {
     /// Another reader's notes, taken as this one's (a tracker's, read inside an activity).
     func append(notes more: [String]) { notes += more }
 
-    /// Whether a tree as written is counted at `WidgetArchive.entryLimit` entries, for a `mark`
-    /// or a text counted in `minutes`, and whether it draws an image: read before the tree is, so
+    /// The entries a tree as written is counted at: `WidgetArchive.entryLimit` for a `mark` or a
+    /// text counted in `minutes`, and otherwise one and one more for each of `steps` (the ids each
+    /// step of the timeline names) that names a node of the tree, up to that limit; whether it
+    /// draws an image; and whether its steps are what it is counted at. Read before the tree is, so
     /// what is cut for the archive is cut against the most the tree could ask for.
     static func timeline(_ tree: [String: Any], steps: [Set<String>] = []) -> (entries: Int, images: Bool, steps: Bool) {
         var timed = false, images = false
@@ -1483,6 +1485,10 @@ final class WidgetReader {
         if source == .mind, let fallback = document.families[.default], let missing = lockScreen.first(where: { document.families[$0] == nil }) {
             var longest = 0
             fallback.walk { if case .text(let text) = $0 { longest = max(longest, text.text.count, text.past?.count ?? 0) } }
+            // A step's words are cut there too.
+            for step in pending {
+                for case .text(let text) in (step.nodes[.default] ?? [:]).values { longest = max(longest, text.text.count) }
+            }
             if longest > WidgetDocument.accessoryTextLimit {
                 note("families.default", "has a text of \(longest) characters, and draws on \(missing.rawValue), a lock-screen family, cut to \(WidgetDocument.accessoryTextLimit)")
             }
@@ -1572,7 +1578,7 @@ final class WidgetReader {
 
     /// `timeline`'s steps, each read on its own so one that lies is dropped with a note and the
     /// rest stand: an `at` and a `set` of fields by id, before `until`, at least
-    /// `WidgetDocument.stepSpacing` after the step kept before it, and at most
+    /// `WidgetDocument.stepSpacing` after the step read before it, and at most
     /// `WidgetDocument.stepLimit` of them. What each id's fields are worth is judged with the node
     /// it names (`stepped`).
     private func steps(_ raw: Any, until: Date?) -> [PendingStep] {
@@ -1586,7 +1592,8 @@ final class WidgetReader {
             guard let object = item as? [String: Any] else { note(path, "is not a step {\"at\": …, \"set\": {…}}, and was dropped"); continue }
             for key in object.keys.sorted() where key != "at" && key != "set" { note("\(path).\(key)", "is not a field of a step") }
             guard let at = object["at"].flatMap(date) else { note("\(path).at", Self.notADate + ", and the step was dropped"); continue }
-            if let until, at >= until {
+            // `until` is kept to the second, so a step is judged against it as the kept copy is.
+            if let until, at >= Date(timeIntervalSince1970: until.timeIntervalSince1970.rounded(.down)) {
                 note("\(path).at", "is at or past until, when the slot draws the default, so the step would never draw and was dropped")
                 continue
             }
@@ -1667,14 +1674,21 @@ final class WidgetReader {
         return id
     }
 
-    /// The node each step that names `id` draws in place of `object`, a node of `kind`: `object`
-    /// with the step's fields laid over it, read as the node was, so a field the reader refuses
-    /// falls back as it does in the tree and costs that field alone. A refused field's note is
-    /// said once, under the step's path; the fields kept are the ones the reader took, at the
-    /// value it took, so the kept copy reads back to the same node.
-    private func stepped(_ id: String, _ kind: String, _ object: [String: Any]) -> [(index: Int, node: WidgetNode, judged: [String: Any])] {
+    /// The node each step that names `id` draws in place of `object`, a node of `kind`, from its
+    /// moment on: `object` with the fields of every step so far that names `id` laid over it, the
+    /// later over the earlier, read as the node is in this family, so a field the reader refuses
+    /// falls back to the reader's default as it does in the tree. What the reader says of the
+    /// step that it did not say of the node as written (a field refused, or a field the step's
+    /// fields put out of its range, such as a gauge's value under a new `max`) is said once,
+    /// under the step's path. The fields kept are the step's own as written, so every read of the
+    /// kept copy, in every family, judges them again as this one did.
+    private func stepped(_ id: String, _ kind: String, _ object: [String: Any]) -> [(index: Int, node: WidgetNode, fields: [String: Any])] {
         let allowed = WidgetNode.settable[kind] ?? []
-        var made: [(index: Int, node: WidgetNode, judged: [String: Any])] = []
+        var made: [(index: Int, node: WidgetNode, fields: [String: Any])] = []
+        var laid: [String: Any] = [:]
+        // What was said of the node as written, and of it under the steps before this one, each
+        // without its path, so a step is told only what its own fields brought.
+        var heard: Set<Substring>?
         for index in pending.indices {
             guard let patch = pending[index].set[id] else { continue }
             let path = "timeline[\(pending[index].index)].set.\(id)"
@@ -1690,29 +1704,24 @@ final class WidgetReader {
                 unsettable.insert("\(pending[index].index).\(id)")
                 continue
             }
+            laid.merge(fields, uniquingKeysWith: { $1 })
             let mark = notes.count
-            guard let first = readStep(kind, object.merging(fields, uniquingKeysWith: { $1 }), path) else { notes.removeSubrange(mark...); continue }
-            let said = notes[mark...].filter { line in fields.keys.contains { line.hasPrefix("\(path).\($0) ") } }
-            notes.removeSubrange(mark...)
-            var judged = fields
-            let written = first.json
-            for key in fields.keys where said.contains(where: { $0.hasPrefix("\(path).\(key) ") }) {
-                judged[key] = written[key]
+            if heard == nil {
+                _ = readStep(kind, object, path)
+                heard = Set(notes[mark...].map { $0.dropFirst(path.count) })
+                notes.removeSubrange(mark...)
             }
-            for line in said where !notes.contains(line) { notes.append(line) }
-            var node = first
-            if judged.count != fields.count {
-                // A field refused outright stands as the tree's own, as the kept copy reads it.
-                let again = notes.count
-                node = readStep(kind, object.merging(judged, uniquingKeysWith: { $1 }), path) ?? first
-                notes.removeSubrange(again...)
-            }
-            guard !judged.isEmpty else {
-                // Every field refused outright: noted already, and the step changes nothing here.
-                unsettable.insert("\(pending[index].index).\(id)")
+            guard let node = readStep(kind, object.merging(laid, uniquingKeysWith: { $1 }), path) else {
+                notes.removeSubrange(mark...)
                 continue
             }
-            made.append((index, node.withStepID(id), judged))
+            let lines = Array(notes[mark...])
+            notes.removeSubrange(mark...)
+            for line in lines where !(heard ?? []).contains(line.dropFirst(path.count)) && !notes.contains(line) {
+                notes.append(line)
+            }
+            heard?.formUnion(lines.map { $0.dropFirst(path.count) })
+            made.append((index, node.withStepID(id), fields))
         }
         return made
     }
@@ -1815,9 +1824,9 @@ final class WidgetReader {
             return nil
         }
         if let id {
-            for (index, node, judged) in steps {
+            for (index, node, fields) in steps {
                 pending[index].nodes[family, default: [:]][id] = node
-                if pending[index].kept[id] == nil { pending[index].kept[id] = judged }
+                pending[index].kept[id] = fields
             }
         }
         nodes += 1
@@ -2155,7 +2164,7 @@ final class WidgetReader {
             return nil
         }
         guard !idsInFamily.contains(id) else {
-            fields.note("id", "is \(id), which another control in this family has, and the \(kind.rawValue) was dropped")
+            fields.note("id", "is \(id), which another control or node in this family has, and the \(kind.rawValue) was dropped")
             fields.skip(["label", "action", "on", "unlock"])
             return nil
         }

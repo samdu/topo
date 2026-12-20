@@ -963,7 +963,7 @@ extension WidgetDocumentTests {
     /// Each settable field a step sets out of its range is read as the tree's own would be: a
     /// gauge's value held to its bounds, words cut to the family's length, a symbol the system
     /// lacks drawn as the tree's fallback, each with a note under the step's path; a colour refused
-    /// outright leaves the node's own colour standing.
+    /// outright is the reader's default, no colour, as it is in the tree.
     func testAStepIsJudgedByTheNodesOwnReader() throws {
         let long = String(repeating: "w", count: 300)
         let reading = document(#"""
@@ -983,8 +983,9 @@ extension WidgetDocumentTests {
               case .text(let was) = before[1] else { return XCTFail("\(after)") }
         XCTAssertEqual(gauge.value, 10)
         XCTAssertEqual(text.text.count, WidgetDocument.textLimit)
-        XCTAssertEqual(text.colour, was.colour, "a refused colour took the node's own")
+        XCTAssertNil(text.colour, "a refused colour was drawn")
         XCTAssertEqual(was.text, "before")
+        XCTAssertEqual(was.colour, .token(.primary))
         XCTAssertEqual(glyph.symbol, "questionmark")
     }
 
@@ -1042,7 +1043,7 @@ extension WidgetDocumentTests {
         """#)
         XCTAssertEqual(reading.notes.filter { $0.hasPrefix("timeline") }.count, 1, "the gauge's value: \(reading.notes)")
         let kept = WidgetDocument.read(reading.document.text, from: .store)
-        XCTAssertEqual(kept.notes, [])
+        XCTAssertEqual(kept.notes, reading.notes.filter { $0.hasPrefix("timeline") }, "the kept copy is judged again as the mind's was")
         var expected = reading.document
         expected.revision = kept.document.revision
         XCTAssertEqual(kept.document, expected)
@@ -1108,5 +1109,42 @@ extension WidgetDocumentTests {
         XCTAssertEqual(light.notes, [])
         XCTAssertEqual(try children(tree(light, .systemLarge)).count, 33)
         XCTAssertEqual(light.document.steps.count, 31)
+    }
+    /// A step's fields are judged in each family against that family's node, on the mind's read
+    /// and on every read of the kept copy alike: one gauge's bounds do not hold another's value,
+    /// a range the step makes wrong falls back to 0 to 1 in both reads, and what a step's field
+    /// does to a field it did not set (a range reset, a value put past a new max) is said.
+    func testAStepIsJudgedInEachFamilyOnEveryRead() throws {
+        let reading = document(#"""
+        {"default": {"kind": "gauge", "id": "g", "min": 0, "max": 10, "value": 5},
+         "systemMedium": {"kind": "gauge", "id": "g", "min": 0, "max": 100, "value": 5},
+         "systemLarge": {"kind": "gauge", "id": "h", "min": -10, "max": 10, "value": 0},
+         "accessoryCircular": {"kind": "gauge", "id": "k", "min": 0, "max": 10, "value": 5}}
+        """#, #"[{"at": "\#(at(0))", "set": {"g": {"value": 50}, "h": {"max": -20}, "k": {"min": 20}}}]"#)
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        for document in [reading.document, kept.document] {
+            func gauge(_ family: WidgetFamilyName) -> WidgetNode.Gauge? {
+                if case .gauge(let gauge)? = document.tree(for: family, at: moment(0)) { gauge } else { nil }
+            }
+            XCTAssertEqual(gauge(.systemSmall)?.value, 10, "the default's bounds")
+            XCTAssertEqual(gauge(.systemMedium)?.value, 50, "the medium gauge took another family's bounds")
+            XCTAssertEqual(gauge(.systemLarge).map { [$0.min, $0.max, $0.value] }, [0, 1, 0])
+            XCTAssertEqual(gauge(.accessoryCircular).map { [$0.min, $0.max, $0.value] }, [0, 1, 1])
+        }
+        let notes = reading.notes.filter { $0.hasPrefix("timeline") }
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.g.value ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.h.max ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.k.max ") }, "a range a step's min put wrong was not said: \(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.k.value ") }, "a value a step's range moved was not said: \(notes)")
+    }
+
+    /// Steps add up: what an earlier step set stands under a later one that sets other fields.
+    func testStepsAddUp() throws {
+        let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"t": {"colour": "signal"}}}, {"at": "\#(at(10))", "set": {"t": {"text": "later"}}}]"#)
+        XCTAssertEqual(reading.notes, [])
+        guard case .text(let text)? = reading.document.tree(for: .systemSmall, at: moment(10)) else { return XCTFail("not a text") }
+        XCTAssertEqual(text.text, "later")
+        XCTAssertEqual(text.colour, .token(.signal))
     }
 }
