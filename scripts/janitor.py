@@ -93,8 +93,9 @@ judgement:
      (`tick_device_box`). A comment on the PR then cites the results;
      `allowed_pr()` is every write the step can make. It merges nothing:
      the box is what step 1 was waiting on;
-  9. reports, once per head, an open PR whose dev slot (slots.json) carries
-     another commit than its head while the PR is final (`FINAL_GATE`) and
+  9. reports, once per head, an open PR whose dev build (slots.json: its
+     own pr-N slot, or the batch build's integration slot that lists it in
+     `prs`, the newer of the two) carries another commit than its head while the PR is final (`FINAL_GATE`) and
      the head has passed its suites (`GATE`), the two gates publish-topo.sh
      builds behind: a build never recut; a ready PR with a device box
      unticked, its run over for `SLOT_WAIT`, final and passed, with no slot: a build
@@ -1366,13 +1367,35 @@ def served_slots(slots):
     return served
 
 
+def carried_slots(slots):
+    """Each PR a dev build carries, as {PR number: (the commit, the slot)}: a
+    PR's own `pr-N` slot at its commit, and each PR the batch build in the
+    `integration` slot lists in its `prs`, at the head of that PR it carried.
+    slots.json lists the newest build first, and the newest build that carries
+    a PR is the one it is tested on. Pure."""
+    carried = {}
+    sha = lambda c: isinstance(c, str) and re.fullmatch(r"[0-9a-f]{7,40}", c)
+    for v in slots if isinstance(slots, list) else []:
+        if not isinstance(v, dict):
+            continue
+        slot = str(v.get("slot") or "")
+        m = re.fullmatch(r"pr-(\d+)", slot)
+        if m and sha(v.get("commit")):
+            carried.setdefault(int(m.group(1)), (v["commit"], slot))
+        elif slot == "integration" and isinstance(v.get("prs"), list):
+            for p in v["prs"]:
+                if isinstance(p, dict) and type(p.get("pr")) is int and sha(p.get("head")):
+                    carried.setdefault(p["pr"], (p["head"], slot))
+    return carried
+
+
 def decide_slots(prs, slots):
-    """The open PRs whose dev slot serves another commit than their head, as
-    [(pr, the commit the slot serves)]. `slots` is slots.json: [{slot, commit, …}].
-    A PR with no slot is no build to be stale. Pure."""
-    served = served_slots(slots)
-    return [(pr, served[pr["number"]]) for pr in prs
-            if pr["number"] in served and not pr["headRefOid"].startswith(served[pr["number"]])]
+    """The open PRs whose dev build carries another commit than their head, as
+    [(pr, the commit the build carries, its slot)]. `slots` is slots.json:
+    [{slot, commit, prs, …}]. A PR no build carries is no build to be stale. Pure."""
+    carried = carried_slots(slots)
+    return [(pr, *carried[pr["number"]]) for pr in prs
+            if pr["number"] in carried and not pr["headRefOid"].startswith(carried[pr["number"]][0])]
 
 
 def tests_only(paths):
@@ -2356,7 +2379,7 @@ class Shell:
 
     def validation_waiting(self):
         """Whether a run waits for a slot on buddybox or holds one: a ticket in
-        the line, or a slot's suite record, whose pid is running and began when
+        the line, a kept-out run's mark in `waiting/`, or a slot's suite record, whose pid is running and began when
         the record says (its second line, `ps -o lstart=` in UTC), as
         validate-and-push.sh reads them, so a pid reused since is no run. A pid
         that is running and whose start `ps` does not answer is read as live,
@@ -2366,6 +2389,11 @@ class Shell:
         queue, slots = os.path.join(cache, "queue"), os.path.join(cache, "slots")
         records = [os.path.join(queue, n) for n in (sorted(os.listdir(queue)) if os.path.isdir(queue) else [])]
         records += [os.path.join(slots, n, "suite") for n in (sorted(os.listdir(slots)) if os.path.isdir(slots) else [])]
+        # A run kept out of buddybox (`validate-host.sh here off`) waits for a lent Mac with its
+        # mark in `waiting/`, out of the line, in the same form as a ticket.
+        waiting = os.path.join(cache, "waiting")
+        records += [os.path.join(waiting, n) for n in (sorted(os.listdir(waiting)) if os.path.isdir(waiting) else [])
+                    if not n.startswith(".")]
         for path in records:
             try:
                 with open(path) as f:
@@ -3227,9 +3255,10 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         try:
             slots = sh.dev_slots()
             stale = decide_slots(prs, slots)
+            carried = carried_slots(slots)
             served_by = served_slots(slots)
             state["fired"].pop("slots:read", None)
-            for pr, served in stale:
+            for pr, served, slot in stale:
                 n, head = pr["number"], pr["headRefOid"]
                 key = f"{n}:slot:{head}"
                 if key in state["fired"]:
@@ -3242,7 +3271,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 if rec.get("merge") == head and str(rec.get("from") or "").startswith(served):
                     quiet.append(f"#{n}: its head is the janitor's merge of main into the one its dev build carries")
                     continue
-                if os.path.isdir(os.path.join(os.path.expanduser(DEV_TREES), f"pr-{n}.lock")):
+                if os.path.isdir(os.path.join(os.path.expanduser(DEV_TREES), f"{slot}.lock")):
                     quiet.append(f"#{n}: its dev build is being cut")
                     continue
                 if not judged(n, head, served):
@@ -3254,14 +3283,19 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                         continue
                 except RuntimeError as ex:
                     quiet.append(f"#{n}: {ex}; its build is said as behind")
-                lines.append(f"#{n} ({pr['headRefName']}): its dev build carries {served}, but its head is {head[:7]}, "
-                             f"which is final and has passed its suites; the build was never recut (publish-topo.sh --dev {n}).")
+                if slot == "integration":
+                    lines.append(f"#{n} ({pr['headRefName']}): the batch build in the integration slot carries it at {served[:7]}, but its head is "
+                                 f"{head[:7]}, which is final and has passed its suites; its checks on that build no longer tick, and its "
+                                 f"next build waits for the batch's sitting to end (docs/process.md, Device checks).")
+                else:
+                    lines.append(f"#{n} ({pr['headRefName']}): its dev build carries {served}, but its head is {head[:7]}, "
+                                 f"which is final and has passed its suites; the build was never recut (publish-topo.sh --dev {n}).")
                 state["fired"][key] = now.isoformat()
             # A ready PR with a device box unticked, its run over for SLOT_WAIT, final
             # and passed, and no build in its slot: the build was never cut. Once per head.
             for pr in prs:
                 n, head, run = pr["number"], pr["headRefOid"], runs_by.get(pr["number"])
-                if n in served_by or pr.get("isDraft") or pm_holds(pr) or not device_boxes(pr.get("body")):
+                if n in carried or pr.get("isDraft") or pm_holds(pr) or not device_boxes(pr.get("body")):
                     continue
                 # The gates judge it; a run red only at the review cap (final-at-cap) is final too.
                 green_at = parse_time((run or {}).get("updated_at"))

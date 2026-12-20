@@ -15,6 +15,7 @@ private actor Feed {
     func save(_ type: String, _ name: String, v: Int64 = 1) {
         changes.append(.saved(Record(type: type, id: RecordID(name), fields: ["v": .int(v)])))
     }
+    func save(_ record: Record) { changes.append(.saved(record)) }
     func delete(_ name: String) { changes.append(.deleted(RecordID(name))) }
     func expire() { epoch += 1 }
     func set(failAt: Int?) { self.failAt = failAt }
@@ -130,6 +131,46 @@ private actor Feed {
         let read = try await mirror(at: file).records(ofType: "Turn")
         #expect(read.map(\.id.name) == ["a", "b", "c", "d"])
         #expect(await feed.pulls == [nil, 2, 3])
+    }
+
+    // MARK: - An attachment's file
+
+    private static let bytes = Data("the picture's own bytes, which no listing keeps".utf8)
+
+    private static func attachment(_ name: String) -> Record {
+        Record(type: TurnAttachment.recordType, id: RecordID(name), fields: [
+            "name": .string("chart.png"), "file": .assets([bytes]), "device": .string("mac"), "at": .date(Date()),
+        ])
+    }
+
+    @Test func anAttachmentsFileIsNotKeptInMemoryOrOnDisk() async throws {
+        let file = file()
+        await feed.save(Self.attachment("reply-image/a"))
+        await feed.save("Turn", "t")
+        let read = try await mirror(at: file).records(ofType: TurnAttachment.recordType)
+        #expect(read.map(\.id.name) == ["reply-image/a"])
+        #expect(read[0].assets("file") == nil)
+        #expect(read[0].string("name") == "chart.png" && read[0].string("device") == "mac" && read[0].date("at") != nil)
+        let kept = try Data(contentsOf: file)
+        #expect(kept.range(of: Self.bytes) == nil)
+    }
+
+    @Test func aCopyKeptWithAnAttachmentsFileIsReadWithoutIt() async throws {
+        let file = file()
+        await feed.save("Turn", "t")
+        // A copy an earlier build kept, with the file in it, at the feed's end.
+        let old = ZoneMirror.Kept(owner: Data("sam".utf8), token: Data("0:1".utf8), records: [Self.attachment("attachment/n")])
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try encoder.encode(old).write(to: file)
+        let read = try await mirror(at: file).records(ofType: TurnAttachment.recordType)
+        #expect(read.map(\.id.name) == ["attachment/n"])
+        #expect(read[0].assets("file") == nil)
+        // The next change to the zone writes the copy again, without the file.
+        await feed.save("Turn", "u")
+        _ = try await mirror(at: file).records(ofType: "Turn")
+        #expect(try Data(contentsOf: file).range(of: Self.bytes) == nil)
     }
 
     @Test func aCopyKeptUnderAnotherOwnerIsNotRead() async throws {

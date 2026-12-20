@@ -12,7 +12,8 @@
 #
 # Then it runs `test`'s step against a fake `gh` that answers the head's combined status: green
 # only when every suite select said `true` for has a `success` status under `local/<suite>`, and
-# `local/real_ear` beside `topo_ui` on any lane but `fast`; red at once on a `failure` or
+# `local/real_ear` beside `topo_ui` on any lane but `fast`, and `local/mic` beside it on any `mic`
+# but `false`; red at once on a `failure` or
 # `error`; red after its wait on a status that is missing or `pending`, or a read that fails; a
 # suite select said `false` for needs none; an output that is neither, a select that did not
 # pass and a head that is not a commit are red without a read; and the status is asked of the
@@ -84,9 +85,11 @@ genv = gate.fetch("env")
 check.(genv["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}", "test reads the PR's head commit, never the merge commit (#{genv['HEAD_SHA']})")
 check.(genv["SELECT_RESULT"] == "${{ needs.select.result }}", "test reads select's result")
 check.(genv["LANE"] == "${{ needs.select.outputs.lane }}", "test reads select's lane")
+check.(genv["MIC"] == "${{ needs.select.outputs.mic }}", "test reads select's mic")
 check.(genv.fetch("SELECTED", "").split.join(" ") == selectable.map { |j| "#{j}=${{ needs.select.outputs.#{j} }}" }.join(" "), "test's SELECTED reads select's output for exactly #{selectable.join(', ')}")
 check.(jobs.fetch("select").fetch("outputs").values_at(*selectable) == selectable.map { |j| "${{ steps.suites.outputs.#{j} }}" }, "select outputs each suite from its suites step")
 check.(jobs.fetch("select").fetch("outputs")["lane"] == "${{ steps.lane.outputs.lane }}", "select outputs the lane from its lane step")
+check.(jobs.fetch("select").fetch("outputs")["mic"] == "${{ steps.lane.outputs.mic }}", "select outputs mic from its lane step")
 
 check.(needs.("codex").sort == (suite + %w[review_cap]).sort, "codex needs exactly #{suite.join(', ')} and review_cap (#{needs.('codex').join(', ')})")
 # One codex at a time across the repository, and the ones waiting kept, not cancelled: each
@@ -171,7 +174,7 @@ gate() {
   : > "$work/gh.calls"
   PATH="$work/gh:$PATH" GH_CALLS="$work/gh.calls" GITHUB_REPOSITORY=samdu/topo GH_TOKEN=x \
     FAKE_HEAD="${FAKE_HEAD:-$head_sha}" HEAD_SHA="${HEAD_SHA-$head_sha}" SELECT_RESULT="${SELECT_RESULT-success}" \
-    SELECTED="${SELECTED-topo_unit=true topo_ui=true others=true scripts=true}" LANE="${LANE-fast}" SUITES_REASON="the reason" \
+    SELECTED="${SELECTED-topo_unit=true topo_ui=true others=true scripts=true}" LANE="${LANE-fast}" MIC="${MIC-false}" SUITES_REASON="the reason" \
     STATUS_WAIT="${STATUS_WAIT:-0}" expect_snippet "$1" "test: $2" "$3" "$work/gate.sh"
 }
 unread() {  # the case before it made no call at all
@@ -203,6 +206,16 @@ for lane in full "" Fast; do
 done
 LANE=full SELECTED="topo_unit=false topo_ui=false others=true scripts=false" FAKE_STATUSES=$'local/others success\n' \
   gate pass "the full lane with topo_ui left out needs no real ear" ""
+# The microphone part: local/mic beside topo_ui unless select said false in so many words, so a
+# topo_ui that ran its quiet part alone does not pass for a PR that needed the press tests.
+for mic in true "" False; do
+  MIC="$mic" FAKE_STATUSES="$all" gate fail "mic '${mic:-empty}' without the microphone part's status" "local/mic (no status)"
+  MIC="$mic" FAKE_STATUSES="${all}local/mic success"$'\n' gate pass "mic '${mic:-empty}' with the microphone part's status" "local/mic: success"
+done
+MIC=true FAKE_STATUSES="${all}local/mic failure"$'\n' gate fail "a failed microphone part is red" "local/mic (failure)"
+MIC=true SELECTED="topo_unit=true topo_ui=false others=true scripts=false" FAKE_STATUSES=$'local/topo_unit success\nlocal/others success\n' \
+  gate pass "mic with topo_ui left out needs no microphone part" ""
+LANE=full MIC=true FAKE_STATUSES="${all}local/real_ear success"$'\n' gate fail "the full lane wants local/mic beside the real ear" "local/mic (no status)"
 # A change to the harness alone: the scripts' tests and nothing a simulator ran, on either lane.
 for lane in fast full; do
   LANE="$lane" SELECTED="topo_unit=false topo_ui=false others=false scripts=true" FAKE_STATUSES=$'local/scripts success\n' \
