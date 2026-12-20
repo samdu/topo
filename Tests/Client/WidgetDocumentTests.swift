@@ -144,8 +144,8 @@ final class WidgetDocumentTests: XCTestCase {
     /// Two colours that say different things in one group read the same on a tinted Home Screen,
     /// which set advises on; one colour, or the two in different groups, it does not.
     func testColourOnlyMeaningIsAdvisedOn() throws {
-        let red = #"{"kind": "shape", "colour": "#FF0000", "width": 8, "height": 8}"#
-        let green = #"{"kind": "shape", "colour": "#00FF00", "width": 8, "height": 8}"#
+        let red = ##"{"kind": "shape", "colour": "#FF0000", "width": 8, "height": 8}"##
+        let green = ##"{"kind": "shape", "colour": "#00FF00", "width": 8, "height": 8}"##
         func reading(_ children: String) -> WidgetDocument.Reading { read(#"{"kind": "hstack", "children": [\#(children)]}"#) }
         XCTAssertEqual(reading("\(red), \(green)").advice, ["families.systemSmall draws #00FF00, #FF0000 in what it does not mark accent, which a tinted or clear Home Screen and an accented watch face draw as one colour: say the state in words or a glyph, or mark one side \"accent\""])
         XCTAssertEqual(reading("\(red), {\"kind\": \"text\", \"text\": \"a\", \"colour\": \"textMuted\"}").advice, [], "one colour beside a neutral one")
