@@ -4,7 +4,9 @@
 # marker (`<!-- agent-review: codex -->`) when none is given, so with no argument the lines are the
 # PR's Codex verdicts: scripts/review-prompt.sh reads the round and the previous verdict off them,
 # and scripts/review-cap.sh the count the cap is judged on. A comment by anyone else is never
-# counted, whatever it quotes.
+# counted, whatever it quotes. A review Codex could not finish begins
+# `<!-- agent-review: codex-incomplete -->`, which the codex marker is not a prefix of, so it is
+# none of these lines; scripts/review-cap.sh asks for those by that marker.
 #
 #   PR_NUMBER=143 GITHUB_REPOSITORY=samdu/topo scripts/review-verdicts.sh [marker]
 #

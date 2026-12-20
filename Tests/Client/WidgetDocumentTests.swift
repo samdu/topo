@@ -24,6 +24,147 @@ final class WidgetDocumentTests: XCTestCase {
         return stack.children
     }
 
+    // MARK: The archive
+
+    /// A row of nine gauges, the heaviest node short of a chart, as many rows as are asked for,
+    /// beside a bar whose `mark` gives the timeline `WidgetArchive.entryLimit` entries (or not).
+    private func gauges(rows: Int, mark: Bool, image: Bool = false) -> String {
+        let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
+        let row = #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#
+        var children = Array(repeating: row, count: rows)
+        if mark { children.append(#"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#) }
+        if image { children.append(#"{"kind": "image", "name": "photo"}"#) }
+        return #"{"kind": "vstack", "children": [\#(children.joined(separator: ", "))]}"#
+    }
+
+    private func count(_ tree: WidgetNode, _ kind: String) -> Int {
+        var count = 0
+        tree.walk { if $0.kind == kind { count += 1 } }
+        return count
+    }
+
+    /// 54 gauges beside a running mark fit the 16 KB and the 64 nodes, and on the simulator archive
+    /// at about 7.5 MB over 31 entries (242 KB an entry), past chronod's ceiling at the rate the
+    /// phone archives. The reader cuts the gauges past the family's budget, each with a note that
+    /// names the condition, and keeps the rest and the mark; the kept copy reads back whole, and an
+    /// earlier build's copy read from the store is cut the same way.
+    func testATimelinePastTheArchiveBudgetIsCut() throws {
+        let reading = read(gauges(rows: 6, mark: true), family: "systemLarge")
+        let kept = try tree(reading, .systemLarge)
+        let gauges = count(kept, "gauge")
+        XCTAssertGreaterThan(gauges, 0)
+        XCTAssertLessThan(gauges, 54)
+        XCTAssertEqual(count(kept, "progress"), 1, "the mark is kept")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+        XCTAssertGreaterThan(WidgetArchive.estimate(kept), WidgetArchive.budget - WidgetArchive.phoneFactor * WidgetArchive.entryLimit * WidgetArchive.cost(.gauge(.init(value: 0))),
+                             "cut at the budget, not short of it")
+        XCTAssertEqual(reading.notes.count, 54 - gauges, "one note a gauge cut: \(reading.notes)")
+        let note = try XCTUnwrap(reading.notes.first)
+        XCTAssertTrue(note.hasPrefix("families.systemLarge.children["), note)
+        XCTAssertTrue(note.contains("is cut: with it this family's timeline would archive at about "), note)
+        XCTAssertTrue(note.contains("(32 entries, for its mark or minutes, drawn in light and dark), past the 9.0 MB a widget is held to"), note)
+        XCTAssertTrue(note.contains("WidgetKit draws a widget past 10.0 MB as a blank box; fewer gauges, chart points or words fit, or no mark and no minutes"), note)
+        XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).notes, [], "the kept copy is within the budget")
+        let stored = WidgetDocument.read(#"{"version": 1, "revision": 3, "families": {"systemLarge": \#(self.gauges(rows: 6, mark: true))}}"#, from: .store)
+        XCTAssertEqual(stored.document.families[.systemLarge], kept, "a copy an earlier build kept is cut as the mind's is")
+    }
+
+    /// The same gauges with no mark are one entry, which the archive holds many times over.
+    func testOneEntryHoldsWhatATimelineCannot() throws {
+        let reading = read(gauges(rows: 6, mark: false), family: "systemLarge")
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(count(try tree(reading, .systemLarge), "gauge"), 54)
+    }
+
+    /// A tree that draws an image keeps `WidgetArchive.imageBudget` of the archive for it, so the
+    /// gauges a timeline holds beside one are fewer; a tree beside it in another family is counted
+    /// on its own.
+    func testAnImageKeepsItsShareOfTheArchive() throws {
+        let without = try tree(read(gauges(rows: 3, mark: true), family: "systemLarge"), .systemLarge)
+        XCTAssertEqual(count(without, "gauge"), 27, "27 gauges fit a timeline with no image")
+        let text = #"{"version": 1, "families": {"systemLarge": \#(gauges(rows: 3, mark: true, image: true)), "systemMedium": \#(gauges(rows: 3, mark: true))}}"#
+        let reading = WidgetDocument.read(text)
+        let large = try tree(reading, .systemLarge)
+        XCTAssertLessThan(count(large, "gauge"), 27)
+        XCTAssertEqual(count(large, "image"), 1)
+        XCTAssertTrue(reading.notes.allSatisfy { $0.contains("drawn in light and dark with 3.0 MB kept for its images)") }, "\(reading.notes)")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(large), WidgetArchive.budget)
+        XCTAssertEqual(count(try tree(reading, .systemMedium), "gauge"), 27)
+    }
+
+    /// A mark and then two charts of 500 points and 54 gauges, 11 KB as the mind writes it: on the
+    /// simulator's own WidgetKit it archived at 9,787,928 bytes over 31 entries, 7% under chronod's
+    /// ceiling there and past it at the rate the phone archives. The second chart and the gauges
+    /// past the budget are cut, and the mark, read first, is kept with its 32 entries. (Cut in the
+    /// order read, a mark read after the budget is spent is cut too, and the tree is one entry.)
+    func testChartsAndGaugesBesideAMarkAreCutToTheBudget() throws {
+        func line(_ seed: Int) -> String {
+            "[" + (0..<100).map { "[\($0),\(($0 * 37 + seed * 11) % 100)]" }.joined(separator: ",") + "]"
+        }
+        let band = "[" + (0..<100).map { "[\($0),\($0 % 40),\(40 + ($0 * 13) % 60)]" }.joined(separator: ",") + "]"
+        let chart = #"{"kind": "chart", "series": [\#((0..<4).map { #"{"points": \#(line($0))}"# }.joined(separator: ", "))], "band": {"points": \#(band)}}"#
+        let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
+        let rows = Array(repeating: #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#, count: 6)
+        let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
+        let text = #"{"version": 1, "families": {"systemLarge": {"kind": "vstack", "children": [\#(([mark, chart, chart] + rows).joined(separator: ", "))]}}}"#
+        XCTAssertLessThanOrEqual(text.utf8.count, WidgetDocument.byteLimit)
+        let reading = WidgetDocument.read(text)
+        let kept = try tree(reading, .systemLarge)
+        XCTAssertEqual(count(kept, "chart"), 1)
+        XCTAssertLessThan(count(kept, "gauge"), 54)
+        XCTAssertEqual(count(kept, "progress"), 1, "the mark is kept")
+        XCTAssertEqual(WidgetArchive.entries(kept), WidgetArchive.entryLimit)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("families.systemLarge.children[2] is cut: ") }, "\(reading.notes)")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+    }
+
+    /// A chart cut for the archive takes its advice with it: of two stretched charts beside a
+    /// mark, the one kept is advised on and the one cut is not, so `set` says nothing of a chart
+    /// it does not draw.
+    func testAChartCutForTheArchiveTakesItsAdviceWithIt() throws {
+        let line = "[" + (0..<100).map { "[\($0),\(($0 * 37) % 100)]" }.joined(separator: ",") + "]"
+        let chart = #"{"kind": "chart", "series": [\#(Array(repeating: #"{"points": \#(line)}"#, count: 4).joined(separator: ", "))], "x": {"min": -10}}"#
+        let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
+        let reading = read(#"{"kind": "vstack", "children": [\#([mark, chart, chart, chart].joined(separator: ", "))]}"#, family: "systemLarge")
+        let kept = try tree(reading, .systemLarge)
+        XCTAssertLessThan(count(kept, "chart"), 3, "nothing was cut: \(reading.notes)")
+        XCTAssertGreaterThan(count(kept, "chart"), 0)
+        XCTAssertEqual(reading.advice.count, count(kept, "chart"), "\(reading.advice)")
+        for (index, advice) in reading.advice.enumerated() {
+            XCTAssertTrue(advice.hasPrefix("families.systemLarge.children[\(index + 1)].x runs -10.0 to 99.0 for x.min"), advice)
+        }
+    }
+
+    /// A text counted in `minutes` makes the entries as a mark does, here as a button's label
+    /// written as one node rather than a list: the gauges beside it are cut as they are beside a
+    /// mark, so what `set` says is what every device's read of the kept copy draws.
+    func testMinutesInALabelOfOneNodeCountAsATimeline() throws {
+        let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
+        let rows = Array(repeating: #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#, count: 6)
+        let bus = #"{"kind": "button", "id": "bus", "label": {"kind": "text", "date": "2026-12-18T12:00:00Z", "dateStyle": "minutes"}, "action": {"kind": "open"}}"#
+        let reading = read(#"{"kind": "vstack", "children": [\#((rows + [bus]).joined(separator: ", "))]}"#, family: "systemLarge")
+        let kept = try tree(reading, .systemLarge)
+        XCTAssertLessThan(count(kept, "gauge"), 54)
+        XCTAssertTrue(reading.notes.allSatisfy { $0.contains("(32 entries, for its mark or minutes,") }, "\(reading.notes)")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families[.systemLarge], kept, "the kept copy draws what set said")
+    }
+
+    /// An image cut for the archive is not one of the document's four, so it takes no other
+    /// family's image down with it.
+    func testAnImageCutForTheArchiveLeavesTheOthersTheirImages() throws {
+        let gauge = #"{"kind": "gauge", "value": 0.4}"#
+        let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
+        let images = ["a", "b", "c", "d"].map { #"{"kind": "image", "name": "\#($0)"}"# }
+        let large = #"{"kind": "vstack", "children": [{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 20).joined(separator: ", "))]}, {"kind": "text", "text": "\#(String(repeating: "w", count: 160))"}, \#(mark), \#(images.joined(separator: ", "))]}"#
+        let reading = WidgetDocument.read(#"{"version": 1, "families": {"systemLarge": \#(large), "systemSmall": {"kind": "image", "name": "logo"}}}"#)
+        XCTAssertEqual(count(try tree(reading, .systemLarge), "image"), 0, "\(reading.notes)")
+        XCTAssertEqual(try tree(reading, .systemSmall), .image(.init(name: "logo")))
+        XCTAssertFalse(reading.notes.contains { $0.contains("past the 4 images") }, "\(reading.notes)")
+    }
+
     // MARK: A clear background
 
     /// `clear` is a tint, drawing the wallpaper through the widget's background (#282).
@@ -127,6 +268,48 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual([high.x.min, high.x.max], [0, 18])
         XCTAssertEqual(highNotes.count, 1, "\(highNotes)")
         XCTAssertTrue(highNotes.first?.contains("x.max is 12.0, below a point at 18.0") == true, "\(highNotes)")
+    }
+
+    /// An x axis that runs past the series' own x leaves the lines short of the plot's sides, so
+    /// the reader advises what stretched it and the series' range, and refuses nothing: the chart
+    /// is kept as written. A chart whose band, markers and range keep within its lines has no
+    /// advice, nor has y, whose room above and below is for marker words and the band.
+    func testAnXAxisStretchedPastTheLinesIsAdvisedOn() throws {
+        let line = #""series": [{"points": [[3, 10], [12, 18], [24, 11]]}]"#
+        let cases: [(String, String)] = [
+            (#"\#(line), "band": {"points": [[0, 8, 12], [27, 9, 14]]}"#, ".x runs 0.0 to 27.0 for the band, past the series' 3.0 to 24.0, "),
+            (#"\#(line), "markers": [{"x": 0, "y": 10}, {"x": 27, "y": 11}]"#, ".x runs 0.0 to 27.0 for a marker, past"),
+            (#"\#(line), "x": {"min": 0, "max": 27}"#, ".x runs 0.0 to 27.0 for x.min and x.max, past"),
+            (#"\#(line), "x": {"min": 0}"#, ".x runs 0.0 to 24.0 for x.min, past"),
+            (#"\#(line), "x": {"min": 3, "max": 30}"#, ".x runs 3.0 to 30.0 for x.max, past"),
+            (#"\#(line), "markers": [{"x": 24, "y": 11}], "x": {"max": 30}"#, ".x runs 3.0 to 30.0 for x.max, past"),
+            (#"\#(line), "band": {"points": [[0, 8, 12], [24, 9, 14]]}, "markers": [{"x": 26, "y": 10}], "x": {"max": 30}"#,
+             ".x runs 0.0 to 30.0 for the band and a marker and x.max, past"),
+        ]
+        for (fields, why) in cases {
+            let reading = read(#"{"kind": "chart", \#(fields)}"#)
+            XCTAssertEqual(reading.notes, [], fields)
+            XCTAssertEqual(reading.advice.count, 1, "\(fields): \(reading.advice)")
+            XCTAssertTrue(reading.advice.first?.contains(why) == true, "\(fields): \(reading.advice)")
+            XCTAssertTrue(reading.advice.first?.hasSuffix("so the lines stop short of the plot's sides; with the band, the markers and x's min and max within 3.0 to 24.0 they reach them") == true,
+                          "\(fields): \(reading.advice)")
+            guard case .chart(let chart) = try tree(reading) else { return XCTFail("not a chart: \(fields)") }
+            XCTAssertEqual(chart.series.first?.points.map(\.x), [3, 12, 24], fields)
+            XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).advice, [], "a kept copy is advised on: \(fields)")
+        }
+        let quiet = [
+            line,
+            #"\#(line), "band": {"points": [[3, 8, 12], [24, 9, 14]]}, "markers": [{"x": 3, "y": 30}, {"x": 24, "y": 0}], "x": {"min": 3, "max": 24}, "y": {"min": -10, "max": 50}"#,
+            // Two series that between them cover the band.
+            #""series": [{"points": [[0, 52], [6, 50], [12, 66]]}, {"points": [[12, 66], [18, 64], [24, 54]]}], "band": {"points": [[0, 45, 55], [24, 48, 60]]}"#,
+            #""band": {"points": [[0, 8, 12], [27, 9, 14]]}"#,
+            // A series narrower than the least span is drawn on a range of 1 whatever is beside it.
+            #""series": [{"points": [[5, 1], [5.0000001, 2]]}], "markers": [{"x": 10, "y": 1}]"#,
+        ]
+        for fields in quiet {
+            let reading = read(#"{"kind": "chart", \#(fields)}"#)
+            XCTAssertEqual(reading.advice, [], fields)
+        }
     }
 
     /// A flat line has no range of its own, and neither axis is ever empty or too narrow to scale:

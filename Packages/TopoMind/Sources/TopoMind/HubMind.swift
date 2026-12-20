@@ -148,6 +148,8 @@ public actor HubMind {
     nonisolated let cast = ReplyCast()
     /// Told each reply once it is in the log.
     private let replied: @Sendable (Turn) async -> Void
+    /// The pictures this Mac's replies send (`ReplyPictures`), whose saves every stop cancels.
+    private let pictures: ReplyPictures?
     /// Internal for the suites, which read what it holds after a stop.
     let lease: PrimaryLease
     private let log: TurnLog
@@ -227,8 +229,10 @@ public actor HubMind {
                 monotonic: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime,
                 pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 replied: @escaping @Sendable (Turn) async -> Void = { _ in },
+                pictures: ReplyPictures? = nil,
                 observe: @escaping @Sendable (Snapshot) -> Void = { _ in }) {
         self.replied = replied
+        self.pictures = pictures
         let timedDatabase = TimedDatabase(base: database, clock: clock)
         self.database = timedDatabase
         self.device = device
@@ -561,6 +565,9 @@ public actor HubMind {
         waiting?.cancel()
         // A pass waiting on a heads-up stops waiting now, whatever its task's cancellation reaches.
         coming?.end()
+        // A reply's pictures still being saved go no further, and a reply landing while the
+        // session is waited for begins no save.
+        await pictures?.close(generation)
         await lease.abandon()
         await running?.value
         await lease.settled()
@@ -577,6 +584,8 @@ public actor HubMind {
         // claim made under a mark read before it is refused by the lease, however late it lands.
         let mark = await lease.abandons
         guard current(g) else { return }
+        // A stop that closed this session or a later one keeps it closed (`ReplyPictures.open`).
+        await pictures?.open(g)
         phase = .starting
         await publish()
         do {
@@ -894,6 +903,7 @@ public actor HubMind {
     /// here, and nothing more is done until it is started again.
     private func halt(_ stop: Stop, _ g: Int) async {
         guard current(g) else { return }
+        await pictures?.close(g)
         await lease.abandon()
         await lease.settled()
         _ = await brain.shutdown()
