@@ -1717,8 +1717,10 @@ final class WidgetReader {
             }
             let lines = Array(notes[mark...])
             notes.removeSubrange(mark...)
-            for line in lines where !(heard ?? []).contains(line.dropFirst(path.count)) && !notes.contains(line) {
-                notes.append(line)
+            // A field this step sets is said under it even where an earlier step's was said alike.
+            for line in lines where !notes.contains(line) {
+                let own = fields.keys.contains { line.hasPrefix("\(path).\($0) ") }
+                if own || !(heard ?? []).contains(line.dropFirst(path.count)) { notes.append(line) }
             }
             heard?.formUnion(lines.map { $0.dropFirst(path.count) })
             made.append((index, node.withStepID(id), fields))

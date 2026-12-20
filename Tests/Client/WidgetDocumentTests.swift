@@ -1147,4 +1147,42 @@ extension WidgetDocumentTests {
         XCTAssertEqual(text.text, "later")
         XCTAssertEqual(text.colour, .token(.signal))
     }
+
+    /// A field a later step sets again, refused as an earlier step's was, is said under the later
+    /// step too; a later step that does not set it is not told of it again.
+    func testEachStepIsToldOfItsOwnRefusedFields() throws {
+        let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"t": {"colour": "nope"}}}, {"at": "\#(at(10))", "set": {"t": {"colour": "nope"}}}, {"at": "\#(at(20))", "set": {"t": {"text": "later"}}}]"#)
+        let notes = reading.notes.filter { $0.hasPrefix("timeline") }
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.t.colour ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.t.colour ") }, "\(notes)")
+        XCTAssertFalse(notes.contains { $0.hasPrefix("timeline[2]") }, "\(notes)")
+    }
+
+    /// A step's words past the lock screen's length, on a default drawn there, are said as the
+    /// tree's own words are; and a step's words past the text limit, cut on the mind's read, read
+    /// back from the kept copy to the same trees.
+    func testAStepsLongWordsAreSaidAndKeptAsRead() throws {
+        let long = String(repeating: "a", count: 100), over = String(repeating: "b", count: 500)
+        let reading = document(#"{"default": {"kind": "text", "id": "t", "text": "short"}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"t": {"text": "\#(long)"}}}, {"at": "\#(at(10))", "set": {"t": {"text": "\#(over)"}}}]"#)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("families.default has a text of \(WidgetDocument.textLimit) characters") }, "\(reading.notes)")
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        for family in [WidgetFamilyName.systemSmall, .accessoryRectangular] {
+            for minute in [0, 10] {
+                XCTAssertEqual(kept.document.tree(for: family, at: moment(minute)), reading.document.tree(for: family, at: moment(minute)), "\(family) at \(minute)")
+            }
+        }
+    }
+
+    /// `until` is kept to the second, so a step inside the second it loses is dropped on the
+    /// mind's read, as every read of the kept copy would drop it.
+    func testAStepIsJudgedAgainstUntilToTheSecond() throws {
+        let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"t": {"text": "kept"}}}, {"at": "2030-06-15T12:10:00.300Z", "set": {"t": {"text": "lost"}}}]"#,
+                               until: "2030-06-15T12:10:00.600Z")
+        XCTAssertEqual(reading.document.steps.count, 1, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[1]") }, "\(reading.notes)")
+        XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document.steps, reading.document.steps)
+    }
 }
