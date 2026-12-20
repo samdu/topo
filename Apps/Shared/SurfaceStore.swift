@@ -252,8 +252,8 @@ struct SurfaceStore: Sendable {
         var goodURL: String?
         var document: String?
         var notes: [String]?
-        /// The slot's poll changed since the last try was marked: its answer is not kept, and a
-        /// fetch is due at once.
+        /// The slot's poll changed since the last try was marked: what that try fetches is not
+        /// kept, and the next ask fetches again.
         var overtaken: Bool?
 
         static let ok = "ok"
@@ -276,7 +276,8 @@ struct SurfaceStore: Sendable {
     }
 
     /// The slot's document changed by `change` (handed what is kept, answering what to keep, nil
-    /// to take it away) inside the write of `_polls.json`, so no try of the slot's poll is marked
+    /// to take it away) inside the write of `_polls.json`, for every write that may change its
+    /// poll (a toggle's flip, `setting`, changes none), so no try of the slot's poll is marked
     /// or kept between the two: a slot taken away, or written where none was, keeps no poll
     /// record, and a slot whose poll changed has its last try overtaken. `_polls.json` is always
     /// taken before a slot's document, never inside its write.
@@ -393,9 +394,7 @@ struct SurfaceStore: Sendable {
     /// counter file that cannot be read is left as it is, and writes go on failing closed.
     func removeEverything() throws {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        // `_polls.json` goes after every slot, so a try marked or kept meanwhile finds no slot and writes nothing.
-        let last = [revisionsURL.lastPathComponent, pollsURL.lastPathComponent]
-        for name in names.filter({ !last.contains($0) }) + names.filter({ $0 == pollsURL.lastPathComponent }) {
+        for name in names where name != revisionsURL.lastPathComponent && name != pollsURL.lastPathComponent {
             var error: NSError?
             var thrown: Error?
             NSFileCoordinator().coordinate(writingItemAt: folder.appendingPathComponent(name), options: .forDeleting, error: &error) { url in
@@ -404,6 +403,10 @@ struct SurfaceStore: Sendable {
             if let error { throw error }
             if let thrown { throw thrown }
         }
+        // `_polls.json` goes after every slot, whether or not it was there when the folder was
+        // listed: a try marked while its slot was still there may have made it since, and with
+        // every slot gone no try is marked or kept again.
+        if FileManager.default.fileExists(atPath: pollsURL.path) { try coordinatedWrite(pollsURL) { _ in nil } }
         guard names.contains(revisionsURL.lastPathComponent) else { return }
         try coordinatedWrite(revisionsURL) { data in
             guard let data, let revisions = try? JSONDecoder().decode([String: Int].self, from: data) else { return data }

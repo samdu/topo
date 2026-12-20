@@ -432,9 +432,10 @@ struct WidgetSlotEdits: Sendable {
     /// How a polled slot's last fetch went, as the phone keeps it: fetched and when, or why the
     /// last failed and whose drawing stands.
     static func pollState(slot: String, poll: WidgetPoll, store: SurfaceStore, now: Date) -> String {
-        guard let record = store.polls()[slot], record.url == poll.url else { return "not fetched yet; drawing the set document" }
+        guard let record = store.polls()[slot] else { return "not fetched yet; drawing the set document" }
         let drawing = store.polled(slot: slot, url: poll.url).map { "drawing \(ToolDates.write($0.fetched))'s" } ?? "drawing the set document"
         if record.overtaken == true { return "not fetched since the poll was set; \(drawing)" }
+        guard record.url == poll.url else { return "not fetched yet; \(drawing)" }
         switch record.result {
         case .some(SurfaceStore.PollRecord.ok):
             return "fetched \(ToolDates.write(record.attempted)): ok"

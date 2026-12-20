@@ -6,8 +6,9 @@ import Foundation
 /// Fetches a slot's `poll` and keeps what it answers in the slot's store (`SurfaceStore`'s
 /// `_polls.json`), which `SurfaceProvider` draws from.
 ///
-/// - A fetch is made only when one is due (`SurfaceStore.markPoll`): none was made of the URL, or
-///   the last was `every` minutes ago or more. The try is marked before the request, so an
+/// - A fetch is made only while the slot polls the URL and one is due (`SurfaceStore.markPoll`):
+///   none was made of the URL, the poll changed since the last, or the last was `every` minutes
+///   ago or more. The try is marked before the request, so an
 ///   extension stopped mid-fetch is not made to fetch again at every ask, and two placed widgets
 ///   on one slot, or one slot's families, make one fetch between them. Asks for one slot in one
 ///   process while its fetch is out wait for that fetch (`Flights`).

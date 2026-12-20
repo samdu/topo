@@ -364,6 +364,36 @@ final class SlotPollTests: XCTestCase {
         }
     }
 
+    /// A write of the slot that leaves its poll as it is overtakes no fetch.
+    func testAWriteThatLeavesThePollKeepsItsFetch() async throws {
+        try set("news", "set", polling: a)
+        server.answer(a, text: Self.document("fetched"))
+        await server.gate.close()
+        let poller = poller()
+        let poll = try XCTUnwrap(store.read(slot: "news")?.document.poll)
+        let out = Task { await poller.refresh(slot: "news", poll: poll) }
+        for _ in 0..<200 where server.asked.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try set("news", "set again", polling: a)
+        await server.gate.release()
+        await out.value
+        XCTAssertEqual(drawn("news"), "fetched")
+    }
+
+    /// After a poll moved away and back, the listing says the poll was set since and whose
+    /// drawing stands, and the timeline is asked again a minute on.
+    func testTheListingAfterThePollMovedAwayAndBackSaysWhatIsDrawn() async throws {
+        try set("news", "set", polling: a)
+        server.answer(a, text: Self.document("from a"))
+        try await refresh("news")
+        let fetched = clock.now
+        XCTAssertTrue(try store.setPoll(WidgetPoll(url: b, every: 15), slot: "news"))
+        try await refresh("news")
+        XCTAssertTrue(try store.setPoll(WidgetPoll(url: a, every: 15), slot: "news"))
+        XCTAssertEqual(drawn("news"), "from a")
+        XCTAssertEqual(try state("news"), "not fetched since the poll was set; drawing \(ToolDates.write(fetched))'s")
+        XCTAssertEqual(SurfaceProvider.pollDue(slot: "news", store: store, now: clock.now), clock.now + SurfaceProvider.pollLeast)
+    }
+
     /// A try is marked only while the slot still polls its URL, so a timeline that read the slot
     /// before a change of poll, a clear or a sign-out leaves no record behind.
     func testATryIsMarkedOnlyWhileTheSlotPollsItsURL() throws {
