@@ -132,6 +132,8 @@ final class WidgetPreviewTests: XCTestCase {
         let reply = await run(tool(store()), ["preview", "demo", Self.document])
         let lines = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix("\(PreviewFiles.guestHome)/") }
         XCTAssertEqual(lines.count, SurfacePresentation.families.count, reply.text)
+        // The answer tells the mind to show the pictures, not only Read them.
+        XCTAssertEqual(reply.text.split(separator: "\n").last.map(String.init), WidgetTool.showThem, reply.text)
         for (line, family) in zip(lines, SurfacePresentation.families.map(WidgetFamilyName.init)) {
             XCTAssertTrue(line.contains("-demo-\(family.rawValue)-"), line)
             XCTAssertTrue(line.contains(family == .systemSmall ? "its own tree" : "the default's tree"), line)
