@@ -1365,7 +1365,7 @@ jobs:
           # the merge on it, and a red here would have the janitor rerun it.
           # The suite's own reds stay on `test`.
           if [ "${CAPPED:-}" = "true" ]; then
-            echo "The review cap is reached, or Codex could not finish this head twice (the notice on the PR says which), so the reviewer was deliberately not run; review_gate holds the merge for Sam's word or a replan."
+            echo "The review cap is reached, or Codex could not finish this head twice (the notice on the PR says which), so the reviewer was deliberately not run; review_gate holds the merge for the repo owner's word or a replan."
             exit 0
           fi
           # Named before the reviewer's own result, because a red `test` is
