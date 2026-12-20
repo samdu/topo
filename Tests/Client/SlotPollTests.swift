@@ -198,6 +198,20 @@ final class SlotPollTests: XCTestCase {
         XCTAssertNotEqual(drawn("news", at: until + 1), "fetched", "drawn past the slot's until")
     }
 
+    /// A fetched document's advice is kept with its notes and listed as `set` lists it, so a
+    /// chart the reader advises on says so whether it was set or fetched.
+    func testAFetchedDocumentsAdviceIsKeptWithItsNotes() async throws {
+        try set("news", "set", polling: a)
+        let points = "[" + (0..<100).map { "[\($0),\(($0 * 37) % 100)]" }.joined(separator: ",") + "]"
+        let chart = #"{"kind": "chart", "series": [{"points": \#(points)}], "x": {"min": -10}}"#
+        let text = #"{"version": 1, "families": {"systemSmall": \#(chart)}}"#
+        let advice = WidgetDocument.read(text, polled: true).advice
+        XCTAssertFalse(advice.isEmpty, "the chart drew no advice")
+        server.answer(a, text: text)
+        try await refresh("news")
+        XCTAssertEqual(store.polledNotes(slot: "news"), advice.map { "advice: \($0)" })
+    }
+
     // MARK: When a fetch is made
 
     /// One fetch an interval: two asks at once make one, the next is made `every` minutes on,
