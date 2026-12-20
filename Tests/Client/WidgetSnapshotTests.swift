@@ -663,7 +663,7 @@ final class WidgetSnapshotTests: XCTestCase {
         }
         // Drawn: a label cut short at the cap ends before its 12 pt tick, which the chart's layout
         // offers it the column less. The label's ink is what it adds to the same chart labelled
-        // with a space, whose only grey is the tick.
+        // with blank braille cells, as wide and so laid out the same, whose only grey is the tick.
         typealias Chart = WidgetNode.Chart
         let grey: (UInt8, UInt8, UInt8) -> Bool = { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
         func capped(_ text: String) -> WidgetNode {
@@ -672,8 +672,9 @@ final class WidgetSnapshotTests: XCTestCase {
             chart.y.ticks = 12
             return .chart(chart)
         }
-        let tick = try ink(in: capped(" "), matching: grey).box
-        let label = try added(in: capped(String(repeating: "W", count: 24)), past: capped(" "))
+        let blank = capped(String(repeating: "\u{2800}", count: 40))
+        let tick = try ink(in: blank, matching: grey).box
+        let label = try added(in: capped(String(repeating: "W", count: 24)), past: blank)
         XCTAssertFalse(tick.isNull || label.isNull, "no tick or no label was drawn")
         XCTAssertLessThanOrEqual(label.maxX, tick.minX + 0.5, "the capped y label is drawn over its tick: \(label) against \(tick)")
     }
