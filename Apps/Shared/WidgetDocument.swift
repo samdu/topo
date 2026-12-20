@@ -1168,11 +1168,14 @@ final class WidgetReader {
         // A home-screen family is drawn redacted only where the system draws it under the privacy
         // reason, by the person's settings: a mark there is kept and said, not refused.
         if source == .mind {
-            for family in WidgetFamilyName.homeScreen {
+            // `default` draws on a Home Screen family the document leaves out.
+            let drawnThere = WidgetFamilyName.homeScreen
+                + (homeScreen(missingFrom: document) ? [WidgetFamilyName.default] : [])
+            for family in drawnThere {
                 var marked = false
                 document.families[family]?.walk { if $0.marks.private { marked = true } }
                 if marked {
-                    advice.append("families.\(family.rawValue) marks a value private: a Home Screen family is redacted only where the system draws it under the privacy reason, by the person's settings; a locked phone shows the lock-screen families")
+                    advice.append("families.\(family.rawValue) marks a value private, and draws on the Home Screen, where it is redacted only where the system draws that family locked, by the person's settings")
                 }
             }
         }
@@ -1181,6 +1184,10 @@ final class WidgetReader {
             _ = inline(fallback, "families.default, on accessoryInline,")
         }
         return document
+    }
+
+    private func homeScreen(missingFrom document: WidgetDocument) -> Bool {
+        WidgetFamilyName.homeScreen.contains { document.families[$0] == nil }
     }
 
     /// `relevant`: at most `relevantLimit` contexts, each read on its own, so one that lies is
@@ -1300,7 +1307,7 @@ final class WidgetReader {
         case "divider": made = .divider
         default: made = control(.init(rawValue: kind)!, fields, depth: depth)
         }
-        made = made.map { marks($0, fields) }
+        if let kept = made { made = marks(kept, fields) } else { fields.skip(["private"]) }
         fields.finish()
         if made != nil { nodes += 1 }
         return made
