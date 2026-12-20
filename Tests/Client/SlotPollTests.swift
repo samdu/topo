@@ -259,8 +259,8 @@ final class SlotPollTests: XCTestCase {
         XCTAssertEqual(drawn("news"), "fetched")
     }
 
-    /// A fetch a clear or a new poll overtook keeps nothing: the slot gone stays gone, and the old
-    /// URL's answer is not kept under the new.
+    /// A fetch a clear, a new poll or a sign-out part-way overtook keeps nothing: the slot gone
+    /// stays gone, and the old URL's answer is not kept under the new.
     func testAFetchOvertakenByAClearOrANewPollKeepsNothing() async throws {
         try set("news", "set", polling: a)
         server.answer(a, text: Self.document("late"))
@@ -283,6 +283,17 @@ final class SlotPollTests: XCTestCase {
         await moved.value
         XCTAssertNil(store.polled(slot: "news", url: a))
         XCTAssertEqual(drawn("news"), "set")
+
+        // A sign-out part-way: the slot's document gone, `_polls.json` not yet.
+        try store.remove(slot: "news")
+        await server.gate.close()
+        try set("news", "set", polling: a)
+        let signedOut = Task { await poller.refresh(slot: "news", poll: poll) }
+        for _ in 0..<200 where server.asked.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        try FileManager.default.removeItem(at: store.url(slot: "news"))
+        await server.gate.release()
+        await signedOut.value
+        XCTAssertNil(store.polls()["news"]?.document, "a fetch a sign-out overtook kept its document")
     }
 
     /// A slow fetch landing after the poll moved away and back is not kept as the later try's:
@@ -299,13 +310,84 @@ final class SlotPollTests: XCTestCase {
         let slow = Task { await poller.refresh(slot: "news", poll: late) }
         for _ in 0..<200 where server.asked.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(try store.setPoll(WidgetPoll(url: a, every: 15), slot: "news"))
-        XCTAssertTrue(try store.markPoll(slot: "news", url: a, every: 15, at: clock.now + 1), "a's try, marked meanwhile")
         XCTAssertTrue(try store.setPoll(WidgetPoll(url: b, every: 15), slot: "news"))
+        XCTAssertTrue(try store.markPoll(slot: "news", url: b, every: 15, at: clock.now + 1), "b's next try, marked meanwhile")
         await server.gate.release()
         await slow.value
         XCTAssertNotEqual(drawn("news"), "from b, late")
         XCTAssertTrue(try store.setPoll(WidgetPoll(url: a, every: 15), slot: "news"))
         XCTAssertNotEqual(drawn("news"), "from b, late", "b's document drawn under a")
+    }
+
+    /// A poll set off and back while its fetch is out, by any route that writes the slot (the
+    /// mind's `poll`, its `set`, or a record followed from the hub), keeps nothing of that fetch,
+    /// and the next fetch is due at once.
+    func testAPollSetOffAndBackWhileItsFetchIsOutKeepsNothingAndFetchesAgain() async throws {
+        let routes: [(String, () throws -> Void)] = [
+            ("poll", {
+                XCTAssertTrue(try self.store.setPoll(nil, slot: "news"))
+                XCTAssertTrue(try self.store.setPoll(WidgetPoll(url: self.a, every: 15), slot: "news"))
+            }),
+            ("set", {
+                try self.set("news", "set", polling: nil)
+                try self.set("news", "set", polling: self.a)
+            }),
+            ("follow", {
+                var document = try XCTUnwrap(self.store.read(slot: "news")?.document)
+                let poll = document.poll
+                document.poll = nil
+                try self.store.keep(document, slot: "news")
+                document.poll = poll
+                try self.store.keep(document, slot: "news")
+            }),
+        ]
+        for (route, offAndBack) in routes {
+            try store.removeEverything()
+            try set("news", "set", polling: a)
+            server.answer(a, text: Self.document("late"))
+            await server.gate.close()
+            let poller = poller()
+            let poll = try XCTUnwrap(store.read(slot: "news")?.document.poll)
+            let asked = server.asked.count
+            let slow = Task { await poller.refresh(slot: "news", poll: poll) }
+            for _ in 0..<200 where server.asked.count == asked { try await Task.sleep(for: .milliseconds(10)) }
+            try offAndBack()
+            await server.gate.release()
+            await slow.value
+            XCTAssertNil(store.polled(slot: "news", url: a), "\(route): the overtaken fetch was kept")
+            XCTAssertEqual(try state("news"), "not fetched since the poll was set; drawing the set document", route)
+            XCTAssertEqual(SurfaceProvider.pollDue(slot: "news", store: store, now: clock.now), clock.now + SurfaceProvider.pollLeast, route)
+            server.answer(a, text: Self.document("fresh"))
+            try await refresh("news")
+            XCTAssertEqual(server.asked.count, asked + 2, "\(route): no fetch made at once")
+            XCTAssertEqual(drawn("news"), "fresh", route)
+        }
+    }
+
+    /// A try is marked only while the slot still polls its URL, so a timeline that read the slot
+    /// before a change of poll, a clear or a sign-out leaves no record behind.
+    func testATryIsMarkedOnlyWhileTheSlotPollsItsURL() throws {
+        try set("news", "set", polling: a)
+        XCTAssertTrue(try store.setPoll(WidgetPoll(url: b, every: 15), slot: "news"))
+        XCTAssertFalse(try store.markPoll(slot: "news", url: a, every: 15, at: clock.now))
+        try store.remove(slot: "news")
+        XCTAssertFalse(try store.markPoll(slot: "news", url: b, every: 15, at: clock.now))
+        XCTAssertNil(store.polls()["news"])
+    }
+
+    /// A slot written where none was keeps no poll record, so a removal stopped after the
+    /// document went leaves nothing a later slot of the same name draws or waits on.
+    func testASlotWrittenWhereNoneWasKeepsNoPollRecord() async throws {
+        try set("news", "set", polling: a)
+        server.answer(a, text: Self.document("old"))
+        try await refresh("news")
+        XCTAssertEqual(drawn("news"), "old")
+        try FileManager.default.removeItem(at: store.url(slot: "news"))
+        try set("news", "set", polling: a)
+        XCTAssertEqual(drawn("news"), "set", "a removed slot's fetch drawn under the new one")
+        server.answer(a, text: Self.document("new"))
+        try await refresh("news")
+        XCTAssertEqual(drawn("news"), "new", "the new slot's fetch waited on the removed one's")
     }
 
     /// A fetched document with no tree for the family drawn falls back to the set document's,

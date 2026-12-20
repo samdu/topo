@@ -176,14 +176,17 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     /// asks WidgetKit no more often than this.
     static let pollLeast: TimeInterval = 60
 
-    /// When a polled slot's next fetch is due: its last try's time and `every` minutes, at least
+    /// When a polled slot's next fetch is due: its last try's time and `every` minutes (now, when
+    /// the poll changed since), at least
     /// `pollLeast` from now; nil for a slot that polls nothing, and on the watch, which fetches none.
     static func pollDue(slot: String, store: SurfaceStore, now: Date) -> Date? {
         #if os(watchOS)
         return nil
         #else
         guard let poll = store.read(slot: slot)?.document.poll else { return nil }
-        let last = store.polls()[slot].flatMap { $0.url == poll.url ? $0.attempted : nil } ?? now
+        let record = store.polls()[slot].flatMap { $0.url == poll.url ? $0 : nil }
+        if record?.overtaken == true { return now.addingTimeInterval(pollLeast) }
+        let last = record?.attempted ?? now
         return max(last.addingTimeInterval(TimeInterval(poll.every * 60)), now.addingTimeInterval(pollLeast))
         #endif
     }
