@@ -15,9 +15,9 @@ import TopoCore
 /// undecided and nothing is claimed, so a second device never takes primary from a first it
 /// could not see.
 ///
-/// A Claude login found at first launch is one the keychain kept across a delete of the app,
-/// and so is the phone's name (`DeviceIdentity`): a reinstalled phone whose name the lease
-/// names is that lease's holder, and primary. The login makes the device primary where the
+/// A delete of the app takes its Claude login (`LoginCache`, in its defaults) but not the
+/// phone's name, which the keychain keeps (`DeviceIdentity`): a reinstalled phone whose name the
+/// lease names is that lease's holder, and primary. The login makes the device primary where the
 /// record names no other device or cannot be read. Where the record names another device, a
 /// phone, a pad or a hub, this one is a viewer, whose login the viewer screen drops: a login is
 /// not what hands primary over, the viewer's menu is.
