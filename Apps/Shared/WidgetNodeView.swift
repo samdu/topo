@@ -445,15 +445,20 @@ private struct Placeholder: ViewModifier {
 }
 
 /// A line chart, drawn by Swift Charts: the band, the series over it in the document's order, then
-/// the markers. The ranges are the document's, which hold everything it draws, so nothing is
-/// rounded out to a tidier scale.
+/// the markers' dots. The ranges are the document's, which hold everything it draws, so nothing is
+/// rounded out to a tidier scale. The labels and the markers' words are the overlay's, placed by
+/// `ChartMarks` at the positions the chart's own scale gives their numbers.
 struct WidgetChartView: View {
     let chart: WidgetNode.Chart
 
     /// A marker's dot covers this many square points, which is how Swift Charts sizes one.
-    static let markerArea: CGFloat = 36
+    nonisolated static let markerArea: CGFloat = 36
     static let markerText = Font.system(size: 10, weight: .semibold)
     static let axisText = Font.system(size: 9)
+    /// The room between a marker's dot and its words.
+    nonisolated static let markerGap: CGFloat = 1
+    /// How thick an axis's ticks are drawn.
+    nonisolated static let tickWidth: CGFloat = 1
 
     private var plot: some View {
         Chart {
@@ -474,12 +479,6 @@ struct WidgetChartView: View {
                 PointMark(x: .value("x", marker.at.x), y: .value("y", marker.at.y))
                     .symbolSize(Self.markerArea)
                     .foregroundStyle(marker.colour?.color ?? Theme.text)
-                    .annotation(position: marker.side == .above ? .top : .bottom, spacing: 1,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                        if let text = marker.text {
-                            Text(verbatim: text).font(Self.markerText).foregroundStyle(marker.colour?.color ?? Theme.text)
-                        }
-                    }
             }
         }
         .chartXScale(domain: chart.x.min...chart.x.max)
@@ -488,27 +487,33 @@ struct WidgetChartView: View {
         .chartYAxis(.hidden)
         .chartLegend(.hidden)
         .chartOverlay { proxy in
-            GeometryReader { geometry in
-                if let anchor = proxy.plotFrame {
-                    labels(in: geometry[anchor])
-                }
-            }
+            Color.clear.anchorPreference(key: Scale.self, value: .bounds) { _ in scale(proxy) }
         }
     }
 
-    /// The chart, with the room its labels are drawn in: a column as wide as the widest y label,
-    /// up to `yLabelShare` of the chart's width, beside the plot, and a line of x labels under it,
-    /// each held by the labels themselves, hidden. A label wider than its room is cut short, so
-    /// words never take the plot's room or reach past the chart.
+    /// The chart, with the room its labels are drawn in: a column as wide as the widest y label
+    /// and its tick, up to `yLabelShare` of the chart's width, beside the plot, and a line of x
+    /// labels under it, below the x ticks, each held by the labels themselves, hidden. Over it all, the labels and the markers' words
+    /// where `ChartMarks` puts them, a label wider than its room cut short, so words never take
+    /// the plot's room or reach past the chart.
     var body: some View {
-        VStack(spacing: Self.labelGap) {
+        VStack(spacing: Self.labelGap + ticks.x) {
             LabelledRow {
                 if !chart.y.labels.isEmpty {
-                    ZStack { ForEach(Array(chart.y.labels.enumerated()), id: \.offset) { label($0.element) } }.hidden()
+                    ZStack { ForEach(Array(chart.y.labels.enumerated()), id: \.offset) { label($0.element) } }
+                        .padding(.trailing, ticks.y).hidden()
                 }
                 plot
             }
             if let first = chart.x.labels.first { label(first).hidden() }
+        }
+        .overlayPreferenceValue(Scale.self) { scale in
+            if let scale {
+                GeometryReader { geometry in
+                    marks(plot: geometry[scale.plot], scale: scale)
+                }
+                .clipped()
+            }
         }
     }
 
@@ -516,23 +521,60 @@ struct WidgetChartView: View {
     /// The most of the chart's width its y labels take; the plot has the rest.
     nonisolated static let yLabelShare: CGFloat = 0.4
 
-    /// Each label at its number on the plot's edge, pinned at the same fraction of its own width or
-    /// height as its number is of the axis: an end's label is flush with that end, a middle one
-    /// centred on it. An x label is at most the plot's width and a y label its column's, so none
-    /// is drawn past the plot's ends.
-    private func labels(in plot: CGRect) -> some View {
-        let x = chart.x, y = chart.y, yLabelWidth = LabelledRow.column(beside: plot.width)
-        let spots = x.labels.map { label -> Pinned.Spot in
-            let along = (label.at - x.min) / (x.max - x.min)
-            return .init(point: CGPoint(x: plot.minX + plot.width * along, y: plot.maxY + Self.labelGap),
-                         anchor: UnitPoint(x: along, y: 0), width: plot.width)
-        } + y.labels.map { label -> Pinned.Spot in
-            let down = (y.max - label.at) / (y.max - y.min)
-            return .init(point: CGPoint(x: plot.minX - Self.labelGap, y: plot.minY + plot.height * down),
-                         anchor: UnitPoint(x: 1, y: down), width: yLabelWidth)
+    /// Where the plot is, and where the chart's own scale puts each label's and each marker's
+    /// number, from the plot's corner: read off Swift Charts, so no label is placed on a scale of
+    /// its own.
+    struct Placing {
+        var plot: Anchor<CGRect>
+        var x: [CGFloat]
+        var y: [CGFloat]
+        var dots: [CGPoint]
+    }
+
+    struct Scale: PreferenceKey {
+        static let defaultValue: Placing? = nil
+        static func reduce(value: inout Placing?, nextValue: () -> Placing?) { value = value ?? nextValue() }
+    }
+
+    private func scale(_ proxy: ChartProxy) -> Placing? {
+        guard let plot = proxy.plotFrame else { return nil }
+        return Placing(plot: plot,
+                       // A position the scale does not give is left out, so the counts differ and
+                       // `marks` draws nothing rather than put a label or words at the corner.
+                       x: chart.x.labels.compactMap { proxy.position(forX: $0.at) },
+                       y: chart.y.labels.compactMap { proxy.position(forY: $0.at) },
+                       dots: chart.markers.compactMap { marker in
+                           proxy.position(forX: marker.at.x).flatMap { x in proxy.position(forY: marker.at.y).map { CGPoint(x: x, y: $0) } }
+                       })
+    }
+
+    /// Each axis's tick length, 0 where it draws none (or has no labels to tick).
+    private var ticks: (x: CGFloat, y: CGFloat) {
+        (chart.x.labels.isEmpty ? 0 : CGFloat(chart.x.ticks ?? 0), chart.y.labels.isEmpty ? 0 : CGFloat(chart.y.ticks ?? 0))
+    }
+
+    /// The ticks, then the labels and the markers' words, in `ChartMarks.Layout`; nothing while the positions
+    /// read off the scale are not one for each label and marker.
+    @ViewBuilder
+    private func marks(plot: CGRect, scale: Placing) -> some View {
+        if scale.x.count == chart.x.labels.count, scale.y.count == chart.y.labels.count, scale.dots.count == chart.markers.count {
+            ChartMarks.tickPath(plot: plot, x: scale.x, y: scale.y, ticks: ticks)
+                .stroke(Theme.textMuted, style: StrokeStyle(lineWidth: Self.tickWidth))
+            placed(plot: plot, scale: scale)
         }
-        return Pinned(spots: spots) {
-            ForEach(Array((x.labels + y.labels).enumerated()), id: \.offset) { label($0.element) }
+    }
+
+    private func placed(plot: CGRect, scale: Placing) -> some View {
+        let markers = chart.markers.enumerated().compactMap { index, marker in marker.text.map { (index, marker, $0) } }
+        return ChartMarks.Layout(plot: plot, x: scale.x, y: scale.y, ticks: ticks,
+                                 markers: markers.map { index, marker, _ in
+                                     (dot: CGPoint(x: plot.minX + scale.dots[index].x, y: plot.minY + scale.dots[index].y),
+                                      side: marker.side == .above ? ChartMarks.Side.above : .below)
+                                 }) {
+            ForEach(Array((chart.x.labels + chart.y.labels).enumerated()), id: \.offset) { label($0.element) }
+            ForEach(Array(markers.enumerated()), id: \.offset) { _, each in
+                Text(verbatim: each.2).font(Self.markerText).foregroundStyle(each.1.colour?.color ?? Theme.text).lineLimit(1)
+            }
         }
     }
 
@@ -574,25 +616,143 @@ private struct LabelledRow: Layout {
     }
 }
 
-/// Views placed each at its point, by the anchor given with it, at their own size up to the width
-/// given with it.
-private struct Pinned: Layout {
-    struct Spot {
-        let point: CGPoint
-        let anchor: UnitPoint
-        let width: CGFloat
+/// Where a chart's labels and its markers' words go, apart from any view so a suite can hold it to
+/// the plot's scale. Every rectangle is in the chart's frame, from its corner.
+///
+/// - An axis with ticks has one at each label's number, from the plot's edge out by its length,
+///   drawn whether its label is or not.
+/// - An x label is centred under the plot at its number's position, past its tick, a y label
+///   beside it centred on its number's, before its tick, each moved in just far enough to stay
+///   inside the frame. A y label is offered the column less its tick, so it never reaches it.
+/// - A y label is held to the plot's height where it fits, so the lowest stays clear of the x labels.
+/// - A marker's words are on their side of its dot, moved in to stay inside the frame (in a plot
+///   too short for them, over the dot). Where they would meet a label or a tick they go on the
+///   other side; where that meets one too they stay on the side asked for, and only the labels
+///   they print over there are not drawn, their ticks staying: the marker's value is the data,
+///   the label the scale. Words wider or taller than the frame sit at its corner and are clipped
+///   with it.
+enum ChartMarks {
+    enum Side: Sendable { case above, below }
+
+    struct Placed: Equatable, Sendable {
+        /// The x labels' then the y labels', nil for one not drawn.
+        var labels: [CGRect?]
+        var markers: [CGRect]
     }
 
-    let spots: [Spot]
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions()
+    /// `x` and `y` are the scale's positions from the plot's corner; the sizes are each label's
+    /// and each marker's words', as drawn.
+    static func place(frame: CGRect, plot: CGRect, x: [(at: CGFloat, size: CGSize)], y: [(at: CGFloat, size: CGSize)],
+                      ticks: (x: CGFloat, y: CGFloat) = (0, 0), markers: [(dot: CGPoint, side: Side, size: CGSize)]) -> Placed {
+        let gap = WidgetChartView.labelGap
+        var labels: [CGRect?] = x.map { at, size in
+            inside(CGRect(x: plot.minX + at - size.width / 2, y: plot.maxY + ticks.x + gap, width: size.width, height: size.height), frame)
+        } + y.map { at, size in
+            // Held to the plot's height where it fits, so the lowest y label stays clear of the
+            // x labels' row at the corner they share.
+            inside(CGRect(x: plot.minX - ticks.y - gap - size.width, y: plot.minY + at - size.height / 2, width: size.width, height: size.height),
+                   plot.height >= size.height ? CGRect(x: frame.minX, y: plot.minY, width: frame.width, height: plot.height) : frame)
+        }
+        let ticked = tickRects(plot: plot, x: x.map(\.at), y: y.map(\.at), ticks: ticks)
+        let reach = WidgetChartView.markerArea.squareRoot() / 2 + WidgetChartView.markerGap
+        var placed: [CGRect] = []
+        for (dot, side, size) in markers {
+            func words(_ side: Side) -> CGRect {
+                inside(CGRect(x: dot.x - size.width / 2, y: side == .above ? dot.y - reach - size.height : dot.y + reach,
+                              width: size.width, height: size.height), frame)
+            }
+            // A label still drawn, or any tick, which is drawn whatever its label.
+            func meets(_ rect: CGRect) -> Bool {
+                labels.contains { $0.map { overlap(rect, $0) } ?? false } || ticked.contains { overlap(rect, $0) }
+            }
+            let asked = words(side), other = words(side == .above ? .below : .above)
+            let rect = !meets(asked) || meets(other) ? asked : other
+            for index in labels.indices where labels[index].map({ overlap(rect, $0) }) ?? false { labels[index] = nil }
+            placed.append(rect)
+        }
+        return Placed(labels: labels, markers: placed)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (subview, spot) in zip(subviews, spots) {
-            subview.place(at: CGPoint(x: bounds.minX + spot.point.x, y: bounds.minY + spot.point.y), anchor: spot.anchor,
-                          proposal: ProposedViewSize(width: max(0, spot.width), height: nil))
+    /// Each label's tick as drawn, the x labels' then the y labels'; none where its axis has no ticks.
+    static func tickRects(plot: CGRect, x: [CGFloat], y: [CGFloat], ticks: (x: CGFloat, y: CGFloat)) -> [CGRect] {
+        let width = WidgetChartView.tickWidth
+        return (ticks.x > 0 ? x.map { CGRect(x: plot.minX + held($0, plot.width) - width / 2, y: plot.maxY, width: width, height: ticks.x) } : [])
+            + (ticks.y > 0 ? y.map { CGRect(x: plot.minX - ticks.y, y: plot.minY + held($0, plot.height) - width / 2, width: ticks.y, height: width) } : [])
+    }
+
+    /// A tick's position along the plot, held half its width in from each end, so one at the
+    /// plot's edge is drawn whole rather than half clipped with the chart.
+    static func held(_ at: CGFloat, _ length: CGFloat) -> CGFloat {
+        let half = WidgetChartView.tickWidth / 2
+        return length > 2 * half ? min(max(at, half), length - half) : at
+    }
+
+    /// The width a y label is offered beside a plot this wide: the column less its tick.
+    static func yLabelWidth(beside plot: CGFloat, ticks: CGFloat) -> CGFloat {
+        max(0, LabelledRow.column(beside: plot) - ticks)
+    }
+
+    /// Each axis's ticks, one at each label's number on the scale, from the plot's edge out by
+    /// the axis's length: one path, so a chart's ticks are one drawing however many there are.
+    static func tickPath(plot: CGRect, x: [CGFloat], y: [CGFloat], ticks: (x: CGFloat, y: CGFloat)) -> Path {
+        Path { path in
+            if ticks.x > 0 {
+                for at in x.map({ held($0, plot.width) }) {
+                    path.move(to: CGPoint(x: plot.minX + at, y: plot.maxY))
+                    path.addLine(to: CGPoint(x: plot.minX + at, y: plot.maxY + ticks.x))
+                }
+            }
+            if ticks.y > 0 {
+                for at in y.map({ held($0, plot.height) }) {
+                    path.move(to: CGPoint(x: plot.minX, y: plot.minY + at))
+                    path.addLine(to: CGPoint(x: plot.minX - ticks.y, y: plot.minY + at))
+                }
+            }
+        }
+    }
+
+    /// `rect` moved in just far enough to be inside `frame`; one larger than `frame` on a side is
+    /// put at its start on that side.
+    static func inside(_ rect: CGRect, _ frame: CGRect) -> CGRect {
+        var rect = rect
+        rect.origin.x = max(frame.minX, min(rect.minX, frame.maxX - rect.width))
+        rect.origin.y = max(frame.minY, min(rect.minY, frame.maxY - rect.height))
+        return rect
+    }
+
+    /// Whether two rectangles share any area: touching edges do not.
+    static func overlap(_ a: CGRect, _ b: CGRect) -> Bool {
+        a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY
+    }
+
+    /// The x labels, the y labels and the markers' words, as subviews in that order, placed by
+    /// `place`; one not drawn is put past the frame, which the chart clips.
+    struct Layout: SwiftUI.Layout {
+        let plot: CGRect
+        let x: [CGFloat]
+        let y: [CGFloat]
+        let ticks: (x: CGFloat, y: CGFloat)
+        let markers: [(dot: CGPoint, side: Side)]
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            proposal.replacingUnspecifiedDimensions()
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let frame = CGRect(origin: .zero, size: bounds.size)
+            let column = ChartMarks.yLabelWidth(beside: plot.width, ticks: ticks.y)
+            let widths = x.map { _ in plot.width } + y.map { _ in column } + markers.map { _ in frame.width }
+            let proposals = widths.map { ProposedViewSize(width: max(0, $0), height: nil) }
+            let sizes = zip(subviews, proposals).map { $0.sizeThatFits($1) }
+            let placed = ChartMarks.place(frame: frame, plot: plot,
+                                          x: zip(x, sizes).map { (at: $0, size: $1) },
+                                          y: zip(y, sizes.dropFirst(x.count)).map { (at: $0, size: $1) }, ticks: ticks,
+                                          markers: zip(markers, sizes.dropFirst(x.count + y.count)).map { (dot: $0.dot, side: $0.side, size: $1) })
+            let rects = placed.labels + placed.markers.map { Optional($0) }
+            for (index, subview) in subviews.enumerated() where index < rects.count {
+                let rect = rects[index] ?? CGRect(x: -frame.width - 100, y: -frame.height - 100, width: 0, height: 0)
+                subview.place(at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY), anchor: .topLeading, proposal: proposals[index])
+            }
         }
     }
 }
