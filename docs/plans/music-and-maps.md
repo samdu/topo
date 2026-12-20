@@ -12,10 +12,10 @@ Issues #1097 (the data layer), #1098 and #1099 (the two spikes) and #358 (the ma
 - The repo owner, 2026-12-20: "My thinking is that MusicKit should offer more or less the same service on every device, so we should do as much of what we do through MusicKit as possible, and then fill in around the edges on each device by, e.g., using Application Music Player on the Mac or using shortcuts to set AirPlay endpoints on iOS."
 - The repo owner, 2026-12-20: "I may have misspoken when I used Application Music Player as an example, we're not married to that." The Mac's playback route is the spike's to choose, from every route the platform offers.
 - The repo owner, 2026-12-20, on the order: "When we wrap up this sprint, the next one should be implementing Things, after Things, it's the watch sprint. Then after the watch we'll do music & maps".
-- **Parity.** Every `topo music` form works from the phone and from the hub with the same name and the same printed lines, or says why not. A difference is one the platform forces, written in `docs/`, citing Apple's page (`docs/process.md`, *Both sides*); the citations are written in slice 7.
+- **Parity.** Every `topo music` form works from the phone and from the hub, or says why not. `docs/process.md`, *Both sides*: "the same forms, output and exit codes"; a part one platform alone has is "named in the plan with the written reason it has no other half, citing Apple's page where the reason is the platform's". The citations are written in slice 7.
 - **MusicKit as far as it goes.** What MusicKit reaches on both platforms goes through MusicKit. A scripted or Shortcut route is only for what MusicKit cannot do on that device.
 - Maps: a reply shows what Claude Code's own clients would show, so the link stays as the fallback in text (#358).
-- No tool asks a permission at any moment but its own call, twice at once, or answers a refusal as an empty result (CLAUDE.md, *The tool service*).
+- CLAUDE.md, *The tool service*: "a permission asked for at any moment but a tool's own call, asked twice at once, or a refusal answered as an empty result" is a serious defect.
 
 ## Review Focus
 
@@ -63,7 +63,7 @@ So catalogue search, library search and album, song and playlist by ID can be on
 
 One MusicKit layer shared by the phone and the hub (`Apps/Shared`): catalogue search, library search, and `play song|playlist|album ID`, with one set of forms and one set of printed lines. The phone gains library search; the Mac gains catalogue search and `play album`. #948's scripted reads give way to it where MusicKit covers them, and stay scripted only where it cannot reach: speakers, import, and the Music app's own state.
 
-Catalogue play needs a subscription on either device. Authorization is MusicKit's (`MusicAuthorization`) on both, and a refusal prints a line, never an empty list.
+Catalogue play needs a subscription on either device. A refusal prints a line, never an empty list. Whether `MusicAuthorization` works for the Developer ID hub is not known until spike #1098's third step.
 
 ## 2. Per-device edges
 
@@ -101,7 +101,7 @@ Catalogue play needs a subscription on either device. Authorization is MusicKit'
 
 ## 5. Maps (#358)
 
-A place or route in a reply (from `topo search`, `eta`, `route`, #289) draws as a card: a map snapshot (MapKit's snapshotter or an embedded map), the name and address, the distance or ETA by mode, and a tap that opens Apple Maps on the same thing the link does today. The link stays in the text as the fallback. When the hub's mind answers, the card is drawn on the phone from the same place or route, by the path a hub reply's picture takes (`docs/plans/hub-reply-images.md`); the device box covers both.
+A place or route in a reply (from `topo search`, `eta`, `route`, #289) draws as a card: a map snapshot (MapKit's snapshotter or an embedded map), the name and address, the distance or ETA by mode, and a tap that opens Apple Maps on the same thing the link does today. The link stays in the text as the fallback. Whether a hub mind's reply draws the card is open: the card is the chat's drawing of the link in a reply, a hub reply's pictures reach the phone as records (`docs/plans/hub-reply-images.md`), and `topo maps` has a hub half only in `docs/plans/hub-parity.md`'s plan. Slice 6 settles it before it builds, and puts it to the owner if the route is not the link's.
 
 ## 6. Slices
 
@@ -117,7 +117,7 @@ Hours are an engineer's, excluding suite wall time, and are a first guess: the M
 
 ## Questions for the owner
 
-1. **If spike #1098 says MusicKit's app player cannot reach the speakers or the Music app's state, should the Mac's playback stay scripted?** Recommendation: yes, with MusicKit for reads. It keeps one player, the Music app's, on the Mac.
+1. **If spike #1098 finds no single route that both plays and reaches the speakers, is the split (MusicKit reads, another route for playback and speakers) acceptable?** Put to the owner with the spike's numbers.
 
 ## Proof
 
@@ -125,4 +125,4 @@ This PR is a plan and changes no code. Each slice's PR carries its own Proof:
 
 - **The suites:** the tests named in *Review Focus*, against fakes.
 - **A phone:** the boxes in slices 2, 3, 5 and 6.
-- **A Mac with a real Music app and a subscription:** the boxes in slices 1 and 4. Not known until then: which route plays on the Mac, and whether the phone's speaker Shortcut runs with the phone locked.
+- **A Mac with a real Music app and a subscription:** the boxes in slices 1 and 4. Not known until then: which route plays on the Mac, whether the hub can be authorised for MusicKit, and whether the phone's speaker Shortcut runs with the phone locked.
