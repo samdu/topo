@@ -833,9 +833,11 @@ jobs:
             description says it does, and does the evidence it claims hold?
             Read the project's CLAUDE.md for general context, and read
             docs/design.md for invariants the diff will not spell out. For
-            each area the diff touches, read the doc CLAUDE.md's table names
-            for it (*Before you touch it, read*), its *Invariants* first:
-            those are the rules a change there must keep.
+            each area the diff touches, CLAUDE.md's table names a doc
+            (*Before you touch it, read*): read the *Invariants* section
+            that opens it, which holds the rules a change there must keep,
+            and then the sections that describe the code the diff changes,
+            not the whole doc.
 
             Attack the description's claims. For each thing it says was done,
             find the input, state or ordering that makes the code not do it;

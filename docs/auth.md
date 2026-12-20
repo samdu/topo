@@ -2,6 +2,13 @@
 
 How the phone signs in to Claude, and the services it is connected to on the person's behalf. The guest's side of the login is `docs/guest.md`.
 
+## Invariants
+
+- A sign-out marks itself owed (`SignIn.signOutOwedKey`) from its first step until the credentials file is gone, so one the app dies in is finished at the next launch. *Sign in with Claude*
+- Every start, login's end and logout runs in `SignIn`'s one queue, in order, so nothing that ends every guest task runs beside a live login; `refresh` never waits on that queue, because a start in it boots the guest and the boot calls `refresh`.
+- `topo open-url` reaches only a sign-in waiting for its browser, and only an https URL on Claude's own hosts (`OpenURLTool`), so no guest process can put a page on the phone.
+- The app never reads Claude Code's credential, and a connection's token never leaves the keychain but for the one command that asked (CLAUDE.md, *Invariants*; `docs/guest.md`, *Invariants*).
+
 ## Sign in with Claude
 
 The login is Claude Code's own, in the guest's unmodified `claude`: the OAuth client, the redirect, the code exchange and the stored credential are all Claude Code's, and Topo holds no Claude.ai token. `SignIn` (`Packages/TopoAuth`) drives it through a `ClaudeLogin`, which on the phone is `GuestLogin` (`Apps/Topo/GuestLogin.swift`):
