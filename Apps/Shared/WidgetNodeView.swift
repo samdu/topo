@@ -434,10 +434,7 @@ struct WidgetChartView: View {
         .overlayPreferenceValue(Scale.self) { scale in
             if let scale {
                 GeometryReader { geometry in
-                    let plot = geometry[scale.plot]
-                    ChartMarks.tickPath(plot: plot, x: scale.x, y: scale.y, ticks: ticks)
-                        .stroke(Theme.textMuted, style: StrokeStyle(lineWidth: Self.tickWidth))
-                    marks(plot: plot, scale: scale)
+                    marks(plot: geometry[scale.plot], scale: scale)
                 }
                 .clipped()
             }
@@ -480,11 +477,13 @@ struct WidgetChartView: View {
         (chart.x.labels.isEmpty ? 0 : CGFloat(chart.x.ticks ?? 0), chart.y.labels.isEmpty ? 0 : CGFloat(chart.y.ticks ?? 0))
     }
 
-    /// The labels, then the markers' words, in `ChartMarks.Layout`; nothing while the positions
+    /// The ticks, then the labels and the markers' words, in `ChartMarks.Layout`; nothing while the positions
     /// read off the scale are not one for each label and marker.
     @ViewBuilder
     private func marks(plot: CGRect, scale: Placing) -> some View {
         if scale.x.count == chart.x.labels.count, scale.y.count == chart.y.labels.count, scale.dots.count == chart.markers.count {
+            ChartMarks.tickPath(plot: plot, x: scale.x, y: scale.y, ticks: ticks)
+                .stroke(Theme.textMuted, style: StrokeStyle(lineWidth: Self.tickWidth))
             placed(plot: plot, scale: scale)
         }
     }
