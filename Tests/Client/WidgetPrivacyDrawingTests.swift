@@ -98,6 +98,13 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
             (.gauge(.init(value: 0.8, style: .linear)), .gauge(.init(value: 0.2, style: .linear))),
             (.progress(.init(value: 0.8)), .progress(.init(value: 0.2))),
             (.progress(.init(value: 0.8, thickness: 12)), .progress(.init(value: 0.2, thickness: 12))),
+            // A colour is a value too: a gauge's, a bar's and its track's.
+            (.gauge(.init(value: 0.5, colour: .token(.signal))), .gauge(.init(value: 0.5, colour: .token(.highlight)))),
+            (.progress(.init(value: 0.5, colour: .token(.signal))), .progress(.init(value: 0.5, colour: .token(.highlight)))),
+            (.progress(.init(value: 0.5, thickness: 12, track: .token(.signal))), .progress(.init(value: 0.5, thickness: 12, track: .token(.highlight)))),
+            // So is where a bar's mark stands at the moment drawn.
+            (.progress(.init(value: 0.5, mark: .init(from: Date(timeIntervalSince1970: -100), to: Date(timeIntervalSince1970: 100)))),
+             .progress(.init(value: 0.5, mark: .init(from: Date(timeIntervalSince1970: -10), to: Date(timeIntervalSince1970: 190))))),
             (.shape(.init(form: .rectangle, colour: .token(.signal), width: 60, height: 12)),
              .shape(.init(form: .rectangle, colour: .token(.highlight), width: 20, height: 40))),
             (chart(0.9, marker: "72 now"), chart(0.1, marker: "18")),
