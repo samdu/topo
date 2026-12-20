@@ -17,6 +17,9 @@ final class CountingEar: SpeechEngine, @unchecked Sendable {
     /// How many samples each caption glance was handed, in order.
     private var glanced: [Int] = []
     var glances: [Int] { lock.withLock { glanced } }
+    /// The loudest sample of each glance's first tenth of a second, in order.
+    private var opened: [Float] = []
+    var openings: [Float] { lock.withLock { opened } }
 
     func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {}
     func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
@@ -25,7 +28,10 @@ final class CountingEar: SpeechEngine, @unchecked Sendable {
         return hears
     }
     func glimpse(_ samples: [Float]) async throws -> Glimpse {
-        lock.withLock { glanced.append(samples.count) }
+        lock.withLock {
+            glanced.append(samples.count)
+            opened.append(samples.prefix(Ear.rate / 10).map(abs).max() ?? 0)
+        }
         return Glimpse(text: try await transcribe(samples, boosted: false), words: [])
     }
 }
@@ -175,13 +181,13 @@ final class KeptInputTests: XCTestCase {
         }?.value
     }
 
-    private func utterance(into sink: SampleSink) {
+    private func utterance(into sink: SampleSink, level: Float = 0.1) {
         let format = sink.format
         let frames = AVAudioFrameCount(format.sampleRate * 1.5)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
               let channel = buffer.floatChannelData else { return XCTFail("no buffer at the ear's rate") }
         buffer.frameLength = frames
-        for frame in 0..<Int(frames) { channel[0][frame] = 0.1 * Float(sin(Double(frame) * 0.05)) }
+        for frame in 0..<Int(frames) { channel[0][frame] = level * Float(sin(Double(frame) * 0.05)) }
         sink.append(buffer)
     }
 
@@ -209,11 +215,13 @@ final class KeptInputTests: XCTestCase {
         let (rig, _) = await rig()
         let opened = await rig.voice.reopen(as: .chat)
         XCTAssertTrue(opened, "the microphone did not open: \(rig.voice.refusal ?? "")")
-        for _ in 0..<20 { utterance(into: rig.voice.sink) }
+        for n in 0..<20 { utterance(into: rig.voice.sink, level: n < 10 ? 0 : 0.1) }
         await settle("a caption glance") { !rig.ear.glances.isEmpty }
         _ = await rig.voice.end(as: .chat)
         XCTAssertEqual(rig.ear.glances.first, CaptionWindow.longest,
                        "a glance at 30 s of audio was handed \(rig.ear.glances) samples")
+        XCTAssertGreaterThan(rig.ear.openings.first ?? 0, 0.01,
+                             "the glance was not handed the last 15 s: it opens on the silent first 15 s")
     }
 
     // MARK: Nothing the kept input hears reaches anything

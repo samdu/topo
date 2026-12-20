@@ -91,6 +91,28 @@ final class CaptionWindowTests: XCTestCase {
         XCTAssertTrue(at > 2.55 && at < 3.29, "the seam is at \(at) s, not in the pause between 2.55 s and 3.29 s")
     }
 
+    /// The gap between two words said together is as quiet as a pause but shorter, and is no
+    /// seam even with the decode's boundary in it.
+    func testAGapBetweenWordsSaidTogetherIsNoSeam() {
+        let words = (0..<24).map { HeardWord(text: "w\($0)", start: 0.54 * Double($0), end: 0.54 * Double($0) + 0.5) }
+        let heard = words.map { HeardWord(text: $0.text, start: $0.start - 0.02, end: $0.end + 0.02) }
+        XCTAssertNil(CaptionWindow.seam(heard, ready: 12, heardFor: 12, audio: Self.sound(words, seconds: 12)),
+                     "a 40 ms gap between words was taken for a pause")
+    }
+
+    /// The cut is the pause's middle, wherever in it the decode put its boundary, so that the
+    /// window starts as far from either word's sound as the pause allows.
+    func testTheCutIsThePausesMiddle() {
+        let sounds = [HeardWord(text: "a", start: 1.0, end: 2.0), HeardWord(text: "b", start: 3.0, end: 4.0),
+                      HeardWord(text: "c", start: 4.04, end: 5.0)]
+        let heard = [HeardWord(text: "a", start: 0.8, end: 2.1), HeardWord(text: "b", start: 2.1, end: 4.02),
+                     HeardWord(text: "c", start: 4.02, end: 5.0)]
+        let seam = CaptionWindow.seam(heard, ready: 2, heardFor: 12, audio: Self.sound(sounds, seconds: 12))
+        XCTAssertEqual(seam?.words, 1)
+        XCTAssertEqual(Double(seam?.at ?? 0) / Double(Ear.rate), 2.5, accuracy: 0.02,
+                       "the cut is not the middle of the pause between 2 s and 3 s")
+    }
+
     /// Speech with no pause in it settles nothing: a seam anywhere in it would split a word.
     func testSpeechWithNoPauseSettlesNothing() {
         let words = (0..<24).map { HeardWord(text: "w\($0)", start: 0.5 * Double($0), end: 0.5 * Double($0) + 0.5) }
