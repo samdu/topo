@@ -6,6 +6,14 @@
 #   PROMPT="$instructions" PR_BODY="$body" PR_NUMBER=143 HEAD_SHA=<pr head sha> \
 #     BASE_SHA=<base branch sha> GITHUB_REPOSITORY=samdu/topo scripts/review-prompt.sh > prompt.txt
 #
+# Every prompt carries the PR's change: the merge base of BASE_SHA and HEAD_SHA, computed in the
+# checkout (the codex job fetches it whole), and every file `git diff <merge base> HEAD_SHA` changes,
+# with its added and removed lines and its diff's size. A first review carries the diff too, whole
+# files in that order while they fit in REVIEW_DIFF_LIMIT, the rest named as left out and never cut,
+# so a file is in the prompt whole or read by path. A re-review carries the list alone, beside its
+# change since. A head or a base that cannot be fetched, or no merge base, exits 1 with an
+# `::error::`, since a review without the change is a review that cannot finish.
+#
 # The previous verdict is the newest issue comment on the PR posted by `github-actions[bot]` whose
 # body begins with the codex marker (`<!-- agent-review: codex -->`), read through `gh api`. Its
 # second line, `<!-- agent-review-sha: <sha> -->` and read there alone, names the PR head that
@@ -32,6 +40,9 @@
 # Every other way the previous review can be missing or unusable is a first review, said on stderr
 # and never a failure: no codex comment, a newest codex comment with no SHA marker, a SHA that
 # cannot be fetched, or one that is not an ancestor of HEAD_SHA (a rewritten branch).
+#
+# A review Codex could not finish is posted under `<!-- agent-review: codex-incomplete -->`, not the
+# codex marker, so it is never the previous verdict and never counts toward the round.
 #
 # The previous verdict and the diff since are bounded, REVIEW_VERDICT_LIMIT and REVIEW_DIFF_LIMIT
 # bytes (32 KB and 200 KB), and truncated with a marker rather than failing: the whole PR is in the
@@ -76,6 +87,107 @@ first_review() {
   echo "----- END PR DESCRIPTION -----"
 }
 
+# The PR's change against its merge base with the base branch, computed in the checkout, which the
+# codex job fetches whole (`fetch-depth: 0`). The objects are fetched again explicitly, as the
+# re-review's are, so a checkout that lacks them still gets them; a merge base that cannot be had
+# fails the step, since a review with no diff is the incomplete review this section is here to stop.
+if ! out="$(git fetch --no-tags --quiet "$REMOTE" "$HEAD_SHA" "$BASE_SHA" 2>&1)"; then
+  log "::error::could not fetch $HEAD_SHA and $BASE_SHA, so the PR's change is unknown; re-run the job: $(head -n 1 <<<"$out")"
+  exit 1
+fi
+if ! merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA" 2>/dev/null)"; then
+  log "::error::$HEAD_SHA and $BASE_SHA have no merge base in the checkout, so the PR's change is unknown: a branch with no history in common with its base is not reviewed"
+  exit 1
+fi
+diff_tag="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+
+# the_change <inline: yes|no> — every file the PR changes against the merge base, with its added and
+# removed lines and its diff's size, then (inline=yes) the diffs themselves, whole files in that
+# order while they fit in DIFF_LIMIT bytes. A file that does not fit is named as left out, never cut,
+# so nothing in the list is half-shown: the reviewer reads those by path, in parts. Paths are read
+# NUL-delimited and split on the first two tabs alone, so a path holding a tab, a newline or leading
+# whitespace is one file under its own name (shown quoted, `$'…'`, when it holds a control character);
+# a count that is not a number, or a `git diff` that fails, exits 1 with an `::error::`.
+the_change() {
+  local inline="$1" numstat inline_diff rec added removed path size shown total=0 left="" i
+  local -a adds=() dels=() paths=() sizes=()
+  numstat="$(mktemp)"; inline_diff="$(mktemp)"
+  change_fails() { log "::error::$1, so the PR's change is unknown; re-run the job"; rm -f "$numstat" "$inline_diff"; exit 1; }
+  git diff --no-renames --numstat -z "$merge_base" "$HEAD_SHA" > "$numstat" 2>/dev/null \
+    || change_fails "git diff $merge_base $HEAD_SHA failed"
+  while IFS= read -r -d '' rec; do
+    added="${rec%%$'\t'*}"; rec="${rec#*$'\t'}"
+    removed="${rec%%$'\t'*}"; path="${rec#*$'\t'}"
+    [[ "$added" =~ ^([0-9]+|-)$ && "$removed" =~ ^([0-9]+|-)$ && -n "$path" ]] \
+      || change_fails "git diff --numstat answered a line that is not a count, a count and a path"
+    size="$(git diff --no-renames --no-color --no-ext-diff "$merge_base" "$HEAD_SHA" -- ":(literal)$path" | wc -c | tr -d ' ')" \
+      || change_fails "git diff of one file failed"
+    [[ "$size" =~ ^[0-9]+$ ]] || change_fails "a file's diff has no size"
+    adds+=("$added"); dels+=("$removed"); paths+=("$path"); sizes+=("$size")
+  done < "$numstat"
+  cat <<EOF
+
+----- THE CHANGE -----
+
+The checkout is the PR merged into its base branch: the whole tree as it
+would land, with the repository's full history. The PR's change is
+\`git diff $merge_base $HEAD_SHA\` ($merge_base is the merge base of the
+base branch at $BASE_SHA and the PR head $HEAD_SHA). It changes these
+${#paths[@]} files (lines added, lines removed, bytes of diff, path):
+
+EOF
+  for i in ${paths[@]+"${!paths[@]}"}; do
+    path="${paths[$i]}"; size="${sizes[$i]}"; shown="$path"
+    [[ "$path" != *[[:cntrl:]]* ]] || shown="$(printf '%q' "$path")"
+    printf '  +%s -%s %s %s\n' "${adds[$i]}" "${dels[$i]}" "$size" "$shown"
+    if [ "$inline" = yes ]; then
+      if [ $(( total + size )) -le "$DIFF_LIMIT" ]; then
+        git diff --no-renames --no-color --no-ext-diff "$merge_base" "$HEAD_SHA" -- ":(literal)$path" >> "$inline_diff" \
+          || change_fails "git diff of one file failed"
+        total=$(( total + size ))
+      else
+        left="$left$shown"$'\n'
+      fi
+    fi
+  done
+  if [ "$inline" = yes ]; then
+    cat <<EOF
+
+The diff follows, whole files in the order above, up to $DIFF_LIMIT bytes.
+EOF
+    if [ -n "$left" ]; then
+      echo "These files' diffs did not fit and are not below; read each one by path:"
+      printf '%s' "$left" | sed 's/^/  /'
+    fi
+    echo
+    echo "----- BEGIN DIFF $diff_tag -----"
+    cat "$inline_diff"
+    echo "----- END DIFF $diff_tag -----"
+  fi
+  rm -f "$numstat" "$inline_diff"
+  if [ "$inline" = yes ]; then
+    cat <<EOF
+
+Every file in that list is part of what you review.
+EOF
+  else
+    cat <<EOF
+
+That list is the PR's whole change, for reference: this re-review reads
+the change since, below, and the rest of the PR as far as that needs.
+EOF
+  fi
+  cat <<EOF
+Read a file's diff you do not have above with
+\`git diff $merge_base $HEAD_SHA -- <path>\`. A command's output reaches
+you cut at 10000 tokens (about 40 KB) unless you ask the command tool for
+more with \`max_output_tokens\`, up to 40000 (about 160 KB): ask for it
+when you print a large diff or file, and read anything larger in parts
+(\`sed -n\` ranges). A cut read is not a read. Open any other file in the
+checkout, or its history, that the change touches or depends on.
+EOF
+}
+
 round=1
 round_rule() {
   [ "$round" -ge 3 ] || return 0
@@ -111,6 +223,7 @@ EOF
 # first_only — the first-review prompt, and done.
 first_only() {
   first_review
+  the_change yes
   round_rule
   exit 0
 }
@@ -162,6 +275,7 @@ tag="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 log "re-review: previous review of $prev_sha, the PR's own commits since to $HEAD_SHA ($(wc -c < "$since" | tr -d ' ') bytes, bounded at $DIFF_LIMIT)"
 
 first_review
+the_change no
 cat <<EOF
 
 ----- PREVIOUS REVIEW AND THE CHANGE SINCE -----
@@ -200,7 +314,8 @@ gone or no longer does what the finding described). Put that list in
 closes is not raised again.
 
 Then review the change since, reading the rest of the PR only as far
-as the change since needs. Report every new finding under the same
+as the change since needs. On this re-review \`complete\` means you read
+the change since whole: set it false only when you could not. Report every new finding under the same
 evidence rule. A new finding in the change since, and an earlier
 finding still open, block by the ordinary rule. A finding in code the
 change since does not touch does not block, whatever it is: it is

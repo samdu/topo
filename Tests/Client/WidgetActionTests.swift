@@ -621,12 +621,14 @@ final class WidgetActionTests: XCTestCase {
 
     /// The issue's large dashboard (#1015): two bars with running marks, two bus times counted in
     /// `minutes` and the house weather chart, 85 entries uncut, which the phone refused. Its
-    /// timeline keeps to `entryLimit`, whose heaviest case fits chronod's ceiling, with every
-    /// minute of both buses, and is asked again at the last entry kept, so the caret goes on.
+    /// timeline keeps to `entryLimit`, with every minute of both buses, and is asked again at the
+    /// last entry kept, so the caret goes on. The reader takes it whole: its estimated archive
+    /// (2.4 MB measured on the simulator at 32 entries) is within the budget with room for images.
     func testALargeDashboardsTimelineFitsChronodsArchive() throws {
-        XCTAssertLessThanOrEqual(SurfaceProvider.entryLimit * SurfaceProvider.heaviestEntry, SurfaceProvider.archiveLimit)
         let reading = WidgetDocument.read(Self.dashboard)
         XCTAssertEqual(reading.notes, [])
+        let large = try XCTUnwrap(reading.document.families[.systemLarge])
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(large) + WidgetArchive.imageBudget, WidgetArchive.budget)
         try store.write(reading.document, slot: "dash")
         let now = try XCTUnwrap(WidgetReader.dates.date(from: "2026-12-18T06:50:30Z"))
         let timeline = SurfaceProvider.timeline(slot: "dash", family: .systemLarge, now: now, store: store)

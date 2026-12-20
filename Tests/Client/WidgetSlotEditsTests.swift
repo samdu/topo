@@ -1,6 +1,9 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import TopoCore
 import TopoTools
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import Topo
@@ -247,5 +250,93 @@ final class WidgetSlotEditsTests: XCTestCase {
         let reply = await edits(told).image(slot: "demo", name: "photo") { png }
         XCTAssertEqual(reply.text, "image: demo/photo\n")
         XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts photo demo on disk", "owe parts photo demo on disk"])
+    }
+
+    /// A picture of noise `side` pixels square, as a JPEG small enough to pass the input's bound,
+    /// whose kept PNG is many times larger: what the input's bound does not hold (#1019).
+    private func noise(_ side: Int) throws -> URL {
+        var pixels = (0..<side * side * 4).map { $0 % 4 == 3 ? UInt8(255) : UInt8.random(in: 0...255) }
+        let context = try XCTUnwrap(CGContext(data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("noise.jpg")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.2] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return url
+    }
+
+    /// A slot's kept PNGs are held to `WidgetArchive.imageBudget` together, since WidgetKit
+    /// archives each one a widget draws at its kept bytes: a JPEG of noise within the input's
+    /// 512 KB keeps a PNG of over a quarter of it, so the slot's fourth image would once have
+    /// been taken and drawn a blank widget. The one past the budget is refused with a reply that
+    /// names the condition, and an image put again under its own name is counted in its place.
+    func testASlotsImagesAreHeldToTheArchiveBudget() async throws {
+        let url = try noise(768)
+        let png = try WidgetSlotEdits.png(file: open(url.path, O_RDONLY), path: url.path)
+        XCTAssertGreaterThan(png.count, WidgetArchive.imageBudget / 4, "four of these pass the input's bound and not the archive")
+        let fit = WidgetArchive.imageBudget / png.count
+        XCTAssertGreaterThanOrEqual(fit, 1)
+        let writes = edits(Told())
+        for index in 0..<fit {
+            let reply = await writes.image(slot: "demo", name: "noise\(index)") { png }
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        }
+        let past = await writes.image(slot: "demo", name: "past") { png }
+        XCTAssertEqual(past.status, ToolReply.refused, past.text)
+        XCTAssertTrue(past.text.hasPrefix("topo: past is kept as a PNG of \(WidgetArchive.megabytes(png.count)), and with the slot's other images (\(WidgetArchive.megabytes(fit * png.count))) \(WidgetArchive.megabytes((fit + 1) * png.count)), past the 3.0 MB a slot's images may come to: "), past.text)
+        XCTAssertTrue(past.text.contains("WidgetKit archives a widget's images in its timeline and draws a widget whose timeline passes 10.0 MB as a blank box"), past.text)
+        XCTAssertTrue(past.text.hasSuffix("; nothing was copied\n"), past.text)
+        XCTAssertFalse(store.imageNames(slot: "demo").contains("past"))
+        let again = await writes.image(slot: "demo", name: "noise0") { png }
+        XCTAssertEqual(again.status, ToolReply.ok, again.text)
+    }
+
+    /// Two image calls for one slot that both pass the first look, each waiting on `expect` until
+    /// the other has passed it too, are judged again as each writes: the slot keeps to the
+    /// budget, and the call refused takes back what it told `expect`.
+    func testImageCallsRacingOnOneSlotKeepToTheBudget() async throws {
+        let url = try noise(768)
+        let png = try WidgetSlotEdits.png(file: open(url.path, O_RDONLY), path: url.path)
+        let fit = WidgetArchive.imageBudget / png.count
+        let edits = edits(Told())
+        for index in 0..<(fit - 1) {
+            let reply = await edits.image(slot: "demo", name: "noise\(index)") { png }
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        }
+        // Room for one more: each call passes the first look, then waits until both have.
+        let gate = Gate(count: 2)
+        let unexpected = Told()
+        var made = WidgetSlotEdits(store: store, expect: { _, _ in await gate.arrive() }, changed: { _, _ in })
+        made.unexpect = { slots in unexpected.add(slots.joined()) }
+        let racing = made
+        async let first = racing.image(slot: "demo", name: "first") { png }
+        async let second = racing.image(slot: "demo", name: "second") { png }
+        let replies = await [first, second]
+        XCTAssertEqual(replies.filter { $0.status == ToolReply.ok }.count, 1, replies.map(\.text).joined())
+        XCTAssertEqual(replies.filter { $0.status == ToolReply.refused }.count, 1, replies.map(\.text).joined())
+        XCTAssertTrue(replies.contains { $0.text.contains("past the 3.0 MB a slot's images may come to") }, replies.map(\.text).joined())
+        let kept = store.imageNames(slot: "demo").reduce(0) { $0 + (store.imageData(slot: "demo", name: $1)?.count ?? 0) }
+        XCTAssertLessThanOrEqual(kept, WidgetArchive.imageBudget)
+        XCTAssertEqual(store.imageNames(slot: "demo").count, fit)
+        XCTAssertEqual(unexpected.lines, ["demo"])
+    }
+
+    /// Holds each arrival until `count` have arrived.
+    private actor Gate {
+        let count: Int
+        private var arrived = 0
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        init(count: Int) { self.count = count }
+        func arrive() async {
+            arrived += 1
+            if arrived >= count {
+                for waiter in waiting { waiter.resume() }
+                waiting = []
+            } else {
+                await withCheckedContinuation { waiting.append($0) }
+            }
+        }
     }
 }
