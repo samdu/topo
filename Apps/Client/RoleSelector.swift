@@ -98,8 +98,8 @@ final class RoleSelector {
     /// write under the bound, and a request that ran out may still land; it is the empty zone a
     /// claim needs, made again harmlessly at every claim, and decides nobody's role. A read that
     /// fails is a different thing, and with a login the login is the evidence there is. That login
-    /// is only ever one the keychain kept from an earlier install: the root holds the sign-in while
-    /// the role is open (`RootView.Screen`), so none is made before a role is kept. A read that ran out may be one whose record
+    /// is only ever one this launch found: the root holds the sign-in while the role is open
+    /// (`RootView.Screen`), so none is made before a role is kept. A read that ran out may be one whose record
     /// names another device, and a phone and a pad answer no probe, so taking it as that evidence
     /// would make two primaries. The claim itself is the lease's (`PrimaryLease`), which bounds its
     /// own requests.

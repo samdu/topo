@@ -93,7 +93,7 @@ struct RootView: View {
     /// What the root shows, from the role, why it is still open, and whether this device holds a
     /// login. A kept role is the viewer, the sign-in or the chat; an open one
     /// is the checking screen until an attempt to decide has run out or failed, and then the
-    /// sign-in held, or, with a login the keychain kept, the waiting screen. Never the chat while
+    /// sign-in held, or, with a login this launch found, the waiting screen. Never the chat while
     /// the role is open.
     enum Screen: Equatable {
         case deciding
@@ -127,7 +127,7 @@ struct RootView: View {
             "\(trouble.words) You can sign in with Claude once \(awaited(trouble))."
         }
 
-        /// The waiting screen's words, for a login the keychain kept.
+        /// The waiting screen's words, for a login this launch found.
         static func waitingWords(_ trouble: RouteTrouble) -> String {
             "\(trouble.words) Topo starts as soon as \(awaited(trouble))."
         }
@@ -156,7 +156,7 @@ struct ViewerPlaceholder: View {
 
 #if os(iOS)
 /// First launch, before the records have said what this device is: checking iCloud, or, with a
-/// login the keychain kept, waiting for it with the words saying why. The decision is asked
+/// login this launch found, waiting for it with the words saying why. The decision is asked
 /// behind it by the root (`RoleSelector.keepDeciding`), not here.
 struct DecidingView: View {
     @Environment(\.look) private var look
