@@ -492,7 +492,8 @@ final class WidgetSnapshotTests: XCTestCase {
 
     /// #1070: a sized image is drawn in its box. Given one side, the other is the picture's own
     /// proportion: the 2:1 picture given a height of 12 is 24 × 12, given a width of 30 is 30 × 15.
-    /// Given both, `fit` draws it whole within the box and `fill` fills the box.
+    /// Given both, `fit` draws it whole within the box and `fill` fills the box. Filled with one side,
+    /// only the picture's own proportion keeps it from taking the row.
     func testASizedImageIsItsBoxAndKeepsItsProportions() throws {
         let red: (UInt8, UInt8, UInt8) -> Bool = { $0 > 200 && $1 < 60 && $2 < 60 }
         func drawn(width: Double? = nil, height: Double? = nil, fit: WidgetNode.Image.Fit = .fit) throws -> CGRect {
@@ -502,7 +503,8 @@ final class WidgetSnapshotTests: XCTestCase {
         }
         for (box, size) in [(try drawn(height: 12), CGSize(width: 24, height: 12)), (try drawn(width: 30), CGSize(width: 30, height: 15)),
                             (try drawn(width: 30, height: 30), CGSize(width: 30, height: 15)),
-                            (try drawn(width: 30, height: 30, fit: .fill), CGSize(width: 30, height: 30))] {
+                            (try drawn(width: 30, height: 30, fit: .fill), CGSize(width: 30, height: 30)),
+                            (try drawn(height: 12, fit: .fill), CGSize(width: 24, height: 12))] {
             XCTAssertEqual(box.width, size.width, accuracy: 1, "\(box) is not \(size)")
             XCTAssertEqual(box.height, size.height, accuracy: 1, "\(box) is not \(size)")
         }
@@ -540,16 +542,46 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertGreaterThan(words.maxY - (try imageInk(row("center"), matching: red).maxY), 2, "centred, the image is on the baseline too, so this proves nothing")
     }
 
-    /// Where the pixels `matching` takes lie in `node` drawn alone in a small widget, in points from
-    /// its padding: an image's box, or the words beside it.
+    /// #1070: a sized image whose picture is not in the slot draws its mark fitted within its box,
+    /// not cut down to a strip of it.
+    func testAMissingSizedImagesMarkIsWithinItsBox() throws {
+        let muted: (UInt8, UInt8, UInt8) -> Bool = { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 && $0 < 200 }
+        var missing = WidgetNode.Image(name: "gone")
+        missing.width = 8
+        let mark = try imageInk(.stack(.init(axis: .hstack, children: [.image(missing)])), matching: muted)
+        XCTAssertFalse(mark.isNull, "no mark was drawn")
+        XCTAssertLessThanOrEqual(mark.width, 8.5, "\(mark)")
+        XCTAssertLessThan(mark.height, 8, "the mark was cut to the box's width rather than fitted in it: \(mark)")
+    }
+
+    /// #1070: the side worked out from a picture's proportion is held to a side's bound, the whole box
+    /// scaled down, so a 1024 × 1 picture given a height of 12 is not 12,288 points wide.
+    func testASizedImagesWorkedOutSideIsHeldToTheBound() {
+        var wide = WidgetNode.Image(name: "x"), tall = WidgetNode.Image(name: "x")
+        wide.height = 12
+        tall.width = 400
+        let across = WidgetNodeView.box(wide, pixels: CGSize(width: 1024, height: 1))
+        XCTAssertEqual(across.width ?? 0, 400, accuracy: 0.01)
+        XCTAssertEqual(across.height ?? 0, 400.0 / 1024, accuracy: 0.01)
+        let down = WidgetNodeView.box(tall, pixels: CGSize(width: 1, height: 1024))
+        XCTAssertEqual(down.height ?? 0, 400, accuracy: 0.01)
+        XCTAssertEqual(down.width ?? 0, 400.0 / 1024, accuracy: 0.01)
+        let even = WidgetNodeView.box(wide, pixels: CGSize(width: 40, height: 20))
+        XCTAssertEqual(even.width ?? 0, 24, accuracy: 0.01)
+        XCTAssertEqual(even.height ?? 0, 12, accuracy: 0.01)
+    }
+
+    /// Where the pixels `matching` takes, among those well off the ground's colour, lie in `node`
+    /// drawn alone in a small widget, in points from its padding: an image's box, or the words beside it.
     private func imageInk(_ node: WidgetNode, matching: (UInt8, UInt8, UInt8) -> Bool) throws -> CGRect {
         let image = try Self.render(node, family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false)
-        let pixels = Self.pixels(image)
+        let pixels = Self.pixels(image), ground = Array(pixels[0..<3])
         var (left, right, top, bottom) = (Int.max, Int.min, Int.max, Int.min)
         for y in 0..<image.height {
             for x in 0..<image.width {
                 let at = (y * image.width + x) * 4
-                guard matching(pixels[at], pixels[at + 1], pixels[at + 2]) else { continue }
+                guard (0..<3).contains(where: { abs(Int(pixels[at + $0]) - Int(ground[$0])) > 60 }),
+                      matching(pixels[at], pixels[at + 1], pixels[at + 2]) else { continue }
                 (left, right, top, bottom) = (min(left, x), max(right, x), min(top, y), max(bottom, y))
             }
         }
