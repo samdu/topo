@@ -1149,6 +1149,18 @@ extension WidgetDocumentTests {
             guard case .gauge(let gauge)? = document.tree(for: .systemSmall, at: moment(0)) else { return XCTFail("not a gauge") }
             XCTAssertEqual([gauge.min, gauge.max, gauge.value], [0, 100, 10])
         }
+        // The other kinds a step sets, each over a field the reader refused or held to its range.
+        let others = document(#"""
+        {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "text", "id": "t", "text": "\#(String(repeating: "a", count: 500))", "colour": "nope"},
+          {"kind": "progress", "id": "p", "value": 5, "colour": "nope"},
+          {"kind": "shape", "id": "s", "form": "rectangle", "width": 5000, "height": -3}]}}
+        """#, #"[{"at": "\#(at(0))", "set": {"t": {"colour": "signal"}, "p": {"colour": "signal"}, "s": {"colour": "signal"}}}]"#)
+        let back = WidgetDocument.read(others.document.text, from: .store)
+        XCTAssertEqual(back.notes, [])
+        for minute in [-1, 0] {
+            XCTAssertEqual(back.document.tree(for: .systemSmall, at: moment(minute)), others.document.tree(for: .systemSmall, at: moment(minute)), "at \(minute)")
+        }
     }
 
     /// A step that sets nothing (an id no node carries, or a field the named node's kind does not
@@ -1164,7 +1176,14 @@ extension WidgetDocumentTests {
         let many = document(tree, "[" + (idle + [#"{"at": "\#(at(WidgetDocument.stepLimit * 10))", "set": {"t": {"text": "good"}}}"#]).joined(separator: ", ") + "]")
         XCTAssertEqual(many.document.steps.map(\.at), [moment(WidgetDocument.stepLimit * 10)])
         XCTAssertFalse(many.notes.contains { $0.contains("steps a timeline holds") }, "\(many.notes)")
-        for reading in [close, many] {
+        // A node the reader drops whatever the steps, under a kind it does not know or past the
+        // depth, is no step's target either.
+        var deep = #"{"kind": "text", "id": "d", "text": "deep"}"#
+        for _ in 0..<WidgetDocument.depthLimit { deep = #"{"kind": "vstack", "children": [\#(deep)]}"# }
+        let dropped = document(#"{"systemSmall": {"kind": "vstack", "children": [{"kind": "text", "id": "t", "text": "base"}, {"kind": "nope", "children": [{"kind": "text", "id": "u", "text": "x"}]}, \#(deep)]}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"u": {"text": "x"}}}, {"at": "\#(at(1))", "set": {"d": {"text": "x"}}}, {"at": "\#(at(2))", "set": {"t": {"text": "good"}}}]"#)
+        XCTAssertEqual(dropped.document.steps.map(\.at), [moment(2)], "\(dropped.notes)")
+        for reading in [close, many, dropped] {
             XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document, reading.document)
         }
     }

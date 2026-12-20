@@ -1581,19 +1581,21 @@ final class WidgetReader {
     // MARK: The timeline
 
     /// The fields a step may set on each node id of the families as written, by the kinds of the
-    /// nodes that carry it, so a step that names none of them takes no other step's place. An id
-    /// on a control's label is not kept, so it is not counted.
+    /// nodes that carry it, so a step that names none of them takes no other step's place: each
+    /// node of a kind a step sets, reached through stacks no deeper than `depthLimit`, as the
+    /// reader walks the tree. A control's label is not walked, since no step changes it. A node
+    /// counted here may still be refused as it is read (an id another node or control has, past
+    /// the node budget, cut for the archive), and its step keeps the place it took.
     static func targets(_ families: Any?) -> [String: Set<String>] {
         var targets: [String: Set<String>] = [:]
-        func scan(_ object: [String: Any], label: Bool) {
-            if !label, let id = object["id"] as? String, let kind = object["kind"] as? String, let allowed = WidgetNode.settable[kind] {
-                targets[id, default: []].formUnion(allowed)
-            }
-            for child in (object["children"] as? [Any]) ?? [] { if let child = child as? [String: Any] { scan(child, label: false) } }
-            for child in object["label"].map({ ($0 as? [Any]) ?? [$0] }) ?? [] { if let child = child as? [String: Any] { scan(child, label: true) } }
+        func scan(_ object: [String: Any], depth: Int) {
+            guard depth <= WidgetDocument.depthLimit, let kind = object["kind"] as? String else { return }
+            if let id = object["id"] as? String, let allowed = WidgetNode.settable[kind] { targets[id, default: []].formUnion(allowed) }
+            guard ["vstack", "hstack", "zstack"].contains(kind) else { return }
+            for child in (object["children"] as? [Any]) ?? [] { if let child = child as? [String: Any] { scan(child, depth: depth + 1) } }
         }
         for (key, tree) in (families as? [String: Any]) ?? [:] where WidgetFamilyName(rawValue: key) != nil {
-            if let tree = tree as? [String: Any] { scan(tree, label: false) }
+            if let tree = tree as? [String: Any] { scan(tree, depth: 1) }
         }
         return targets
     }
@@ -1602,7 +1604,8 @@ final class WidgetReader {
     /// rest stand: an `at` and a `set` of fields by id, before `until`, at least
     /// `WidgetDocument.stepSpacing` after the step read before it, and at most
     /// `WidgetDocument.stepLimit` of them. Only a step that names one of `targets` with a field it
-    /// may set there is spaced and counted, so a step that sets nothing costs no other its place.
+    /// may set there is spaced and counted, so a step that sets nothing on the tree as written
+    /// costs no other its place.
     /// What each id's fields are worth is judged with the node it names (`stepped`).
     private func steps(_ raw: Any, until: Date?, targets: [String: Set<String>]) -> [PendingStep] {
         guard let list = raw as? [Any] else {
