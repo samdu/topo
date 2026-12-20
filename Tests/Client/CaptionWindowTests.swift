@@ -37,6 +37,11 @@ final class CaptionWindowTests: XCTestCase {
         return samples
     }
 
+    /// A decode that heard `words` and said them.
+    private static func glimpse(_ words: [HeardWord]) -> Glimpse {
+        Glimpse(text: words.map(\.text).joined(separator: " "), words: words)
+    }
+
     /// What a decode of `window` hears, the way Parakeet does: any word with a tenth of a second
     /// of its sound inside the window, the tail of one included, is heard whole; and its times
     /// abut, as a word's tokens do, sharing each gap between two words out at a place anywhere
@@ -118,7 +123,7 @@ final class CaptionWindowTests: XCTestCase {
         let words = (0..<24).map { HeardWord(text: "w\($0)", start: 0.5 * Double($0), end: 0.5 * Double($0) + 0.5) }
         var caption = CaptionWindow()
         let window = caption.window(of: 12 * Ear.rate)
-        _ = caption.heard(Glimpse(text: "", words: words), over: window, audio: Self.sound(words, seconds: 12))
+        _ = caption.heard(Self.glimpse(words), over: window, audio: Self.sound(words, seconds: 12))
         XCTAssertEqual(caption.from, 0, "a seam was cut in speech with no pause")
     }
 
@@ -128,7 +133,7 @@ final class CaptionWindowTests: XCTestCase {
         let words = (0..<26).map { HeardWord(text: "w\($0)", start: 0.5 * Double($0), end: 0.5 * Double($0) + 0.5) }
         var caption = CaptionWindow()
         let window = caption.window(of: 13 * Ear.rate)
-        let drawn = caption.heard(Glimpse(text: "", words: words), over: window, audio: Self.sound(words, seconds: 13))
+        let drawn = caption.heard(Self.glimpse(words), over: window, audio: Self.sound(words, seconds: 13))
         XCTAssertGreaterThan(caption.from, 0, "a window out of time settled nothing")
         XCTAssertEqual(drawn.split(separator: " ").count, words.count, "settling dropped or doubled a word")
     }
@@ -158,7 +163,7 @@ final class CaptionWindowTests: XCTestCase {
             let to = Double(window.upperBound) / Double(Ear.rate)
             let heard = words.filter { min($0.end, to) - max($0.start, from) >= 0.1 && $0.end <= to }
                 .map { HeardWord(text: $0.text, start: max(0, $0.start - from), end: $0.end - from) }
-            drawn = caption.heard(Glimpse(text: "", words: heard), over: window, audio: Array(audio[window]))
+            drawn = caption.heard(Self.glimpse(heard), over: window, audio: Array(audio[window]))
             XCTAssertGreaterThan(Double(caption.from) / Double(Ear.rate), 0.9,
                                  "the window was cut at \(Double(caption.from) / Double(Ear.rate)) s, before its first word ended")
         }
@@ -183,6 +188,21 @@ final class CaptionWindowTests: XCTestCase {
             drawn = caption.heard(Glimpse(text: "heard \(second)", words: []), over: window, audio: [])
         }
         XCTAssertEqual(drawn, "heard 60")
+    }
+
+    /// The caption is the decode's text, not its words' times joined: under 10 s it is what the
+    /// decode said, as it always was, and a decode whose times leave part of its text out is drawn
+    /// whole and settles nothing.
+    func testTheCaptionIsTheDecodesTextWhereItsTimesLeaveSomeOut() {
+        var caption = CaptionWindow()
+        let short = caption.window(of: 3 * Ear.rate)
+        XCTAssertEqual(caption.heard(Glimpse(text: "hello world", words: [HeardWord(text: "world", start: 1, end: 1.5)]),
+                                     over: short, audio: Array(audio[short])), "hello world")
+        let long = caption.window(of: 12 * Ear.rate)
+        let glimpse = decode(long)
+        let partial = Glimpse(text: "said first " + glimpse.text, words: glimpse.words)
+        XCTAssertEqual(caption.heard(partial, over: long, audio: Array(audio[long])), partial.text)
+        XCTAssertEqual(caption.from, 0, "a decode whose times leave words out settled some")
     }
 
     /// FluidAudio's pieces into words: a piece that begins a word starts one, the rest join it.

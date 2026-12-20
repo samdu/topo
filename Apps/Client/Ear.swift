@@ -459,8 +459,10 @@ struct Glimpse: Sendable, Equatable {
 /// window is 13 s, when its quietest place has to do. What is settled is drawn as heard from then
 /// on, and the turn is the release's own decode of the whole utterance, not the caption. A glance
 /// held up past `settleAt`'s margin, which finds more than `longest` waiting, decodes the last
-/// window, and what lies before it is missing from the caption alone. An engine that gives no word's times (a double) settles nothing, and its window
-/// is the last `longest` of the audio.
+/// window, and what lies before it is missing from the caption alone. What a glance draws after
+/// the settled words is its decode's text, as on main. A decode whose words' times do not spell
+/// all of its text (a double's, which has none, or a head repair kept with none of its own)
+/// settles nothing that glance; with no settling, the window is the last `longest` of the audio.
 struct CaptionWindow: Equatable {
     /// The most a glance decodes: one window of Parakeet's, 15 s at the ear's rate.
     static let longest = 15 * Ear.rate
@@ -485,22 +487,23 @@ struct CaptionWindow: Equatable {
     /// The caption once `window` has been heard as `glimpse`, settling what it can. `audio` is
     /// the window's samples, the ones the glance decoded.
     mutating func heard(_ glimpse: Glimpse, over window: Range<Int>, audio: [Float]) -> String {
-        guard !glimpse.words.isEmpty else {
-            return (settled + [glimpse.text]).filter { !$0.isEmpty }.joined(separator: " ")
-        }
+        var live = glimpse.text
+        // The words' times can be trusted to place the text only when they spell all of it: a
+        // decode whose times leave part of its text out (a head repair kept with none of its
+        // own) is drawn as its text, and settles nothing.
         let words = glimpse.words
-        var live = words.map(\.text)
-        if window.count >= Self.settleAt {
+        let spelled = !words.isEmpty && words.map(\.text) == glimpse.text.split(whereSeparator: \.isWhitespace).map(String.init)
+        if spelled, window.count >= Self.settleAt {
             let heardFor = Double(window.count) / Double(Ear.rate)
             let ready = words.prefix { $0.end <= heardFor - Self.context }.count
             let late = window.count >= Self.longest - Self.lastResort
             if ready > 0, let seam = Self.seam(words, ready: ready, heardFor: heardFor, audio: audio, anyway: late) {
                 settled += words[..<seam.words].map(\.text)
                 from = window.lowerBound + seam.at
-                live = Array(live[seam.words...])
+                live = words[seam.words...].map(\.text).joined(separator: " ")
             }
         }
-        return (settled + live).joined(separator: " ")
+        return (settled + [live]).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// The pause a seam is cut in: 150 ms of the audio below the level of speech, longer than the
