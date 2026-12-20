@@ -593,6 +593,10 @@ struct Look: Equatable, Sendable {
         var well = Well()
         var glyph = Glyph()
 
+        /// How far above the transcript's end the way back to it is offered (`JumpToLatest`), in
+        /// screens of the transcript's own visible height.
+        var jumpScreens: CGFloat = 1
+
         /// The jewel while the microphone is open: the same stone under a milky veil, with less
         /// shade cut into it, so it reads pale under the thumb.
         var openJewel: Jewel = {
@@ -640,6 +644,8 @@ struct Look: Equatable, Sendable {
             /// The way to share the screen, in the same menu.
             var screen = "rectangle.dashed.badge.record"
             var keyboard = "keyboard"
+            /// The way back to the newest turn, beside the way to the keyboard at rest.
+            var jump = "chevron.down"
             var speaking = "speaker.wave.2.fill"
             var muted = "speaker.slash.fill"
             /// The model's control, and the same control while the slider it opens is open.

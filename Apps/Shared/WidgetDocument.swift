@@ -1113,6 +1113,96 @@ extension WidgetNode.Chart {
     }
 }
 
+// MARK: The archive
+
+/// What a family's timeline costs WidgetKit, judged where the document is read. WidgetKit archives
+/// every entry's view, in light and in dark, and each image the tree draws once, at the bytes of
+/// the PNG kept; chronod refuses a timeline whose archive passes `ceiling` (`reload: failed with
+/// too large timeline archive <bytes>`, `CHSErrorDomain` 1050) and the widget draws its blank
+/// placeholder, with nothing logged by Topo (#1015, #1019). The costs below are an entry's bytes
+/// for each kind of node, measured on the iOS 27.3 simulator's own WidgetKit and taken at or above
+/// every measurement (`docs/widgets.md`, *The archive*); the phone archives heavier, since it
+/// refused every time a document the simulator archives at 6.3 MB, so a view is counted at
+/// `phoneFactor` times what the simulator measured.
+enum WidgetArchive {
+    /// chronod's ceiling, bracketed on the iOS 27.3 simulator: 10,338,952 bytes archived and
+    /// 10,741,544 were refused.
+    static let ceiling = 10 * 1024 * 1024
+    /// What a family's estimate is held to, a megabyte under the ceiling.
+    static let budget = 9 * 1024 * 1024
+    /// What a slot's kept PNGs may come to together (`topo widget image`). A tree that draws any
+    /// image keeps this much of `budget` for them, whichever images they are.
+    static let imageBudget = 3 * 1024 * 1024
+    /// The most entries one timeline holds (`SurfaceProvider.timeline`). A tree with a `mark` or a
+    /// text counted in `minutes` is counted at this many; any other at one.
+    static let entryLimit = 32
+    static let phoneFactor = 2
+
+    /// An entry's own bytes, whatever it draws.
+    static let entry = 4_500
+    static let stack = 300
+    static let control = 2_500
+
+    /// The bytes one entry's drawing of `node` adds, its children and a control's label apart. A
+    /// line's first ten points cost the most (a ten-point line measured nearly what a hundred did);
+    /// a gauge is the heaviest node short of a chart.
+    static func cost(_ node: WidgetNode) -> Int {
+        switch node {
+        case .stack: stack
+        case .control: control
+        case .text(let text): 900 + 4 * (text.text.count + (text.past?.count ?? 0))
+        case .glyph: 500
+        case .image: 1_000
+        case .gauge: 4_500
+        case .progress: 700
+        case .shape, .spacer, .divider: 300
+        case .topo: 400
+        case .chart(let chart):
+            7_000 + chart.series.reduce(0) { $0 + line($1.points.count, first: 450, then: 110) }
+                + (chart.band.map { line($0.spans.count, first: 120, then: 30) } ?? 0)
+                + 600 * (chart.markers.count + chart.x.labels.count + chart.y.labels.count)
+        }
+    }
+
+    private static func line(_ points: Int, first: Int, then: Int) -> Int {
+        1_000 + first * min(points, 10) + then * max(points - 10, 0)
+    }
+
+    /// The entries a tree's timeline is counted at.
+    static func entries(_ tree: WidgetNode) -> Int {
+        var timed = false
+        tree.walk { node in
+            switch node {
+            case .progress(let progress) where progress.mark != nil: timed = true
+            case .text(let text) where text.dateStyle == .minutes && text.date != nil: timed = true
+            default: break
+            }
+        }
+        return timed ? entryLimit : 1
+    }
+
+    /// The archive a tree is estimated at: its views at every entry, and its images' share.
+    static func estimate(_ tree: WidgetNode) -> Int {
+        var bytes = entry
+        var images = false
+        tree.walk { node in
+            bytes += cost(node)
+            if case .image = node { images = true }
+        }
+        return phoneFactor * entries(tree) * bytes + (images ? imageBudget : 0)
+    }
+
+    /// The bytes an entry's nodes may come to in a tree counted at `entries` that does or does
+    /// not draw an image, so that `estimate` stays within `budget`.
+    static func room(entries: Int, images: Bool) -> Int {
+        (budget - (images ? imageBudget : 0)) / (phoneFactor * entries) - entry
+    }
+
+    static func megabytes(_ bytes: Int) -> String {
+        String(format: "%.1f MB", Double(bytes) / Double(1024 * 1024))
+    }
+}
+
 // MARK: The reader
 
 /// One read of one document: the notes and the counts it gathers as it walks.
@@ -1126,6 +1216,13 @@ final class WidgetReader {
     private var family: WidgetFamilyName = .default
     private var controls = 0
     private var images = 0
+    /// The bytes an entry of the family being read has come to (`WidgetArchive.cost`), what they
+    /// may come to, and what that room was reckoned on: the entries the family is counted at and
+    /// whether it draws an image, both read from the tree as written, before anything is cut.
+    private var weight = 0
+    private var room = Int.max
+    private var entries = 1
+    private var imaged = false
     /// Every control id kept, with its action, so an id reused in another family names the same
     /// control and nothing else.
     private var ids: [String: WidgetControl] = [:]
@@ -1145,6 +1242,8 @@ final class WidgetReader {
         activity = true
         family = .accessoryRectangular
         controls = 0
+        // A Live Activity has no timeline to archive.
+        room = Int.max
         idsInFamily = []
         return node(tree, path, depth: 1)
     }
@@ -1163,6 +1262,43 @@ final class WidgetReader {
     func note(_ path: String, _ why: String) { notes.append("\(path) \(why)") }
     /// Another reader's notes, taken as this one's (a tracker's, read inside an activity).
     func append(notes more: [String]) { notes += more }
+
+    /// Whether a tree as written is counted at `WidgetArchive.entryLimit` entries, for a `mark`
+    /// or a text counted in `minutes`, and whether it draws an image: read before the tree is, so
+    /// what is cut for the archive is cut against the most the tree could ask for.
+    static func timeline(_ tree: [String: Any]) -> (entries: Int, images: Bool) {
+        var timed = false, images = false
+        func scan(_ object: [String: Any]) {
+            switch object["kind"] as? String {
+            case "progress" where object["mark"] != nil: timed = true
+            case "text" where object["dateStyle"] as? String == "minutes" && object["date"] != nil: timed = true
+            case "image": images = true
+            default: break
+            }
+            // A control's label may be one node rather than a list of them, as the reader takes it.
+            for key in ["children", "label"] {
+                let held = object[key].map { ($0 as? [Any]) ?? [$0] } ?? []
+                for child in held { if let child = child as? [String: Any] { scan(child) } }
+            }
+        }
+        scan(tree)
+        return (timed ? WidgetArchive.entryLimit : 1, images)
+    }
+
+    /// Takes `bytes` of an entry against the family's archive, or says why the node at `path` is
+    /// cut: with it, the family's timeline is estimated past `WidgetArchive.budget`.
+    private func charge(_ bytes: Int, _ path: String) -> Bool {
+        guard weight + bytes > room else {
+            weight += bytes
+            return true
+        }
+        let estimate = WidgetArchive.phoneFactor * entries * (WidgetArchive.entry + weight + bytes) + (imaged ? WidgetArchive.imageBudget : 0)
+        let counted = entries == 1 ? "one entry" : "\(entries) entries, for its mark or minutes,"
+        let images = imaged ? " with \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) kept for its images" : ""
+        let fewer = entries == 1 ? "" : ", or no mark and no minutes"
+        note(path, "is cut: with it this family's timeline would archive at about \(WidgetArchive.megabytes(estimate)) (\(counted) drawn in light and dark\(images)), past the \(WidgetArchive.megabytes(WidgetArchive.budget)) a widget is held to, and WidgetKit draws a widget past \(WidgetArchive.megabytes(WidgetArchive.ceiling)) as a blank box; fewer gauges, chart points or words fit\(fewer)")
+        return false
+    }
 
     // MARK: The top level
 
@@ -1210,6 +1346,9 @@ final class WidgetReader {
                 note(path, "is not a node")
                 continue
             }
+            (entries, imaged) = Self.timeline(tree)
+            weight = 0
+            room = WidgetArchive.room(entries: entries, images: imaged)
             guard var node = self.node(tree, path, depth: 1) else { continue }
             if family == .accessoryInline { node = inline(node, path) }
             document.families[family] = node
@@ -1362,6 +1501,17 @@ final class WidgetReader {
             note(path, "is past the \(WidgetDocument.nodeLimit) nodes a document holds, and was cut")
             return nil
         }
+        // A stack and a control are charged before what they hold, as they are counted; every
+        // other node once it is read, at what it draws.
+        let holder: Int? = switch kind {
+        case "vstack", "hstack", "zstack": WidgetArchive.stack
+        case "button", "toggle", "link": WidgetArchive.control
+        default: nil
+        }
+        // A control dropped after its label was read gives back its label's bytes with its own,
+        // and a node dropped or cut takes its charts' advice with it: none of them is drawn.
+        let before = weight, advised = advice.count
+        if let holder, !charge(holder, path) { return nil }
         let fields = Fields(object, path, self)
         var made: WidgetNode?
         switch kind {
@@ -1380,7 +1530,18 @@ final class WidgetReader {
         }
         if let kept = made { made = marks(kept, fields) } else { fields.skip(["private", "accent"]) }
         fields.finish()
-        if made != nil { nodes += 1 }
+        guard let made else {
+            weight = before
+            advice.removeSubrange(advised...)
+            return nil
+        }
+        if holder == nil, !charge(WidgetArchive.cost(made), path) {
+            // An image cut for the archive is not one of the document's images.
+            if case .image = made { images -= 1 }
+            advice.removeSubrange(advised...)
+            return nil
+        }
+        nodes += 1
         return made
     }
 
@@ -1761,11 +1922,13 @@ final class WidgetReader {
                         note(path, "is past the \(WidgetDocument.nodeLimit) nodes a document holds, and was cut")
                         continue
                     }
+                    let word = WidgetNode.text(.init(text: String(words.prefix(WidgetDocument.labelLimit))))
+                    guard charge(WidgetArchive.cost(word), path) else { continue }
                     nodes += 1
                     if words.count > WidgetDocument.labelLimit {
                         note(path, "is \(words.count) characters, and a label holds \(WidgetDocument.labelLimit), so it was cut")
                     }
-                    label.append(.text(.init(text: String(words.prefix(WidgetDocument.labelLimit)))))
+                    label.append(word)
                 } else if let object = entry as? [String: Any], let node = node(object, path, depth: depth + 1, labelOnly: true) {
                     label.append(node)
                 } else if !(entry is [String: Any]) {
@@ -1774,8 +1937,13 @@ final class WidgetReader {
             }
         }
         if label.isEmpty {
+            let word = WidgetNode.text(.init(text: id))
+            guard charge(WidgetArchive.cost(word), "\(fields.path).label") else {
+                fields.skip(["action", "on", "unlock"])
+                return nil
+            }
             fields.note("label", "draws nothing, so the control is labelled with its id")
-            label = [.text(.init(text: id))]
+            label = [word]
             nodes += 1
         }
         let allowing: Set<String> = switch kind {
