@@ -584,13 +584,17 @@ struct WidgetControl: Equatable, Sendable {
 
 /// What a document marks a node as, beside what it draws. `private`: a value the system redacts
 /// where it draws the widget under the privacy reason (a locked phone), its label and the layout
-/// standing. A stack's marks cover everything under it.
+/// standing. `accent`: the widget's hero, which a tinted or clear Home Screen and an accented watch
+/// face draw in the accent while the rest is drawn as secondary. A stack's marks cover everything
+/// under it.
 struct WidgetMarks: Equatable, Sendable {
     var `private` = false
+    var accent = false
 
-    /// These marks with a parent's: a mark set above is never taken back below.
+    /// These marks with a parent's: a mark set above is never taken back below, as the system
+    /// keeps a view in the accented group whatever its subviews say.
     func under(_ parent: WidgetMarks) -> WidgetMarks {
-        WidgetMarks(private: `private` || parent.private)
+        WidgetMarks(private: `private` || parent.private, accent: accent || parent.accent)
     }
 }
 
@@ -932,6 +936,44 @@ indirect enum WidgetNode: Equatable, Sendable {
     }
 }
 
+// MARK: The accented group
+
+extension WidgetMarks {
+    /// The tokens that carry no meaning of their own: words, rules and grounds.
+    static let neutral: Set<WidgetColour.Token> = [.text, .textMuted, .border, .background, .surface, .clear]
+
+    /// Whether `node`, drawn under `inherited`, is in the accented group: its own mark or a stack's
+    /// above it. What `WidgetNodeView` hands `widgetAccentable` is the node's own mark, which the
+    /// system carries to everything under it, so the two agree.
+    static func accented(_ node: WidgetNode, under inherited: WidgetMarks) -> Bool {
+        node.marks.under(inherited).accent
+    }
+
+    /// The colours that are not neutral in the tree, by the group they are drawn in. A colour left
+    /// to its default is the default's (the highlight for a gauge, a bar, a shape and a line).
+    static func colourGroups(_ tree: WidgetNode) -> (accented: Set<String>, rest: Set<String>) {
+        var accented: Set<String> = [], rest: Set<String> = []
+        tree.walkMarked { node, marks in
+            let highlight = WidgetColour.token(.highlight)
+            var colours: [WidgetColour] = []
+            switch node {
+            case .text(let text): colours = text.colour.map { [$0] } ?? []
+            case .glyph(let glyph): colours = glyph.colour.map { [$0] } ?? []
+            case .gauge(let gauge): colours = [gauge.colour ?? highlight]
+            case .progress(let progress): colours = [progress.colour ?? highlight]
+            case .shape(let shape): colours = [shape.colour ?? highlight]
+            case .chart(let chart): colours = chart.series.map { $0.colour ?? highlight } + chart.markers.compactMap(\.colour)
+            default: break
+            }
+            for colour in colours {
+                if case .token(let token) = colour, neutral.contains(token) { continue }
+                if marks.accent { accented.insert(colour.option) } else { rest.insert(colour.option) }
+            }
+        }
+        return (accented, rest)
+    }
+}
+
 // MARK: Writing back
 
 extension WidgetDocument {
@@ -1024,6 +1066,7 @@ extension WidgetNode {
             if control.unlock { object["unlock"] = true }
         }
         if marks.private { object["private"] = true }
+        if marks.accent { object["accent"] = true }
         return object
     }
 }
@@ -1176,6 +1219,18 @@ final class WidgetReader {
                 }
             }
         }
+        // A tinted or clear Home Screen, and an accented watch face, draw each group in one colour,
+        // so two colours in one group that say different things read the same.
+        if source == .mind {
+            for family in WidgetFamilyName.allCases {
+                guard let tree = document.families[family] else { continue }
+                let groups = WidgetMarks.colourGroups(tree)
+                for (accented, colours) in [(true, groups.accented), (false, groups.rest)] where colours.count > 1 {
+                    let group = accented ? "its accented nodes" : "what it does not mark accent"
+                    advice.append("families.\(family.rawValue) draws \(colours.sorted().joined(separator: ", ")) in \(group), which a tinted or clear Home Screen and an accented watch face draw as one colour: say the state in words or a glyph, or mark one side \"accent\"")
+                }
+            }
+        }
         // `accessoryInline` draws the default as one line (`tree(for:)`), which is said here.
         if source == .mind, let fallback = document.families[.default], document.families[.accessoryInline] == nil {
             _ = inline(fallback, "families.default, on accessoryInline,")
@@ -1313,10 +1368,14 @@ final class WidgetReader {
             if fields.take("private") != nil {
                 fields.note("private", "is not read on a \(node.kind), which draws none of the person's values; mark the node that does")
             }
+            if fields.take("accent") != nil {
+                fields.note("accent", "is not read on a \(node.kind); mark the node that draws the hero")
+            }
             return node
         }
         var marks = WidgetMarks()
         if let isPrivate = fields.bool("private") { marks.private = isPrivate }
+        if let accent = fields.bool("accent") { marks.accent = accent }
         return node.marked(marks)
     }
 

@@ -2,6 +2,7 @@
 import AppIntents
 import Charts
 import SwiftUI
+import WidgetKit
 #if canImport(TopoMascot)
 import TopoMascot
 #endif
@@ -42,6 +43,8 @@ struct WidgetContext: Sendable {
     var privateText = false
     /// Drawn under a stack the document marked `private`: every value below is the person's.
     var privateValues = false
+    /// Drawn under a stack the document marked `accent`: in the accented group already.
+    var accentedValues = false
     /// The controls whose last tap at this revision failed: each is drawn with the failure mark,
     /// so a run the phone refused or ran out of time on is seen rather than silent.
     var failed: Set<String> = []
@@ -78,12 +81,21 @@ struct WidgetNodeView: View {
 
     /// The document marked this node's value private, itself or a stack it is in.
     private var isPrivate: Bool { context.privateValues || node.marks.private }
+    /// In the accented group: this node's mark or a stack's above it.
+    private var isAccented: Bool { WidgetMarks.accented(node, under: WidgetMarks(accent: context.accentedValues)) }
     /// A private value while the system draws under the privacy reason (a locked phone): drawn as
     /// its frame with no value, since a ring, a bar or a line is not words the system's own
     /// redaction is promised to take. Text and glyphs are the system's to redact.
     private var hidden: Bool { isPrivate && redactions.contains(.privacy) }
 
+    /// The node, in the accented group when the document marks it (`WidgetMarks.accented`): the
+    /// system carries the group to everything under it, so its own mark is what is handed on.
     var body: some View {
+        content.modifier(Accentable(on: node.marks.accent))
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch node {
         case .stack(let stack): stackView(stack)
         case .text(let text): textView(text)
@@ -111,6 +123,7 @@ struct WidgetNodeView: View {
     private func child(_ node: WidgetNode, _ index: Int) -> WidgetNodeView {
         var inner = context
         inner.privateValues = isPrivate
+        inner.accentedValues = isAccented
         return WidgetNodeView(node: node, context: inner, path: "\(path).\(index)")
     }
 
@@ -188,11 +201,21 @@ struct WidgetNodeView: View {
             .accessibilityIdentifier("widget-glyph-\(path)")
     }
 
+    /// A picture the document marks as the hero is drawn in the accent in the accented rendering
+    /// mode; an unmarked one keeps the system's default for it.
+    @ViewBuilder
+    static func picture(_ image: Image, accented: Bool) -> some View {
+        #if os(watchOS)
+        if accented, #available(watchOS 11, *) { image.widgetAccentedRenderingMode(.accented) } else { image }
+        #else
+        if accented { image.widgetAccentedRenderingMode(.accented) } else { image }
+        #endif
+    }
+
     @ViewBuilder
     private func imageView(_ image: WidgetNode.Image) -> some View {
         if let data = context.images[image.name], let picture = UIImage(data: data) {
-            Image(uiImage: picture)
-                .resizable()
+            Self.picture(Image(uiImage: picture).resizable(), accented: isAccented)
                 .aspectRatio(contentMode: image.fit == .fill ? .fill : .fit)
                 .frame(minWidth: 0, minHeight: 0)
                 .clipShape(RoundedRectangle(cornerRadius: image.corner))
@@ -384,6 +407,15 @@ struct WidgetNodeView: View {
             }
         }
 #endif
+    }
+}
+
+/// A view put in the accented group while `on`, and untouched otherwise.
+private struct Accentable: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on { content.widgetAccentable() } else { content }
     }
 }
 

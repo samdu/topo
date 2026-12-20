@@ -1,6 +1,7 @@
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
+import WidgetKit
 import XCTest
 
 // Built into the watch's suite as well, since the watch draws every slot through the same view.
@@ -30,13 +31,14 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
         return data as Data
     }()
 
-    static func pixels(_ node: WidgetNode, redacted: Bool) throws -> [UInt8] {
+    static func pixels(_ node: WidgetNode, redacted: Bool, accented: Bool = false) throws -> [UInt8] {
         let context = WidgetContext(slot: "private", revision: 1, family: .systemSmall, images: ["photo": photo], now: Date(timeIntervalSince1970: 0))
         let surface = Surface.drawn(node: node, context: context, tint: nil, tap: nil)
         let view = SurfacePresentation(surface: surface)
             .frame(width: size.width, height: size.height)
             .redacted(reason: redacted ? .privacy : [])
             .environment(\.colorScheme, .light)
+            .environment(\.widgetRenderingMode, accented ? .accented : .fullColor)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
         let image = try XCTUnwrap(renderer.cgImage, "\(node.kind) drew nothing")
@@ -77,6 +79,18 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
             XCTAssertEqual(try Self.pixels(marked, redacted: false), plain, "a marked \(node.kind) was drawn otherwise unlocked")
             XCTAssertNotEqual(try Self.pixels(marked, redacted: true), plain, "a marked \(node.kind) was drawn unredacted under the privacy reason")
         }
+    }
+
+    /// A hero marked `accent` is drawn otherwise in the accented rendering mode than unmarked, and
+    /// the same in full colour: the mark reaches the view's accented group.
+    func testAMarkedHeroIsAccentedAndTheRestIsNot() throws {
+        let hero = WidgetNode.text(.init(text: "72", style: .largeTitle, colour: .token(.signal)))
+        let label = WidgetNode.text(.init(text: "Heart", colour: .token(.highlight)))
+        let plain = WidgetNode.stack(.init(axis: .vstack, children: [hero, label]))
+        let marked = WidgetNode.stack(.init(axis: .vstack, children: [hero.marked(WidgetMarks(accent: true)), label]))
+        XCTAssertEqual(try Self.pixels(marked, redacted: false), try Self.pixels(plain, redacted: false), "the mark changed the full-colour drawing")
+        XCTAssertNotEqual(try Self.pixels(marked, redacted: false, accented: true), try Self.pixels(plain, redacted: false, accented: true),
+                          "the marked hero was drawn as the rest in the accented mode")
     }
 
     /// A stack's mark redacts what is under it; a sibling of the marked stack is drawn as unlocked.

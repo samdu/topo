@@ -105,6 +105,58 @@ final class WidgetDocumentTests: XCTestCase {
         }
     }
 
+    // MARK: The hero (#1074)
+
+    /// `accent` is read on every kind that takes `private`, kept on that node and written back.
+    func testAccentIsReadAndKept() throws {
+        for json in [#"{"kind": "text", "text": "72", "accent": true}"#, #"{"kind": "gauge", "value": 0.4, "accent": true}"#,
+                     #"{"kind": "image", "name": "photo", "accent": true}"#, #"{"kind": "hstack", "children": [], "accent": true}"#] {
+            let reading = read(json)
+            XCTAssertEqual(reading.notes, [], json)
+            XCTAssertTrue(try tree(reading).marks.accent, json)
+            XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document, reading.document, json)
+        }
+        XCTAssertFalse(read(#"{"kind": "text", "text": "72"}"#).document.text.contains("accent"))
+    }
+
+    /// A bad `accent` costs the mark alone; one on a kind that takes none is said and the node stands.
+    func testABadAccentCostsItselfAlone() throws {
+        let bad = read(#"{"kind": "text", "text": "72", "accent": 1}"#)
+        XCTAssertEqual(bad.notes, ["families.systemSmall.accent is not true or false"])
+        XCTAssertFalse(try tree(bad).marks.accent)
+        let topo = read(#"{"kind": "topo", "accent": true}"#)
+        XCTAssertEqual(topo.notes, ["families.systemSmall.accent is not read on a topo; mark the node that draws the hero"])
+        XCTAssertNotNil(topo.document.families[.systemSmall])
+    }
+
+    /// The accented group is a node's own mark or a stack's above it, and nothing else.
+    func testTheAccentedGroupIsTheMarkedHeroAlone() throws {
+        let tree = try tree(read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "Usage"}, {"kind": "hstack", "accent": true, "children": [{"kind": "gauge", "value": 0.7}]}, {"kind": "text", "text": "72", "accent": true}]}"#))
+        var drawn: [Bool] = []
+        func visit(_ node: WidgetNode, under inherited: WidgetMarks) {
+            drawn.append(WidgetMarks.accented(node, under: inherited))
+            if case .stack(let stack) = node { stack.children.forEach { visit($0, under: node.marks.under(inherited)) } }
+        }
+        visit(tree, under: WidgetMarks())
+        XCTAssertEqual(drawn, [false, false, true, true, true], "the vstack, its label, the accented hstack and its gauge, and the accented text")
+    }
+
+    /// Two colours that say different things in one group read the same on a tinted Home Screen,
+    /// which set advises on; one colour, or the two in different groups, it does not.
+    func testColourOnlyMeaningIsAdvisedOn() throws {
+        let red = #"{"kind": "shape", "colour": "#FF0000", "width": 8, "height": 8}"#
+        let green = #"{"kind": "shape", "colour": "#00FF00", "width": 8, "height": 8}"#
+        func reading(_ children: String) -> WidgetDocument.Reading { read(#"{"kind": "hstack", "children": [\#(children)]}"#) }
+        XCTAssertEqual(reading("\(red), \(green)").advice, ["families.systemSmall draws #00FF00, #FF0000 in what it does not mark accent, which a tinted or clear Home Screen and an accented watch face draw as one colour: say the state in words or a glyph, or mark one side \"accent\""])
+        XCTAssertEqual(reading("\(red), {\"kind\": \"text\", \"text\": \"a\", \"colour\": \"textMuted\"}").advice, [], "one colour beside a neutral one")
+        let accentedRed = red.replacingOccurrences(of: "\"width\"", with: "\"accent\": true, \"width\"")
+        XCTAssertEqual(reading("\(accentedRed), \(green)").advice, [], "the two in different groups")
+        // An accent elsewhere does not silence two colours in one group.
+        let both = read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "72", "accent": true}, {"kind": "hstack", "children": [\#(red), \#(green)]}]}"#)
+        XCTAssertEqual(both.advice.count, 1, "\(both.advice)")
+        XCTAssertEqual(read(#"{"kind": "hstack", "children": [\#(red), \#(green)]}"#, .store).advice, [], "a kept copy is said nothing of")
+    }
+
     // MARK: A clear background
 
     /// `clear` is a tint, drawing the wallpaper through the widget's background (#282).
