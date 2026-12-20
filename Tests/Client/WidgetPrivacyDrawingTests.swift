@@ -1,7 +1,6 @@
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
-import WidgetKit
 import XCTest
 
 // Built into the watch's suite as well, since the watch draws every slot through the same view.
@@ -31,14 +30,13 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
         return data as Data
     }()
 
-    static func pixels(_ node: WidgetNode, redacted: Bool, accented: Bool = false) throws -> [UInt8] {
+    static func pixels(_ node: WidgetNode, redacted: Bool) throws -> [UInt8] {
         let context = WidgetContext(slot: "private", revision: 1, family: .systemSmall, images: ["photo": photo], now: Date(timeIntervalSince1970: 0))
         let surface = Surface.drawn(node: node, context: context, tint: nil, tap: nil)
         let view = SurfacePresentation(surface: surface)
             .frame(width: size.width, height: size.height)
             .redacted(reason: redacted ? .privacy : [])
             .environment(\.colorScheme, .light)
-            .environment(\.widgetRenderingMode, accented ? .accented : .fullColor)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
         let image = try XCTUnwrap(renderer.cgImage, "\(node.kind) drew nothing")
@@ -81,16 +79,22 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
         }
     }
 
-    /// A hero marked `accent` is drawn otherwise in the accented rendering mode than unmarked, and
-    /// the same in full colour: the mark reaches the view's accented group.
-    func testAMarkedHeroIsAccentedAndTheRestIsNot() throws {
-        let hero = WidgetNode.text(.init(text: "72", style: .largeTitle, colour: .token(.signal)))
-        let label = WidgetNode.text(.init(text: "Heart", colour: .token(.highlight)))
-        let plain = WidgetNode.stack(.init(axis: .vstack, children: [hero, label]))
-        let marked = WidgetNode.stack(.init(axis: .vstack, children: [hero.marked(WidgetMarks(accent: true)), label]))
-        XCTAssertEqual(try Self.pixels(marked, redacted: false), try Self.pixels(plain, redacted: false), "the mark changed the full-colour drawing")
-        XCTAssertNotEqual(try Self.pixels(marked, redacted: false, accented: true), try Self.pixels(plain, redacted: false, accented: true),
-                          "the marked hero was drawn as the rest in the accented mode")
+    /// What each node's view hands the system's accented group: the hero's own mark, and nothing
+    /// for the rest. The system's tint itself is drawn by the system alone (`ImageRenderer` draws a
+    /// view the same in every rendering mode), so the view's modifier is read rather than a picture.
+    func testAMarkedHeroIsHandedToTheAccentedGroupAndTheRestIsNot() throws {
+        let hero = WidgetNode.text(.init(text: "72", style: .largeTitle)).marked(WidgetMarks(accent: true))
+        let label = WidgetNode.text(.init(text: "Heart"))
+        let context = WidgetContext(slot: "hero", revision: 1, family: .systemSmall)
+        func handed(_ node: WidgetNode) throws -> Bool {
+            let body = WidgetNodeView(node: node, context: context).body
+            let modifier = try XCTUnwrap(Mirror(reflecting: body).descendant("modifier") as? Accentable, "the node's view hands the system no accent")
+            return modifier.on
+        }
+        XCTAssertTrue(try handed(hero), "the hero was not put in the accented group")
+        XCTAssertFalse(try handed(label), "an unmarked node was put in the accented group")
+        XCTAssertTrue(try handed(.stack(.init(axis: .vstack, children: [label], marks: WidgetMarks(accent: true)))))
+        XCTAssertFalse(try handed(.stack(.init(axis: .vstack, children: [hero, label]))), "a stack was put in the group for its child's mark")
     }
 
     /// A stack's mark redacts what is under it; a sibling of the marked stack is drawn as unlocked.

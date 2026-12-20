@@ -152,7 +152,7 @@ final class WidgetDocumentTests: XCTestCase {
         let accentedRed = red.replacingOccurrences(of: "\"width\"", with: "\"accent\": true, \"width\"")
         XCTAssertEqual(reading("\(accentedRed), \(green)").advice, [], "the two in different groups")
         // An accent elsewhere does not silence two colours in one group.
-        let both = read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "72", "accent": true}, {"kind": "hstack", "children": [\#(red), \#(green)]}]}"#)
+        let both = read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "72", "colour": "signal", "accent": true}, {"kind": "hstack", "children": [\#(red), \#(green)]}]}"#)
         XCTAssertEqual(both.advice.count, 1, "\(both.advice)")
         XCTAssertEqual(read(#"{"kind": "hstack", "children": [\#(red), \#(green)]}"#, .store).advice, [], "a kept copy is said nothing of")
     }

@@ -410,8 +410,9 @@ struct WidgetNodeView: View {
     }
 }
 
-/// A view put in the accented group while `on`, and untouched otherwise.
-private struct Accentable: ViewModifier {
+/// A view put in the accented group while `on`, and untouched otherwise. Not private, so a suite
+/// can read off a node's view what it hands the system: `ImageRenderer` draws no rendering mode.
+struct Accentable: ViewModifier {
     let on: Bool
 
     func body(content: Content) -> some View {
