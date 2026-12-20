@@ -59,8 +59,15 @@ jobs:
               // does not count, so a run red for another reason leaves the PR
               // ready and red.
               const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 })
-              const mine = comments.filter(c => c.user?.login === 'github-actions[bot]' && c.body?.includes('<!-- agent-review: codex -->') && c.body.includes(`<!-- agent-review-sha: ${sha} -->`) && c.created_at >= run.run_started_at)
-              if (!/\*\*Blocking —/.test(mine.at(-1)?.body ?? '')) {
+              // Read by line, as post_feedback writes it: the codex marker on
+              // the first line, the head on the second and the Blocking banner
+              // opening the text after the heading, so a verdict's own words —
+              // a finding that quotes a marker or the banner, or an incomplete
+              // review (`<!-- agent-review: codex-incomplete -->`), which is
+              // no verdict — never send a PR back to draft.
+              const lines = c => (c.body ?? '').split(/\r?\n/)
+              const mine = comments.filter(c => c.user?.login === 'github-actions[bot]' && lines(c)[0] === '<!-- agent-review: codex -->' && lines(c)[1] === `<!-- agent-review-sha: ${sha} -->` && c.created_at >= run.run_started_at)
+              if (!(mine.length && lines(mine.at(-1))[4]?.startsWith('**Blocking —'))) {
                 core.info(`#${number}: run ${run.id} is red without a blocking verdict posted to this PR during it; nothing to do.`)
                 continue
               }

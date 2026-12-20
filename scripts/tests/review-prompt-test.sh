@@ -8,11 +8,19 @@
 #
 # The scratch repository is a PR whose first cut was reviewed; then the base moved on and the PR
 # merged it in, took two fix commits, and the base moved on again. It is checked out the way the
-# codex job checks out: a shallow fetch of the merge ref. It holds that:
+# codex job checks out: the merge ref, with the whole history. It holds that:
 #   - the codex job's checkout guard passes a merge ref merging the event's head and fails one
 #     merging anything else;
 #   - the posted comment's first line is exactly `<!-- agent-review: codex -->`, and its second
-#     names the PR head it was given;
+#     names the PR head it was given; a review Codex could not finish (`complete: false`) is posted
+#     under `<!-- agent-review: codex-incomplete -->` instead, with no Blocking banner, its findings
+#     shown, whether or not it set `blocking`;
+#   - every prompt carries the PR's change: the merge base, every file the PR changes against it
+#     and none the base alone changed; a first review carries the diff too, whole files up to the
+#     bound and the rest named as left out, never cut; a re-review carries the list alone;
+#   - a head or base the remote does not have fails the step with no prompt;
+#   - an incomplete review is never the previous verdict and never counts toward the round: the
+#     newest complete verdict before it is, or none;
 #   - no codex comment, a codex marker posted by anyone but github-actions[bot], a newest codex
 #     comment with no SHA marker on its second line (none at all, or one elsewhere), a SHA that is not an ancestor of the head, a SHA the remote does
 #     not have are each a first review — the instructions and the description alone — with the
@@ -104,11 +112,11 @@ git_ -C "$dev" add -A && git_ -C "$dev" commit -qm "A rewritten first cut"
 rewritten="$(git -C "$dev" rev-parse HEAD)"
 git_ -C "$dev" push -q origin HEAD:refs/heads/rewritten
 
-# The codex job's checkout: the merge ref, one commit deep.
+# The codex job's checkout: the merge ref, with the whole history (`fetch-depth: 0`).
 ci="$work/ci"
 git_ init -q "$ci"
 git -C "$ci" remote add origin "file://$origin"
-git -C "$ci" fetch -q --depth 1 --no-tags origin refs/pull/7/merge
+git -C "$ci" fetch -q --no-tags origin refs/pull/7/merge
 git -C "$ci" checkout -q --detach FETCH_HEAD
 
 for sha in "$reviewed" "$fix1" "$head" "$base" "$rewritten" "$(git -C "$ci" rev-parse HEAD 2>/dev/null)"; do
@@ -156,7 +164,19 @@ run() {
 # before_round <case> — the case's prompt up to the round section, which is the whole prompt when it
 # has none.
 before_round() {
-  python3 -c 'import sys; sys.stdout.write(open(sys.argv[1]).read().split("\n----- REVIEW ROUND ")[0])' "$work/$1.out"
+  python3 -c 'import sys; sys.stdout.write(open(sys.argv[1]).read().split("\n----- REVIEW ROUND ")[0].split("\n----- THE CHANGE -----\n")[0])' "$work/$1.out"
+}
+
+# change_of <case> — the prompt's change section, from its heading to the next section's.
+change_of() {
+  python3 -c '
+import sys
+t = open(sys.argv[1]).read()
+if "\n----- THE CHANGE -----\n" not in t: sys.exit(0)
+t = t.split("\n----- THE CHANGE -----\n", 1)[1]
+for end in ("\n----- PREVIOUS REVIEW AND THE CHANGE SINCE -----", "\n----- REVIEW ROUND "):
+    t = t.split(end)[0]
+sys.stdout.write(t)' "$work/$1.out"
 }
 
 # round_is <case> <round or empty> — the prompt ends with the convergence rule for that round, or,
@@ -244,8 +264,10 @@ first_review() {
     fail "$name: the prompt is not the first-review prompt"; diff "$expected_first" <(before_round "$name") | head -n 20
   elif ! grep -Eq "$reason" "$work/$name.err"; then
     fail "$name: stderr does not say why ($reason): $(cat "$work/$name.err")"
+  elif ! grep -qx -- "----- THE CHANGE -----" "$work/$name.out" || ! grep -q "^----- BEGIN DIFF [0-9a-f]* -----$" "$work/$name.out"; then
+    fail "$name: the first review carries no change section with its diff"
   else
-    ok "$name: a first review, and says so"
+    ok "$name: a first review, with the change and its diff, and says so"
   fi
 }
 
@@ -284,6 +306,60 @@ if [ "$head_source" = '${{ github.event.pull_request.head.sha }}' ]; then
 else
   fail "post_feedback: HEAD_SHA is '$head_source', not \${{ github.event.pull_request.head.sha }}"
 fi
+
+# A review Codex could not finish: its own marker, which no reader of the codex marker counts, and no
+# Blocking banner, whether it set `blocking` or not; what it found is still shown.
+for blocking in false true; do
+  inc_body="$(posted "{\"complete\": false, \"blocking\": $blocking, \"summary\": \"Did not read B.swift.\", \"findings\": [\"Apps/Client/A.swift:10 — found so far\"]}" "$head")" \
+    || { echo "post_feedback's script failed under node" >&2; exit 2; }
+  if [ "$(sed -n 1p <<<"$inc_body")" = "<!-- agent-review: codex-incomplete -->" ] \
+    && [ "$(sed -n 2p <<<"$inc_body")" = "<!-- agent-review-sha: $head -->" ] \
+    && ! grep -qF -- "$MARKER" <<<"$inc_body" && ! grep -qF -- "**Blocking" <<<"$inc_body" \
+    && grep -qF -- "Review incomplete — not a verdict." <<<"$inc_body" \
+    && grep -qF -- "- Apps/Client/A.swift:10 — found so far" <<<"$inc_body" \
+    && grep -qF -- "gh pr ready 7 --undo && gh pr ready 7" <<<"$inc_body"; then
+    ok "post_feedback: an incomplete review (blocking $blocking) goes under its own marker, no Blocking banner, its findings shown"
+  else
+    fail "post_feedback: the incomplete review (blocking $blocking) is not posted as one: $(head -c 400 <<<"$inc_body")"
+  fi
+done
+complete_body="$(posted '{"complete": true, "blocking": false, "summary": "Clean.", "findings": []}' "$head")"
+if [ "$(sed -n 1p <<<"$complete_body")" = "$MARKER" ] && ! grep -q "incomplete" <<<"$complete_body"; then
+  ok "post_feedback: a complete review is posted under the codex marker as before"
+else
+  fail "post_feedback: a complete review is not posted under the codex marker: $(head -c 200 <<<"$complete_body")"
+fi
+incomplete_body="$(posted '{"complete": false, "blocking": false, "summary": "Stopped.", "findings": []}' "$head")" \
+  || { echo "post_feedback's script failed under node" >&2; exit 2; }
+
+# --- redraft.yaml ----------------------------------------------------------------------------
+
+# Its script, run out of the workflow under node against a fake GitHub holding one comment: it sends
+# the PR back to draft for a blocking verdict of this head and for nothing else — not an incomplete
+# review, not a verdict whose finding quotes the marker or the banner.
+ruby -ryaml -e 'print YAML.load_file(ARGV[0]).fetch("jobs").fetch("redraft").fetch("steps")[0].fetch("with").fetch("script")' \
+  "$(dirname "$workflow")/redraft.yaml" > "$work/redraft.js" || { echo "could not read redraft.yaml's script" >&2; exit 2; }
+# redrafts <body> — prints `redrafted` or `left` for that one comment, posted during the run.
+redrafts() {
+  REDRAFT_BODY="$1" REDRAFT_SHA="$head" node -e '
+    const body = process.env.REDRAFT_BODY, sha = process.env.REDRAFT_SHA
+    const context = { repo: { owner: "samdu", repo: "topo" }, payload: { workflow_run: { id: 1, head_sha: sha, run_started_at: "2026-01-01T00:00:00Z", pull_requests: [{ number: 7 }] } } }
+    let drafted = false
+    const github = {
+      rest: { pulls: { get: async () => ({ data: { state: "open", draft: false, head: { sha }, node_id: "x" } }) }, issues: { listComments: "list" } },
+      paginate: async () => [{ user: { login: "github-actions[bot]" }, body, created_at: "2026-01-01T00:01:00Z" }],
+      graphql: async () => { drafted = true },
+    }
+    const core = { info: () => {} }
+    const run = new Function("context", "github", "core", "return (async () => {" + require("fs").readFileSync(process.argv[1], "utf8") + "})()")
+    run(context, github, core).then(() => console.log(drafted ? "redrafted" : "left"), (e) => { console.error(e); process.exit(1) })
+  ' "$work/redraft.js"
+}
+quoting='{"complete": false, "blocking": true, "summary": "Stopped.", "findings": ["it printed <!-- agent-review: codex --> and **Blocking — this merge is held"]}'
+case "$(redrafts "$(posted '{"blocking": true, "summary": "One.", "findings": ["a.swift:1 x"]}' "$head")")|$(redrafts "$(posted "$quoting" "$head")")|$(redrafts "$(posted '{"complete": true, "blocking": false, "summary": "Clean.", "findings": ["a.swift:1 quotes **Blocking — in passing"]}' "$head")")|$(redrafts "$(posted '{"blocking": true, "summary": "One.", "findings": ["a.swift:1 x"]}' "$reviewed")")" in
+  "redrafted|left|left|left") ok "redraft: a blocking verdict of this head redrafts; an incomplete review, a quoted banner and another head's verdict do not" ;;
+  *) fail "redraft: blocking|incomplete-quoting|clean-quoting|other-head gave $(redrafts "$(posted '{"blocking": true, "summary": "One.", "findings": ["a.swift:1 x"]}' "$head")")|$(redrafts "$(posted "$quoting" "$head")")" ;;
+esac
 
 # --- the checkout guard -----------------------------------------------------------------------
 
@@ -335,6 +411,36 @@ for paragraph in exhaustive platform; do
     fail "none: the first-review prompt does not carry the $paragraph paragraph whole"
   fi
 done
+# The change: the merge base of the base and the head, the PR's own files and not the base's.
+merge_base="$(git -C "$dev" merge-base "$base" "$head")"
+change="$(change_of none)"
+if ! grep -qF -- "\`git diff $merge_base $head\`" <<<"$change"; then
+  fail "none: the change does not name the diff against the merge base $merge_base: $(head -n 12 <<<"$change")"
+elif ! grep -qE '^  \+1 -0 [0-9]+ feature\.txt$' <<<"$change" || ! grep -qE '^  \+1 -0 [0-9]+ fix\.txt$' <<<"$change"; then
+  fail "none: the change does not list the PR's two files with their lines and sizes: $(head -n 20 <<<"$change")"
+elif grep -qE 'base-only\.txt|base-again\.txt' <<<"$change"; then
+  fail "none: the change lists a file only the base changed"
+elif ! grep -qF -- "It changes these
+2 files" <<<"$change"; then
+  fail "none: the change does not count the PR's two files"
+else
+  ok "none: the change names the merge base and lists the PR's own files, each with its lines and size"
+fi
+diff_none="$(section none DIFF)"
+if grep -qx -- "+feature, fixed" <<<"$diff_none" && grep -qx -- "+the second fix" <<<"$diff_none" \
+  && [ "$(grep -c '^diff --git' <<<"$diff_none")" = 2 ] && ! grep -q "did not fit" <<<"$change"; then
+  ok "none: a first review carries both files' diffs, whole"
+else
+  fail "none: the first review's diff is not both files whole: $diff_none"
+fi
+# Clauses matched across their line breaks: a newline in a `grep -F` pattern is two patterns.
+flat_none="$(tr '\n' ' ' <<<"$change" | tr -s ' ')"
+if grep -qF -- "cut at 10000 tokens (about 40 KB) unless you ask the command tool for more with \`max_output_tokens\`, up to 40000" <<<"$flat_none" \
+  && grep -qF -- "read anything larger in parts" <<<"$flat_none" && grep -qF -- "Every file in that list is part of what you review." <<<"$flat_none"; then
+  ok "none: a first review is told every file is its to read, and how to ask for a large output"
+else
+  fail "none: the reading rule is missing"
+fi
 if grep -qx "api --paginate repos/samdu/topo/issues/7/comments --jq .*" "$work/none.gh"; then
   ok "none: read this PR's issue comments"
 else
@@ -480,6 +586,109 @@ else
     fail "rereview: stderr does not name the review: $(cat "$work/rereview.err")"
   fi
 fi
+
+# An incomplete review is no verdict: never the baseline, never a round.
+{ echo "["; comment 'github-actions[bot]' "$body"; echo ","; comment 'github-actions[bot]' "$incomplete_body"; echo "]"; } > "$work/after-incomplete.json"
+run after-incomplete "$work/after-incomplete.json"
+if [ "$(cat "$work/after-incomplete.status")" = 0 ] && [ "$(section after-incomplete "PREVIOUS VERDICT")" = "$body" ] \
+  && grep -q "review round 2" "$work/after-incomplete.err"; then
+  ok "after-incomplete: the re-review builds on the complete verdict before the incomplete one, as round 2"
+else
+  fail "after-incomplete: did not build on the complete verdict as round 2: $(cat "$work/after-incomplete.err")"
+fi
+round_is after-incomplete ""
+{ echo "["; comment 'github-actions[bot]' "$incomplete_body"; echo ","; comment 'github-actions[bot]' "$incomplete_body"; echo "]"; } > "$work/only-incomplete.json"
+run only-incomplete "$work/only-incomplete.json"
+first_review only-incomplete "no previous Codex review"
+
+# A re-review lists the whole change and does not carry its diff: the change since is its diff.
+change="$(change_of rereview)"
+if grep -qE '^  \+1 -0 [0-9]+ feature\.txt$' <<<"$change" && grep -qE '^  \+1 -0 [0-9]+ fix\.txt$' <<<"$change" \
+  && ! grep -q "^----- BEGIN DIFF" "$work/rereview.out"; then
+  ok "rereview: lists the whole change, and carries no whole diff"
+else
+  fail "rereview: the change section is not the list alone: $change"
+fi
+flat_re="$(tr '\n' ' ' < "$work/rereview.out" | tr -s ' ')"
+if ! grep -qF -- "Every file in that list is part of what you review." <<<"$flat_re" \
+  && grep -qF -- "That list is the PR's whole change, for reference" <<<"$flat_re" \
+  && grep -qF -- "On this re-review \`complete\` means you read the change since whole" <<<"$flat_re"; then
+  ok "rereview: the list is reference, and complete means the change since read whole"
+else
+  fail "rereview: a re-review is asked to read the whole PR, or complete is not the change since's"
+fi
+
+# A diff over the bound: whole files while they fit, the rest named, never cut, the list whole.
+one="$(git -C "$dev" diff --no-color "$merge_base" "$head" -- feature.txt | wc -c | tr -d ' ')"
+run diff-bounded "$work/none.json" REVIEW_DIFF_LIMIT="$one"
+change="$(change_of diff-bounded)"
+diff_bounded="$(section diff-bounded DIFF)"
+if [ "$(cat "$work/diff-bounded.status")" = 0 ] && [ "$(grep -c '^diff --git' <<<"$diff_bounded")" = 1 ] \
+  && grep -qx -- "+feature, fixed" <<<"$diff_bounded" && ! grep -q "second fix" <<<"$diff_bounded" \
+  && grep -qx -- "  fix.txt" <<<"$change" && grep -qE '^  \+1 -0 [0-9]+ fix\.txt$' <<<"$change"; then
+  ok "diff-bounded: one file's diff whole, the other listed and named as left out"
+else
+  fail "diff-bounded: not bounded by whole files: $change"
+fi
+
+# A head the remote does not have: no change can be computed, so no prompt.
+run nohead "$work/none.json" HEAD_SHA="$(printf '%040d' 9 | tr 0 e)"
+if [ "$(cat "$work/nohead.status")" != 0 ] && [ ! -s "$work/nohead.out" ] && grep -q "::error::could not fetch" "$work/nohead.err"; then
+  ok "nohead: a head the remote lacks fails with no prompt, and says why"
+else
+  fail "nohead: status $(cat "$work/nohead.status"): $(cat "$work/nohead.err")"
+fi
+
+# Paths git allows that a line-and-tab reader would break: each is one file under its own name, its
+# diff counted and inline once.
+odd="$work/odd.git"
+git_ init -q --bare "$odd"
+git -C "$odd" config uploadpack.allowReachableSHA1InWant true
+oddev="$work/oddev"
+git_ clone -q "$odd" "$oddev" 2>/dev/null
+printf 'base\n' > "$oddev/base.txt"
+git_ -C "$oddev" add -A && git_ -C "$oddev" commit -qm "The base" && git_ -C "$oddev" push -q origin main
+odd_base="$(git -C "$oddev" rev-parse HEAD)"
+for f in $'\tlead.txt' $'trail.txt\t' $'new\nline.txt' 'plain.txt'; do printf 'content of a file\n' > "$oddev/$f"; done
+git_ -C "$oddev" add -A && git_ -C "$oddev" commit -qm "Odd paths" && git_ -C "$oddev" push -q origin HEAD:refs/pull/8/head
+odd_head="$(git -C "$oddev" rev-parse HEAD)"
+oddci="$work/oddci"
+git_ clone -q "$odd" "$oddci" 2>/dev/null
+git -C "$oddci" fetch -q origin refs/pull/8/head
+( cd "$oddci" && env PATH="$work/bin:$PATH" FAKE_GH_LOG="$work/odd.gh" FAKE_GH_PAGES="$work/none.json" PROMPT="$INSTRUCTIONS" PR_BODY="$DESCRIPTION" \
+    PR_NUMBER=8 HEAD_SHA="$odd_head" BASE_SHA="$odd_base" GITHUB_REPOSITORY=samdu/topo "$script" > "$work/odd.out" 2> "$work/odd.err" )
+echo "$?" > "$work/odd.status"
+change="$(change_of odd)"
+odd_diff="$(section odd DIFF)"
+if [ "$(cat "$work/odd.status")" = 0 ] && grep -qF "It changes these
+4 files" <<<"$change" \
+  && [ "$(grep -c '^diff --git' <<<"$odd_diff")" = 4 ] && [ "$(grep -c '^+content of a file$' <<<"$odd_diff")" = 4 ] \
+  && [ "$(sed -n 's/^  +1 -0 [1-9][0-9]* //p' <<<"$change" | LC_ALL=C sort | tr '\n' '|')" = "\$'\\tlead.txt'|\$'new\\nline.txt'|\$'trail.txt\\t'|plain.txt|" ] \
+  ; then
+  ok "odd-paths: a tab or a newline in a path is one file, named whole and quoted, its diff inline once"
+else
+  fail "odd-paths: status $(cat "$work/odd.status"), $(cat "$work/odd.err"): $change"
+fi
+
+# No change at all: a list of none, and an empty diff.
+( cd "$oddci" && env PATH="$work/bin:$PATH" FAKE_GH_LOG="$work/empty.gh" FAKE_GH_PAGES="$work/none.json" PROMPT="$INSTRUCTIONS" PR_BODY="$DESCRIPTION" \
+    PR_NUMBER=8 HEAD_SHA="$odd_base" BASE_SHA="$odd_base" GITHUB_REPOSITORY=samdu/topo "$script" > "$work/empty.out" 2> "$work/empty.err" )
+if [ "$?" = 0 ] && grep -qF "It changes these
+0 files" <<<"$(change_of empty)" && [ -z "$(section empty DIFF)" ]; then
+  ok "empty: no change is a list of none and an empty diff"
+else
+  fail "empty: $(cat "$work/empty.err")"
+fi
+
+# The two cap counts are given the PR head, or the bound on incomplete reviews of a head is off.
+for step in "review_cap|Count the Codex verdicts on this PR" "post_feedback|Recount the Codex verdicts before posting"; do
+  # shellcheck disable=SC2016 # the literal expression, not a shell one
+  if [ "$(step_value "${step%%|*}" "${step#*|}" env HEAD_SHA)" = '${{ github.event.pull_request.head.sha }}' ]; then
+    ok "${step%%|*}: the cap count is given HEAD_SHA, the PR head"
+  else
+    fail "${step%%|*}: the cap count is not given the PR head as HEAD_SHA"
+  fi
+done
 
 # --- the fence and the bounds -----------------------------------------------------------------
 
