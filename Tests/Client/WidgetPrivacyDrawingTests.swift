@@ -33,8 +33,11 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
     static func pixels(_ node: WidgetNode, redacted: Bool) throws -> [UInt8] {
         let context = WidgetContext(slot: "private", revision: 1, family: .systemSmall, images: ["photo": photo], now: Date(timeIntervalSince1970: 0))
         let surface = Surface.drawn(node: node, context: context, tint: nil, tap: nil)
+        // On the container's colour, as the extension draws it, so no picture is empty: a renderer
+        // handed nothing to draw is no evidence of what a node hid.
         let view = SurfacePresentation(surface: surface)
             .frame(width: size.width, height: size.height)
+            .background(SurfacePresentation.containerColor(surface))
             .redacted(reason: redacted ? .privacy : [])
             .environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: view)
