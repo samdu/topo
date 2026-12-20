@@ -520,9 +520,11 @@ struct CaptionWindow: Equatable {
     /// end, is cut at its middle, and the words settled are those before the decode's boundary
     /// nearest that middle, among the first `ready` words', when that boundary lies inside the
     /// run. A decode shares a pause out between the words either side of it, so a boundary inside
-    /// the run is the pause's, and one outside it is another's. With no such run, nil, unless the
-    /// window is out of time (`anyway`): then the quietest `pause` of it, and the boundary
-    /// nearest that.
+    /// the run is the pause's, and one outside it is another's. A run the window opens on is the
+    /// quiet before its first word, and no seam. With no such run, nil, unless the window is out
+    /// of time (`anyway`): then the quietest `pause` centred at or after the first word's
+    /// boundary, so the cut never comes before the first word settled, and the boundary nearest
+    /// that.
     static func seam(_ words: [HeardWord], ready: Int, heardFor: TimeInterval,
                      audio: [Float], anyway: Bool = false) -> (words: Int, at: Int)? {
         let rate = Double(Ear.rate)
@@ -544,7 +546,7 @@ struct CaptionWindow: Equatable {
             at += step
         }
         if let from = quietFrom { runs.append(from..<at) }
-        for run in runs.reversed() where run.count >= pause {
+        for run in runs.reversed() where run.count >= pause && run.lowerBound > 0 {
             let middle = Double(run.lowerBound + run.upperBound) / 2 / rate
             let boundary = nearest(middle)
             if boundary.at * rate >= Double(run.lowerBound), boundary.at * rate <= Double(run.upperBound) {
@@ -553,7 +555,7 @@ struct CaptionWindow: Equatable {
         }
         guard anyway else { return nil }
         var quietest: (at: Int, level: Float)?
-        at = 0
+        at = max(0, Int(boundaries[0].at * rate) - pause / 2)
         while at + pause <= limit {
             let level = HeadRepair.rms(audio[at..<(at + pause)])
             if quietest == nil || level < quietest!.level { quietest = (at + pause / 2, level) }

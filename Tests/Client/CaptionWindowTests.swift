@@ -133,6 +133,39 @@ final class CaptionWindowTests: XCTestCase {
         XCTAssertEqual(drawn.split(separator: " ").count, words.count, "settling dropped or doubled a word")
     }
 
+    /// The quiet a window opens on is no seam, even when the decode has run its first word back
+    /// into it far enough to put a boundary there: the word's sound is after it.
+    func testTheQuietAWindowOpensOnIsNoSeam() {
+        let sounds = (0..<24).map { HeardWord(text: "w\($0)", start: 0.6 + 0.5 * Double($0), end: 1.1 + 0.5 * Double($0)) }
+        var heard = sounds
+        heard[0] = HeardWord(text: "w0", start: 0, end: 0.3)
+        heard[1] = HeardWord(text: "w1", start: 0.3, end: 1.6)
+        XCTAssertNil(CaptionWindow.seam(heard, ready: 12, heardFor: 12, audio: Self.sound(sounds, seconds: 12)),
+                     "the quiet before the first word was taken for a pause")
+    }
+
+    /// A window out of time that opens on quiet, as a press does and as every window after a
+    /// seam does, is cut after its first word, not in the quiet before it, which would settle that
+    /// word ahead of its sound for the next glance to hear again; and the next glance is cut on.
+    func testAWindowOutOfTimeOpeningOnQuietIsCutAfterItsFirstWord() {
+        let words = (0..<26).map { HeardWord(text: "w\($0)", start: 0.4 + 0.5 * Double($0), end: 0.4 + 0.5 * Double($0) + 0.5) }
+        let audio = Self.sound(words, seconds: 15)
+        var caption = CaptionWindow()
+        var drawn = ""
+        for count in [13 * Ear.rate, 14 * Ear.rate] {
+            let window = caption.window(of: count)
+            let from = Double(window.lowerBound) / Double(Ear.rate)
+            let to = Double(window.upperBound) / Double(Ear.rate)
+            let heard = words.filter { min($0.end, to) - max($0.start, from) >= 0.1 && $0.end <= to }
+                .map { HeardWord(text: $0.text, start: max(0, $0.start - from), end: $0.end - from) }
+            drawn = caption.heard(Glimpse(text: "", words: heard), over: window, audio: Array(audio[window]))
+            XCTAssertGreaterThan(Double(caption.from) / Double(Ear.rate), 0.9,
+                                 "the window was cut at \(Double(caption.from) / Double(Ear.rate)) s, before its first word ended")
+        }
+        XCTAssertEqual(Array(drawn.split(separator: " ").prefix(3)), ["w0", "w1", "w2"],
+                       "the first words were doubled or lost: \(drawn.prefix(40))")
+    }
+
     /// A glance held up past the margin decodes the last window, never the whole of what waited.
     func testALateGlanceDecodesTheLastWindowAlone() {
         var caption = CaptionWindow()
