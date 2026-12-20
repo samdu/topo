@@ -1,6 +1,12 @@
 # The chat screen
 
-The transcript, the row the next turn is written in, the badge and settings sheet, and the composer. Every value these draw with is a field of `Look` (`Apps/Shared/Look.swift`), and CLAUDE.md's *Where the risk lives* says what a literal in a view costs. Topo on the glass is `docs/mascot.md`; the look as a document in the vault is `docs/memory.md`.
+The transcript, the row the next turn is written in, the badge and settings sheet, and the composer. Every value these draw with is a field of `Look` (`Apps/Shared/Look.swift`), reached from the environment and never written inline, since a literal is a value the mind cannot reach. Topo on the glass is `docs/mascot.md`; the look as a document in the vault is `docs/memory.md`.
+
+## Invariants
+
+- Nothing after sign-in is decided before `Harness.hasRead`: a read that threw is no read, and `Harness.adopt` clears it, so the first-run question is never asked over a returning person's log. *The transcript*
+- Every word of a reply in the log reaches the screen: a failed parse or a run in no block is drawn as plain text. *The transcript*
+- A reply's one tap target is a web link's own run (`Markdown.opens`), hit-tested by `Text` alone and opened through the environment's `openURL`. *The transcript*
 
 ## The transcript
 
