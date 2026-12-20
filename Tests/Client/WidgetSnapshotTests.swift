@@ -603,8 +603,8 @@ final class WidgetSnapshotTests: XCTestCase {
     private static let still = Date(timeIntervalSince1970: 1_907_150_400)
 
     /// #1056 itself: `topo widget example`'s medium widget, drawn whole at the medium size. The
-    /// ink "19°" adds is apart from the ink each drawn x label adds, and "06" and "24", which it
-    /// is nowhere near, are drawn. Which labels are drawn is said in the log.
+    /// ink "19°" adds is apart from the ink each drawn x label adds, and the labels drawn are
+    /// exactly "06", "18" and "24": both sides of its dot meet "12", which alone is not drawn.
     func testTheExamplesMarkerPrintsOverNoLabel() throws {
         let document = WidgetDocument.read(WidgetSlotEdits.example).document
         let tree = try XCTUnwrap(document.tree(for: .systemMedium))
@@ -626,8 +626,8 @@ final class WidgetSnapshotTests: XCTestCase {
                 drawn.append(label.text)
                 XCTAssertFalse(ChartMarks.overlap(ink, words), "19° at \(words) prints over \(label.text) at \(ink)")
             }
-            if index == 0 || index == chart.x.labels.count - 1 { XCTAssertFalse(ink.isNull, "\(label.text) was not drawn") }
         }
+        XCTAssertEqual(drawn, ["06", "18", "24"], "the labels drawn beside 19°")
         print("EXAMPLE-LABELS: drawn \(drawn), words at \(words)")
     }
 
