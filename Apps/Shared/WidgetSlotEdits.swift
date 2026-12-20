@@ -53,6 +53,10 @@ struct WidgetSlotEdits: Sendable {
     var unexpect: @Sendable (_ slots: [String]) async -> Void = { _ in }
 
     static let imageBytes = 512 * 1024
+    /// Held while an image call judges a slot's images and writes one, so two image calls in this
+    /// process cannot both pass against the images as they were before either wrote. Images a
+    /// record brings from another device are written apart, and are not judged (#1021).
+    private static let imageWrites = NSLock()
     static let imagePixels = 1024
     static let imageTypes: Set<String> = [UTType.png.identifier, UTType.jpeg.identifier, UTType.heic.identifier]
 
@@ -321,15 +325,40 @@ struct WidgetSlotEdits: Sendable {
         } catch {
             return refused(error.localizedDescription)
         }
+        if let refusal = Self.archiveRefusal(name: name, png: png.count, slot: slot, store: store) { return refused(refusal) }
         if let refused = await expecting([slot], .image(name)) { return refused }
-        do {
-            try store.writeImage(png, slot: slot, name: name)
-        } catch {
+        // Judged again with the write, under one lock: another call may have written the slot
+        // while this one waited on `expecting`.
+        let written: Result<String?, Error> = Self.imageWrites.withLock {
+            let names = store.imageNames(slot: slot)
+            if !names.contains(name), names.count >= WidgetDocument.imageLimit {
+                return .success("\(slot) holds \(WidgetDocument.imageLimit) images already")
+            }
+            if let refusal = Self.archiveRefusal(name: name, png: png.count, slot: slot, store: store) { return .success(refusal) }
+            return Result { try store.writeImage(png, slot: slot, name: name); return nil }
+        }
+        switch written {
+        case .success(nil): break
+        case .success(let refusal?):
+            await unexpect([slot])
+            return refused(refusal)
+        case .failure(let error):
             await unexpect([slot])
             return .failed("topo: the image could not be written: \(error.localizedDescription)\n")
         }
         await changed([slot], .image(name))
         return .ok("image: \(slot)/\(name)\n")
+    }
+
+    /// Why an image kept as `png` bytes may not be the slot's `name`: with the slot's other images
+    /// it comes to more than `WidgetArchive.imageBudget`. WidgetKit archives each image a widget
+    /// draws once, at the bytes of the PNG kept, whatever the size it was given in.
+    static func archiveRefusal(name: String, png: Int, slot: String, store: SurfaceStore) -> String? {
+        let others = store.imageNames(slot: slot).filter { $0 != name }
+            .reduce(0) { $0 + (store.imageData(slot: slot, name: $1)?.count ?? 0) }
+        guard others + png > WidgetArchive.imageBudget else { return nil }
+        let besides = others == 0 ? "" : ", and with the slot's other images (\(WidgetArchive.megabytes(others))) \(WidgetArchive.megabytes(others + png))"
+        return "\(name) is kept as a PNG of \(WidgetArchive.megabytes(png))\(besides), past the \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) a slot's images may come to: WidgetKit archives a widget's images in its timeline and draws a widget whose timeline passes \(WidgetArchive.megabytes(WidgetArchive.ceiling)) as a blank box. A smaller picture, or one with fewer colours (a photo's PNG is many times its JPEG), fits"
     }
 
     /// The image in the open file `file`, which `path` names, re-encoded as PNG: judged by its
@@ -455,7 +484,10 @@ struct WidgetSlotEdits: Sendable {
     document has no controls, images, tap, until or relevant: the set document's tap and until stand.
     A host on the tailnet answers only while Tailscale is up on the phone. topo widget poll SLOT off stops it.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
-    text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
+    text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family), \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) of kept PNGs a slot,
+    and a family's timeline archive, estimated, \(WidgetArchive.megabytes(WidgetArchive.budget)): WidgetKit draws past \(WidgetArchive.megabytes(WidgetArchive.ceiling)) a blank box. A mark or a
+    minutes text has the tree counted at \(WidgetArchive.entryLimit) entries, each drawn whole, so gauges (the heaviest node), chart lines and words beside
+    one count \(WidgetArchive.entryLimit) times over; what passes is cut with a note.
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
     {"kind": "run", "topo": [...]} runs any one topo call with no turn, judged at set by its tool's own reader;
     {"kind": "request", "method": "POST", "url": "http://…", "headers": {"Authorization": "${secret:NAME}"}, "body": "…"}
