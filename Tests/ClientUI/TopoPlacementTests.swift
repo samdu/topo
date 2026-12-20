@@ -186,6 +186,72 @@ final class TopoPlacementTests: XCTestCase {
         app.terminate()
     }
 
+    /// Scrolled far up a long transcript, the way back to the newest turn is offered in the pane,
+    /// beside the way to the keyboard; a press on it takes the transcript to its end, where it was
+    /// before the scroll, and it goes. The scroll tells the chat of the line once each way, however
+    /// many frames it took (`ChatReport.jumpCrossings`). The look's line is a quarter of a screen,
+    /// so the fixture is long enough to cross it.
+    func testTheWayBackAppearsFarUpAndTakesTheTranscriptToItsEnd() throws {
+        let app = ChatReading.launch(transcript: "full", tuning: "", look: #"{"composer": {"jumpScreens": 0.25}}"#)
+        XCTAssertTrue(ChatReading.microphone(app).waitForExistence(timeout: 60))
+        let jump = app.buttons["composer-jump"]
+        let transcript = app.scrollViews.firstMatch
+        // A fixture is drawn from its top, so up the screen first, until the transcript's end stops
+        // coming up it: at most eight swipes, more than the fixture's length takes.
+        let launched = try settled(app)
+        var end = launched
+        var swipes = 0
+        for _ in 0..<8 {
+            transcript.swipeUp(velocity: .fast)
+            swipes += 1
+            let now = try settled(app)
+            if abs(now - end) < 0.5 { break }
+            end = now
+        }
+        let atEnd = "launched at \(launched), the end at \(end) after \(swipes) swipes, scroll view \(transcript.frame)"
+        // The content's end comes up the screen as the transcript goes down it, or it was there.
+        XCTAssertLessThanOrEqual(end, launched + 0.5, "the swipes took the transcript the wrong way: \(atEnd)")
+        let gone = NSPredicate(format: "exists == false")
+        if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10) != .completed {
+            ChatReading.attach(app, "offered at the end", to: self)
+            XCTFail("offered at the end: \(atEnd), the mark at \(jump.frame)")
+        }
+        let crossings = try XCTUnwrap(ChatReading.chat(app)?.jumpCrossings, "the chat reports no crossings")
+
+        // Down the screen, twice: the transcript goes back to its top.
+        transcript.swipeDown(velocity: .fast)
+        transcript.swipeDown(velocity: .fast)
+        XCTAssertTrue(jump.waitForExistence(timeout: 10), "not offered at the top")
+        XCTAssertEqual(jump.label, "Jump to the newest message")
+        XCTAssertGreaterThan(try settled(app), end + 100, "the transcript did not go up")
+        let keyboard = app.buttons["Type instead"]
+        XCTAssertGreaterThan(jump.frame.minX, keyboard.frame.maxX - 0.5, "not beside the way to the keyboard")
+        XCTAssertEqual(jump.frame.midY, keyboard.frame.midY, accuracy: 0.5, "not on the flank's line")
+
+        jump.tap()
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10), .completed,
+                       "still offered after the press")
+        // `scrollTo` with the bottom anchor rests the newest turn at the bottom edge; a swipe rests
+        // past it by the stack's own padding under it, the phone's 14 points.
+        XCTAssertEqual(try settled(app), end, accuracy: 16, "the press did not take the transcript to its end")
+        XCTAssertEqual(ChatReading.chat(app)?.jumpCrossings, crossings + 2,
+                       "the scroll told the chat of something other than the line, once each way")
+        app.terminate()
+    }
+
+    /// Where the transcript's content ends once it has stopped moving: the same over half a second.
+    private func settled(_ app: TopoApplication) throws -> Double {
+        var last = ChatReading.chat(app)?.contentBottom
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let now = ChatReading.chat(app)?.contentBottom
+            if let now, let was = last, abs(now - was) < 0.5 { return now }
+            last = now
+        }
+        return try XCTUnwrap(last, "the chat reports no scroll")
+    }
+
     // MARK: Helpers
 
     /// On the glass: the engine's shelf — 68 art pixels below his box's top at a scale of 1 — on
