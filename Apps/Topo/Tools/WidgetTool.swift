@@ -36,6 +36,8 @@ struct WidgetTool: Tool {
     static let imageBytes = WidgetSlotEdits.imageBytes
     static let imagePixels = WidgetSlotEdits.imagePixels
     static let example = WidgetSlotEdits.example
+    /// The preview's last line: a picture the mind only Reads is one the person never sees.
+    static let showThem = "show: the person sees a picture only when your reply carries it as ![caption](path), one for each that matters; one you only Read is not shown"
 
     let name = "widget"
     let summary = "the person's home-screen and lock-screen widgets: design one, wire its controls, see what was tapped"
@@ -226,6 +228,7 @@ struct WidgetTool: Tool {
         lines += drawn.blank
         lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }
         lines += judging
+        lines.append(WidgetTool.showThem)
         let said = lines.joined(separator: "\n") + "\n"
         return judged.notes.isEmpty && drawn.blank.isEmpty ? .ok(said) : .refused(said)
     }
