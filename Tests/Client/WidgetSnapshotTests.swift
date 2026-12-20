@@ -620,8 +620,9 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertFalse(words.isNull, "the example's marker draws no words")
         var drawn: [String] = []
         for (index, label) in chart.x.labels.enumerated() {
-            // The ink this label adds to the whole widget: none where it is not drawn.
-            let ink = try added(in: with { _ in }, past: with { $0.x.labels.remove(at: index) }, family: .systemMedium, size: medium)
+            // The ink this label's words add to the whole widget, its tick kept in both (a label of a
+            // space draws no ink): none where it is not drawn.
+            let ink = try added(in: with { _ in }, past: with { $0.x.labels[index].text = " " }, family: .systemMedium, size: medium)
             if !ink.isNull {
                 drawn.append(label.text)
                 XCTAssertFalse(ChartMarks.overlap(ink, words), "19° at \(words) prints over \(label.text) at \(ink)")
