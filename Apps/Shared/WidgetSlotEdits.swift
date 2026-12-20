@@ -302,6 +302,8 @@ struct WidgetSlotEdits: Sendable {
     on a locked phone the system hides it and its labels and layout stay (a stack's mark covers what is in it; a
     chart is hidden whole, its axis labels kept). On a Home Screen family it hides only where the system draws
     that family locked, which set says on an advice: line.
+    "accent": true on the same kinds marks the hero: a tinted or clear Home Screen and an accented watch face draw it
+    in the accent and the rest as secondary, by alpha alone, so two colours in one group read the same (set advises).
     Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, chart, topo, spacer, divider, button, toggle, link.
     A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
     that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say. Its
