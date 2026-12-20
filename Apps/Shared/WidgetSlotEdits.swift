@@ -297,7 +297,7 @@ struct WidgetSlotEdits: Sendable {
     which slot a placed widget shows; one with none picked shows the default.
     Families: \(WidgetFamilyName.allCases.filter { $0 != .accessoryCorner }.map(\.rawValue).joined(separator: ", ")).
     A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
-    Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them unmarked.
+    Lock-screen families (the accessory ones) show on a locked phone.
     "private": true on a text, glyph, image, gauge, progress, shape, chart or stack marks its value the person's:
     where the system redacts a locked phone's widgets, which the person's settings decide (Allow Access When
     Locked), it is hidden and its labels and layout stay (a stack's mark covers what is in it; a chart is hidden
