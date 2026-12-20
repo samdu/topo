@@ -1378,7 +1378,7 @@ final class WidgetReader {
         case "divider": made = .divider
         default: made = control(.init(rawValue: kind)!, fields, depth: depth)
         }
-        if let kept = made { made = marks(kept, fields) } else { fields.skip(["private"]) }
+        if let kept = made { made = marks(kept, fields) } else { fields.skip(["private", "accent"]) }
         fields.finish()
         if made != nil { nodes += 1 }
         return made

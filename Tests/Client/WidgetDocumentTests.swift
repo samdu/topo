@@ -136,6 +136,9 @@ final class WidgetDocumentTests: XCTestCase {
         let topo = read(#"{"kind": "topo", "accent": true}"#)
         XCTAssertEqual(topo.notes, ["families.systemSmall.accent is not read on a topo; mark the node that draws the hero"])
         XCTAssertNotNil(topo.document.families[.systemSmall])
+        let dropped = read(#"{"kind": "vstack", "children": [{"kind": "image", "name": "Not A Name", "accent": true}]}"#)
+        XCTAssertEqual(dropped.notes.count, 1, "\(dropped.notes)")
+        XCTAssertFalse(dropped.notes.contains { $0.contains("accent") }, "\(dropped.notes)")
     }
 
     /// The accented group is a node's own mark or a stack's above it, and nothing else.
