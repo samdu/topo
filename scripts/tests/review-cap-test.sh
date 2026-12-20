@@ -13,6 +13,11 @@
 #   - with the `second-chance` label, three and four are `capped=false` and five is `capped=true`,
 #     with a cap comment at five posted beside the one at three, saying the second chance is spent;
 #     and six is capped too, so no grant reaches a sixth round;
+#   - a review Codex could not finish (`<!-- agent-review: codex-incomplete -->`) is no verdict: two
+#     verdicts and any number of incomplete reviews is `capped=false`; given HEAD_SHA, one incomplete
+#     review of that head is `capped=false` and two are `capped=true`, with one comment posted under
+#     the cap's marker naming the head (`<!-- topo-review-stalled-at: <sha> -->`) and none when the
+#     bot has posted it already; incomplete reviews of other heads do not count against this one;
 #   - a cap comment that cannot be posted, comments that cannot be read, and labels that cannot be
 #     read after the retries each exit nonzero with no `capped` line and an `::error::` on stderr, so
 #     the step fails and nothing reads the cap; a label read that fails once is tried again.
@@ -148,6 +153,45 @@ expect granted-six true 0
 
 run ungranted-five "$work/granted-five-said.json" FAKE_GH_LABELS=automerge
 expect ungranted-five true 0
+
+# incomplete <sha digit> — the bot's incomplete review of that head.
+INCOMPLETE='<!-- agent-review: codex-incomplete -->'
+incomplete() { comment 'github-actions[bot]' "$INCOMPLETE
+<!-- agent-review-sha: $(printf '%040d' "$1") -->
+### Codex review incomplete"; }
+H="$(printf '%040d' 9)"
+
+verdicts "$work/two-and-incompletes.json" 2 "$(incomplete 3)" "$(incomplete 4)" "$(incomplete 5)"
+run two-and-incompletes "$work/two-and-incompletes.json"
+expect two-and-incompletes false 0
+
+verdicts "$work/stall-one.json" 2 "$(incomplete 9)" "$(incomplete 8)"
+run stall-one "$work/stall-one.json" HEAD_SHA="$H"
+expect stall-one false 0
+
+verdicts "$work/stall-two.json" 1 "$(incomplete 9)" "$(incomplete 8)" "$(incomplete 9)"
+run stall-two "$work/stall-two.json" HEAD_SHA="$H"
+expect stall-two true 1
+posted="$(jq -r . "$work/stall-two.posts" 2>/dev/null)"
+if [ "$(head -n 1 <<<"$posted")" = "$CAP_MARKER" ] && [ "$(sed -n 2p <<<"$posted")" = "<!-- topo-review-stalled-at: $H -->" ] \
+  && ! grep -qF -- "$MARKER" <<<"$posted" && grep -q "could not finish a review of 0000000 2 times" <<<"$posted" \
+  && grep -q "No round was counted" <<<"$posted"; then
+  ok "stall-two: the notice opens with the cap's marker and the head, never the codex one, and says no round was counted"
+else
+  fail "stall-two: the notice is not as it should be: $posted"
+fi
+
+verdicts "$work/stall-said.json" 1 "$(incomplete 9)" "$(incomplete 9)" "$(comment 'github-actions[bot]' "$CAP_MARKER
+<!-- topo-review-stalled-at: $H -->
+### Codex could not finish this head")"
+run stall-said "$work/stall-said.json" HEAD_SHA="$H"
+expect stall-said true 0
+
+run stall-other-head "$work/stall-two.json" HEAD_SHA="$(printf '%040d' 8)"
+expect stall-other-head false 0
+
+run stall-no-head "$work/stall-two.json"
+expect stall-no-head false 0
 
 run post-fails "$work/three.json" FAKE_GH_POST_FAIL=1
 expect_error post-fails "could not post the review-cap comment.*HTTP 403"
