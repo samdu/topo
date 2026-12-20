@@ -51,6 +51,11 @@ struct NotifyTool: Tool {
     /// The notices' taps the app has kept (`NoticeTaps`), oldest first; nil where the process has
     /// no app group, which keeps none, so that is never said as no tap.
     var taps: @Sendable () -> [SurfaceStore.NoticeTap]? = { SurfaceStore.shared()?.noticeTaps() }
+    /// Whether `--action` and `--unlock` are refused (`NoticeButtons.held`); the suites set it to
+    /// reach the buttons' own path.
+    var buttonsHeld: Bool = NoticeButtons.held
+
+    static let heldRefusal = "notification buttons are held until next sprint, when the watch can answer; send it without --action and --unlock"
 
     /// Every id Topo schedules starts with this, and only those are listed or cancelled.
     static let prefix = "topo-"
@@ -71,6 +76,7 @@ struct NotifyTool: Tool {
     characters. The buttons show when the notification is pressed open. A tap on one answers
     nothing and runs nothing: the phone keeps a line saying it was pressed, which taps lists.
     --unlock sets every button's unlock flag: on the phone a tap asks for it to be unlocked first.
+    --action and --unlock are refused in every build: a notice's buttons are held until the watch can answer.
     settings and taps ask for no permission.
 
     DATE is 2026-09-27T14:30 (the phone's time zone) or 2026-09-27T14:30:00-07:00.
@@ -169,6 +175,9 @@ struct NotifyTool: Tool {
         case let title? where (1...2).contains(parsed.words.count) && !title.isEmpty:
             guard parsed.options["at"] == nil || parsed.options["in"] == nil else { throw Misuse("notify takes --at or --in, not both") }
             let body = parsed.words.count == 2 ? parsed.words[1] : nil
+            if buttonsHeld, parsed.values["action"] != nil || parsed.flags.contains("unlock") {
+                throw ToolFailure(Self.heldRefusal)
+            }
             let buttons = try Self.buttons(parsed.values["action"] ?? [], unlock: parsed.flags.contains("unlock"))
             if let at = try PhoneTool.date(parsed.options["at"], "--at") {
                 guard at.date > now() else { throw ToolFailure("--at \(parsed.options["at"]!) has passed", status: ToolReply.usage) }
