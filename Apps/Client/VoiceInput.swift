@@ -658,22 +658,29 @@ final class VoiceInput {
         startCaptions(for: mine)
     }
 
-    /// The caption on the ear's path: every `glanceEvery`, the audio so far decoded bare, once
-    /// there is a second of it and something new has arrived since the last glance.
+    /// The caption on the ear's path: every `glanceEvery`, once there is a second of audio and
+    /// something new has arrived since the last glance, the caption's window of it decoded bare
+    /// (`CaptionWindow`): never more than one window of the model's however long the press runs,
+    /// so a glance at a minute costs what one at ten seconds does and holds no more.
     private func startCaptions(for mine: Int) {
         guard glancing else { return }
         captioner = Task { [weak self] in
             var seen = 0
+            var caption = CaptionWindow()
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.glanceEvery)
                 guard let self, self.generation == mine, self.listening, !self.ending else { return }
                 // Behind the lock nobody reads a caption: the conversation stops the glances.
                 guard self.glancing else { continue }
-                let samples = self.sink.peek()
-                guard samples.count > seen, samples.count > Ear.rate else { continue }
-                seen = samples.count
-                guard let heard = try? await self.ear.glance(samples),
-                      self.generation == mine, !heard.isEmpty else { continue }
+                let (after, end) = self.sink.peek(from: caption.from)
+                guard end > seen, end > Ear.rate else { continue }
+                seen = end
+                let window = caption.window(of: end)
+                let audio = Array(after.suffix(window.count))
+                guard let glimpse = try? await self.ear.glance(audio),
+                      self.generation == mine else { continue }
+                let heard = caption.heard(glimpse, over: window, audio: audio)
+                guard !heard.isEmpty else { continue }
                 self.text = heard
             }
         }
@@ -734,7 +741,7 @@ final class VoiceInput {
         // (`TOPO_DEBUG_EAR`, which the microphone suite sets): a debug build used by hand
         // decodes once.
         if ProcessInfo.processInfo.environment[DebugRun.earVariable] != nil {
-            capture.bare = (try? await ear.glance(samples)) ?? ""
+            capture.bare = (try? await ear.glance(samples))?.text ?? ""
         }
         #endif
         guard generation == mine else { ending = false; return "" }

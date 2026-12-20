@@ -14,11 +14,19 @@ final class CountingEar: SpeechEngine, @unchecked Sendable {
 
     var decodes: Int { lock.withLock { count } }
 
+    /// How many samples each caption glance was handed, in order.
+    private var glanced: [Int] = []
+    var glances: [Int] { lock.withLock { glanced } }
+
     func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {}
     func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String {
         lock.withLock { count += 1 }
         return hears
+    }
+    func glimpse(_ samples: [Float]) async throws -> Glimpse {
+        lock.withLock { glanced.append(samples.count) }
+        return Glimpse(text: try await transcribe(samples, boosted: false), words: [])
     }
 }
 
@@ -191,6 +199,21 @@ final class KeptInputTests: XCTestCase {
     override func tearDown() {
         UIApplication.shared.isIdleTimerDisabled = false
         super.tearDown()
+    }
+
+    // MARK: The caption's window
+
+    /// A press whose sink already holds more than a window has its caption glance at the last
+    /// window alone (`CaptionWindow.longest`), not at everything said so far (#1067).
+    func testACaptionGlanceIsHandedOneWindowAtMost() async {
+        let (rig, _) = await rig()
+        let opened = await rig.voice.reopen(as: .chat)
+        XCTAssertTrue(opened, "the microphone did not open: \(rig.voice.refusal ?? "")")
+        for _ in 0..<20 { utterance(into: rig.voice.sink) }
+        await settle("a caption glance") { !rig.ear.glances.isEmpty }
+        _ = await rig.voice.end(as: .chat)
+        XCTAssertEqual(rig.ear.glances.first, CaptionWindow.longest,
+                       "a glance at 30 s of audio was handed \(rig.ear.glances) samples")
     }
 
     // MARK: Nothing the kept input hears reaches anything
