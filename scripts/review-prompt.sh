@@ -96,7 +96,7 @@ if ! out="$(git fetch --no-tags --quiet "$REMOTE" "$HEAD_SHA" "$BASE_SHA" 2>&1)"
   exit 1
 fi
 if ! merge_base="$(git merge-base "$BASE_SHA" "$HEAD_SHA" 2>/dev/null)"; then
-  log "::error::$HEAD_SHA and $BASE_SHA have no merge base in the checkout, so the PR's change is unknown; re-run the job"
+  log "::error::$HEAD_SHA and $BASE_SHA have no merge base in the checkout, so the PR's change is unknown: a branch with no history in common with its base is not reviewed"
   exit 1
 fi
 diff_tag="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
@@ -104,14 +104,27 @@ diff_tag="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 # the_change <inline: yes|no> — every file the PR changes against the merge base, with its added and
 # removed lines and its diff's size, then (inline=yes) the diffs themselves, whole files in that
 # order while they fit in DIFF_LIMIT bytes. A file that does not fit is named as left out, never cut,
-# so nothing in the list is half-shown: the reviewer reads those by path, in parts.
+# so nothing in the list is half-shown: the reviewer reads those by path, in parts. Paths are read
+# NUL-delimited and split on the first two tabs alone, so a path holding a tab, a newline or leading
+# whitespace is one file under its own name (shown quoted, `$'…'`, when it holds a control character);
+# a count that is not a number, or a `git diff` that fails, exits 1 with an `::error::`.
 the_change() {
-  local inline="$1" files inline_diff added removed path size total=0 left=""
-  files="$(mktemp)"; inline_diff="$(mktemp)"
-  git diff --no-renames --numstat -z "$merge_base" "$HEAD_SHA" | while IFS=$'\t' read -r -d '' added removed path; do
-    size="$(git diff --no-renames --no-color --no-ext-diff "$merge_base" "$HEAD_SHA" -- ":(literal)$path" | wc -c | tr -d ' ')"
-    printf '%s\t%s\t%s\t%s\n' "$added" "$removed" "$size" "$path"
-  done > "$files"
+  local inline="$1" numstat inline_diff rec added removed path size shown total=0 left="" i
+  local -a adds=() dels=() paths=() sizes=()
+  numstat="$(mktemp)"; inline_diff="$(mktemp)"
+  change_fails() { log "::error::$1, so the PR's change is unknown; re-run the job"; rm -f "$numstat" "$inline_diff"; exit 1; }
+  git diff --no-renames --numstat -z "$merge_base" "$HEAD_SHA" > "$numstat" 2>/dev/null \
+    || change_fails "git diff $merge_base $HEAD_SHA failed"
+  while IFS= read -r -d '' rec; do
+    added="${rec%%$'\t'*}"; rec="${rec#*$'\t'}"
+    removed="${rec%%$'\t'*}"; path="${rec#*$'\t'}"
+    [[ "$added" =~ ^([0-9]+|-)$ && "$removed" =~ ^([0-9]+|-)$ && -n "$path" ]] \
+      || change_fails "git diff --numstat answered a line that is not a count, a count and a path"
+    size="$(git diff --no-renames --no-color --no-ext-diff "$merge_base" "$HEAD_SHA" -- ":(literal)$path" | wc -c | tr -d ' ')" \
+      || change_fails "git diff of one file failed"
+    [[ "$size" =~ ^[0-9]+$ ]] || change_fails "a file's diff has no size"
+    adds+=("$added"); dels+=("$removed"); paths+=("$path"); sizes+=("$size")
+  done < "$numstat"
   cat <<EOF
 
 ----- THE CHANGE -----
@@ -120,20 +133,23 @@ The checkout is the PR merged into its base branch: the whole tree as it
 would land, with the repository's full history. The PR's change is
 \`git diff $merge_base $HEAD_SHA\` ($merge_base is the merge base of the
 base branch at $BASE_SHA and the PR head $HEAD_SHA). It changes these
-$(grep -c . "$files" | tr -d ' ') files (lines added, lines removed, bytes of diff, path):
+${#paths[@]} files (lines added, lines removed, bytes of diff, path):
 
 EOF
-  while IFS=$'\t' read -r added removed size path; do
-    printf '  +%s -%s %s %s\n' "$added" "$removed" "$size" "$path"
+  for i in ${paths[@]+"${!paths[@]}"}; do
+    path="${paths[$i]}"; size="${sizes[$i]}"; shown="$path"
+    [[ "$path" != *[[:cntrl:]]* ]] || shown="$(printf '%q' "$path")"
+    printf '  +%s -%s %s %s\n' "${adds[$i]}" "${dels[$i]}" "$size" "$shown"
     if [ "$inline" = yes ]; then
       if [ $(( total + size )) -le "$DIFF_LIMIT" ]; then
-        git diff --no-renames --no-color --no-ext-diff "$merge_base" "$HEAD_SHA" -- ":(literal)$path" >> "$inline_diff"
+        git diff --no-renames --no-color --no-ext-diff "$merge_base" "$HEAD_SHA" -- ":(literal)$path" >> "$inline_diff" \
+          || change_fails "git diff of one file failed"
         total=$(( total + size ))
       else
-        left="$left$path"$'\n'
+        left="$left$shown"$'\n'
       fi
     fi
-  done < "$files"
+  done
   if [ "$inline" = yes ]; then
     cat <<EOF
 
@@ -148,7 +164,7 @@ EOF
     cat "$inline_diff"
     echo "----- END DIFF $diff_tag -----"
   fi
-  rm -f "$files" "$inline_diff"
+  rm -f "$numstat" "$inline_diff"
   cat <<EOF
 
 Every file in that list is part of what you review. Read a file's diff

@@ -264,8 +264,10 @@ first_review() {
     fail "$name: the prompt is not the first-review prompt"; diff "$expected_first" <(before_round "$name") | head -n 20
   elif ! grep -Eq "$reason" "$work/$name.err"; then
     fail "$name: stderr does not say why ($reason): $(cat "$work/$name.err")"
+  elif ! grep -qx -- "----- THE CHANGE -----" "$work/$name.out" || ! grep -q "^----- BEGIN DIFF [0-9a-f]* -----$" "$work/$name.out"; then
+    fail "$name: the first review carries no change section with its diff"
   else
-    ok "$name: a first review, and says so"
+    ok "$name: a first review, with the change and its diff, and says so"
   fi
 }
 
@@ -327,7 +329,37 @@ if [ "$(sed -n 1p <<<"$complete_body")" = "$MARKER" ] && ! grep -q "incomplete" 
 else
   fail "post_feedback: a complete review is not posted under the codex marker: $(head -c 200 <<<"$complete_body")"
 fi
-incomplete_body="$(posted '{"complete": false, "blocking": false, "summary": "Stopped.", "findings": []}' "$head")"
+incomplete_body="$(posted '{"complete": false, "blocking": false, "summary": "Stopped.", "findings": []}' "$head")" \
+  || { echo "post_feedback's script failed under node" >&2; exit 2; }
+
+# --- redraft.yaml ----------------------------------------------------------------------------
+
+# Its script, run out of the workflow under node against a fake GitHub holding one comment: it sends
+# the PR back to draft for a blocking verdict of this head and for nothing else — not an incomplete
+# review, not a verdict whose finding quotes the marker or the banner.
+ruby -ryaml -e 'print YAML.load_file(ARGV[0]).fetch("jobs").fetch("redraft").fetch("steps")[0].fetch("with").fetch("script")' \
+  "$(dirname "$workflow")/redraft.yaml" > "$work/redraft.js" || { echo "could not read redraft.yaml's script" >&2; exit 2; }
+# redrafts <body> — prints `redrafted` or `left` for that one comment, posted during the run.
+redrafts() {
+  REDRAFT_BODY="$1" REDRAFT_SHA="$head" node -e '
+    const body = process.env.REDRAFT_BODY, sha = process.env.REDRAFT_SHA
+    const context = { repo: { owner: "samdu", repo: "topo" }, payload: { workflow_run: { id: 1, head_sha: sha, run_started_at: "2026-01-01T00:00:00Z", pull_requests: [{ number: 7 }] } } }
+    let drafted = false
+    const github = {
+      rest: { pulls: { get: async () => ({ data: { state: "open", draft: false, head: { sha }, node_id: "x" } }) }, issues: { listComments: "list" } },
+      paginate: async () => [{ user: { login: "github-actions[bot]" }, body, created_at: "2026-01-01T00:01:00Z" }],
+      graphql: async () => { drafted = true },
+    }
+    const core = { info: () => {} }
+    const run = new Function("context", "github", "core", "return (async () => {" + require("fs").readFileSync(process.argv[1], "utf8") + "})()")
+    run(context, github, core).then(() => console.log(drafted ? "redrafted" : "left"), (e) => { console.error(e); process.exit(1) })
+  ' "$work/redraft.js"
+}
+quoting='{"complete": false, "blocking": true, "summary": "Stopped.", "findings": ["it printed <!-- agent-review: codex --> and **Blocking — this merge is held"]}'
+case "$(redrafts "$(posted '{"blocking": true, "summary": "One.", "findings": ["a.swift:1 x"]}' "$head")")|$(redrafts "$(posted "$quoting" "$head")")|$(redrafts "$(posted '{"complete": true, "blocking": false, "summary": "Clean.", "findings": ["a.swift:1 quotes **Blocking — in passing"]}' "$head")")|$(redrafts "$(posted '{"blocking": true, "summary": "One.", "findings": ["a.swift:1 x"]}' "$reviewed")")" in
+  "redrafted|left|left|left") ok "redraft: a blocking verdict of this head redrafts; an incomplete review, a quoted banner and another head's verdict do not" ;;
+  *) fail "redraft: blocking|incomplete-quoting|clean-quoting|other-head gave $(redrafts "$(posted '{"blocking": true, "summary": "One.", "findings": ["a.swift:1 x"]}' "$head")")|$(redrafts "$(posted "$quoting" "$head")")" ;;
+esac
 
 # --- the checkout guard -----------------------------------------------------------------------
 
@@ -596,6 +628,57 @@ if [ "$(cat "$work/nohead.status")" != 0 ] && [ ! -s "$work/nohead.out" ] && gre
 else
   fail "nohead: status $(cat "$work/nohead.status"): $(cat "$work/nohead.err")"
 fi
+
+# Paths git allows that a line-and-tab reader would break: each is one file under its own name, its
+# diff counted and inline once.
+odd="$work/odd.git"
+git_ init -q --bare "$odd"
+git -C "$odd" config uploadpack.allowReachableSHA1InWant true
+oddev="$work/oddev"
+git_ clone -q "$odd" "$oddev" 2>/dev/null
+printf 'base\n' > "$oddev/base.txt"
+git_ -C "$oddev" add -A && git_ -C "$oddev" commit -qm "The base" && git_ -C "$oddev" push -q origin main
+odd_base="$(git -C "$oddev" rev-parse HEAD)"
+for f in $'\tlead.txt' $'trail.txt\t' $'new\nline.txt' 'plain.txt'; do printf 'content of a file\n' > "$oddev/$f"; done
+git_ -C "$oddev" add -A && git_ -C "$oddev" commit -qm "Odd paths" && git_ -C "$oddev" push -q origin HEAD:refs/pull/8/head
+odd_head="$(git -C "$oddev" rev-parse HEAD)"
+oddci="$work/oddci"
+git_ clone -q "$odd" "$oddci" 2>/dev/null
+git -C "$oddci" fetch -q origin refs/pull/8/head
+( cd "$oddci" && env PATH="$work/bin:$PATH" FAKE_GH_LOG="$work/odd.gh" FAKE_GH_PAGES="$work/none.json" PROMPT="$INSTRUCTIONS" PR_BODY="$DESCRIPTION" \
+    PR_NUMBER=8 HEAD_SHA="$odd_head" BASE_SHA="$odd_base" GITHUB_REPOSITORY=samdu/topo "$script" > "$work/odd.out" 2> "$work/odd.err" )
+echo "$?" > "$work/odd.status"
+change="$(change_of odd)"
+odd_diff="$(section odd DIFF)"
+if [ "$(cat "$work/odd.status")" = 0 ] && grep -qF "It changes these
+4 files" <<<"$change" \
+  && [ "$(grep -c '^diff --git' <<<"$odd_diff")" = 4 ] && [ "$(grep -c '^+content of a file$' <<<"$odd_diff")" = 4 ] \
+  && [ "$(sed -n 's/^  +1 -0 [1-9][0-9]* //p' <<<"$change" | LC_ALL=C sort | tr '\n' '|')" = "\$'\\tlead.txt'|\$'new\\nline.txt'|\$'trail.txt\\t'|plain.txt|" ] \
+  ; then
+  ok "odd-paths: a tab or a newline in a path is one file, named whole and quoted, its diff inline once"
+else
+  fail "odd-paths: status $(cat "$work/odd.status"), $(cat "$work/odd.err"): $change"
+fi
+
+# No change at all: a list of none, and an empty diff.
+( cd "$oddci" && env PATH="$work/bin:$PATH" FAKE_GH_LOG="$work/empty.gh" FAKE_GH_PAGES="$work/none.json" PROMPT="$INSTRUCTIONS" PR_BODY="$DESCRIPTION" \
+    PR_NUMBER=8 HEAD_SHA="$odd_base" BASE_SHA="$odd_base" GITHUB_REPOSITORY=samdu/topo "$script" > "$work/empty.out" 2> "$work/empty.err" )
+if [ "$?" = 0 ] && grep -qF "It changes these
+0 files" <<<"$(change_of empty)" && [ -z "$(section empty DIFF)" ]; then
+  ok "empty: no change is a list of none and an empty diff"
+else
+  fail "empty: $(cat "$work/empty.err")"
+fi
+
+# The two cap counts are given the PR head, or the bound on incomplete reviews of a head is off.
+for step in "review_cap|Count the Codex verdicts on this PR" "post_feedback|Recount the Codex verdicts before posting"; do
+  # shellcheck disable=SC2016 # the literal expression, not a shell one
+  if [ "$(step_value "${step%%|*}" "${step#*|}" env HEAD_SHA)" = '${{ github.event.pull_request.head.sha }}' ]; then
+    ok "${step%%|*}: the cap count is given HEAD_SHA, the PR head"
+  else
+    fail "${step%%|*}: the cap count is not given the PR head as HEAD_SHA"
+  fi
+done
 
 # --- the fence and the bounds -----------------------------------------------------------------
 

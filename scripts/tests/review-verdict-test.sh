@@ -380,11 +380,16 @@ printf '{"complete": true, "blocking": false, "summary": "Clean.", "findings": [
 gate complete-pass true "$work/complete.json" pass "Clean."
 printf '{"complete": true, "blocking": true, "summary": "A finding.", "findings": ["a.swift:1 x"]}' > "$work/complete-blocking.json"
 gate complete-blocking true "$work/complete-blocking.json" block "A finding."
+# A `complete` that is not a boolean is no usable verdict, as the scope step reads it.
+for c in '"false"' null; do
+  printf '{"complete": %s, "blocking": false, "summary": "Clean.", "findings": []}' "$c" > "$work/complete-odd.json"
+  gate "complete-$c" true "$work/complete-odd.json" block "reviewer returned no usable verdict"
+done
 no_verdict
 # The review cap: no verdict, and the gate holds the merge with the cap as its reason rather than
 # passing or reading as a missing verdict. A passing verdict beside it does not open the gate.
 CAPPED=true gate review-cap false "$work/absent/verdict.json" block \
-  "review cap reached; the PM rules on it"
+  "review cap reached, or this head could not be reviewed whole twice; the PM rules on it"
 CAPPED=true gate review-cap-beside-a-pass true "$work/passing-scoped.json" block
 CAPPED=false gate not-capped true "$work/passing-scoped.json" pass
 # A carried verdict (scripts/review-carry.sh): the reviewer skipped and reviewer_ran green pass the

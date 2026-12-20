@@ -345,6 +345,7 @@ jobs:
           # class reads it, so it runs all three.
           SUITE_RULES: |
             .github/workflows/pr-validate.yaml read
+            .github/workflows/redraft.yaml scripts
             .github/* none
             Apps/TopoHub/* others
             Apps/TopoHubAgent/* others
@@ -808,6 +809,7 @@ jobs:
       # rather than reviewing under a guessed round.
       # scripts/tests/review-prompt-test.sh holds it.
       - name: Assemble the review prompt
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -1359,7 +1361,7 @@ jobs:
           # the merge on it, and a red here would have the janitor rerun it.
           # The suite's own reds stay on `test`.
           if [ "${CAPPED:-}" = "true" ]; then
-            echo "The review cap is reached, so the reviewer was deliberately not run; review_gate holds the merge for Sam's word or a replan."
+            echo "The review cap is reached, or Codex could not finish this head twice (the notice on the PR says which), so the reviewer was deliberately not run; review_gate holds the merge for Sam's word or a replan."
             exit 0
           fi
           # Named before the reviewer's own result, because a red `test` is
@@ -1477,8 +1479,8 @@ jobs:
           # nothing here is a finding to fix. The status pane has no state for
           # it, so it reads as block with the cap for its summary.
           if [ "${CAPPED:-}" = "true" ]; then
-            echo "::error::Review cap reached: this PR is not reviewed again. The PM rules on it (docs/process.md, *When the rounds run out*) — not a new review decision."
-            finish block "review cap reached; the PM rules on it" 1
+            echo "::error::Review cap reached, or Codex could not finish this head twice (the notice on the PR says which): this head is not reviewed again. The PM rules on it (docs/process.md, *When the rounds run out*) — not a new review decision."
+            finish block "review cap reached, or this head could not be reviewed whole twice; the PM rules on it" 1
           fi
 
           # A carried verdict passed this gate at the head it read
@@ -1509,7 +1511,7 @@ jobs:
           # off it with a bare `jq` inside an `if` yields the empty string, which
           # is not "true", which reads as a clean review. Demand all three
           # required fields and treat everything else as no verdict at all.
-          blocking="$(jq -r 'if type == "object" and (.blocking | type) == "boolean" and (.summary | type) == "string" and (.findings | type) == "array" then .blocking else "invalid" end' <<<"$VERDICT" 2>/dev/null || echo invalid)"
+          blocking="$(jq -r 'if type == "object" and (.blocking | type) == "boolean" and (.summary | type) == "string" and (.findings | type) == "array" and ((has("complete") | not) or (.complete | type) == "boolean") then .blocking else "invalid" end' <<<"$VERDICT" 2>/dev/null || echo invalid)"
           summary="$(jq -r '.summary? // "" | .[0:300]' <<<"$VERDICT" 2>/dev/null || true)"
 
           # A reviewer that gave up but still answered `blocking: false` — the
