@@ -151,6 +151,16 @@ enum LookDocument {
         r.object("reading") { reading(&look.reading, $0) }
         r.object("setup") { setup(&look.setup, $0) }
         r.object("work") { work(&look.work, $0) }
+        r.object("launch") { launch(&look.launch, $0) }
+    }
+
+    private static func launch(_ value: inout Look.Launch, _ r: Reader) {
+        r.bounded("markSize", &value.markSize, in: 16...200)
+        r.bounded("spacing", &value.spacing, in: 0...64)
+        r.font("font", &value.font, largest: Look.Launch.largestFont)
+        r.colour("ink", &value.ink)
+        r.bounded("maximumWidth", &value.maximumWidth, in: 160...1200)
+        r.bounded("padding", &value.padding, in: 0...64)
     }
 
     private static func work(_ value: inout Look.Work, _ r: Reader) {

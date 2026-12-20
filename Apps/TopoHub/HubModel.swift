@@ -194,6 +194,7 @@ final class HubModel {
 
     func start() {
         guard loop == nil else { return }
+        NetworkPath.start()
         keychain.begin()
         watchSleep()
         listenForSignals()
@@ -370,7 +371,7 @@ final class HubModel {
                 break
             } catch {
                 Self.log.error("hub start failed, retrying in \(delay)s: \(String(describing: error), privacy: .public)")
-                status = .failed("\(error)")
+                status = .failed(Self.said(error))
                 writeStatus()
                 try? await Task.sleep(for: .seconds(delay))
                 delay = min(delay * 2, 60)
@@ -400,6 +401,20 @@ final class HubModel {
         }
     }
 
+    /// How long the start's zone request is given.
+    static let zonePatience: TimeInterval = 30
+
+    /// A start that failed, in words for the menu: one that failed for want of iCloud as the
+    /// phone's first launch says it (`RouteTrouble`), anything else as the error says itself.
+    static func said(_ error: any Error, offline: Bool = NetworkPath.shared.offline) -> String {
+        switch error {
+        case RecordDatabaseError.unavailable, RecordDatabaseError.rejected:
+            return RouteTrouble.of(error, offline: offline, device: "Mac").words
+        default:
+            return "\(error)"
+        }
+    }
+
     /// Ensures the zone, opens the probe listener, registers the device and
     /// makes the lease. Each step keeps what it made, so a retry after a
     /// failure picks up where it stopped.
@@ -419,7 +434,10 @@ final class HubModel {
             // The status said the read waits on the keychain until now.
             writeStatus()
         }
-        if let ck = database as? CloudKitRecordDatabase { try await ck.ensureZone() }
+        // Bounded, so a request CloudKit holds for want of the network ends in a failure the
+        // menu says and the next attempt asks again, rather than "Starting…" for as long as it
+        // is held.
+        if let ck = database as? CloudKitRecordDatabase { try await ck.ensureZone(within: Self.zonePatience) }
         if server == nil {
             let key = NudgeKey.mint(hub: device)
             let server = try LeaseProbeServer(advertising: device, key: key, holds: { [weak self] holder, epoch in

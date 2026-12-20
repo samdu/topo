@@ -13,10 +13,11 @@ import TopoCore
 /// state (`available`, `restricted`, `temporarilyUnavailable`) is CloudKit, as is any install
 /// that has decided its role without a file: a phone that has been on iCloud and is signed out
 /// of it later stays on iCloud, whose refusal says so, rather than starting a second log on the
-/// phone. A status CloudKit cannot give (`couldNotDetermine`, a throw) decides nothing: it is
-/// asked again, backing off, and every call waits for an answer rather than failing for want of
-/// one, so the first reads' bound (`RoleSelector.firstReadBound`) runs out on it as on a store
-/// that has not answered, and nothing is claimed or kept over a store nobody chose.
+/// phone. A status CloudKit cannot give (`couldNotDetermine`, a throw, or an ask that has not
+/// answered within its patience, `accountPatience` and doubling) decides nothing: it is asked
+/// again, backing off, and every call waits for an answer rather than failing for want of one, so
+/// the first reads' bound (`RoleSelector.firstReadBound`) runs out on it as on a store that has
+/// not answered, and nothing is claimed or kept over a store nobody chose.
 ///
 /// The route is never switched while the app runs.
 actor RecordRoute {
@@ -28,6 +29,7 @@ actor RecordRoute {
     private let decided: @Sendable () -> Bool
     private let account: @Sendable () async throws -> CKAccountStatus
     private let pause: @Sendable (Int) async -> Void
+    private let patience: TimeInterval
     private var resolving: Task<Resolved, any Error>?
     private var resolved: Resolved?
 
@@ -42,17 +44,26 @@ actor RecordRoute {
         }
     }
 
+    /// How long the first ask of the account is given, doubling for each ask that decided nothing,
+    /// up to a minute. One that has not answered by then decides nothing, as `couldNotDetermine`
+    /// does, and its answer, when it comes, goes nowhere: the route is never left waiting on an
+    /// ask that does not come back.
+    static let accountPatience: TimeInterval = 10
+
     /// - Parameter pause: the wait before asking the account again, after that many asks that
     ///   decided nothing.
+    /// - Parameter patience: how long one ask is given (`accountPatience`).
     init(file: URL, decided: @escaping @Sendable () -> Bool,
          account: @escaping @Sendable () async throws -> CKAccountStatus,
          pause: @escaping @Sendable (Int) async -> Void = { asked in
              try? await Task.sleep(for: .seconds(min(pow(2, Double(min(asked, 5))), 30)))
-         }) {
+         },
+         patience: TimeInterval = RecordRoute.accountPatience) {
         self.file = file
         self.decided = decided
         self.account = account
         self.pause = pause
+        self.patience = patience
     }
 
     /// The route, once it is decided.
@@ -69,8 +80,8 @@ actor RecordRoute {
 
     private func resolve() async throws -> Resolved {
         if let resolved { return resolved }
-        let task = resolving ?? Task { [file, decided, account, pause] in
-            try await Self.decide(file: file, decided: decided, account: account, pause: pause)
+        let task = resolving ?? Task { [file, decided, account, pause, patience] in
+            try await Self.decide(file: file, decided: decided, account: account, pause: pause, patience: patience)
         }
         resolving = task
         do {
@@ -90,13 +101,16 @@ actor RecordRoute {
     }
 
     private static func decide(file: URL, decided: @Sendable () -> Bool,
-                               account: @Sendable () async throws -> CKAccountStatus,
-                               pause: @Sendable (Int) async -> Void) async throws -> Resolved {
+                               account: @escaping @Sendable () async throws -> CKAccountStatus,
+                               pause: @Sendable (Int) async -> Void, patience: TimeInterval) async throws -> Resolved {
         if FileManager.default.fileExists(atPath: file.path) { return .local(try await open(file)) }
         if decided() { return .cloud }
         var asked = 0
         while true {
-            switch try? await account() {
+            // Each ask is given longer than the last that did not answer, up to a minute, so an
+            // account that is slow but sure is still told.
+            let given = min(patience * pow(2, Double(min(asked, 3))), 60)
+            switch await Bounded.within(.seconds(given), { try? await account() }) {
             case .noAccount?:
                 // Read again at the answer: a role kept while the account was being asked, or
                 // one the defaults could not show until now (a launch before first unlock reads

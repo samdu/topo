@@ -43,8 +43,16 @@ public final class CloudKitRecordDatabase: ZoneDatabase, @unchecked Sendable {
     /// Creates the zone if it does not exist. Saving an existing zone is a
     /// no-op on the server, so this is safe to call at every launch.
     public func ensureZone() async throws {
+        try await ensureZone(within: nil)
+    }
+
+    /// Creates the zone unless it is already there, its request timing out after `seconds` when
+    /// given, as a bounded save's does.
+    public func ensureZone(within seconds: TimeInterval?) async throws {
         do {
-            _ = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)], deleting: [])
+            _ = try await requesting(within: seconds) {
+                try await $0.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)], deleting: [])
+            }
         } catch {
             throw Self.mapped(error, recordIDs: [])
         }
