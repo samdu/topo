@@ -40,6 +40,8 @@ struct WidgetContext: Sendable {
     /// The words are a reply's, so they are redacted where the person's settings say to
     /// (`.privacySensitive()`). The default's home-screen families; never relied on alone.
     var privateText = false
+    /// Drawn under a stack the document marked `private`: every value below is the person's.
+    var privateValues = false
     /// The controls whose last tap at this revision failed: each is drawn with the failure mark,
     /// so a run the phone refused or ran out of time on is seen rather than silent.
     var failed: Set<String> = []
@@ -72,6 +74,14 @@ struct WidgetNodeView: View {
     let context: WidgetContext
     /// Where this node is, as child indexes from the root.
     var path = "0"
+    @Environment(\.redactionReasons) var redactions
+
+    /// The document marked this node's value private, itself or a stack it is in.
+    private var isPrivate: Bool { context.privateValues || node.marks.private }
+    /// A private value while the system draws under the privacy reason (a locked phone): drawn as
+    /// its frame with no value, since a ring, a bar or a line is not words the system's own
+    /// redaction is promised to take. Text and glyphs are the system's to redact.
+    private var hidden: Bool { isPrivate && redactions.contains(.privacy) }
 
     var body: some View {
         switch node {
@@ -85,7 +95,7 @@ struct WidgetNodeView: View {
         case .shape(let shape): shapeView(shape)
         // Not a picture's priority: a row that holds one would take the room first, and the chart
         // would be drawn flat.
-        case .chart(let chart): WidgetChartView(chart: chart)
+        case .chart(let chart): WidgetChartView(chart: hidden ? chart.valueless : chart)
         case .topo(let pose):
             // Pictures take the room the words and the controls leave.
             Group {
@@ -99,7 +109,9 @@ struct WidgetNodeView: View {
     }
 
     private func child(_ node: WidgetNode, _ index: Int) -> WidgetNodeView {
-        WidgetNodeView(node: node, context: context, path: "\(path).\(index)")
+        var inner = context
+        inner.privateValues = isPrivate
+        return WidgetNodeView(node: node, context: inner, path: "\(path).\(index)")
     }
 
     @ViewBuilder
@@ -138,7 +150,7 @@ struct WidgetNodeView: View {
                 .weight(text.weight.flatMap { Self.weights[$0] } ?? .regular))
             .foregroundStyle(text.colour?.color ?? Theme.text)
             .lineLimit(text.lines)
-            .privacySensitive(context.privateText)
+            .privacySensitive(context.privateText || isPrivate)
             .accessibilityIdentifier("widget-text-\(path)")
     }
 
@@ -171,6 +183,8 @@ struct WidgetNodeView: View {
         Image(systemName: glyph.symbol)
             .font(.system(size: glyph.size))
             .foregroundStyle(glyph.colour?.color ?? Theme.text)
+            .privacySensitive(isPrivate)
+            .modifier(Placeholder(on: hidden))
             .accessibilityIdentifier("widget-glyph-\(path)")
     }
 
@@ -182,6 +196,8 @@ struct WidgetNodeView: View {
                 .aspectRatio(contentMode: image.fit == .fill ? .fill : .fit)
                 .frame(minWidth: 0, minHeight: 0)
                 .clipShape(RoundedRectangle(cornerRadius: image.corner))
+                .privacySensitive(isPrivate)
+                .modifier(Placeholder(on: hidden))
                 .layoutPriority(-1)
         } else {
             // The slot has no image by that name: a mark where it would be, rather than nothing.
@@ -192,10 +208,10 @@ struct WidgetNodeView: View {
     @ViewBuilder
     private func gaugeView(_ gauge: WidgetNode.Gauge) -> some View {
         let tint = gauge.colour?.color ?? Theme.highlight
-        let base = Gauge(value: gauge.value, in: gauge.min...gauge.max) {
+        let base = Gauge(value: hidden ? gauge.min : gauge.value, in: gauge.min...gauge.max) {
             Text(verbatim: gauge.label ?? "")
         } currentValueLabel: {
-            Text(verbatim: Self.number(gauge.value))
+            Text(verbatim: Self.number(gauge.value)).privacySensitive(isPrivate)
         }
         switch gauge.style {
         case .linear: base.gaugeStyle(.linearCapacity).tint(tint)
@@ -242,21 +258,22 @@ struct WidgetNodeView: View {
     @ViewBuilder
     private func barView(_ progress: WidgetNode.Progress) -> some View {
         let colour = progress.colour?.color ?? Theme.highlight
+        let value = hidden ? 0 : progress.value
         if progress.thickness == nil, progress.track == nil {
-            Gauge(value: progress.value) { EmptyView() }
+            Gauge(value: value) { EmptyView() }
                 .gaugeStyle(.linearCapacity)
                 .tint(colour)
         } else {
             GeometryReader { space in
                 Capsule().fill(progress.track?.color ?? Theme.border)
                     .overlay(alignment: .leading) {
-                        Capsule().fill(colour).frame(width: space.size.width * progress.value)
+                        Capsule().fill(colour).frame(width: space.size.width * value)
                     }
                     .clipShape(Capsule())
             }
             .frame(height: progress.thickness.map { CGFloat($0) } ?? Self.barThickness)
             .accessibilityElement()
-            .accessibilityValue(Text(progress.value, format: .percent.precision(.fractionLength(0))))
+            .accessibilityValue(Text(value, format: .percent.precision(.fractionLength(0))))
         }
     }
 
@@ -264,10 +281,12 @@ struct WidgetNodeView: View {
     /// thing a crowded stack squeezes, to nothing.
     private func shapeView(_ shape: WidgetNode.Shape) -> some View {
         let width = shape.width.map { CGFloat($0) }, height = shape.height.map { CGFloat($0) }
+        // A swatch's colour is its value (a state in red or green), so a hidden one is muted.
+        let fill = hidden ? Theme.textMuted : shape.colour?.color ?? Theme.highlight
         return Group {
             switch shape.form {
-            case .capsule: Capsule().fill(shape.colour?.color ?? Theme.highlight)
-            case .rectangle: RoundedRectangle(cornerRadius: shape.corner).fill(shape.colour?.color ?? Theme.highlight)
+            case .capsule: Capsule().fill(fill)
+            case .rectangle: RoundedRectangle(cornerRadius: shape.corner).fill(fill)
             }
         }
         .frame(width: width, height: height)
@@ -365,6 +384,16 @@ struct WidgetNodeView: View {
             }
         }
 #endif
+    }
+}
+
+/// A picture drawn as the system's placeholder while `on`, and untouched otherwise: never a
+/// `redacted(reason: [])`, which would be a second word on the reasons the system set.
+private struct Placeholder: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on { content.redacted(reason: .placeholder) } else { content }
     }
 }
 

@@ -224,6 +224,8 @@ enum WidgetFamilyName: String, CaseIterable, Sendable {
 
     /// A family drawn on a lock screen or a watch face, where the phone may be locked.
     var isAccessory: Bool { rawValue.hasPrefix("accessory") }
+    /// The Home Screen's families.
+    static let homeScreen: [WidgetFamilyName] = [.systemSmall, .systemMedium, .systemLarge]
 
     /// A family drawn on a lock screen or a watch face, and on its behalf `default`'s tree when
     /// it draws there.
@@ -580,6 +582,18 @@ struct WidgetControl: Equatable, Sendable {
     }
 }
 
+/// What a document marks a node as, beside what it draws. `private`: a value the system redacts
+/// where it draws the widget under the privacy reason (a locked phone), its label and the layout
+/// standing. A stack's marks cover everything under it.
+struct WidgetMarks: Equatable, Sendable {
+    var `private` = false
+
+    /// These marks with a parent's: a mark set above is never taken back below.
+    func under(_ parent: WidgetMarks) -> WidgetMarks {
+        WidgetMarks(private: `private` || parent.private)
+    }
+}
+
 indirect enum WidgetNode: Equatable, Sendable {
     case stack(Stack)
     case text(Text)
@@ -600,6 +614,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var children: [WidgetNode] = []
         var spacing: Double?
         var alignment: String = "center"
+        var marks = WidgetMarks()
 
         static func alignments(_ axis: Axis) -> [String] {
             switch axis {
@@ -632,6 +647,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var dateStyle: DateStyle = .relative
         /// What `minutes` draws once the date has come, in place of 0.
         var past: String?
+        var marks = WidgetMarks()
 
         /// What `minutes` draws at `now`: the whole minutes left to `date`, rounded down, at most
         /// `furthest`'s, and once it has come `past`, or 0. Not the system's own timer format, which at a minute's
@@ -662,6 +678,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var symbol: String
         var colour: WidgetColour?
         var size: Double = 17
+        var marks = WidgetMarks()
     }
 
     struct Image: Equatable, Sendable {
@@ -669,6 +686,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var name: String
         var fit: Fit = .fit
         var corner: Double = 0
+        var marks = WidgetMarks()
     }
 
     struct Gauge: Equatable, Sendable {
@@ -679,6 +697,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var label: String?
         var style: Style = .circular
         var colour: WidgetColour?
+        var marks = WidgetMarks()
     }
 
     struct Progress: Equatable, Sendable {
@@ -691,6 +710,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         /// bar is drawn in shapes, since the system's gauge takes neither.
         var thickness: Double?
         var track: WidgetColour?
+        var marks = WidgetMarks()
 
         struct Mark: Equatable, Sendable {
             var from: Date
@@ -756,6 +776,17 @@ indirect enum WidgetNode: Equatable, Sendable {
         var markers: [Marker] = []
         var x = Axis(min: 0, max: 1)
         var y = Axis(min: 0, max: 1)
+        var marks = WidgetMarks()
+
+        /// The chart with its axes and their labels and none of its values: no line, band or
+        /// marker. What a private chart draws on a locked phone.
+        var valueless: Chart {
+            var chart = self
+            chart.series = []
+            chart.band = nil
+            chart.markers = []
+            return chart
+        }
     }
 
     /// A filled shape: a rule, a swatch, a bar, or with both sides given a badge's ground. A side
@@ -768,6 +799,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var height: Double?
         /// A rectangle's alone: a capsule's ends are round already.
         var corner: Double = 0
+        var marks = WidgetMarks()
     }
 
     /// Topo himself, in one of the poses the engine draws for work, and idle.
@@ -794,6 +826,51 @@ indirect enum WidgetNode: Equatable, Sendable {
 
     var control: WidgetControl? { if case .control(let control) = self { control } else { nil } }
 
+    /// The kinds a document may mark: what draws a value or holds what does. Topo, a spacer, a
+    /// divider and a control draw none of the person's.
+    static let markable: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart"]
+
+    /// This node's own marks, not those of the stacks it is in.
+    var marks: WidgetMarks {
+        switch self {
+        case .stack(let each): each.marks
+        case .text(let each): each.marks
+        case .glyph(let each): each.marks
+        case .image(let each): each.marks
+        case .gauge(let each): each.marks
+        case .progress(let each): each.marks
+        case .shape(let each): each.marks
+        case .chart(let each): each.marks
+        case .topo, .spacer, .divider, .control: WidgetMarks()
+        }
+    }
+
+    /// This node with `marks` as its own; a kind that takes none is returned as it is.
+    func marked(_ marks: WidgetMarks) -> WidgetNode {
+        switch self {
+        case .stack(var each): each.marks = marks; return .stack(each)
+        case .text(var each): each.marks = marks; return .text(each)
+        case .glyph(var each): each.marks = marks; return .glyph(each)
+        case .image(var each): each.marks = marks; return .image(each)
+        case .gauge(var each): each.marks = marks; return .gauge(each)
+        case .progress(var each): each.marks = marks; return .progress(each)
+        case .shape(var each): each.marks = marks; return .shape(each)
+        case .chart(var each): each.marks = marks; return .chart(each)
+        case .topo, .spacer, .divider, .control: return self
+        }
+    }
+
+    /// Every node of the tree with the marks it is drawn under: its own and every stack's above it.
+    func walkMarked(_ inherited: WidgetMarks = WidgetMarks(), _ visit: (WidgetNode, WidgetMarks) -> Void) {
+        let drawn = marks.under(inherited)
+        visit(self, drawn)
+        switch self {
+        case .stack(let stack): stack.children.forEach { $0.walkMarked(drawn, visit) }
+        case .control(let control): control.label.forEach { $0.walkMarked(drawn, visit) }
+        default: break
+        }
+    }
+
     /// Every node of the tree, this one first, then its children and a control's label in order.
     /// This tree as `accessoryInline` draws it, one glyph and one text on one line, and the kinds
     /// of what that drops.
@@ -801,10 +878,11 @@ indirect enum WidgetNode: Equatable, Sendable {
         var text: WidgetNode?
         var glyph: WidgetNode?
         var dropped: [String] = []
-        walk { each in
+        // The stacks are dropped, so what they marked is carried by the text and the glyph kept.
+        walkMarked { each, marks in
             switch each {
-            case .text where text == nil: text = each
-            case .glyph where glyph == nil: glyph = each
+            case .text where text == nil: text = each.marked(marks)
+            case .glyph where glyph == nil: glyph = each.marked(marks)
             case .stack where each == self: break
             default: dropped.append(each.kind)
             }
@@ -945,6 +1023,7 @@ extension WidgetNode {
             if control.kind == .toggle { object["on"] = control.on }
             if control.unlock { object["unlock"] = true }
         }
+        if marks.private { object["private"] = true }
         return object
     }
 }
@@ -1086,6 +1165,17 @@ final class WidgetReader {
                 note("families.default", "has a text of \(longest) characters, and draws on \(missing.rawValue), a lock-screen family, cut to \(WidgetDocument.accessoryTextLimit)")
             }
         }
+        // A home-screen family is drawn redacted only where the system draws it under the privacy
+        // reason, by the person's settings: a mark there is kept and said, not refused.
+        if source == .mind {
+            for family in WidgetFamilyName.homeScreen {
+                var marked = false
+                document.families[family]?.walk { if $0.marks.private { marked = true } }
+                if marked {
+                    advice.append("families.\(family.rawValue) marks a value private: a Home Screen family is redacted only where the system draws it under the privacy reason, by the person's settings; a locked phone shows the lock-screen families")
+                }
+            }
+        }
         // `accessoryInline` draws the default as one line (`tree(for:)`), which is said here.
         if source == .mind, let fallback = document.families[.default], document.families[.accessoryInline] == nil {
             _ = inline(fallback, "families.default, on accessoryInline,")
@@ -1195,7 +1285,7 @@ final class WidgetReader {
             return nil
         }
         let fields = Fields(object, path, self)
-        let made: WidgetNode?
+        var made: WidgetNode?
         switch kind {
         case "vstack", "hstack", "zstack": made = stack(.init(rawValue: kind)!, fields, depth: depth)
         case "text": made = .text(text(fields))
@@ -1210,9 +1300,24 @@ final class WidgetReader {
         case "divider": made = .divider
         default: made = control(.init(rawValue: kind)!, fields, depth: depth)
         }
+        made = made.map { marks($0, fields) }
         fields.finish()
         if made != nil { nodes += 1 }
         return made
+    }
+
+    /// `node` with the marks its fields give: a value that is not true or false costs the mark
+    /// alone, and a kind that takes none says so and stands.
+    private func marks(_ node: WidgetNode, _ fields: Fields) -> WidgetNode {
+        guard WidgetNode.markable.contains(node.kind) else {
+            if fields.take("private") != nil {
+                fields.note("private", "is not read on a \(node.kind), which draws none of the person's values; mark the node that does")
+            }
+            return node
+        }
+        var marks = WidgetMarks()
+        if let isPrivate = fields.bool("private") { marks.private = isPrivate }
+        return node.marked(marks)
     }
 
     private func stack(_ axis: WidgetNode.Stack.Axis, _ fields: Fields, depth: Int) -> WidgetNode {

@@ -24,6 +24,87 @@ final class WidgetDocumentTests: XCTestCase {
         return stack.children
     }
 
+    // MARK: Private values (#1073)
+
+    /// `private` is read on every kind that draws a value or holds one, kept on that node, and
+    /// written back, so the record and every copy carry it.
+    func testPrivateIsReadOnEachKindAndKept() throws {
+        let kinds = [
+            #"{"kind": "text", "text": "72 bpm", "private": true}"#,
+            #"{"kind": "glyph", "symbol": "heart.fill", "private": true}"#,
+            #"{"kind": "image", "name": "photo", "private": true}"#,
+            #"{"kind": "gauge", "value": 0.4, "private": true}"#,
+            #"{"kind": "progress", "value": 0.4, "private": true}"#,
+            #"{"kind": "shape", "colour": "signal", "width": 8, "height": 8, "private": true}"#,
+            #"{"kind": "chart", "series": [{"points": [[0, 1], [1, 2]]}], "private": true}"#,
+            #"{"kind": "vstack", "children": [], "private": true}"#,
+        ]
+        for json in kinds {
+            let reading = read(json)
+            XCTAssertEqual(reading.notes, [], json)
+            let node = try tree(reading)
+            XCTAssertTrue(node.marks.private, json)
+            let kept = WidgetDocument.read(reading.document.text, from: .store)
+            XCTAssertEqual(kept.notes, [], json)
+            XCTAssertEqual(kept.document, reading.document, "the kept copy lost the mark: \(json)")
+        }
+        // Unmarked, and marked false, is today's node, with nothing written back.
+        for json in [#"{"kind": "text", "text": "a"}"#, #"{"kind": "text", "text": "a", "private": false}"#] {
+            let reading = read(json)
+            XCTAssertEqual(reading.notes, [])
+            XCTAssertFalse(try tree(reading).marks.private)
+            XCTAssertFalse(reading.document.text.contains("private"), json)
+        }
+    }
+
+    /// A mark that is not true or false costs the mark alone, and one on a kind that draws none of
+    /// the person's values is said and the node stands.
+    func testABadPrivateCostsItselfAlone() throws {
+        let bad = read(#"{"kind": "text", "text": "72 bpm", "private": "yes"}"#)
+        XCTAssertEqual(bad.notes, ["families.systemSmall.private is not true or false"])
+        guard case .text(let text) = try tree(bad) else { return XCTFail("the text was dropped") }
+        XCTAssertEqual(text.text, "72 bpm")
+        XCTAssertFalse(text.marks.private)
+
+        let spacer = read(#"{"kind": "vstack", "children": [{"kind": "spacer", "private": true}, {"kind": "text", "text": "a"}]}"#)
+        XCTAssertEqual(spacer.notes, ["families.systemSmall.children[0].private is not read on a spacer, which draws none of the person's values; mark the node that does"])
+        XCTAssertEqual(try children(try tree(spacer)).count, 2)
+    }
+
+    /// A stack's mark covers what is under it, and `accessoryInline`, which drops the stacks, keeps
+    /// it on the text and the glyph it draws.
+    func testAStacksMarkCoversItsChildrenAndOutlivesTheInlineLine() throws {
+        let stack = #"{"kind": "hstack", "private": true, "children": [{"kind": "glyph", "symbol": "heart.fill"}, {"kind": "text", "text": "72 bpm"}]}"#
+        var drawn: [Bool] = []
+        try tree(read(stack)).walkMarked { _, marks in drawn.append(marks.private) }
+        XCTAssertEqual(drawn, [true, true, true])
+
+        let inline = read(stack, family: "accessoryInline")
+        XCTAssertEqual(inline.notes, [])
+        let line = try children(try tree(inline, .accessoryInline))
+        XCTAssertEqual(line.map(\.marks.private), [true, true], "the inline line dropped the stack's mark")
+        // The default drawn on accessoryInline is the same line.
+        let fallback = read(stack, family: "default")
+        let drawnInline = try XCTUnwrap(fallback.document.tree(for: .accessoryInline))
+        XCTAssertEqual(try children(drawnInline).map(\.marks.private), [true, true])
+    }
+
+    /// A Home Screen family's mark is kept with advice, not a note: it is not refused, and is
+    /// redacted only where the system draws that family under the privacy reason. A lock-screen
+    /// family's, and a kept copy's, are said nothing of.
+    func testAPrivateMarkOnAHomeScreenFamilyIsAdvisedOn() throws {
+        let marked = #"{"kind": "text", "text": "72 bpm", "private": true}"#
+        for family in ["systemSmall", "systemMedium", "systemLarge"] {
+            let reading = read(marked, family: family)
+            XCTAssertEqual(reading.notes, [])
+            XCTAssertEqual(reading.advice, ["families.\(family) marks a value private: a Home Screen family is redacted only where the system draws it under the privacy reason, by the person's settings; a locked phone shows the lock-screen families"])
+            XCTAssertEqual(read(marked, family: family, .store).advice, [])
+        }
+        for family in ["accessoryRectangular", "accessoryCircular", "default"] {
+            XCTAssertEqual(read(marked, family: family).advice, [], family)
+        }
+    }
+
     // MARK: A clear background
 
     /// `clear` is a tint, drawing the wallpaper through the widget's background (#282).

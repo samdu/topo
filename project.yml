@@ -575,6 +575,7 @@ targets:
     sources:
       - Tests/Watch
       - Tests/Client/WidgetDocumentTests.swift
+      - Tests/Client/WidgetPrivacyDrawingTests.swift
     dependencies:
       - target: TopoWatch
       - package: TopoCore

@@ -297,7 +297,11 @@ struct WidgetSlotEdits: Sendable {
     which slot a placed widget shows; one with none picked shows the default.
     Families: \(WidgetFamilyName.allCases.filter { $0 != .accessoryCorner }.map(\.rawValue).joined(separator: ", ")).
     A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
-    Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them.
+    Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them unmarked.
+    "private": true on a text, glyph, image, gauge, progress, shape, chart or stack marks its value the person's:
+    on a locked phone the system hides it and its labels and layout stay (a stack's mark covers what is in it; a
+    chart is hidden whole, its axis labels kept). On a Home Screen family it hides only where the system draws
+    that family locked, which set says on an advice: line.
     Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, chart, topo, spacer, divider, button, toggle, link.
     A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
     that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say. Its
