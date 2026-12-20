@@ -103,6 +103,7 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
             (.glyph(.init(symbol: "lock.fill", colour: .token(.signal))), .glyph(.init(symbol: "lock.fill", colour: .token(.highlight)))),
             // And which symbol a glyph is: locked or open.
             (.glyph(.init(symbol: "lock.fill")), .glyph(.init(symbol: "lock.open.fill"))),
+            (.glyph(.init(symbol: "minus")), .glyph(.init(symbol: "rectangle.split.3x1.fill"))),
             (.gauge(.init(value: 0.5, colour: .token(.signal))), .gauge(.init(value: 0.5, colour: .token(.highlight)))),
             (.progress(.init(value: 0.5, colour: .token(.signal))), .progress(.init(value: 0.5, colour: .token(.highlight)))),
             (.progress(.init(value: 0.5, thickness: 12, track: .token(.signal))), .progress(.init(value: 0.5, thickness: 12, track: .token(.highlight)))),
