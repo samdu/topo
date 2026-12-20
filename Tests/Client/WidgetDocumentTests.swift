@@ -198,7 +198,7 @@ final class WidgetDocumentTests: XCTestCase {
             (#"\#(Self.line), "markers": [{"x": 6}]"#, "markers[0] has an x or a y that is not a number"),
             (#"\#(Self.line), "x": {"labels": [{"at": 30, "text": "30"}]}"#, "x.labels[0] is not"),
             (#"\#(Self.line), "x": {"min": 4, "max": 4}"#, "x.max is not above min"),
-            (#"\#(Self.line), "y": "auto""#, "y is not an object of min, max and labels"),
+            (#"\#(Self.line), "y": "auto""#, "y is not an object of min, max, labels and ticks"),
             (#"\#(Self.line), "grid": true"#, "grid is not a field"),
         ]
         for (fields, why) in cases {

@@ -648,7 +648,7 @@ final class WidgetSnapshotTests: XCTestCase {
     /// A y label at the column's full width stays before its tick: it is offered the column less
     /// the tick, so at the share's cap it ends where the gap before the tick begins. Offered the
     /// whole column, it is pushed back into the frame over its tick, and this fails.
-    func testAYLabelAtTheCapStaysOffItsTick() {
+    func testAYLabelAtTheCapStaysOffItsTick() throws {
         for (family, size) in Self.families {
             for length in [CGFloat(4), 12] {
                 let plotWidth = size.width * (1 - WidgetChartView.yLabelShare) - WidgetChartView.labelGap
@@ -661,6 +661,21 @@ final class WidgetSnapshotTests: XCTestCase {
                                          "\(family.rawValue), ticks \(length): the label reaches its tick")
             }
         }
+        // Drawn: a label cut short at the cap ends before its 12 pt tick, which the chart's layout
+        // offers it the column less. The label's ink is what it adds to the same chart labelled
+        // with a space, whose only grey is the tick.
+        typealias Chart = WidgetNode.Chart
+        let grey: (UInt8, UInt8, UInt8) -> Bool = { abs(Int($0) - Int($1)) < 30 && abs(Int($1) - Int($2)) < 30 }
+        func capped(_ text: String) -> WidgetNode {
+            var chart = Chart(series: [.init(points: [.init(x: 0, y: 5), .init(x: 10, y: 5)], colour: Self.green)], x: Self.tenth, y: Self.tenth)
+            chart.y.labels = [.init(at: 5, text: text)]
+            chart.y.ticks = 12
+            return .chart(chart)
+        }
+        let tick = try ink(in: capped(" "), matching: grey).box
+        let label = try added(in: capped(String(repeating: "W", count: 24)), past: capped(" "))
+        XCTAssertFalse(tick.isNull || label.isNull, "no tick or no label was drawn")
+        XCTAssertLessThanOrEqual(label.maxX, tick.minX + 0.5, "the capped y label is drawn over its tick: \(label) against \(tick)")
     }
 
     /// Labels are centred on the scale's positions and held inside the frame; words that meet a

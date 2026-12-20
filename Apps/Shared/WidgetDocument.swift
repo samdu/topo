@@ -1491,7 +1491,7 @@ final class WidgetReader {
         var item: Fields?
         if let raw = fields.take(key) {
             if let object = raw as? [String: Any] { item = Fields(object, "\(fields.path).\(key)", self) }
-            else { fields.note(key, "is not an object of min, max and labels, so the axis is the points' own") }
+            else { fields.note(key, "is not an object of min, max, labels and ticks, so the axis is the points' own") }
         }
         if let item {
             let bounds = -WidgetDocument.chartBound...WidgetDocument.chartBound
