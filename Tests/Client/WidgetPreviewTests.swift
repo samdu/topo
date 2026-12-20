@@ -1,0 +1,203 @@
+import Foundation
+import ImageIO
+import TopoCore
+import TopoCoreTesting
+import TopoTools
+import XCTest
+
+@testable import Topo
+
+/// A tool in the table with no argument reader of its own.
+private struct NamedTool: Tool {
+    let name: String
+    var summary: String { name }
+    var usage: String { name }
+    func run(_ arguments: [String]) async -> ToolReply { .ok("") }
+}
+
+/// Review Focus 2, 4 and 5 of docs/plans/preview-in-app.md: `topo widget preview` judges a document
+/// as `set` does and draws the families `set` would draw, writes nothing but its pictures, and
+/// writes none of them under a login that ended.
+@MainActor
+final class WidgetPreviewTests: XCTestCase {
+    private var folder: URL!
+    private var home: URL!
+    private var reloads: [String] = []
+    private var scheduled: [@MainActor () -> Void] = []
+    private var asked: [URL] = []
+    private var sync: SurfaceSync!
+    private var login: LoginLife!
+    /// Run once the pictures are drawn and encoded, before the login is judged.
+    private var onRendered: @MainActor () -> Void = {}
+
+    static let canvas = PreviewSheet.Canvas(column: 400, maxHeight: 320, scale: 1)
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("widget-preview-\(UUID().uuidString)")
+        home = folder.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        reloads = []
+        scheduled = []
+        asked = []
+        login = LoginLife()
+        onRendered = {}
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func store(_ name: String = "Surfaces") -> SurfaceStore { SurfaceStore(folder: folder.appendingPathComponent(name)) }
+
+    /// The tool over a store of its own, with a reloader, a sync and a local-network ask that
+    /// each record what they are asked: `notify` has a reader, `calendar` none (and needs unlock).
+    private func tool(_ store: SurfaceStore) -> WidgetTool {
+        let reloader = SurfaceReloader(reloadKind: { [unowned self] in reloads.append($0) }, reloadEverything: {},
+                                       schedule: { [unowned self] _, body in scheduled.append(body) })
+        let records = InMemoryRecordDatabase()
+        let sync = SurfaceSync(records: { SurfaceRecords(database: records) }, ensureZone: {}, store: { store },
+                               runner: "phone-test", defaults: UserDefaults(suiteName: "widget-preview-\(UUID().uuidString)")!,
+                               login: LoginLife())
+        self.sync = sync
+        let notify = NotifyTool(scheduler: UserNotificationScheduler(), authorizer: NotificationAuthorizer(), broker: PermissionBroker())
+        let tools: [any Tool] = [notify, NamedTool(name: "calendar"), NamedTool(name: "widget")]
+        let home = home!
+        return WidgetTool(judge: WidgetRunJudge(home: nil, tools: { tools }), store: { store }, reloader: { reloader },
+                          sync: { sync }, home: { home }, placed: { [] }, askLocal: { [unowned self] in asked.append($0) },
+                          appearance: { .light }, canvas: { Self.canvas },
+                          rendered: { [unowned self] in onRendered() })
+    }
+
+    private func run(_ tool: WidgetTool, _ arguments: [String]) async -> ToolReply {
+        let epoch = login.epoch
+        return await ToolCall.$context.withValue(epoch) { await tool.run(arguments) }
+    }
+
+    private var pictures: [URL] {
+        let folder = home.appendingPathComponent(PreviewFiles.folder)
+        return ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).sorted { $0.path < $1.path }
+    }
+
+    /// Every family, a control `set` refuses (a tool the table lacks), one it cannot check and
+    /// that asks for unlock, and a request to the home network, which `set` asks local network
+    /// access for.
+    static let document = #"""
+    {"families": {
+      "systemSmall": {"kind": "vstack", "children": [
+        {"kind": "text", "text": "Small"},
+        {"kind": "button", "id": "nope", "label": [{"kind": "text", "text": "No"}], "action": {"kind": "run", "topo": ["nosuchtool", "x"]}},
+        {"kind": "button", "id": "cal", "label": [{"kind": "text", "text": "Cal"}], "action": {"kind": "run", "topo": ["calendar", "today"]}},
+        {"kind": "button", "id": "lamp", "label": [{"kind": "text", "text": "Lamp"}], "action": {"kind": "request", "method": "POST", "url": "http://lamp.local/on"}}
+      ]},
+      "default": {"kind": "text", "text": "Everywhere else"}
+    }}
+    """#
+
+    /// The lines both answers share: what the reader and the judge said.
+    private static func judging(_ text: String) -> [String] {
+        text.split(separator: "\n").map(String.init).filter { $0.hasPrefix("refused:") || $0.hasPrefix("unchecked:") || $0.hasPrefix("unlock:") }
+    }
+
+    /// Mutant: the preview reading the document itself rather than through `WidgetSlotEdits.judge`
+    /// (a refused run kept, the slot limit or `_default` not judged).
+    func testJudgesAsSet() async throws {
+        let previewStore = store("preview"), setStore = store("set")
+        let preview = await run(tool(previewStore), ["preview", "demo", Self.document])
+        let set = await run(tool(setStore), ["set", "demo", Self.document])
+        XCTAssertEqual(preview.status, set.status, preview.text)
+        XCTAssertFalse(Self.judging(set.text).isEmpty)
+        XCTAssertEqual(Self.judging(preview.text), Self.judging(set.text))
+        XCTAssertTrue(preview.text.contains("refused: nope: its run"), preview.text)
+        XCTAssertTrue(preview.text.contains("unlock: cal:"), preview.text)
+
+        // The refusals before the reader are the set's, word for word.
+        for (slot, text) in [("_default", Self.document), ("Not A Slot", Self.document), ("demo", "not json")] {
+            let previewed = await run(tool(previewStore), ["preview", slot, text])
+            let wouldSet = await run(tool(store("refusals")), ["set", slot, text])
+            XCTAssertEqual(previewed.status, wouldSet.status, slot)
+            XCTAssertEqual(previewed.text, wouldSet.text, slot)
+        }
+        // The limit is the set's, counted over the slots the copy holds.
+        let full = store("full")
+        let one = WidgetDocument.read(#"{"families": {"default": {"kind": "text", "text": "x"}}}"#).document
+        for index in 0..<WidgetDocument.slotLimit { _ = try full.write(one, slot: "s\(index)") }
+        let previewed = await run(tool(full), ["preview", "thirteenth", Self.document])
+        XCTAssertEqual(previewed.status, ToolReply.refused)
+        XCTAssertTrue(previewed.text.contains("slots already"), previewed.text)
+    }
+
+    /// Mutant: a family the extension offers left out, or a tile saying its tree is its own when
+    /// it is the default's.
+    func testDrawsTheFamiliesSetWould() async throws {
+        let reply = await run(tool(store()), ["preview", "demo", Self.document])
+        let lines = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix("\(PreviewFiles.guestHome)/") }
+        XCTAssertEqual(lines.count, SurfacePresentation.families.count, reply.text)
+        for (line, family) in zip(lines, SurfacePresentation.families.map(WidgetFamilyName.init)) {
+            XCTAssertTrue(line.contains("-demo-\(family.rawValue)-"), line)
+            XCTAssertTrue(line.contains(family == .systemSmall ? "its own tree" : "the default's tree"), line)
+        }
+        XCTAssertEqual(pictures.count, lines.count)
+        for picture in pictures {
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(picture as CFURL, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil), picture.lastPathComponent)
+            XCTAssertEqual(CGFloat(image.width), Self.canvas.column * Self.canvas.scale, picture.lastPathComponent)
+        }
+
+        // A document of one family and no default fills that family alone.
+        let one = await run(tool(store("one")), ["preview", "one", #"{"families": {"accessoryRectangular": {"kind": "text", "text": "Hi"}}}"#])
+        XCTAssertEqual(one.status, ToolReply.ok, one.text)
+        XCTAssertEqual(one.text.split(separator: "\n").filter { $0.hasPrefix("\(PreviewFiles.guestHome)/") }.count, 1, one.text)
+        XCTAssertTrue(one.text.contains("not filled: systemSmall, systemMedium, systemLarge, accessoryCircular, accessoryInline"), one.text)
+    }
+
+    /// Mutant: the preview calling `set`'s write, `SurfaceWrites.expect`, the reloader or the
+    /// local-network ask.
+    func testPreviewTouchesNothing() async throws {
+        let store = store()
+        let before = try? FileManager.default.contentsOfDirectory(atPath: store.folder.path)
+        let reply = await run(tool(store), ["preview", "demo", Self.document])
+        XCTAssertFalse(pictures.isEmpty, reply.text)
+        XCTAssertEqual(store.slots(), [])
+        XCTAssertNil(store.read(slot: "demo"))
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: store.folder.path)) ?? [], before ?? [],
+                       "the app group's folder changed")
+        XCTAssertEqual(store.taps().count, 0)
+        XCTAssertEqual(reloads, [])
+        XCTAssertTrue(scheduled.isEmpty, "a reload was scheduled")
+        XCTAssertEqual(sync.pending, [])
+        XCTAssertEqual(asked, [], "local network access was asked for")
+    }
+
+    /// Mutant: the login judged before the render's and the encode's awaits, or not at all.
+    func testEndedLoginWritesNothing() async throws {
+        let store = store()
+        // An old picture of the tool's own, which a preview's sweep would take: nothing is taken
+        // under a login that ended either.
+        let old = try PreviewFiles.write([("systemSmall", Data("old".utf8))], slot: "demo", at: Date(timeIntervalSinceNow: -8 * 86400), under: home)
+        let oldFile = home.appendingPathComponent(PreviewFiles.folder).appendingPathComponent(try XCTUnwrap(old.first?.split(separator: "/").last.map(String.init)))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -8 * 86400)], ofItemAtPath: oldFile.path)
+        onRendered = { [unowned self] in login.end() }
+        let reply = await run(tool(store), ["preview", "demo", Self.document])
+        XCTAssertEqual(reply.status, ToolReply.failed, reply.text)
+        XCTAssertTrue(reply.text.contains("has ended"), reply.text)
+        XCTAssertEqual(pictures.map(\.lastPathComponent), [oldFile.lastPathComponent], "a picture was written, or the sweep ran, under a login that ended")
+        try FileManager.default.removeItem(at: oldFile)
+
+        // A call the tool service gave up on (its task cancelled at the bound) after the encode
+        // writes nothing either, as `set` does (`PhoneTool.late`).
+        login = LoginLife()
+        onRendered = { withUnsafeCurrentTask { $0?.cancel() } }
+        // In a task of its own, so the cancel is the call's and not the test's.
+        let lateTool = tool(store)
+        let late = await Task { await run(lateTool, ["preview", "demo", Self.document]) }.value
+        XCTAssertEqual(late.status, PhoneTool.late.status, late.text)
+        XCTAssertEqual(late.text, PhoneTool.late.text)
+        XCTAssertEqual(pictures, [], "a call given up on wrote its pictures")
+
+        // A call that carries no login draws nothing.
+        onRendered = {}
+        let bare = await tool(store).run(["preview", "demo", Self.document])
+        XCTAssertEqual(bare.status, ToolReply.failed, bare.text)
+        XCTAssertEqual(pictures, [])
+    }
+}

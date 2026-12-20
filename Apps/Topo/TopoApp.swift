@@ -61,6 +61,8 @@ struct TopoApp: App {
         signIn.refused = { TopoLog(.auth).notice("\($0)") }
         // What the login's requests uploaded goes with it.
         LoginLife.shared.onEnd { ThreadSampler.shared.clear() }
+        // A preview's pictures go with the login.
+        PreviewFiles.follow(.shared, home: { GuestResident.homeDirectory })
         GuestResident.shared.booted = { await signIn.refresh() }
         Harness.recordsWhere = { await AppRecords.recordsWhere() }
         let harness = Harness.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone)
