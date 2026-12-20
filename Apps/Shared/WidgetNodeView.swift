@@ -180,11 +180,14 @@ struct WidgetNodeView: View {
     ]
 
     private func glyphView(_ glyph: WidgetNode.Glyph) -> some View {
-        Image(systemName: glyph.symbol)
+        // Hidden, a glyph is one neutral symbol's placeholder, read out as nothing: which symbol it
+        // is, its outline under the placeholder and its colour can each be the value.
+        Image(systemName: hidden ? Self.hiddenSymbol : glyph.symbol)
             .font(.system(size: glyph.size))
             .foregroundStyle(hidden ? Theme.textMuted : glyph.colour?.color ?? Theme.text)
             .privacySensitive(isPrivate)
             .modifier(Placeholder(on: hidden))
+            .accessibilityHidden(hidden)
             .accessibilityIdentifier("widget-glyph-\(path)")
     }
 
@@ -255,6 +258,9 @@ struct WidgetNodeView: View {
     /// A bar's thickness when its document gives a track and no thickness: what the system's gauge
     /// draws, so a track alone changes the colour and nothing else.
     static let barThickness: CGFloat = 16
+
+    /// What a hidden glyph is drawn as, whatever its symbol.
+    static let hiddenSymbol = "circle.fill"
 
     /// The bar itself: the system's gauge, or shapes when the document gives a thickness or a
     /// track, since the gauge fixes both. The filled part is cut by the track's own ends, so a

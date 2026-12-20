@@ -98,7 +98,11 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
             (.gauge(.init(value: 0.8, style: .linear)), .gauge(.init(value: 0.2, style: .linear))),
             (.progress(.init(value: 0.8)), .progress(.init(value: 0.2))),
             (.progress(.init(value: 0.8, thickness: 12)), .progress(.init(value: 0.2, thickness: 12))),
-            // A colour is a value too: a gauge's, a bar's and its track's.
+            // A colour is a value too: a text's, a glyph's, a gauge's, a bar's and its track's.
+            (.text(.init(text: "Door", colour: .token(.signal))), .text(.init(text: "Door", colour: .token(.highlight)))),
+            (.glyph(.init(symbol: "lock.fill", colour: .token(.signal))), .glyph(.init(symbol: "lock.fill", colour: .token(.highlight)))),
+            // And which symbol a glyph is: locked or open.
+            (.glyph(.init(symbol: "lock.fill")), .glyph(.init(symbol: "lock.open.fill"))),
             (.gauge(.init(value: 0.5, colour: .token(.signal))), .gauge(.init(value: 0.5, colour: .token(.highlight)))),
             (.progress(.init(value: 0.5, colour: .token(.signal))), .progress(.init(value: 0.5, colour: .token(.highlight)))),
             (.progress(.init(value: 0.5, thickness: 12, track: .token(.signal))), .progress(.init(value: 0.5, thickness: 12, track: .token(.highlight)))),
