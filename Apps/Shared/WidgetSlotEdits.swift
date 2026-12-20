@@ -53,6 +53,10 @@ struct WidgetSlotEdits: Sendable {
     var unexpect: @Sendable (_ slots: [String]) async -> Void = { _ in }
 
     static let imageBytes = 512 * 1024
+    /// Held while a slot's images are judged and one is written, so two image calls cannot both
+    /// pass against the images as they were before either wrote: each process writes its own
+    /// store's images through this type alone.
+    private static let imageWrites = NSLock()
     static let imagePixels = 1024
     static let imageTypes: Set<String> = [UTType.png.identifier, UTType.jpeg.identifier, UTType.heic.identifier]
 
@@ -224,9 +228,22 @@ struct WidgetSlotEdits: Sendable {
         }
         if let refusal = Self.archiveRefusal(name: name, png: png.count, slot: slot, store: store) { return refused(refusal) }
         if let refused = await expecting([slot], .image(name)) { return refused }
-        do {
-            try store.writeImage(png, slot: slot, name: name)
-        } catch {
+        // Judged again with the write, under one lock: another call may have written the slot
+        // while this one waited on `expecting`.
+        let written: Result<String?, Error> = Self.imageWrites.withLock {
+            let names = store.imageNames(slot: slot)
+            if !names.contains(name), names.count >= WidgetDocument.imageLimit {
+                return .success("\(slot) holds \(WidgetDocument.imageLimit) images already")
+            }
+            if let refusal = Self.archiveRefusal(name: name, png: png.count, slot: slot, store: store) { return .success(refusal) }
+            return Result { try store.writeImage(png, slot: slot, name: name); return nil }
+        }
+        switch written {
+        case .success(nil): break
+        case .success(let refusal?):
+            await unexpect([slot])
+            return refused(refusal)
+        case .failure(let error):
             await unexpect([slot])
             return .failed("topo: the image could not be written: \(error.localizedDescription)\n")
         }

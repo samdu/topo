@@ -273,4 +273,51 @@ final class WidgetSlotEditsTests: XCTestCase {
         let again = await writes.image(slot: "demo", name: "noise0") { png }
         XCTAssertEqual(again.status, ToolReply.ok, again.text)
     }
+
+    /// Two image calls for one slot that both pass the first look, each waiting on `expect` until
+    /// the other has passed it too, are judged again as each writes: the slot keeps to the
+    /// budget, and the call refused takes back what it told `expect`.
+    func testImageCallsRacingOnOneSlotKeepToTheBudget() async throws {
+        let url = try noise(768)
+        let png = try WidgetSlotEdits.png(file: open(url.path, O_RDONLY), path: url.path)
+        let fit = WidgetArchive.imageBudget / png.count
+        let edits = edits(Told())
+        for index in 0..<(fit - 1) {
+            let reply = await edits.image(slot: "demo", name: "noise\(index)") { png }
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        }
+        // Room for one more: each call passes the first look, then waits until both have.
+        let gate = Gate(count: 2)
+        let unexpected = Told()
+        var made = WidgetSlotEdits(store: store, expect: { _, _ in await gate.arrive() }, changed: { _, _ in })
+        made.unexpect = { slots in unexpected.add(slots.joined()) }
+        let racing = made
+        async let first = racing.image(slot: "demo", name: "first") { png }
+        async let second = racing.image(slot: "demo", name: "second") { png }
+        let replies = await [first, second]
+        XCTAssertEqual(replies.filter { $0.status == ToolReply.ok }.count, 1, replies.map(\.text).joined())
+        XCTAssertEqual(replies.filter { $0.status == ToolReply.refused }.count, 1, replies.map(\.text).joined())
+        XCTAssertTrue(replies.contains { $0.text.contains("past the 3.0 MB a slot's images may come to") }, replies.map(\.text).joined())
+        let kept = store.imageNames(slot: "demo").reduce(0) { $0 + (store.imageData(slot: "demo", name: $1)?.count ?? 0) }
+        XCTAssertLessThanOrEqual(kept, WidgetArchive.imageBudget)
+        XCTAssertEqual(store.imageNames(slot: "demo").count, fit)
+        XCTAssertEqual(unexpected.lines, ["demo"])
+    }
+
+    /// Holds each arrival until `count` have arrived.
+    private actor Gate {
+        let count: Int
+        private var arrived = 0
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        init(count: Int) { self.count = count }
+        func arrive() async {
+            arrived += 1
+            if arrived >= count {
+                for waiter in waiting { waiter.resume() }
+                waiting = []
+            } else {
+                await withCheckedContinuation { waiting.append($0) }
+            }
+        }
+    }
 }
