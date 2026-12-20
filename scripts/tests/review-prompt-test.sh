@@ -433,9 +433,11 @@ if grep -qx -- "+feature, fixed" <<<"$diff_none" && grep -qx -- "+the second fix
 else
   fail "none: the first review's diff is not both files whole: $diff_none"
 fi
-if grep -qF -- "each command's
-output reaches you cut beyond about 160 KB" <<<"$change"; then
-  ok "none: tells the reviewer how far a command's output reaches it"
+# Clauses matched across their line breaks: a newline in a `grep -F` pattern is two patterns.
+flat_none="$(tr '\n' ' ' <<<"$change" | tr -s ' ')"
+if grep -qF -- "cut at 10000 tokens (about 40 KB) unless you ask the command tool for more with \`max_output_tokens\`, up to 40000" <<<"$flat_none" \
+  && grep -qF -- "read anything larger in parts" <<<"$flat_none" && grep -qF -- "Every file in that list is part of what you review." <<<"$flat_none"; then
+  ok "none: a first review is told every file is its to read, and how to ask for a large output"
 else
   fail "none: the reading rule is missing"
 fi
@@ -606,6 +608,14 @@ if grep -qE '^  \+1 -0 [0-9]+ feature\.txt$' <<<"$change" && grep -qE '^  \+1 -0
   ok "rereview: lists the whole change, and carries no whole diff"
 else
   fail "rereview: the change section is not the list alone: $change"
+fi
+flat_re="$(tr '\n' ' ' < "$work/rereview.out" | tr -s ' ')"
+if ! grep -qF -- "Every file in that list is part of what you review." <<<"$flat_re" \
+  && grep -qF -- "That list is the PR's whole change, for reference" <<<"$flat_re" \
+  && grep -qF -- "On this re-review \`complete\` means you read the change since whole" <<<"$flat_re"; then
+  ok "rereview: the list is reference, and complete means the change since read whole"
+else
+  fail "rereview: a re-review is asked to read the whole PR, or complete is not the change since's"
 fi
 
 # A diff over the bound: whole files while they fit, the rest named, never cut, the list whole.

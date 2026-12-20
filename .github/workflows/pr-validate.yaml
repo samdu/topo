@@ -56,8 +56,9 @@
 # merge ref with its full history, and every prompt lists each file the PR
 # changes against its merge base with the base branch, a first review's
 # carrying the diff too, whole files up to 200 KB (scripts/review-prompt.sh).
-# What one of its commands prints reaches it cut past `tool_output_token_limit`,
-# so the prompt tells it to read large files in parts.
+# What one of its commands prints reaches it cut at 10k tokens unless it asks
+# for more, up to `tool_output_token_limit`, so the prompt tells it to ask,
+# and to read anything larger in parts.
 #
 # The reviewer reads a PR two ways. The first review is exhaustive: the
 # prompt asks for every finding that meets the evidence rule, most serious
@@ -995,8 +996,11 @@ jobs:
           # (its GitHub app among them), which reach the network from outside
           # the sandbox: the reviewer has the whole repository and needs
           # nothing from GitHub. `tool_output_token_limit` is the most of one
-          # command's output that reaches the model, about 4 bytes a token: the
-          # CLI's default of 10k tokens cut a read of CLAUDE.md in half.
+          # command's output that can reach the model, about 4 bytes a token: a
+          # command gets 10k tokens unless the model asks the tool for more
+          # (`max_output_tokens`, which the prompt tells it to), and the CLI's
+          # cap on that ask is otherwise 10k too, which cut every read of
+          # CLAUDE.md in half.
           codex exec < "$RUNNER_TEMP/prompt.txt" \
             --model "$CODEX_MODEL" \
             -c features.apps=false \

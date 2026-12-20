@@ -165,14 +165,26 @@ EOF
     echo "----- END DIFF $diff_tag -----"
   fi
   rm -f "$numstat" "$inline_diff"
-  cat <<EOF
+  if [ "$inline" = yes ]; then
+    cat <<EOF
 
-Every file in that list is part of what you review. Read a file's diff
-you do not have above with \`git diff $merge_base $HEAD_SHA -- <path>\`,
-and a large diff or file in parts (\`sed -n\` ranges): each command's
-output reaches you cut beyond about 160 KB, and a cut read is not a read.
-Open any other file in the checkout, or its history, that the change
-touches or depends on.
+Every file in that list is part of what you review.
+EOF
+  else
+    cat <<EOF
+
+That list is the PR's whole change, for reference: this re-review reads
+the change since, below, and the rest of the PR as far as that needs.
+EOF
+  fi
+  cat <<EOF
+Read a file's diff you do not have above with
+\`git diff $merge_base $HEAD_SHA -- <path>\`. A command's output reaches
+you cut at 10000 tokens (about 40 KB) unless you ask the command tool for
+more with \`max_output_tokens\`, up to 40000 (about 160 KB): ask for it
+when you print a large diff or file, and read anything larger in parts
+(\`sed -n\` ranges). A cut read is not a read. Open any other file in the
+checkout, or its history, that the change touches or depends on.
 EOF
 }
 
@@ -302,7 +314,8 @@ gone or no longer does what the finding described). Put that list in
 closes is not raised again.
 
 Then review the change since, reading the rest of the PR only as far
-as the change since needs. Report every new finding under the same
+as the change since needs. On this re-review \`complete\` means you read
+the change since whole: set it false only when you could not. Report every new finding under the same
 evidence rule. A new finding in the change since, and an earlier
 finding still open, block by the ordinary rule. A finding in code the
 change since does not touch does not block, whatever it is: it is
