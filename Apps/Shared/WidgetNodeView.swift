@@ -230,7 +230,8 @@ struct WidgetNodeView: View {
 
     @ViewBuilder
     private func gaugeView(_ gauge: WidgetNode.Gauge) -> some View {
-        let tint = gauge.colour?.color ?? Theme.highlight
+        // A colour can be the value (a red or a green), so a hidden gauge is drawn in neither.
+        let tint = hidden ? Theme.textMuted : gauge.colour?.color ?? Theme.highlight
         let base = Gauge(value: hidden ? gauge.min : gauge.value, in: gauge.min...gauge.max) {
             Text(verbatim: gauge.label ?? "")
         } currentValueLabel: {
@@ -256,11 +257,14 @@ struct WidgetNodeView: View {
         if let mark = progress.mark {
             let fraction = mark.fraction(at: context.now)
             VStack(spacing: 0) {
+                // A hidden bar keeps the caret's room and draws no caret: where it stands is the value.
                 GeometryReader { space in
-                    Image(systemName: "arrowtriangle.down.fill")
-                        .font(.system(size: Self.caretSize))
-                        .foregroundStyle(Theme.text)
-                        .position(x: space.size.width * fraction, y: space.size.height / 2)
+                    if !hidden {
+                        Image(systemName: "arrowtriangle.down.fill")
+                            .font(.system(size: Self.caretSize))
+                            .foregroundStyle(Theme.text)
+                            .position(x: space.size.width * fraction, y: space.size.height / 2)
+                    }
                 }
                 .frame(height: Self.caretSize)
                 .accessibilityHidden(true)
@@ -280,7 +284,10 @@ struct WidgetNodeView: View {
     /// value near nothing is drawn as little as it is.
     @ViewBuilder
     private func barView(_ progress: WidgetNode.Progress) -> some View {
-        let colour = progress.colour?.color ?? Theme.highlight
+        // Hidden, a bar is empty and in neither its colour nor its track's, either of which can be
+        // the value.
+        let colour = hidden ? Theme.textMuted : progress.colour?.color ?? Theme.highlight
+        let track = hidden ? Theme.border : progress.track?.color ?? Theme.border
         let value = hidden ? 0 : progress.value
         if progress.thickness == nil, progress.track == nil {
             Gauge(value: value) { EmptyView() }
@@ -288,7 +295,7 @@ struct WidgetNodeView: View {
                 .tint(colour)
         } else {
             GeometryReader { space in
-                Capsule().fill(progress.track?.color ?? Theme.border)
+                Capsule().fill(track)
                     .overlay(alignment: .leading) {
                         Capsule().fill(colour).frame(width: space.size.width * value)
                     }
