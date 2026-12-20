@@ -13,7 +13,7 @@ import UIKit
 /// thing of the same failure.
 struct RouteTrouble: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
-        /// No network path, or CloudKit said the network is unavailable or failed.
+        /// No network path, or CloudKit said the network is unavailable.
         case offline
         /// A read that ran out, or iCloud unavailable for another reason, with a network path.
         case notAnswering
@@ -51,20 +51,21 @@ struct RouteTrouble: Equatable, Sendable {
     }
 
     static func offline(_ device: String) -> RouteTrouble {
-        RouteTrouble(kind: .offline,
-                     words: "This \(device) is offline, so Topo can't reach iCloud. Turn off Airplane Mode or join Wi-Fi; Topo carries on by itself once it's back.")
+        let remedy = device == "Mac" ? "Check its Wi-Fi or network connection" : "Turn off Airplane Mode or join Wi-Fi"
+        return RouteTrouble(kind: .offline,
+                            words: "This \(device) is offline, so Topo can't reach iCloud. \(remedy); Topo carries on by itself once it's back.")
     }
 
     static let notAnswering = RouteTrouble(kind: .notAnswering,
                                            words: "iCloud isn't answering yet. Topo keeps asking and carries on by itself.")
 
-    /// CloudKit's own word that the network is not there: `networkUnavailable` or
-    /// `networkFailure`, or the URL loading system's not-connected.
+    /// CloudKit's own word that the network is not there, `networkUnavailable`, or the URL
+    /// loading system's not-connected. Not `networkFailure`, which is a network that is there with
+    /// CloudKit out of reach on it: iCloud not answering.
     static func meansNoNetwork(_ error: any Error) -> Bool {
-        if let ck = error as? CKError { return [.networkUnavailable, .networkFailure].contains(ck.code) }
+        if let ck = error as? CKError { return ck.code == .networkUnavailable }
         let ns = error as NSError
-        return ns.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
-                                                 NSURLErrorDataNotAllowed].contains(ns.code)
+        return ns.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed].contains(ns.code)
     }
 
     /// What the device is called in the words.
@@ -80,8 +81,8 @@ struct RouteTrouble: Equatable, Sendable {
 }
 
 /// Whether the device has a network path now, from `NWPathMonitor`, the platform's own word. One
-/// monitor for the process, started at its first read; until its first update it says there is a
-/// path, so a launch never says offline on a guess.
+/// monitor for the process, started at launch (`start()`); until its first update it says there
+/// is a path, so a launch never says offline on a guess.
 /// Unchecked: the monitor is set up once in `init` and touched by nothing after but its own queue.
 final class NetworkPath: @unchecked Sendable {
     static let shared = NetworkPath()
@@ -95,6 +96,9 @@ final class NetworkPath: @unchecked Sendable {
         }
         monitor.start(queue: DispatchQueue(label: "zone.hexagon.topo.network-path"))
     }
+
+    /// Starts the monitor, so its first update is in before the first read that asks.
+    static func start() { _ = shared }
 
     /// True when the device has no network path.
     var offline: Bool { !satisfied.withLock { $0 } }

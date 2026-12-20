@@ -220,6 +220,8 @@ struct TopoApp: App {
         _ = ActivityKeeper.shared
         // The Live Activities are the login's: ended with the slots at a sign-out, a takeover or
         // a viewer's arrival.
+        // The network path is watched from launch, so a first decision that fails can say offline.
+        NetworkPath.start()
         _roleSelector = State(initialValue: RoleSelector(database: AppRecords.database(),
                                                          isSignedIn: { LoginCache.standard.isSignedIn },
                                                          ensureZone: AppRecords.ensureZone))

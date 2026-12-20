@@ -49,6 +49,8 @@ final class RoleSelector {
     /// True when the device has no network path now (`NetworkPath`), which says a read that ran
     /// out or iCloud unavailable as the device being offline.
     private let offline: @Sendable () -> Bool
+    /// The attempt to decide that is running, which a second caller waits for.
+    private var deciding: Task<Void, Never>?
     /// Attempts to decide that ran out of time, which lengthen the next one's bound.
     private var ranOut = 0
     nonisolated private static let key = "topo.role"
@@ -102,6 +104,16 @@ final class RoleSelector {
     /// would make two primaries. The claim itself is the lease's (`PrimaryLease`), which bounds its
     /// own requests.
     func decide() async {
+        // One at a time: a second caller while one runs waits for that one, so two first reads
+        // never race to keep different roles.
+        if let deciding { return await deciding.value }
+        let attempt = Task { await decideOnce() }
+        deciding = attempt
+        await attempt.value
+        deciding = nil
+    }
+
+    private func decideOnce() async {
         if role == .primary { await checkDemotion() }
         guard role == nil else { return }
         let signedIn = isSignedIn()

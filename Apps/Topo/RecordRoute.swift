@@ -14,9 +14,10 @@ import TopoCore
 /// that has decided its role without a file: a phone that has been on iCloud and is signed out
 /// of it later stays on iCloud, whose refusal says so, rather than starting a second log on the
 /// phone. A status CloudKit cannot give (`couldNotDetermine`, a throw, or an ask that has not
-/// answered within `accountPatience`) decides nothing: it is asked again, backing off, and every call waits for an answer rather than failing for want of
-/// one, so the first reads' bound (`RoleSelector.firstReadBound`) runs out on it as on a store
-/// that has not answered, and nothing is claimed or kept over a store nobody chose.
+/// answered within its patience, `accountPatience` and doubling) decides nothing: it is asked
+/// again, backing off, and every call waits for an answer rather than failing for want of one, so
+/// the first reads' bound (`RoleSelector.firstReadBound`) runs out on it as on a store that has
+/// not answered, and nothing is claimed or kept over a store nobody chose.
 ///
 /// The route is never switched while the app runs.
 actor RecordRoute {
@@ -43,9 +44,10 @@ actor RecordRoute {
         }
     }
 
-    /// How long one ask of the account is given. One that has not answered by then decides
-    /// nothing, as `couldNotDetermine` does, and its answer, when it comes, goes nowhere: the
-    /// route is never left waiting on an ask that does not come back.
+    /// How long the first ask of the account is given, doubling for each ask that decided nothing,
+    /// up to a minute. One that has not answered by then decides nothing, as `couldNotDetermine`
+    /// does, and its answer, when it comes, goes nowhere: the route is never left waiting on an
+    /// ask that does not come back.
     static let accountPatience: TimeInterval = 10
 
     /// - Parameter pause: the wait before asking the account again, after that many asks that
@@ -105,7 +107,10 @@ actor RecordRoute {
         if decided() { return .cloud }
         var asked = 0
         while true {
-            switch await Self.ask(account, within: patience) {
+            // Each ask is given longer than the last that did not answer, up to a minute, so an
+            // account that is slow but sure is still told.
+            let given = min(patience * pow(2, Double(min(asked, 3))), 60)
+            switch await Bounded.within(.seconds(given), { try? await account() }) {
             case .noAccount?:
                 // Read again at the answer: a role kept while the account was being asked, or
                 // one the defaults could not show until now (a launch before first unlock reads
@@ -120,31 +125,6 @@ actor RecordRoute {
                 TopoLog(.cloud).notice("records: the iCloud account could not be told (ask \(asked)); asking again")
                 await pause(asked)
             }
-        }
-    }
-
-    /// The account's status if an ask answers it within `seconds`, and nil for a throw or an ask
-    /// that has not answered by then. The ask is not cancellable, so it is not waited for past the
-    /// bound: its answer, when it comes, goes nowhere.
-    private static func ask(_ account: @escaping @Sendable () async throws -> CKAccountStatus,
-                            within seconds: TimeInterval) async -> CKAccountStatus? {
-        let answered = OSAllocatedUnfairLock(initialState: false)
-        var tasks: [Task<Void, Never>] = []
-        defer { tasks.forEach { $0.cancel() } }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<CKAccountStatus?, Never>) in
-            let answer: @Sendable (CKAccountStatus?) -> Void = { status in
-                let first = answered.withLock { done in
-                    defer { done = true }
-                    return !done
-                }
-                if first { continuation.resume(returning: status) }
-            }
-            tasks.append(Task { answer(try? await account()) })
-            tasks.append(Task {
-                guard (try? await Task.sleep(for: .seconds(seconds))) != nil else { return }
-                TopoLog(.cloud).notice("records: the iCloud account did not answer within \(Int(seconds)) s")
-                answer(nil)
-            })
         }
     }
 

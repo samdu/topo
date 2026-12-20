@@ -550,20 +550,38 @@ final class RoleSelectorTests: XCTestCase {
         XCTAssertEqual(s.undecided, .notAnswering)
     }
 
-    // Slice 0 of #1068: a first launch with no route says what is the matter, by kind.
-
     /// Airplane mode: CloudKit answers `networkUnavailable` at once. With no login the role stays
     /// open, nothing is written, and the trouble is the device being offline, not iCloud silent.
+    /// `networkFailure` is a network that is there with CloudKit out of reach on it.
     func testAReadThatFindsNoNetworkIsOfflineAndDecidesNothing() async throws {
-        for code in [CKError.Code.networkUnavailable, .networkFailure] {
+        for (code, kind) in [(CKError.Code.networkUnavailable, RouteTrouble.Kind.offline), (.networkFailure, .notAnswering)] {
             let db = InMemoryRecordDatabase()
             let s = selector(Throwing(db, RecordDatabaseError.unavailable(underlying: CKError(code))))
             await s.decide()
             XCTAssertNil(s.role, "\(code)")
-            XCTAssertEqual(s.undecided?.kind, .offline, "\(code)")
+            XCTAssertEqual(s.undecided?.kind, kind, "\(code)")
             let lease = await db.current(Lease.recordID)
             XCTAssertNil(lease, "a claim was staked over a read that found no network")
         }
+    }
+
+    /// Two callers at once make one attempt: the second waits for the first's reads rather than
+    /// reading beside it, so two first reads never race to keep different roles.
+    func testTwoDecidesAtOnceMakeOneAttempt() async throws {
+        let db = InMemoryRecordDatabase()
+        let slow = Stalling(db)
+        let s = RoleSelector(database: slow, device: me, defaults: defaults(), isSignedIn: { false }, ensureZone: {},
+                             deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, offline: { false })
+        let first = Task { await s.decide() }
+        let second = Task { await s.decide() }
+        for _ in 0..<2000 { if await slow.stalled > 0 { break }; try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(200))
+        let reading = await slow.stalled
+        XCTAssertEqual(reading, 1, "two attempts read at once")
+        await slow.answer()
+        await first.value
+        await second.value
+        XCTAssertEqual(s.role, .primary)
     }
 
     /// A read that runs out, or iCloud unavailable for another reason, is offline when the device
@@ -604,6 +622,7 @@ final class RoleSelectorTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let down = Throwing(db, RecordDatabaseError.unavailable(underlying: CKError(.networkUnavailable)))
         let s = selector(down)
+        // A loop that stops at the first trouble, or runs on after a role is kept, fails here.
         let pauses = Slept()
         await s.keepDeciding(pause: {
             await pauses.add(0)

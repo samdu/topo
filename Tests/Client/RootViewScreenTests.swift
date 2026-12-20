@@ -4,8 +4,8 @@ import XCTest
 
 @testable import Topo
 
-/// What the root shows on a launch (#1068, slice 0): a kept role exactly as before, and an open
-/// role never the chat, and never a screen with no way on once an attempt to decide has failed.
+/// What the root shows on a launch: a kept role is the viewer, the sign-in or the chat, and an open
+/// role is never the chat, and never a screen with no way on once an attempt to decide has failed.
 final class RootViewScreenTests: XCTestCase {
     private let offline = RouteTrouble.offline("iPhone")
 
@@ -34,6 +34,21 @@ final class RootViewScreenTests: XCTestCase {
         }
     }
 
+    /// The sign-in is one screen held or not, so a role kept under it does not make it again.
+    func testTheSignInIsOneScreenHeldOrNot() {
+        XCTAssertEqual(RootView.Screen.of(role: .primary, undecided: nil, signedIn: false).signIn, .some(nil))
+        XCTAssertEqual(RootView.Screen.of(role: nil, undecided: offline, signedIn: false).signIn, .some(offline))
+        XCTAssertNil(RootView.Screen.of(role: nil, undecided: offline, signedIn: true).signIn)
+        XCTAssertNil(RootView.Screen.of(role: .primary, undecided: nil, signedIn: true).signIn)
+    }
+
+    /// A failure of the records on the phone is not told to wait for iCloud.
+    func testAJournalFailureIsNotToldToWaitForICloud() {
+        let failed = RouteTrouble(kind: .failed, words: "Topo couldn't read or write the conversation it keeps on this phone.")
+        XCTAssertFalse(RootView.Screen.heldWords(failed).contains("iCloud"), RootView.Screen.heldWords(failed))
+        XCTAssertFalse(RootView.Screen.waitingWords(failed).contains("iCloud"), RootView.Screen.waitingWords(failed))
+    }
+
     /// The held screen's words say what is the matter and what the button waits for.
     func testTheHeldWordsSayWhyAndWhatToDo() {
         let words = RootView.Screen.heldWords(offline)
@@ -54,7 +69,9 @@ final class RootViewScreenTests: XCTestCase {
                        .noAccount)
         XCTAssertEqual(RouteTrouble.of(RecordDatabaseError.rejected(underlying: CKError(.permissionFailure)), offline: false).kind,
                        .failed)
+        XCTAssertEqual(RouteTrouble.of(RecordDatabaseError.unavailable(underlying: CKError(.networkFailure)), offline: false).kind,
+                       .notAnswering)
         XCTAssertEqual(RouteTrouble.of(netDown, offline: false, device: "Mac").words,
-                       "This Mac is offline, so Topo can't reach iCloud. Turn off Airplane Mode or join Wi-Fi; Topo carries on by itself once it's back.")
+                       "This Mac is offline, so Topo can't reach iCloud. Check its Wi-Fi or network connection; Topo carries on by itself once it's back.")
     }
 }

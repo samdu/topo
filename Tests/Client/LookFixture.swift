@@ -234,6 +234,8 @@ enum LookFixture {
       "mind": { "sonnet": "Small", "opus": "Medium", "fable": "Large" },
       "reading": { "markSize": 80, "spacing": 20, "font": { "style": "title3", "weight": "medium" },
                    "ink": ["#203040", "#C0D0E0"] },
+      "launch": { "markSize": 72, "spacing": 16, "font": { "style": "subheadline", "weight": "medium" },
+                  "ink": ["#304050", "#B0C0D0"], "maximumWidth": 400, "padding": 24 },
       "setup": { "spacing": 2, "symbolSpacing": 8, "symbolSize": 10, "barWidth": 60, "barHeight": 4,
                  "troubleFont": { "style": "caption", "weight": "medium" },
                  "tint": ["#207080", "#70D0E0"], "track": ["#C0D8DC", "#203438"],

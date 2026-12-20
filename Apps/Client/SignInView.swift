@@ -9,7 +9,8 @@ import TopoAuth
 struct SignInView: View {
     @Environment(SignIn.self) private var signIn
     /// Shown, not pressable: a first launch whose role is still open, under the root's line saying
-    /// why (`RootView.Screen.signInHeld`). The guest still gets ready behind it.
+    /// why (`RootView.Screen.signInHeld`). Nothing is got ready while it is held: a device the
+    /// decision makes a viewer boots no guest.
     var held = false
     @State private var webAuth = WebAuth()
     @State private var pasted = ""
@@ -28,27 +29,10 @@ struct SignInView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 320)
             }
-            switch signIn.phase {
-            case .preparing(let line):
-                ProgressView("Getting Topo ready…")
-                if !line.isEmpty {
-                    Text(line)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 320)
-                }
-            case .idle, .signedIn:
+            if held {
                 signInButton
-            case .approving(let approval):
-                if approval.pasting { pasteField } else { ProgressView("Waiting for Claude…") }
-                if approval.page != nil {
-                    Button("Open the page again") { pasted = ""; signIn.openPageAgain() }
-                }
-                Button("Cancel") { signIn.cancel() }
-            case .failed(let message):
-                Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                signInButton
+            } else {
+                phase
             }
             Button("Advanced") {}
                 .font(.footnote)
@@ -57,7 +41,7 @@ struct SignInView: View {
             Spacer().frame(height: 24)
         }
         .padding()
-        .task { await signIn.prepare() }
+        .task(id: held) { if !held { await signIn.prepare() } }
         // The sheet follows the sign-in's: a new one opens over the last, none closes it.
         .onChange(of: signIn.sheet, initial: true) { _, sheet in
             guard let sheet else { webAuth.close(); return }
@@ -65,6 +49,32 @@ struct SignInView: View {
         }
         // Signed in, this screen is gone before it hears of it: the sheet goes with it.
         .onDisappear { webAuth.close() }
+    }
+
+    /// Where the sign-in is, once it is not held.
+    @ViewBuilder private var phase: some View {
+        switch signIn.phase {
+        case .preparing(let line):
+            ProgressView("Getting Topo ready…")
+            if !line.isEmpty {
+                Text(line)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+            }
+        case .idle, .signedIn:
+            signInButton
+        case .approving(let approval):
+            if approval.pasting { pasteField } else { ProgressView("Waiting for Claude…") }
+            if approval.page != nil {
+                Button("Open the page again") { pasted = ""; signIn.openPageAgain() }
+            }
+            Button("Cancel") { signIn.cancel() }
+        case .failed(let message):
+            Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            signInButton
+        }
     }
 
     private var signInButton: some View {

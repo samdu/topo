@@ -881,7 +881,9 @@ extension Look {
         /// Between the mark, the spinner and the words.
         var spacing: CGFloat = 12
         /// What is the matter and what the person can do, and the checking screen's words.
+        /// `look.json` sets it no larger than `largestFont`.
         var font: Font = .callout
+        static let largestFont: Double = 34
         var ink = Theme.textMuted
         /// The widest the line is set, so it reads as a paragraph on an iPad.
         var maximumWidth: CGFloat = 320

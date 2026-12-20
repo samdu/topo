@@ -194,6 +194,7 @@ final class HubModel {
 
     func start() {
         guard loop == nil else { return }
+        NetworkPath.start()
         keychain.begin()
         watchSleep()
         listenForSignals()

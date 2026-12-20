@@ -17,32 +17,41 @@ struct RootView: View {
 
     var body: some View {
         #if os(iOS)
-        Group {
-            switch Screen.of(role: roleSelector.role, undecided: roleSelector.undecided,
-                             signedIn: signIn.phase == .signedIn) {
-            case .deciding:
-                DecidingView(words: nil)
-            case .signInHeld(let trouble):
-                // The role is open and iCloud has not answered: the sign-in screen with what is
-                // the matter, and its button held until a role is kept, so a sign-in never
-                // completes before the decision (`RoleSelector.decide()`, a login as evidence).
-                SignInView(held: true).environment(\.turnImageFiles, nil)
-                    .safeAreaInset(edge: .top) { RouteNotice(words: Screen.heldWords(trouble)) }
-            case .waiting(let trouble):
-                DecidingView(words: Screen.waitingWords(trouble))
-            case .viewer:
-                viewer
-            case .signIn:
-                SignInView().environment(\.turnImageFiles, nil)
-            case .chat:
-                // Signed in, it is the chat, which asks the first-run question itself once the log
-                // has been read and holds nothing (`FirstRun.asks`): a returning person's log has
-                // turns, and nothing here knows that before the read.
-                ChatView()
+        let screen = Screen.of(role: roleSelector.role, undecided: roleSelector.undecided,
+                               signedIn: signIn.phase == .signedIn)
+        ZStack {
+            if let held = screen.signIn {
+                // One sign-in screen, held or not, so the role being kept under it lets go of the
+                // button without making the screen again. Held, the role is open and iCloud has
+                // not answered: the line says what is the matter, and the button waits for a role,
+                // so a sign-in never completes before the decision (`RoleSelector.decide()`,
+                // a login as evidence).
+                SignInView(held: held != nil).environment(\.turnImageFiles, nil)
+                    .safeAreaInset(edge: .top) {
+                        if let held { RouteNotice(words: Screen.heldWords(held)) }
+                    }
+            } else {
+                switch screen {
+                case .deciding:
+                    DecidingView(words: nil)
+                case .waiting(let trouble):
+                    DecidingView(words: Screen.waitingWords(trouble))
+                case .viewer:
+                    viewer
+                case .chat:
+                    // Signed in, it is the chat, which asks the first-run question itself once the
+                    // log has been read and holds nothing (`FirstRun.asks`): a returning person's
+                    // log has turns, and nothing here knows that before the read.
+                    ChatView()
+                case .signIn, .signInHeld:
+                    EmptyView()
+                }
             }
         }
         // The decision is asked behind whichever screen shows while the role is open, so a first
         // launch with no route goes on by itself once iCloud answers. A kept role never runs it.
+        // On the stack, whose identity does not change with the screen, so it is not begun again
+        // as the screen changes.
         .task(id: roleSelector.role == nil) {
             if roleSelector.role == nil { await roleSelector.keepDeciding() }
         }
@@ -82,7 +91,7 @@ struct RootView: View {
     #endif
 
     /// What the root shows, from the role, why it is still open, and whether this device holds a
-    /// login. A kept role is the viewer, the sign-in or the chat, as it always was; an open one
+    /// login. A kept role is the viewer, the sign-in or the chat; an open one
     /// is the checking screen until an attempt to decide has run out or failed, and then the
     /// sign-in held, or, with a login the keychain kept, the waiting screen. Never the chat while
     /// the role is open.
@@ -93,6 +102,15 @@ struct RootView: View {
         case viewer
         case signIn
         case chat
+
+        /// The sign-in screen, held (the trouble it is held for) or not (nil); nil for any other.
+        var signIn: RouteTrouble?? {
+            switch self {
+            case .signIn: return .some(nil)
+            case .signInHeld(let trouble): return .some(trouble)
+            default: return nil
+            }
+        }
 
         static func of(role: RoleSelector.Role?, undecided: RouteTrouble?, signedIn: Bool) -> Screen {
             switch role {
@@ -106,12 +124,18 @@ struct RootView: View {
 
         /// The line over the held sign-in: what is the matter, and when the button will work.
         static func heldWords(_ trouble: RouteTrouble) -> String {
-            "\(trouble.words) You can sign in with Claude once iCloud answers."
+            "\(trouble.words) You can sign in with Claude once \(awaited(trouble))."
         }
 
         /// The waiting screen's words, for a login the keychain kept.
         static func waitingWords(_ trouble: RouteTrouble) -> String {
-            "\(trouble.words) Topo starts as soon as iCloud answers."
+            "\(trouble.words) Topo starts as soon as \(awaited(trouble))."
+        }
+
+        /// What the screen waits for: iCloud, or, for a failure of the records on this phone,
+        /// which iCloud has no part in, the records.
+        private static func awaited(_ trouble: RouteTrouble) -> String {
+            trouble.kind == .failed ? "Topo can read its records" : "iCloud answers"
         }
     }
 }

@@ -68,7 +68,7 @@ final class RecordRouteTests: XCTestCase {
     }
 
     /// An ask of the account that never comes back is given its patience and asked again, and
-    /// the route is decided by the ask that answers (#1068, slice 0).
+    /// the route is decided by the ask that answers.
     func testAnAskThatNeverAnswersIsAskedAgain() async throws {
         let asks = Asked()
         let r = RecordRoute(file: file, decided: { false }, account: {
@@ -81,13 +81,8 @@ final class RecordRouteTests: XCTestCase {
             }
             return .available
         }, pause: { _ in await Task.yield() }, patience: 0.2)
-        let store = try await withThrowingTaskGroup(of: RecordRoute.Store?.self) { group in
-            group.addTask { try await r.store() }
-            group.addTask { try await Task.sleep(for: .seconds(10)); return nil }
-            let first = try await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        // Not waited for past 10 s: a route that waits on the ask fails here rather than hanging.
+        let store = await Bounded.within(.seconds(10)) { try? await r.store() }
         XCTAssertEqual(store, .cloud, "the route waited on an ask that never answered")
         let count = await asks.count
         XCTAssertEqual(count, 2)
@@ -100,7 +95,9 @@ final class RecordRouteTests: XCTestCase {
         let r = RecordRoute(file: file, decided: { false }, account: {
             _ = await asks.next([.success(.available)])
             if await asks.count == 1 {
-                try await Task.sleep(for: .milliseconds(600))
+                // Answers late: once the bound has given up on it (the cancel ends the sleep), or
+                // at 600 ms, whichever is first; never inside the bound.
+                try? await Task.sleep(for: .milliseconds(600))
                 return .noAccount
             }
             return .available
