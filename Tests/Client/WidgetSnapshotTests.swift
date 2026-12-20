@@ -72,9 +72,15 @@ final class WidgetSnapshotTests: XCTestCase {
         }
     }
 
+    /// A red picture twice as wide as it is tall, for an image's proportions (#1070).
+    static let wide: Data = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20)).pngData { context in
+        UIColor(red: 1, green: 0, blue: 0, alpha: 1).setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+    }
+
     static func render(_ node: WidgetNode, family: WidgetFamilyName, size: CGSize, dark: Bool,
                        privateText: Bool = false, failed: Set<String> = [], now: Date = Date(), standsAlone: Bool = false) throws -> CGImage {
-        let context = WidgetContext(slot: "fixture", revision: 1, family: family, images: ["photo": photo], privateText: privateText,
+        let context = WidgetContext(slot: "fixture", revision: 1, family: family, images: ["photo": photo, "wide": wide], privateText: privateText,
                                     failed: failed, now: now, standsAlone: standsAlone)
         // Drawn as the extension draws it (`SurfacePresentation`), inside the system's margins.
         let surface = Surface.drawn(node: node, context: context, tint: nil, tap: nil)
@@ -482,6 +488,56 @@ final class WidgetSnapshotTests: XCTestCase {
                                                  family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false))
         let covered = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] > 200 && pixels[$0 + 1] < 60 && pixels[$0 + 2] < 60 }.count
         XCTAssertEqual(Double(covered) / Double(Self.scale * Self.scale), 90, accuracy: 8)
+    }
+
+    /// #1070: a sized image is drawn in its box. Given one side, the other is the picture's own
+    /// proportion: the 2:1 picture given a height of 12 is 24 × 12, given a width of 30 is 30 × 15.
+    /// Given both, `fit` draws it whole within the box and `fill` fills the box.
+    func testASizedImageIsItsBoxAndKeepsItsProportions() throws {
+        let red: (UInt8, UInt8, UInt8) -> Bool = { $0 > 200 && $1 < 60 && $2 < 60 }
+        func drawn(width: Double? = nil, height: Double? = nil, fit: WidgetNode.Image.Fit = .fit) throws -> CGRect {
+            var image = WidgetNode.Image(name: "wide", fit: fit)
+            (image.width, image.height) = (width, height)
+            return try ink(in: .stack(.init(axis: .hstack, children: [.image(image)])), matching: red).box
+        }
+        for (box, size) in [(try drawn(height: 12), CGSize(width: 24, height: 12)), (try drawn(width: 30), CGSize(width: 30, height: 15)),
+                            (try drawn(width: 30, height: 30), CGSize(width: 30, height: 15)),
+                            (try drawn(width: 30, height: 30, fit: .fill), CGSize(width: 30, height: 30))] {
+            XCTAssertEqual(box.width, size.width, accuracy: 1, "\(box) is not \(size)")
+            XCTAssertEqual(box.height, size.height, accuracy: 1, "\(box) is not \(size)")
+        }
+    }
+
+    /// #1070: a sized image beside words too long for the row keeps its size, as a glyph does, and
+    /// the words take the rest; an image with no size gives its room up to them.
+    func testASizedImageKeepsItsSizeBesideLongWords() throws {
+        let red: (UInt8, UInt8, UInt8) -> Bool = { $0 > 200 && $1 < 60 && $2 < 60 }
+        func row(_ image: WidgetNode.Image) -> WidgetNode {
+            .stack(.init(axis: .hstack, children: [.image(image), .text(.init(text: String(repeating: "words ", count: 20)))]))
+        }
+        var sized = WidgetNode.Image(name: "wide")
+        sized.height = 12
+        let box = try ink(in: row(sized), matching: red).box
+        XCTAssertEqual(box.width, 24, accuracy: 1, "the sized image gave its room to the words: \(box)")
+        XCTAssertEqual(box.height, 12, accuracy: 1, "\(box)")
+        XCTAssertLessThan(try ink(in: row(.init(name: "wide")), matching: red).box.width, 12, "an image with no size kept its room")
+    }
+
+    /// #1070: in a row aligned `firstTextBaseline`, a sized image's bottom is on the words' baseline
+    /// (the foot of "HH", which has no descender), as a glyph's is; centred, as by default, it is
+    /// points above it.
+    func testASizedImageSitsOnTheWordsBaseline() throws {
+        let red: (UInt8, UInt8, UInt8) -> Bool = { $0 > 200 && $1 < 60 && $2 < 60 }
+        let dark: (UInt8, UInt8, UInt8) -> Bool = { $0 < 90 && $1 < 90 && $2 < 90 }
+        var image = WidgetNode.Image(name: "wide")
+        image.height = 6
+        func row(_ alignment: String) -> WidgetNode {
+            .stack(.init(axis: .hstack, children: [.image(image), .text(.init(text: "HH", style: .title))], alignment: alignment))
+        }
+        let words = try ink(in: row("firstTextBaseline"), matching: dark).box
+        let picture = try ink(in: row("firstTextBaseline"), matching: red).box
+        XCTAssertEqual(picture.maxY, words.maxY, accuracy: 1, "the image is not on the words' baseline: \(picture) against \(words)")
+        XCTAssertGreaterThan(words.maxY - (try ink(in: row("center"), matching: red).box.maxY), 2, "centred, the image is on the baseline too, so this proves nothing")
     }
 
     /// A side larger than the family is drawn at its size, pushing what is beside it off; a side

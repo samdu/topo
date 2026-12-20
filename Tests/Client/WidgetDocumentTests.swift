@@ -686,6 +686,26 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertTrue(reading.notes.contains { $0.contains("past the 4 images") }, "\(reading.notes)")
     }
 
+    /// #1070: an image's `width` and `height` are a shape's bounds, each read alone; each bad one is
+    /// one note and the image stands without it; and the kept copy reads back the same.
+    func testAnImagesSidesAreReadAndKept() throws {
+        let reading = read(#"{"kind": "vstack", "children": [{"kind": "image", "name": "a", "height": 12}, {"kind": "image", "name": "b", "width": 0.5, "height": 400}, {"kind": "image", "name": "c"}]}"#)
+        XCTAssertEqual(reading.notes, [])
+        var tall = WidgetNode.Image(name: "a"), boxed = WidgetNode.Image(name: "b")
+        tall.height = 12
+        (boxed.width, boxed.height) = (0.5, 400)
+        XCTAssertEqual(try children(tree(reading)), [.image(tall), .image(boxed), .image(.init(name: "c"))])
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+        for (field, why) in [(#""width": 0.4"#, "width is 0.4"), (#""width": 401"#, "width is 401.0"), (#""height": "tall""#, "height is not a length in points")] {
+            let reading = read(#"{"kind": "image", "name": "a", \#(field)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
+            XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
+            XCTAssertEqual(try tree(reading), .image(.init(name: "a")), field)
+        }
+    }
+
     /// A control and its label fit the node budget together, the label drawn from the id counted.
     func testAControlWithNoLabelAtTheBudgetIsCounted() throws {
         for texts in [61, 62] {

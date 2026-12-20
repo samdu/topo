@@ -98,6 +98,8 @@ struct WidgetDocument: Equatable, Sendable {
     static let nodeLimit = 64
     static let depthLimit = 6
     static let imageLimit = 4
+    /// An image's `width` and `height`, in points: a shape's sides' bounds.
+    static let sides: ClosedRange<Double> = 0.5...400
     static let controlLimit = 6
     static let slotLimit = 12
     static let textLimit = 200
@@ -665,6 +667,9 @@ indirect enum WidgetNode: Equatable, Sendable {
     }
 
     struct Image: Equatable, Sendable {
+        /// The box it is drawn in, in points: a side given is fixed; one side alone keeps the
+        /// picture's proportions; neither, and it takes the room it is given and gives it up first.
+        var width: Double?, height: Double?
         enum Fit: String, CaseIterable, Sendable { case fill, fit }
         var name: String
         var fit: Fit = .fit
@@ -906,6 +911,8 @@ extension WidgetNode {
             object["name"] = image.name
             object["fit"] = image.fit.rawValue
             object["corner"] = image.corner
+            if let width = image.width { object["width"] = width }
+            if let height = image.height { object["height"] = height }
         case .gauge(let gauge):
             object["value"] = gauge.value
             object["min"] = gauge.min
@@ -1298,7 +1305,7 @@ final class WidgetReader {
     private func image(_ fields: Fields) -> WidgetNode? {
         guard !activity else {
             fields.note("kind", "is image, and an activity has no images, so it was dropped")
-            fields.skip(["name", "fit", "corner"])
+            fields.skip(["name", "fit", "corner", "width", "height"])
             return nil
         }
         guard let name = fields.string("name"), WidgetDocument.isName(name) else {
@@ -1307,12 +1314,15 @@ final class WidgetReader {
         }
         guard images < WidgetDocument.imageLimit else {
             fields.note("name", "is \(name), past the \(WidgetDocument.imageLimit) images a document holds, and the image was dropped")
-            fields.skip(["fit", "corner"])
+            fields.skip(["fit", "corner", "width", "height"])
             return nil
         }
         images += 1
-        return .image(.init(name: name, fit: fields.named("fit", WidgetNode.Image.Fit.self) ?? .fit,
-                            corner: fields.number("corner", in: 0...32, "a length in points between 0 and 32") ?? 0))
+        var image = WidgetNode.Image(name: name, fit: fields.named("fit", WidgetNode.Image.Fit.self) ?? .fit,
+                                     corner: fields.number("corner", in: 0...32, "a length in points between 0 and 32") ?? 0)
+        image.width = fields.number("width", in: WidgetDocument.sides, "a length in points between 0.5 and 400")
+        image.height = fields.number("height", in: WidgetDocument.sides, "a length in points between 0.5 and 400")
+        return .image(image)
     }
 
     private func gauge(_ fields: Fields) -> WidgetNode.Gauge {
