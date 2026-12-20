@@ -7,7 +7,8 @@
 # file can be absent or unusable fails closed, that the review's transcript (`Seal the review's
 # transcript`) is uploaded encrypted and holds no secret value either, and that the review cap holds the merge with the cap
 # as its reason. No network, no runner, no real secret: every value
-# here is invented.
+# here is invented. A review Codex could not finish (`complete: false`) holds the merge, blocking or
+# not, and a verdict without the field gates as a complete one.
 #
 #   scripts/tests/review-verdict-test.sh
 #   WORKFLOW=/path/to/other/pr-validate.yaml scripts/tests/review-verdict-test.sh
@@ -365,6 +366,20 @@ gate no-file true "$work/absent/verdict.json" block
 gate empty-file true "$work/empty.json" block
 # has_verdict false: the gate downloads nothing and fails closed, as an empty output does.
 gate no-flag false "$work/blocking/verdict.json" block
+
+# A review Codex could not finish holds the merge, blocking or not, with that as its reason; a
+# complete one and one from before the field gate as before.
+for b in false true; do
+  printf '{"complete": false, "blocking": %s, "summary": "Did not read B.swift.", "findings": []}' "$b" > "$work/incomplete-$b.json"
+  gate "incomplete-blocking-$b" true "$work/incomplete-$b.json" block "review incomplete, no round counted: Did not read B.swift." \
+    && { grep -q "::error::The review is incomplete" "$work/incomplete-blocking-$b.gate.log" \
+      && echo "ok   incomplete-blocking-$b: says the review is incomplete" \
+      || fail "incomplete-blocking-$b: the log does not say the review is incomplete"; }
+done
+printf '{"complete": true, "blocking": false, "summary": "Clean.", "findings": []}' > "$work/complete.json"
+gate complete-pass true "$work/complete.json" pass "Clean."
+printf '{"complete": true, "blocking": true, "summary": "A finding.", "findings": ["a.swift:1 x"]}' > "$work/complete-blocking.json"
+gate complete-blocking true "$work/complete-blocking.json" block "A finding."
 no_verdict
 # The review cap: no verdict, and the gate holds the merge with the cap as its reason rather than
 # passing or reading as a missing verdict. A passing verdict beside it does not open the gate.
