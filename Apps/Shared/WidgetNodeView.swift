@@ -309,7 +309,7 @@ struct WidgetNodeView: View {
             if width == nil && height == nil {
                 content
             } else {
-                content.frame(width: width, height: height).clipShape(RoundedRectangle(cornerRadius: corner)).layoutPriority(0)
+                content.frame(width: width, height: height).clipShape(RoundedRectangle(cornerRadius: corner))
             }
         }
     }
