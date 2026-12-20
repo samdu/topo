@@ -299,9 +299,10 @@ struct WidgetSlotEdits: Sendable {
     A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
     Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them unmarked.
     "private": true on a text, glyph, image, gauge, progress, shape, chart or stack marks its value the person's:
-    on a locked phone the system hides it and its labels and layout stay (a stack's mark covers what is in it; a
-    chart is hidden whole, its axis labels kept). On a Home Screen family it hides only where the system draws
-    that family locked, which set says on an advice: line.
+    where the system redacts a locked phone's widgets, which the person's settings decide (Allow Access When
+    Locked), it is hidden and its labels and layout stay (a stack's mark covers what is in it; a chart is hidden
+    whole, its axis labels kept). Marked or not, a lock-screen family may show it to whoever holds the phone.
+    On a Home Screen family it hides only where the system draws that family locked; set says so on an advice: line.
     "accent": true on the same kinds marks the hero: a tinted or clear Home Screen and an accented watch face draw it
     in the accent and the rest as secondary, by alpha alone, so two colours in one group read the same (set advises).
     Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, chart, topo, spacer, divider, button, toggle, link.

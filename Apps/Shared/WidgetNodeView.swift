@@ -83,9 +83,9 @@ struct WidgetNodeView: View {
     private var isPrivate: Bool { context.privateValues || node.marks.private }
     /// In the accented group: this node's mark or a stack's above it.
     private var isAccented: Bool { WidgetMarks.accented(node, under: WidgetMarks(accent: context.accentedValues)) }
-    /// A private value while the system draws under the privacy reason (a locked phone): drawn as
-    /// its frame with no value, since a ring, a bar or a line is not words the system's own
-    /// redaction is promised to take. Text and glyphs are the system's to redact.
+    /// A private value while the system draws under the privacy reason (a locked phone): drawn with
+    /// no value, since a ring, a bar, a shape's size or a line is not what the system's own redaction
+    /// is promised to take, and in `textMuted`, since a colour can be the value (a red or a green).
     private var hidden: Bool { isPrivate && redactions.contains(.privacy) }
 
     /// The node, in the accented group when the document marks it (`WidgetMarks.accented`): the
@@ -161,7 +161,7 @@ struct WidgetNodeView: View {
         words(text)
             .font(.system(Self.styles[text.style] ?? .body, design: Self.designs[text.design] ?? .default)
                 .weight(text.weight.flatMap { Self.weights[$0] } ?? .regular))
-            .foregroundStyle(text.colour?.color ?? Theme.text)
+            .foregroundStyle(hidden ? Theme.textMuted : text.colour?.color ?? Theme.text)
             .lineLimit(text.lines)
             .privacySensitive(context.privateText || isPrivate)
             .accessibilityIdentifier("widget-text-\(path)")
@@ -195,7 +195,7 @@ struct WidgetNodeView: View {
     private func glyphView(_ glyph: WidgetNode.Glyph) -> some View {
         Image(systemName: glyph.symbol)
             .font(.system(size: glyph.size))
-            .foregroundStyle(glyph.colour?.color ?? Theme.text)
+            .foregroundStyle(hidden ? Theme.textMuted : glyph.colour?.color ?? Theme.text)
             .privacySensitive(isPrivate)
             .modifier(Placeholder(on: hidden))
             .accessibilityIdentifier("widget-glyph-\(path)")
@@ -234,7 +234,7 @@ struct WidgetNodeView: View {
         let base = Gauge(value: hidden ? gauge.min : gauge.value, in: gauge.min...gauge.max) {
             Text(verbatim: gauge.label ?? "")
         } currentValueLabel: {
-            Text(verbatim: Self.number(gauge.value)).privacySensitive(isPrivate)
+            Text(verbatim: Self.number(hidden ? gauge.min : gauge.value)).privacySensitive(isPrivate)
         }
         switch gauge.style {
         case .linear: base.gaugeStyle(.linearCapacity).tint(tint)
@@ -304,8 +304,9 @@ struct WidgetNodeView: View {
     /// thing a crowded stack squeezes, to nothing.
     private func shapeView(_ shape: WidgetNode.Shape) -> some View {
         let width = shape.width.map { CGFloat($0) }, height = shape.height.map { CGFloat($0) }
-        // A swatch's colour is its value (a state in red or green), so a hidden one is muted.
-        let fill = hidden ? Theme.textMuted : shape.colour?.color ?? Theme.highlight
+        // A shape's colour (a state in red or green) and its size (a bar of a chart made of shapes)
+        // are its value, so a hidden one keeps its room and draws nothing in it.
+        let fill = hidden ? WidgetColour.token(.clear).color : shape.colour?.color ?? Theme.highlight
         return Group {
             switch shape.form {
             case .capsule: Capsule().fill(fill)

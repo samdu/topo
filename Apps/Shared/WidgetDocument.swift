@@ -949,10 +949,13 @@ extension WidgetMarks {
         node.marks.under(inherited).accent
     }
 
-    /// The colours that are not neutral in the tree, by the group they are drawn in. A colour left
-    /// to its default is the default's (the highlight for a gauge, a bar, a shape and a line).
+    /// The colours that are not neutral in the tree that share an opacity with another, by the group
+    /// they are drawn in: a tinted Home Screen draws a group in one colour and tells its views apart
+    /// by opacity alone, so only those read the same. A colour left to its default is the default's
+    /// (the highlight for a gauge, a bar, a shape and a line); a hex is compared in capitals, and a
+    /// light/dark pair by its light half.
     static func colourGroups(_ tree: WidgetNode) -> (accented: Set<String>, rest: Set<String>) {
-        var accented: Set<String> = [], rest: Set<String> = []
+        var accented: [String: Set<String>] = [:], rest: [String: Set<String>] = [:]
         tree.walkMarked { node, marks in
             let highlight = WidgetColour.token(.highlight)
             var colours: [WidgetColour] = []
@@ -960,17 +963,30 @@ extension WidgetMarks {
             case .text(let text): colours = text.colour.map { [$0] } ?? []
             case .glyph(let glyph): colours = glyph.colour.map { [$0] } ?? []
             case .gauge(let gauge): colours = [gauge.colour ?? highlight]
-            case .progress(let progress): colours = [progress.colour ?? highlight]
+            case .progress(let progress): colours = [progress.colour ?? highlight] + (progress.track.map { [$0] } ?? [])
             case .shape(let shape): colours = [shape.colour ?? highlight]
-            case .chart(let chart): colours = chart.series.map { $0.colour ?? highlight } + chart.markers.compactMap(\.colour)
+            case .chart(let chart):
+                colours = chart.series.map { $0.colour ?? highlight } + chart.markers.compactMap(\.colour)
+                    + (chart.band?.colour.map { [$0] } ?? [])
             default: break
             }
             for colour in colours {
-                if case .token(let token) = colour, neutral.contains(token) { continue }
-                if marks.accent { accented.insert(colour.option) } else { rest.insert(colour.option) }
+                let (name, opacity): (String, String)
+                switch colour {
+                case .token(let token):
+                    if neutral.contains(token) { continue }
+                    (name, opacity) = (token.rawValue, "FF")
+                case .hex(let light, _):
+                    let hex = light.uppercased()
+                    (name, opacity) = (hex, hex.count == 9 ? String(hex.suffix(2)) : "FF")
+                }
+                if marks.accent { accented[opacity, default: []].insert(name) } else { rest[opacity, default: []].insert(name) }
             }
         }
-        return (accented, rest)
+        func alike(_ byOpacity: [String: Set<String>]) -> Set<String> {
+            byOpacity.values.filter { $0.count > 1 }.reduce(into: []) { $0.formUnion($1) }
+        }
+        return (alike(accented), alike(rest))
     }
 }
 
@@ -1211,11 +1227,14 @@ final class WidgetReader {
         // A home-screen family is drawn redacted only where the system draws it under the privacy
         // reason, by the person's settings: a mark there is kept and said, not refused.
         if source == .mind {
-            for family in WidgetFamilyName.homeScreen {
+            // `default` draws on a Home Screen family the document leaves out.
+            let drawnThere = WidgetFamilyName.homeScreen
+                + (homeScreen(missingFrom: document) ? [WidgetFamilyName.default] : [])
+            for family in drawnThere {
                 var marked = false
                 document.families[family]?.walk { if $0.marks.private { marked = true } }
                 if marked {
-                    advice.append("families.\(family.rawValue) marks a value private: a Home Screen family is redacted only where the system draws it under the privacy reason, by the person's settings; a locked phone shows the lock-screen families")
+                    advice.append("families.\(family.rawValue) marks a value private, and draws on the Home Screen, where it is redacted only where the system draws that family locked, by the person's settings")
                 }
             }
         }
@@ -1236,6 +1255,10 @@ final class WidgetReader {
             _ = inline(fallback, "families.default, on accessoryInline,")
         }
         return document
+    }
+
+    private func homeScreen(missingFrom document: WidgetDocument) -> Bool {
+        WidgetFamilyName.homeScreen.contains { document.families[$0] == nil }
     }
 
     /// `relevant`: at most `relevantLimit` contexts, each read on its own, so one that lies is
@@ -1355,7 +1378,7 @@ final class WidgetReader {
         case "divider": made = .divider
         default: made = control(.init(rawValue: kind)!, fields, depth: depth)
         }
-        made = made.map { marks($0, fields) }
+        if let kept = made { made = marks(kept, fields) } else { fields.skip(["private"]) }
         fields.finish()
         if made != nil { nodes += 1 }
         return made

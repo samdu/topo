@@ -11,7 +11,7 @@ import XCTest
 #endif
 
 /// A value the document marks `private` (#1073), drawn through `SurfacePresentation` as the
-/// extensions and the preview draw it: under the privacy reason, which the system sets where it
+/// extensions draw it: under the privacy reason, which the system sets where it
 /// draws a widget on a locked phone, a marked value is drawn otherwise than unlocked, and an
 /// unmarked one exactly as unlocked.
 @MainActor
@@ -67,7 +67,7 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
     }()
 
     /// Each kind marked is drawn otherwise under the privacy reason than unlocked; unmarked, the
-    /// same. The text and the glyph are the system's redaction; the rest Topo's own treatment.
+    /// same: the system's redaction and Topo's own drawing of a hidden value together.
     func testAMarkedValueIsRedactedAndAnUnmarkedOneIsNot() throws {
         for node in Self.values {
             let plain = try Self.pixels(node, redacted: false)
@@ -95,6 +95,34 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
         XCTAssertFalse(try handed(label), "an unmarked node was put in the accented group")
         XCTAssertTrue(try handed(.stack(.init(axis: .vstack, children: [label], marks: WidgetMarks(accent: true)))))
         XCTAssertFalse(try handed(.stack(.init(axis: .vstack, children: [hero, label]))), "a stack was put in the group for its child's mark")
+    }
+
+    /// Under the privacy reason a marked value is drawn the same whatever the value: a gauge, a bar
+    /// in either form, a shape's size and colour, and a chart's lines, band and markers say nothing.
+    func testAMarkedValueDrawsTheSameWhateverItIs() throws {
+        func chart(_ y: Double, marker: String) -> WidgetNode {
+            var chart = WidgetNode.Chart()
+            chart.series = [.init(points: [.init(x: 0, y: y), .init(x: 1, y: 1 - y)], colour: .token(.signal))]
+            chart.band = .init(spans: [.init(x: 0, low: y / 2, high: y), .init(x: 1, low: 0, high: 1 - y)])
+            chart.markers = [.init(at: .init(x: 1, y: 1 - y), text: marker)]
+            chart.x.labels = [.init(at: 0, text: "06"), .init(at: 1, text: "24")]
+            return .chart(chart)
+        }
+        let pairs: [(WidgetNode, WidgetNode)] = [
+            (.gauge(.init(value: 0.8, label: "HR")), .gauge(.init(value: 0.2, label: "HR"))),
+            (.gauge(.init(value: 0.8, style: .linear)), .gauge(.init(value: 0.2, style: .linear))),
+            (.progress(.init(value: 0.8)), .progress(.init(value: 0.2))),
+            (.progress(.init(value: 0.8, thickness: 12)), .progress(.init(value: 0.2, thickness: 12))),
+            (.shape(.init(form: .rectangle, colour: .token(.signal), width: 60, height: 12)),
+             .shape(.init(form: .rectangle, colour: .token(.highlight), width: 20, height: 40))),
+            (chart(0.9, marker: "72 now"), chart(0.1, marker: "18")),
+        ]
+        let marks = WidgetMarks(private: true)
+        for (one, other) in pairs {
+            XCTAssertNotEqual(try Self.pixels(one, redacted: false), try Self.pixels(other, redacted: false), "the pair is one picture: \(one.kind)")
+            XCTAssertEqual(try Self.pixels(one.marked(marks), redacted: true), try Self.pixels(other.marked(marks), redacted: true),
+                           "a marked \(one.kind) says its value under the privacy reason")
+        }
     }
 
     /// A stack's mark redacts what is under it; a sibling of the marked stack is drawn as unlocked.

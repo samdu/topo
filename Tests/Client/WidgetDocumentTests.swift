@@ -69,6 +69,11 @@ final class WidgetDocumentTests: XCTestCase {
         let spacer = read(#"{"kind": "vstack", "children": [{"kind": "spacer", "private": true}, {"kind": "text", "text": "a"}]}"#)
         XCTAssertEqual(spacer.notes, ["families.systemSmall.children[0].private is not read on a spacer, which draws none of the person's values; mark the node that does"])
         XCTAssertEqual(try children(try tree(spacer)).count, 2)
+
+        // A node dropped for what it is says that alone, not its mark too.
+        let dropped = read(#"{"kind": "vstack", "children": [{"kind": "image", "name": "Not A Name", "private": true}]}"#)
+        XCTAssertEqual(dropped.notes.count, 1, "\(dropped.notes)")
+        XCTAssertFalse(dropped.notes.contains { $0.contains("private") }, "\(dropped.notes)")
     }
 
     /// A stack's mark covers what is under it, and `accessoryInline`, which drops the stacks, keeps
@@ -90,19 +95,23 @@ final class WidgetDocumentTests: XCTestCase {
     }
 
     /// A Home Screen family's mark is kept with advice, not a note: it is not refused, and is
-    /// redacted only where the system draws that family under the privacy reason. A lock-screen
-    /// family's, and a kept copy's, are said nothing of.
+    /// redacted only where the system draws that family locked. So is `default`'s, which draws on
+    /// the Home Screen families a document leaves out. A lock-screen family's, and a kept copy's,
+    /// are said nothing of.
     func testAPrivateMarkOnAHomeScreenFamilyIsAdvisedOn() throws {
         let marked = #"{"kind": "text", "text": "72 bpm", "private": true}"#
         for family in ["systemSmall", "systemMedium", "systemLarge"] {
             let reading = read(marked, family: family)
             XCTAssertEqual(reading.notes, [])
-            XCTAssertEqual(reading.advice, ["families.\(family) marks a value private: a Home Screen family is redacted only where the system draws it under the privacy reason, by the person's settings; a locked phone shows the lock-screen families"])
+            XCTAssertEqual(reading.advice, ["families.\(family) marks a value private, and draws on the Home Screen, where it is redacted only where the system draws that family locked, by the person's settings"])
             XCTAssertEqual(read(marked, family: family, .store).advice, [])
         }
-        for family in ["accessoryRectangular", "accessoryCircular", "default"] {
+        for family in ["accessoryRectangular", "accessoryCircular"] {
             XCTAssertEqual(read(marked, family: family).advice, [], family)
         }
+        XCTAssertEqual(read(marked, family: "default").advice.count, 1, "default draws on the Home Screen families left out")
+        let covered = WidgetDocument.read(#"{"version": 1, "families": {"default": \#(marked), "systemSmall": {"kind": "divider"}, "systemMedium": {"kind": "divider"}, "systemLarge": {"kind": "divider"}}}"#)
+        XCTAssertEqual(covered.advice, [], "default drawn on no Home Screen family")
     }
 
     // MARK: The hero (#1074)
@@ -155,6 +164,14 @@ final class WidgetDocumentTests: XCTestCase {
         let both = read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "72", "colour": "signal", "accent": true}, {"kind": "hstack", "children": [\#(red), \#(green)]}]}"#)
         XCTAssertEqual(both.advice.count, 1, "\(both.advice)")
         XCTAssertEqual(read(#"{"kind": "hstack", "children": [\#(red), \#(green)]}"#, .store).advice, [], "a kept copy is said nothing of")
+        // A bar's track and a chart's band are colours too.
+        XCTAssertEqual(read(#"{"kind": "progress", "value": 0.4, "thickness": 12, "track": "signal"}"#).advice.count, 1)
+        XCTAssertEqual(read(#"{"kind": "chart", "series": [{"points": [[0, 1], [1, 2]]}], "band": {"points": [[0, 0, 1], [1, 1, 3]], "colour": "signal"}}"#).advice.count, 1)
+        // Colours told apart by opacity are not one colour; one hex in two cases is one colour.
+        let faint = ##"{"kind": "shape", "colour": "#FF000040", "width": 8, "height": 8}"##
+        let lower = ##"{"kind": "shape", "colour": "#ff0000", "width": 8, "height": 8}"##
+        XCTAssertEqual(reading("\(red), \(faint)").advice, [], "two opacities")
+        XCTAssertEqual(reading("\(red), \(lower)").advice, [], "one colour in two cases")
     }
 
     // MARK: A clear background
