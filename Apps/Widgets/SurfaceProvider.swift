@@ -63,15 +63,22 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     }
     #endif
 
-    /// How often a caret's entries are made, and how far ahead: a five-minute step is a caret
-    /// that moves a hair at a time on a bar a few hundred points wide, and six hours of them is 72
-    /// entries, after which the provider is asked again.
-    static let markStep: TimeInterval = 5 * 60
-    static let markHorizon: TimeInterval = 6 * 60 * 60
+    /// The most entries one timeline holds. WidgetKit archives every entry's view, in light and
+    /// in dark, and chronod refuses a timeline whose archive passes `WidgetArchive.ceiling`, which
+    /// leaves the widget its grey placeholder with nothing logged by Topo (#1015). The reader
+    /// counts a tree with a mark or minutes at this many entries and cuts what would take its
+    /// estimated archive past `WidgetArchive.budget` (#1019).
+    static let entryLimit = WidgetArchive.entryLimit
 
-    /// How many entries texts counting `minutes` are given before the provider is asked again: two
-    /// hours of one time, forty minutes of three whose minutes turn at different seconds.
-    static let minuteEntries = 120
+    /// How often a caret's entries are made, and how far ahead: a five-minute step is a caret
+    /// that moves a hair at a time on a bar a few hundred points wide, and as far ahead as leaves
+    /// an entry now and one at `until` within `entryLimit`, after which the provider is asked again.
+    static let markStep: TimeInterval = 5 * 60
+    static let markHorizon: TimeInterval = markStep * Double(entryLimit - 2)
+
+    /// How many entries texts counting `minutes` are given before the provider is asked again: as
+    /// many as leave an entry now and one at `until` within `entryLimit`, half an hour of one time.
+    static let minuteEntries = entryLimit - 2
     /// Where every time's minutes do not fit in `minuteEntries`, how many of the times still ahead,
     /// the soonest first, have an entry at each of theirs. One past these is drawn afresh at the
     /// others' entries, so it lags by under a minute.
@@ -82,8 +89,10 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     /// ahead, one at each moment its number changes (`minuteMoments`); and one at the slot's
     /// `until` when it has one, after which the default is drawn. The provider is asked again at
     /// the earliest of the caret's last entry, the last of minutes cut at `minuteEntries`, and
-    /// `until`, so what runs past its entries keeps moving under a later `until`. A document with
-    /// none of them, or whose times have all come, is read again only when the app reloads it.
+    /// `until`, so what runs past its entries keeps moving under a later `until`. A caret's and
+    /// minutes' entries together past what `entryLimit` leaves beside now and `until` are cut
+    /// there, the earliest kept, and the provider is asked again at the last kept. A document with none of them, or whose times have
+    /// all come, is read again only when the app reloads it.
     static func timeline(slot: String?, family: WidgetFamilyName, now: Date,
                          store: SurfaceStore? = SurfaceStore.shared()) -> Timeline<SurfaceEntry> {
         let current = SurfaceEntry(date: now, surface: surface(slot: slot, family: family, at: now, store: store))
@@ -105,7 +114,15 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         let minutes = minuteMoments(current.surface, after: now, before: until ?? .distantFuture)
         moments.formUnion(minutes)
         if minutes.count == minuteEntries, let last = minutes.last { refresh = min(refresh ?? last, last) }
-        var entries = [current] + moments.sorted().map { SurfaceEntry(date: $0, surface: current.surface.at($0)) }
+        // The moments are cut, the entry now and the one at `until` always kept, so the default is
+        // drawn at `until` whether or not a reload comes first.
+        var kept = moments.sorted()
+        let room = entryLimit - 1 - (until == nil ? 0 : 1)
+        if kept.count > room {
+            kept.removeLast(kept.count - room)
+            if let last = kept.last { refresh = min(refresh ?? last, last) }
+        }
+        var entries = [current] + kept.map { SurfaceEntry(date: $0, surface: current.surface.at($0)) }
         if let until {
             entries.append(SurfaceEntry(date: until, surface: surface(slot: slot, family: family, at: until, store: store)))
             return Timeline(entries: entries, policy: .after(min(refresh ?? until, until)))
