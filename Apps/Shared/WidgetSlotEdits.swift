@@ -53,9 +53,9 @@ struct WidgetSlotEdits: Sendable {
     var unexpect: @Sendable (_ slots: [String]) async -> Void = { _ in }
 
     static let imageBytes = 512 * 1024
-    /// Held while a slot's images are judged and one is written, so two image calls cannot both
-    /// pass against the images as they were before either wrote: each process writes its own
-    /// store's images through this type alone.
+    /// Held while an image call judges a slot's images and writes one, so two image calls in this
+    /// process cannot both pass against the images as they were before either wrote. Images a
+    /// record brings from another device are written apart, and are not judged (#1021).
     private static let imageWrites = NSLock()
     static let imagePixels = 1024
     static let imageTypes: Set<String> = [UTType.png.identifier, UTType.jpeg.identifier, UTType.heic.identifier]
