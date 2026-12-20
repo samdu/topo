@@ -498,7 +498,7 @@ final class WidgetSnapshotTests: XCTestCase {
         func drawn(width: Double? = nil, height: Double? = nil, fit: WidgetNode.Image.Fit = .fit) throws -> CGRect {
             var image = WidgetNode.Image(name: "wide", fit: fit)
             (image.width, image.height) = (width, height)
-            return try ink(in: .stack(.init(axis: .hstack, children: [.image(image)])), matching: red).box
+            return try imageInk(.stack(.init(axis: .hstack, children: [.image(image)])), matching: red)
         }
         for (box, size) in [(try drawn(height: 12), CGSize(width: 24, height: 12)), (try drawn(width: 30), CGSize(width: 30, height: 15)),
                             (try drawn(width: 30, height: 30), CGSize(width: 30, height: 15)),
@@ -517,10 +517,10 @@ final class WidgetSnapshotTests: XCTestCase {
         }
         var sized = WidgetNode.Image(name: "wide")
         sized.height = 12
-        let box = try ink(in: row(sized), matching: red).box
+        let box = try imageInk(row(sized), matching: red)
         XCTAssertEqual(box.width, 24, accuracy: 1, "the sized image gave its room to the words: \(box)")
         XCTAssertEqual(box.height, 12, accuracy: 1, "\(box)")
-        XCTAssertLessThan(try ink(in: row(.init(name: "wide")), matching: red).box.width, 12, "an image with no size kept its room")
+        XCTAssertLessThan(try imageInk(row(.init(name: "wide")), matching: red).width, 12, "an image with no size kept its room")
     }
 
     /// #1070: in a row aligned `firstTextBaseline`, a sized image's bottom is on the words' baseline
@@ -534,10 +534,28 @@ final class WidgetSnapshotTests: XCTestCase {
         func row(_ alignment: String) -> WidgetNode {
             .stack(.init(axis: .hstack, children: [.image(image), .text(.init(text: "HH", style: .title))], alignment: alignment))
         }
-        let words = try ink(in: row("firstTextBaseline"), matching: dark).box
-        let picture = try ink(in: row("firstTextBaseline"), matching: red).box
+        let words = try imageInk(row("firstTextBaseline"), matching: dark)
+        let picture = try imageInk(row("firstTextBaseline"), matching: red)
         XCTAssertEqual(picture.maxY, words.maxY, accuracy: 1, "the image is not on the words' baseline: \(picture) against \(words)")
-        XCTAssertGreaterThan(words.maxY - (try ink(in: row("center"), matching: red).box.maxY), 2, "centred, the image is on the baseline too, so this proves nothing")
+        XCTAssertGreaterThan(words.maxY - (try imageInk(row("center"), matching: red).maxY), 2, "centred, the image is on the baseline too, so this proves nothing")
+    }
+
+    /// Where the pixels `matching` takes lie in `node` drawn alone in a small widget, in points from
+    /// its padding: an image's box, or the words beside it.
+    private func imageInk(_ node: WidgetNode, matching: (UInt8, UInt8, UInt8) -> Bool) throws -> CGRect {
+        let image = try Self.render(node, family: .systemSmall, size: CGSize(width: 170, height: 170), dark: false)
+        let pixels = Self.pixels(image)
+        var (left, right, top, bottom) = (Int.max, Int.min, Int.max, Int.min)
+        for y in 0..<image.height {
+            for x in 0..<image.width {
+                let at = (y * image.width + x) * 4
+                guard matching(pixels[at], pixels[at + 1], pixels[at + 2]) else { continue }
+                (left, right, top, bottom) = (min(left, x), max(right, x), min(top, y), max(bottom, y))
+            }
+        }
+        guard left <= right else { return .null }
+        return CGRect(x: CGFloat(left) / Self.scale - 16, y: CGFloat(top) / Self.scale - 16,
+                      width: CGFloat(right - left + 1) / Self.scale, height: CGFloat(bottom - top + 1) / Self.scale)
     }
 
     /// A side larger than the family is drawn at its size, pushing what is beside it off; a side
