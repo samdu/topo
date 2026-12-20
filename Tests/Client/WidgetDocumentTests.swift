@@ -941,3 +941,172 @@ final class WidgetDocumentTests: XCTestCase {
      ]}}}
     """#
 }
+
+// MARK: The timeline
+
+/// A document's `timeline`: steps that set named fields of nodes by id from a moment on, each
+/// field judged by the node's own reader, a bad step costing itself alone.
+extension WidgetDocumentTests {
+    private static let noon = "2030-06-15T12:00:00Z"
+
+    private func at(_ minutes: Int) -> String {
+        WidgetReader.dates.string(from: WidgetReader.dates.date(from: Self.noon)! + TimeInterval(minutes * 60))
+    }
+
+    private func moment(_ minutes: Int) -> Date { WidgetReader.dates.date(from: Self.noon)! + TimeInterval(minutes * 60) }
+
+    private func document(_ families: String, _ timeline: String, until: String? = nil) -> WidgetDocument.Reading {
+        let end = until.map { #", "until": "\#($0)""# } ?? ""
+        return WidgetDocument.read(#"{"version": 1, "families": \#(families), "timeline": \#(timeline)\#(end)}"#)
+    }
+
+    /// Each settable field a step sets out of its range is read as the tree's own would be: a
+    /// gauge's value held to its bounds, words cut to the family's length, a symbol the system
+    /// lacks drawn as the tree's fallback, each with a note under the step's path; a colour refused
+    /// outright leaves the node's own colour standing.
+    func testAStepIsJudgedByTheNodesOwnReader() throws {
+        let long = String(repeating: "w", count: 300)
+        let reading = document(#"""
+        {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "gauge", "id": "g", "value": 5, "min": 0, "max": 10},
+          {"kind": "text", "id": "t", "text": "before", "colour": "primary"},
+          {"kind": "glyph", "id": "s", "symbol": "sun.max"}]}}
+        """#, #"[{"at": "\#(at(0))", "set": {"g": {"value": 50}, "t": {"text": "\#(long)", "colour": "nope"}, "s": {"symbol": "not-a-symbol-at-all"}}}]"#)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.g.value ") }, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.t.text ") }, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.t.colour ") }, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.s.symbol ") }, "\(reading.notes)")
+        XCTAssertEqual(reading.notes.count, 4, "\(reading.notes)")
+        let before = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(-1))))
+        let after = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(0))))
+        guard case .gauge(let gauge) = after[0], case .text(let text) = after[1], case .glyph(let glyph) = after[2],
+              case .text(let was) = before[1] else { return XCTFail("\(after)") }
+        XCTAssertEqual(gauge.value, 10)
+        XCTAssertEqual(text.text.count, WidgetDocument.textLimit)
+        XCTAssertEqual(text.colour, was.colour, "a refused colour took the node's own")
+        XCTAssertEqual(was.text, "before")
+        XCTAssertEqual(glyph.symbol, "questionmark")
+    }
+
+    /// A step that is wrong in any way costs that step, or that field, and nothing else: the
+    /// tree as written, and the good step beside them, stand.
+    func testABadStepCostsItselfAlone() throws {
+        let reading = document(#"""
+        {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "text", "id": "t", "text": "base"},
+          {"kind": "button", "id": "b", "label": "Go", "action": {"kind": "open"}}]}}
+        """#, #"""
+        [{"at": "yesterday", "set": {"t": {"text": "bad at"}}},
+         {"at": "\#(at(0))", "set": {"t": {"text": "good", "date": "\#(at(60))"}, "nobody": {"text": "x"}, "b": {"text": "x"}, "Bad Id": {}}},
+         {"at": "\#(at(2))", "set": {"t": {"text": "too soon"}}},
+         {"at": "\#(at(10))", "set": "not an object"},
+         {"at": "\#(at(20))", "set": {"t": {"text": "late"}}, "relevance": 1},
+         {"at": "\#(at(120))", "set": {"t": {"text": "past until"}}}]
+        """#, until: at(90))
+        let notes = reading.notes
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].at ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.t.date is not a field a step sets on a text") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.nobody names no text") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.b names a control") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.Bad Id is not a node id") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[2].at is 120 seconds after timeline[1]") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[3].set is not an object") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[4].relevance is not a field of a step") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[5].at is at or past until") }, "\(notes)")
+        XCTAssertEqual(reading.document.steps.map(\.at), [moment(0), moment(20)])
+        func words(_ minutes: Int) throws -> String {
+            let kids = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(minutes))))
+            guard case .text(let text) = kids[0] else { XCTFail("\(kids)"); return "" }
+            XCTAssertNil(text.date, "a step set a date")
+            return text.text
+        }
+        XCTAssertEqual(try words(-1), "base")
+        XCTAssertEqual(try words(0), "good")
+        XCTAssertEqual(try words(5), "good")
+        XCTAssertEqual(try words(20), "late")
+        XCTAssertEqual(reading.document.controls["b"]?.action, .open)
+    }
+
+    /// The steps and the ids are written into the kept copy, which reads back to the same document
+    /// with no notes, as a toggle's tap and an image re-encode it.
+    func testStepsAndIdsReadBackFromTheKeptCopy() throws {
+        let reading = document(#"""
+        {"default": {"kind": "vstack", "children": [
+          {"kind": "gauge", "id": "g", "value": 5, "min": 0, "max": 10, "label": "kWh"},
+          {"kind": "progress", "id": "p", "value": 0.2},
+          {"kind": "shape", "id": "sh", "colour": "highlight", "width": 10}]},
+         "accessoryRectangular": {"kind": "text", "id": "t", "text": "now"}}
+        """#, #"""
+        [{"at": "\#(at(0))", "set": {"g": {"value": 50, "label": "MWh"}, "t": {"text": "later", "colour": "#FF000080"}}},
+         {"at": "\#(at(30))", "set": {"p": {"value": 0.9, "colour": "signal"}, "sh": {"width": 40, "height": 2}}}]
+        """#)
+        XCTAssertEqual(reading.notes.filter { $0.hasPrefix("timeline") }.count, 1, "the gauge's value: \(reading.notes)")
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, [])
+        var expected = reading.document
+        expected.revision = kept.document.revision
+        XCTAssertEqual(kept.document, expected)
+        for family in [WidgetFamilyName.default, .accessoryRectangular, .systemSmall] {
+            for minutes in [-1, 0, 29, 30, 600] {
+                XCTAssertEqual(kept.document.tree(for: family, at: moment(minutes)), reading.document.tree(for: family, at: moment(minutes)),
+                               "\(family.rawValue) at \(minutes)")
+            }
+        }
+    }
+
+    /// An id names a node of one kind across families, once in each; a step naming it changes
+    /// every family's. An id on a stack, an image or a control's label, one used twice in a family,
+    /// or one another family gives a control or a node of another kind, is not kept.
+    func testIdsNameOneKindInEveryFamily() throws {
+        let reading = document(#"""
+        {"systemSmall": {"kind": "vstack", "id": "stack", "children": [
+           {"kind": "text", "id": "t", "text": "small"},
+           {"kind": "text", "id": "t", "text": "twice"},
+           {"kind": "button", "id": "b", "label": [{"kind": "text", "id": "inlabel", "text": "Go"}], "action": {"kind": "open"}}]},
+         "systemMedium": {"kind": "vstack", "children": [
+           {"kind": "text", "id": "t", "text": "medium"},
+           {"kind": "gauge", "id": "b", "value": 0.5},
+           {"kind": "glyph", "id": "t2", "symbol": "sun.max"}]},
+         "systemLarge": {"kind": "gauge", "id": "t2", "value": 0.5}}
+        """#, #"[{"at": "\#(at(0))", "set": {"t": {"text": "stepped"}}}]"#)
+        let notes = reading.notes
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemSmall.id names a vstack") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemSmall.children[1].id is t, which another node or control in this family has") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemSmall.children[2].label[0].id is on a control's label") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemMedium.children[1].id is b, which another family uses for a control") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemLarge.id is t2, which another family uses for a glyph") }, "\(notes)")
+        for family in [WidgetFamilyName.systemSmall, .systemMedium] {
+            let kids = try children(XCTUnwrap(reading.document.tree(for: family, at: moment(0))))
+            guard case .text(let text) = kids[0] else { return XCTFail("\(kids)") }
+            XCTAssertEqual(text.text, "stepped", family.rawValue)
+            if family == .systemSmall, case .text(let second) = kids[1] { XCTAssertEqual(second.text, "twice", "a node whose id was not kept was stepped") }
+        }
+    }
+
+    /// A tree a step names is counted at the entries its steps make, not at one, and the node a
+    /// step names at its heaviest: a text whose step's words do not fit beside 31 gauges is cut
+    /// with a note naming its steps, where the same tree with light steps keeps it, and with no
+    /// steps at all keeps every gauge at one entry.
+    func testStepsCountTheirEntriesAtTheHeaviestStep() throws {
+        let filler = String(repeating: "f", count: WidgetDocument.textLimit)
+        let gauge = #"{"kind": "gauge", "value": 0.4}"#
+        let body = #"{"kind": "vstack", "children": [\#(Array(repeating: gauge, count: 31).joined(separator: ", ")), {"kind": "text", "text": "\#(filler)"}, {"kind": "text", "id": "t", "text": "x"}]}"#
+        // The room the gauges and the filler leave fits the target's light words and not its heavy ones.
+        let room = WidgetArchive.room(entries: WidgetArchive.entryLimit, images: false)
+        let left = room - WidgetArchive.stack - 31 * WidgetArchive.cost(.gauge(.init(value: 0))) - WidgetArchive.cost(.text(.init(text: filler)))
+        XCTAssertGreaterThanOrEqual(left, WidgetArchive.cost(.text(.init(text: "x"))))
+        XCTAssertLessThan(left, WidgetArchive.cost(.text(.init(text: filler))))
+        func steps(_ words: (Int) -> String) -> String {
+            "[" + (0..<31).map { #"{"at": "\#(at($0 * 5))", "set": {"t": {"text": "\#(words($0))"}}}"# }.joined(separator: ", ") + "]"
+        }
+        let heavy = document(#"{"systemLarge": \#(body)}"#, steps { $0 == 7 ? filler : "y\($0)" })
+        let heavyKids = try children(tree(heavy, .systemLarge))
+        XCTAssertEqual(heavyKids.count, 32, "\(heavy.notes)")
+        XCTAssertTrue(heavy.notes.contains { $0.hasPrefix("families.systemLarge.children[32] is cut") && $0.contains("32 entries, for its steps,") }, "\(heavy.notes)")
+        XCTAssertEqual(heavy.document.steps, [], "a cut node kept its steps")
+        let light = document(#"{"systemLarge": \#(body)}"#, steps { "y\($0)" })
+        XCTAssertEqual(light.notes, [])
+        XCTAssertEqual(try children(tree(light, .systemLarge)).count, 33)
+        XCTAssertEqual(light.document.steps.count, 31)
+    }
+}
