@@ -120,7 +120,7 @@ Read through the clean-room reader, which reports in its own words; no code is t
 
 ## The PRs
 
-Every one adds a line to the hub's tool list and skill, `docs/hub.md` and CLAUDE.md's risk section, and regenerates `Topo.xcodeproj`. PR 1 takes the list and the skill out of `HubModel.swift` and `HubTools.swift` into one file with an entry a tool, so later PRs conflict in single lines: merge main, run `xcodegen generate`, commit.
+Every one adds a line to the hub's tool list and skill and to `docs/hub.md`, with the tests that hold its rules, and regenerates `Topo.xcodeproj`. PR 1 takes the list and the skill out of `HubModel.swift` and `HubTools.swift` into one file with an entry a tool, so later PRs conflict in single lines: merge main, run `xcodegen generate`, commit.
 
 | PR | What | Hours | Needs | Shares files with |
 |---|---|---|---|---|
