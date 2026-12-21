@@ -19,7 +19,8 @@
 #      choice left out (the two read different diffs once main has moved under the branch).
 #      With `topo_ui` and its microphone part chosen it asks whether this shell holds the microphone grant the audio
 #      lane needs, and exits 2 at once when it does not, as a shell started over ssh never
-#      does: such a run is started in a session of its own on buddy's tmux server (docs/testing.md).
+#      does, unless this Mac is kept out (step 3): such a run is started in a session of its own
+#      on buddy's tmux server (docs/testing.md).
 #      A head whose tree differs from a green head of the branch (origin's, or the commit's
 #      first parent when origin is at the commit) only in paths that select no suite, a merge
 #      of main that brought documentation, runs nothing: each suite chosen has a success on
@@ -69,8 +70,12 @@
 #      the Mac can run the suite, and the suite run in its login session, held awake, its
 #      results copied into this run's logs. `topo_ui` goes as its two parts then: the
 #      quiet one (`topo_ui:quiet`, every UI class but the microphone's) there as any suite,
-#      and the microphone's (`topo_ui:mic`) here whatever is named, the audio lane being
-#      buddybox's, and last. With the Mac
+#      and the microphone's (`topo_ui:mic`) here, last, while this Mac takes suites and this
+#      shell holds the microphone grant. With this Mac kept out, or no grant here, it goes to a
+#      lent Mac instead, asked first: one whose --check says it is not prepared for it (exit 3:
+#      no BlackHole among its inputs, no SwitchAudioSource, or no tmux session topo-mic holding
+#      the grant) is not asked it again, and with none prepared the run exits 2. There it runs in a
+#      window of that session, its output copied into this run's log. With the Mac
 #      busy, unusable or losing the quiet part, `topo_ui` runs here whole in one call. A Mac that lacks something is said
 #      and asked again (a minute on, then every ten), its suites running here meanwhile; one
 #      that is not reached or loses the suite partway is said and runs nothing more of this
@@ -78,9 +83,8 @@
 #      wrote is red, as this Mac's would be, whatever there made it so. With this Mac kept out
 #      (TOPO_VALIDATE_HERE=off, or here.off in the cache, which `validate-host.sh here off`
 #      writes) nothing runs here: every suite waits for a lent Mac, in the same allowance, out of
-#      the line with a mark in waiting/; a run that needs topo_ui's microphone part, or has suites and no lent Mac,
-#      is refused before it waits, one that loses its last lent Mac or still has topo_ui's
-#      microphone part when the switch is made exits 2, and a hold is refused, waiting or not.
+#      the line with a mark in waiting/; a run that has suites and no lent Mac is refused before
+#      it waits, one that loses its last lent Mac exits 2, and a hold is refused, waiting or not.
 #   4. Pushes the commit to its branch on origin, without force, only when every suite passed.
 #      A red suite pushes nothing. --no-push never pushes. A push to a PR that is ready and whose
 #      newest Codex verdict read an earlier head is refused before any suite runs, since it

@@ -44,7 +44,10 @@
 #
 # And of this Mac kept out (TOPO_VALIDATE_HERE=off, or here.off): its suites run on a lent Mac and
 # never here; a busy or refusing Mac is waited for, a run that loses its last one or has none
-# exits 2, and one that needs topo_ui is refused before it waits; nothing is pushed or posted then;
+# exits 2; topo_ui's microphone part goes to the lent Mac first, whatever this shell's grant, and
+# runs in a window of its topo-mic session, the statuses naming that Mac, a signal ending it
+# there; a Mac not prepared for it is asked once and passed over for one that is, and with none
+# the run exits 2 before anything else runs; nothing is pushed or posted then;
 # a commit that needs no suite needs no Mac; a hold runs nothing, one already waiting included; a
 # switch made mid-run holds from the next look, a lost suite there not coming back here; and a run
 # waiting is out of the line, holding up nobody here, its mark in waiting/ until it ends.

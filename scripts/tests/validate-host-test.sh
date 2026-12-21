@@ -201,7 +201,7 @@ CHECK
 # A login profile that moves to the home does not move the check out of the checkout.
 echo 'cd "$HOME"' > "$FAKE_HOSTS/laptop/.bash_profile"
 : > "$CHECKS"; run status
-is "status: a profile that changes directory: the check still runs in the checkout" "$(cut -d' ' -f1 "$CHECKS")" "$(cd "$checkout" && pwd -P)"
+is "status: a profile that changes directory: each check still runs in the checkout" "$(cut -d' ' -f1 "$CHECKS" | sort -u)" "$(cd "$checkout" && pwd -P)"
 rm -f "$FAKE_HOSTS/laptop/.bash_profile"
 # A check that cannot run is said as that, not as a Mac with nothing refused.
 printf '#!/bin/sh\necho "scripts/mac-suite.sh: line 1: jq: command not found" >&2\nexit 127\n' > "$checkout/scripts/mac-suite.sh"

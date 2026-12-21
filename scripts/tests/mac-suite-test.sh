@@ -17,8 +17,10 @@
 # nothing, passes a Mac that has what the suites named need, and names each thing one lacks:
 # the pinned Xcode (selected, or found under the search root and run through DEVELOPER_DIR,
 # which every build is then run under), a simulator of a pinned runtime, the tools the guest's framework is built
-# with when the one there is not current, room on the disk, an open lid, and, for `topo_ui`,
-# being buddybox; `scripts` runs each script's test and prepares, builds and boots nothing,
+# with when the one there is not current, room on the disk, an open lid, for `topo_ui` whole,
+# being buddybox, and for `topo_ui:mic` the preparation its person makes (SwitchAudioSource,
+# BlackHole among the inputs, the topo-mic tmux session holding the grant), any lack of which
+# exits 3 whatever else is lacking; `scripts` runs each script's test and prepares, builds and boots nothing,
 # and is asked by --check for jq, node, a python3 that runs and an open lid alone; the device
 # build's directory is built over for the pins it was built from and made afresh for any
 # other, and so is the package state every build and test of the project resolves into,
