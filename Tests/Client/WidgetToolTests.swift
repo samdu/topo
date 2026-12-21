@@ -82,7 +82,7 @@ final class WidgetToolTests: XCTestCase {
                                  NamedTool(name: "timer"), NamedTool(name: "look"), NamedTool(name: "control")]
         return WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { tools }),
                           store: { store }, reloader: { reloader }, sync: { sync }, home: { home }, placed: { [("systemSmall", "demo")] },
-                          askLocal: { _ in })
+                          askLocal: { _ in }, canvas: { .chat(screenWidth: 393, scale: 3) })
     }
 
     private static func document(_ controls: String) -> String {

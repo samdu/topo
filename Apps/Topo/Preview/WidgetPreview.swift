@@ -88,12 +88,13 @@ enum WidgetPreview {
         return (tiles, unfilled)
     }
 
-    /// The names of the images the tiles of `document` draw that `images` has no picture for, in
-    /// order: the trees of the families drawn here, a family's own or the default's.
-    static func missingImages(_ document: WidgetDocument, images: (String) -> Data?) -> [String] {
+    /// The names of the images the tiles of `document` draw at `date` that `images` has no
+    /// picture for, in order: the trees the tiles draw (`tree(for:at:)`, as `tiles` draws them
+    /// through `SurfaceProvider`), a family's own or the default's.
+    static func missingImages(_ document: WidgetDocument, at date: Date, images: (String) -> Data?) -> [String] {
         var names: [String] = []
         for (family, _, _) in families {
-            document.tree(for: family)?.walk { node in
+            document.tree(for: family, at: date)?.walk { node in
                 if case .image(let image) = node, !names.contains(image.name), images(image.name) == nil { names.append(image.name) }
             }
         }
