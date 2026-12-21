@@ -76,6 +76,17 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertFalse(dropped.notes.contains { $0.contains("private") }, "\(dropped.notes)")
     }
 
+    /// A document a slot's poll fetches (#1089) is read by the same reader, so its marks are read,
+    /// kept in the text the poll record keeps, and read again from it as the drawing reads it.
+    func testAPolledDocumentKeepsItsPrivateMarks() throws {
+        let fetched = WidgetDocument.read(#"{"version": 1, "families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "text", "text": "Balance"}, {"kind": "text", "text": "£1,204", "private": true}]}}}"#, polled: true)
+        XCTAssertEqual(fetched.notes, [])
+        let kept = WidgetDocument.read(fetched.document.text, from: .store, polled: true)
+        XCTAssertEqual(kept.notes, [])
+        let drawn = try children(XCTUnwrap(kept.document.tree(for: .systemSmall)))
+        XCTAssertEqual(drawn.map(\.marks.private), [false, true], "the poll's kept copy lost the mark")
+    }
+
     /// A stack's mark covers what is under it, and `accessoryInline`, which drops the stacks, keeps
     /// it on the text and the glyph it draws.
     func testAStacksMarkCoversItsChildrenAndOutlivesTheInlineLine() throws {
@@ -112,6 +123,92 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertEqual(read(marked, family: "default").advice.count, 1, "default draws on the Home Screen families left out")
         let covered = WidgetDocument.read(#"{"version": 1, "families": {"default": \#(marked), "systemSmall": {"kind": "divider"}, "systemMedium": {"kind": "divider"}, "systemLarge": {"kind": "divider"}}}"#)
         XCTAssertEqual(covered.advice, [], "default drawn on no Home Screen family")
+    }
+
+    // MARK: A poll
+
+    private func poll(_ field: String) -> WidgetDocument.Reading {
+        WidgetDocument.read(#"{"version": 1, "poll": \#(field), "families": {"systemSmall": {"kind": "divider"}}}"#)
+    }
+
+    /// A poll is an https URL with a host, on one line, at most 512 characters and with no user
+    /// or password, and an interval of 5 to 1440 minutes, 15 if not given; it is kept and read back.
+    func testAPollIsReadAndKept() {
+        let reading = poll(#"{"url": "https://example.com/news.json", "every": 30}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(reading.document.poll, WidgetPoll(url: "https://example.com/news.json", every: 30))
+        XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document.poll, reading.document.poll, "the kept copy keeps it")
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n"}"#).document.poll?.every, 15)
+    }
+
+    /// A URL a poll may not have polls nothing, said why, and the rest of the document stands.
+    func testARefusedPollURLPollsNothingAndCostsNothingElse() {
+        let long = "https://example.com/" + String(repeating: "a", count: 500)
+        let cases: [(String, String)] = [
+            (#""http://example.com/n""#, "poll.url is http, and a poll is https alone, and the slot polls nothing"),
+            (#""https://user:pass@example.com/n""#, "poll.url carries a user or a password, and a poll carries no secret, and the slot polls nothing"),
+            (#""https://example.com/a b""#, "poll.url is not one line with no spaces, and the slot polls nothing"),
+            (#""https:///n""#, "poll.url names no host, and the slot polls nothing"),
+            ("\"\(long)\"", "poll.url is 520 characters, over the 512 a poll's URL may be, and the slot polls nothing"),
+            ("7", "poll.url is missing or not a string, and the slot polls nothing"),
+        ]
+        for (url, note) in cases {
+            let reading = poll(#"{"url": \#(url)}"#)
+            XCTAssertTrue(reading.readable, url)
+            XCTAssertNil(reading.document.poll, url)
+            XCTAssertEqual(reading.notes, [note])
+            XCTAssertNotNil(reading.document.families[.systemSmall], "the document did not stand")
+        }
+        XCTAssertEqual(poll(#""https://example.com/n""#).notes, [#"poll is not a poll: {"url": "https://…", "every": minutes}, and the slot polls nothing"#])
+    }
+
+    /// An interval outside its range is its bound, and one that is not a whole number the default.
+    func testAPollsIntervalIsBounded() {
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 1}"#).document.poll?.every, 5)
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 1}"#).notes, ["poll.every is 1 minutes, outside 5 to 1440, and is 5"])
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 9999}"#).document.poll?.every, 1440)
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": "often"}"#).document.poll?.every, 15)
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 2.5}"#).notes, ["poll.every is not a whole number of minutes, and is 15"])
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "secret": "x"}"#).notes, ["poll.secret is not a field of a poll"])
+    }
+
+    /// A document a poll fetched is read as the mind's, with nothing a tap or the slot's own
+    /// timeline is judged by: its controls, images, tap, until, relevant, steps and a poll of its
+    /// own are refused with a note, and the rest stands.
+    func testAPolledDocumentHasNoControlsTapUntilOrPoll() throws {
+        let text = #"""
+        {"version": 1, "revision": 4, "tap": {"kind": "open"}, "until": "2099-01-01T00:00:00Z", "relevant": [{"place": "home"}],
+         "poll": {"url": "https://example.com/n"}, "relevance": 0.5,
+         "timeline": [{"at": "2099-01-01T00:00:00Z", "set": {"t": {"text": "later"}}}],
+         "families": {"systemSmall": {"kind": "vstack", "children": [
+           {"kind": "text", "text": "kept"},
+           {"kind": "button", "id": "go", "label": "Go", "action": {"kind": "open"}},
+           {"kind": "image", "name": "sky"}]}}}
+        """#
+        let reading = WidgetDocument.read(text, polled: true)
+        XCTAssertTrue(reading.readable)
+        let document = reading.document
+        XCTAssertNil(document.tap)
+        XCTAssertNil(document.until)
+        XCTAssertEqual(document.relevant, [])
+        XCTAssertNil(document.poll)
+        XCTAssertEqual(document.steps, [])
+        XCTAssertEqual(document.revision, 0)
+        XCTAssertEqual(document.relevance, 0.5)
+        XCTAssertEqual(document.controls, [:])
+        XCTAssertEqual(try children(tree(reading)).count, 1)
+        XCTAssertEqual(reading.notes, [
+            "tap is the slot's own, kept from the document set on it, and was not read",
+            "until is the slot's own, kept from the document set on it, and was not read",
+            "relevant is the slot's own, kept from the document set on it, and was not read",
+            "poll is the slot's own, kept from the document set on it, and was not read",
+            "timeline is not read in a polled document, which draws no steps of its own",
+            "revision is the app's to write, and was not read",
+            "families.systemSmall.children[1].kind is button, and a polled document draws no control, since a tap is judged against the slot's set document, so it was dropped",
+            "families.systemSmall.children[2].kind is image, and a polled document has no images of its own, so it was dropped",
+        ])
+        XCTAssertFalse(WidgetDocument.read(String(repeating: " ", count: WidgetDocument.byteLimit) + text, polled: true).readable,
+                       "a polled document past the budget was read")
     }
 
     // MARK: The archive
