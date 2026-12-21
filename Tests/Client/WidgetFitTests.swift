@@ -113,7 +113,7 @@ final class WidgetFitTests: XCTestCase {
                 let probed = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }.environment(\.widgetFit, recorder)
                 let plain = try pixels(WidgetPreview.frame(SurfacePresentation(surface: surface), surface: surface, family: family, size: size, appearance: .light))
                 let measured = try pixels(WidgetPreview.frame(probed, surface: surface, family: family, size: size, appearance: .light))
-                XCTAssertEqual(plain, measured, "\(family.rawValue): the probes moved a pixel")
+                XCTAssertTrue(plain == measured, "\(family.rawValue): the probes moved a pixel")
                 XCTAssertNotNil(recorder.tree, "\(family.rawValue): the probes were not laid out")
             }
         }
