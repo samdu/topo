@@ -1293,8 +1293,9 @@ extension WidgetDocumentTests {
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.c.markers has 9") }, "\(notes)")
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.c.markers has 9") }, "a later step's own refusal went unsaid: \(notes)")
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.c.markers[0] has an x or a y") }, "a later step's own nested refusal went unsaid: \(notes)")
+        // The kept copy keeps each step's fields as written and judges them again, saying the same.
         let kept = WidgetDocument.read(reading.document.text, from: .store)
-        XCTAssertEqual(kept.notes, [])
+        XCTAssertEqual(kept.notes, notes.filter { $0.hasPrefix("timeline") })
         for minute in [0, 10] {
             XCTAssertEqual(kept.document.tree(for: .systemSmall, at: moment(minute)), reading.document.tree(for: .systemSmall, at: moment(minute)), "at \(minute)")
         }
