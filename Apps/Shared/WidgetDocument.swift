@@ -1303,9 +1303,11 @@ extension WidgetMarks {
     /// by opacity alone, so only those read the same. A colour left to its default is the default's
     /// (the highlight for a gauge, a bar, a shape and a line); a hex is compared in capitals, and a
     /// light/dark pair by its light half.
-    static func colourGroups(_ tree: WidgetNode) -> (accented: Set<String>, rest: Set<String>) {
+    /// Every tree in `trees` counts together, so a colour one moment draws and another moment's
+    /// colour are compared too.
+    static func colourGroups(_ trees: [WidgetNode]) -> (accented: Set<String>, rest: Set<String>) {
         var accented: [String: Set<String>] = [:], rest: [String: Set<String>] = [:]
-        tree.walkMarked { node, marks in
+        for tree in trees { tree.walkMarked { node, marks in
             let highlight = WidgetColour.token(.highlight)
             var colours: [WidgetColour] = []
             switch node {
@@ -1331,7 +1333,7 @@ extension WidgetMarks {
                 }
                 if marks.accent { accented[opacity, default: []].insert(name) } else { rest[opacity, default: []].insert(name) }
             }
-        }
+        } }
         func alike(_ byOpacity: [String: Set<String>]) -> Set<String> {
             byOpacity.values.filter { $0.count > 1 }.reduce(into: []) { $0.formUnion($1) }
         }
@@ -1793,12 +1795,7 @@ final class WidgetReader {
             for family in WidgetFamilyName.allCases {
                 guard let tree = document.families[family] else { continue }
                 let moments = document.steps.filter { !($0.nodes[family] ?? [:]).isEmpty }.compactMap { document.tree(for: family, at: $0.at) }
-                var groups: (accented: Set<String>, rest: Set<String>) = ([], [])
-                for drawn in [tree] + moments {
-                    let each = WidgetMarks.colourGroups(drawn)
-                    groups.accented.formUnion(each.accented)
-                    groups.rest.formUnion(each.rest)
-                }
+                let groups = WidgetMarks.colourGroups([tree] + moments)
                 for (accented, colours) in [(true, groups.accented), (false, groups.rest)] where colours.count > 1 {
                     let group = accented ? "its accented nodes" : "what it does not mark accent"
                     advice.append("families.\(family.rawValue) draws \(colours.sorted().joined(separator: ", ")) in \(group), which a tinted or clear Home Screen and an accented watch face draw as one colour: say the state in words or a glyph, or mark one side \"accent\"")
