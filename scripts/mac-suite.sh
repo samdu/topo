@@ -800,6 +800,17 @@ quiet_models() {
   [ "$status" = 1 ] || echo "No ear or voice model in the app's data container."
   return "$status"
 }
+# simulator_mic_prompted <since> — whether macOS asked on this Mac's screen, since then, whether
+# the Simulator may use the microphone, and says so when it did. Nobody answers that on a lent
+# Mac, and the simulator's audio waits on the answer until the app's audio call times out, so
+# every press test reads as a crash; a Mac whose person allowed it once is never asked again.
+simulator_mic_prompted() {
+  local said
+  said="$(bounded 120 log show --style compact --start "$1" --predicate 'process == "tccd" AND eventMessage CONTAINS "AUTHREQ_PROMPTING" AND eventMessage CONTAINS "kTCCServiceMicrophone" AND eventMessage CONTAINS "SimulatorTrampoline"' 2>/dev/null || true)"
+  grep -q "AUTHREQ_PROMPTING" <<<"$said" || return 1
+  err "macOS asked on this Mac's screen whether the Simulator (com.apple.CoreSimulator.SimulatorTrampoline) may use the microphone, and the press tests waited on the answer: this Mac's person allows it, once (docs/simulator.md, *A lent Mac's microphone*)."
+}
+
 # suite_topo_ui <whole|quiet|mic>
 suite_topo_ui() {
   local part="$1" status=0 udid models="" lane_status name=Topo-ui
@@ -898,12 +909,15 @@ suite_topo_ui() {
     local runner=(TEST_RUNNER_TOPO_QUIET_LANE=1)
     [ "$part" = quiet ] || runner=(TEST_RUNNER_TOPO_UITEST_AUDIO_INPUT=1 TEST_RUNNER_TOPO_UITEST_PRIVACY_RESET=1)
     [ -z "$models" ] || runner+=("TEST_RUNNER_TOPO_UITEST_EAR_MODELS=$models")
+    local tests_began
+    tests_began="$(date '+%Y-%m-%d %H:%M:%S')"
     run "$RESULTS/$name.log" bounded 3600 env ${runner[@]+"${runner[@]}"} xcodebuild test-without-building \
       -project Topo.xcodeproj -scheme Topo "${PACKAGES[@]}" \
       -destination "platform=iOS Simulator,id=$udid" \
       "${NO_DIAGNOSE[@]}" \
       "${select[@]}" \
       -resultBundlePath "$RESULTS/$name.xcresult" || ui_status=1
+    [ "$part" = quiet ] || [ "$ui_status" = 0 ] || simulator_mic_prompted "$tests_began" || true
     if [ "$part" = quiet ]; then
       say "No ear or voice model fetched (the app's data container)"
       quiet_models "$udid" || ui_status=1

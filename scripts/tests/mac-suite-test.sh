@@ -169,6 +169,8 @@ fake "$work/bin/df" 'echo "Filesystem 1G-blocks Used Available Capacity Mounted"
 fake "$work/bin/fdesetup" 'echo "FileVault is ${FAKE_VAULT:-Off}."'
 fake "$work/bin/ioreg" 'echo "    \"IOConsoleUsers\" = ({\"kCGSSessionOnConsoleKey\"=${FAKE_OTHER_CONSOLE:-No},\"kCGSSessionUserNameKey\"=\"another\"${FAKE_OTHER_UNLOCKED:-,\"CGSSessionScreenIsLocked\"=Yes}},{\"kCGSSessionOnConsoleKey\"=${FAKE_AWAY:-Yes},\"kCGSSessionUserNameKey\"=\"$(id -un)\"${FAKE_LOCKED:+,\"CGSSessionScreenIsLocked\"=Yes}})"; echo "    \"AppleClamshellState\" = ${FAKE_LID:-No}"; for _ in $(seq 400); do printf "%0100d\n" 0 || exit 141; done'
 fake "$work/bin/brew" 'echo "${FAKE_BREW:-/nonexistent}"'
+# The unified log, as tccd's prompt for the Simulator's microphone reads in it (FAKE_TCC_PROMPT).
+fake "$work/bin/log" '[ -z "${FAKE_TCC_PROMPT-}" ] || echo "2026-12-21 12:59:50.703 Df tccd[884:1] [com.apple.TCC:access] AUTHREQ_PROMPTING: msgID=1.2, service=kTCCServiceMicrophone, subject=Sub:{com.apple.CoreSimulator.SimulatorTrampoline}"'
 # What a lent Mac's person prepares for the microphone part: SwitchAudioSource listing BlackHole
 # among the inputs (FAKE_NO_SWITCH: not installed; FAKE_NO_BLACKHOLE: not listed), and the tmux
 # session topo-mic (FAKE_NO_SESSION: none), whose shell holds the grant FAKE_GRANT (3).
@@ -494,6 +496,15 @@ case "$(ui_tests)" in *" -only-testing:TopoUITests/MicrophonePressTests -skip-te
 is "the microphone part: both flags" "$(grep '^ui flags' "$CALLS")" "ui flags: quiet= input=1 reset=1 models="
 is "the microphone part: the target and the class are required of its results" "$(calls "ci-require-tests.sh xcresult $RESULTS_DIR/Topo-ui-mic.xcresult TopoUITests\$"):$(calls "ci-require-tests.sh named $RESULTS_DIR/Topo-ui-mic.xcresult TopoUITests/MicrophonePressTests\$")" "1:1"
 is "the microphone part: nothing is required out" "$(calls 'ci-require-tests.sh absent')" 0
+# A red microphone part, macOS having asked whether the Simulator may use the microphone: said,
+# naming who answers it; with no such prompt, or a green part, the log is not read for it.
+UI_TEST=1 FAKE_TCC_PROMPT=1 suite mic-prompt topo_ui:mic
+is "a red microphone part over a Simulator prompt: a failure" "$status:$(results)" "1:topo_ui:mic=failure "
+grep -q "error: macOS asked on this Mac's screen whether the Simulator (com.apple.CoreSimulator.SimulatorTrampoline) may use the microphone" "$work/mic-prompt.log" && ok "a red microphone part over a Simulator prompt: said" || fail "a red microphone part over a Simulator prompt: $(grep error: "$work/mic-prompt.log")"
+UI_TEST=1 suite mic-red topo_ui:mic
+grep -q "may use the microphone" "$work/mic-red.log" && fail "a red microphone part, no prompt: a prompt named" || ok "a red microphone part, no prompt: none named"
+FAKE_TCC_PROMPT=1 suite mic-green topo_ui:mic
+is "a green microphone part: the log is not read" "$status:$(calls 'log show')" "0:0"
 REQUIRE_RED=named suite mic-absent topo_ui:mic
 is "the microphone part without its class in its results: a failure" "$status:$(results)" "1:topo_ui:mic=failure "
 LANE=full suite mic-full topo_ui:mic
