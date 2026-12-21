@@ -167,6 +167,11 @@ fake "$work/bin/df" 'echo "Filesystem 1G-blocks Used Available Capacity Mounted"
 fake "$work/bin/fdesetup" 'echo "FileVault is ${FAKE_VAULT:-Off}."'
 fake "$work/bin/ioreg" 'echo "    \"IOConsoleUsers\" = ({\"kCGSSessionOnConsoleKey\"=${FAKE_OTHER_CONSOLE:-No},\"kCGSSessionUserNameKey\"=\"another\"${FAKE_OTHER_UNLOCKED:-,\"CGSSessionScreenIsLocked\"=Yes}},{\"kCGSSessionOnConsoleKey\"=${FAKE_AWAY:-Yes},\"kCGSSessionUserNameKey\"=\"$(id -un)\"${FAKE_LOCKED:+,\"CGSSessionScreenIsLocked\"=Yes}})"; echo "    \"AppleClamshellState\" = ${FAKE_LID:-No}"; for _ in $(seq 400); do printf "%0100d\n" 0 || exit 141; done'
 fake "$work/bin/brew" 'echo "${FAKE_BREW:-/nonexistent}"'
+# What a lent Mac's person prepares for the microphone part: SwitchAudioSource listing BlackHole
+# among the inputs (FAKE_NO_SWITCH: not installed; FAKE_NO_BLACKHOLE: not listed), and the tmux
+# session topo-mic (FAKE_NO_SESSION: none), whose shell holds the grant FAKE_GRANT (3).
+fake "$work/bin/SwitchAudioSource" '[ -z "${FAKE_NO_SWITCH-}" ] || exit 127; [ -n "${FAKE_NO_BLACKHOLE-}" ] || echo "BlackHole 2ch"; echo "MacBook Pro Microphone"'
+fake "$work/bin/tmux" 'case "$1 $2 $3" in "has-session -t =topo-mic") [ -z "${FAKE_NO_SESSION-}" ] ;; "run-shell -t =topo-mic") case "$4" in "osascript -l JavaScript -e '"'"'"*authorizationStatusForMediaType*) echo "${FAKE_GRANT:-3}" ;; *) exit 1 ;; esac ;; *) exit 1 ;; esac'
 fake "$work/bin/xcrun" '
 case "$1 $2" in
   "simctl list") [ -z "${FAKE_NO_RUNTIMES-}" ] || { echo "{\"devices\":{}}"; exit 0; }; stale=""; for pid in ${FAKE_LEFT_PIDS-}; do stale="$stale{\"name\":\"topo-validate-unit-$pid\",\"udid\":\"LEFT-$pid\",\"deviceTypeIdentifier\":\"type.iPhone\"},"; done; echo "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-3\":[$stale{\"name\":\"iPhone 1\",\"deviceTypeIdentifier\":\"type.iPhone\"}],\"com.apple.CoreSimulator.SimRuntime.watchOS-27-3\":[{\"name\":\"Apple Watch 1\",\"deviceTypeIdentifier\":\"type.Watch\"}]}}" ;;
@@ -1073,10 +1078,36 @@ FAKE_VAULT=On check unlocked topo_unit
 exits "check, encrypted and unlocked, another session locked: exits 0" 0
 check ui topo_ui
 exits "check, topo_ui: exits 1" 1
-names "check, topo_ui: named" "topo_ui runs on buddybox alone"
+names "check, topo_ui: named" "topo_ui runs whole on buddybox alone"
+# The microphone part, on a Mac its person has prepared: passed, asked of the session's grant
+# from inside it; and each lack of that preparation named, exiting 3.
 check ui-mic topo_ui:mic
-exits "check, the microphone part: exits 1" 1
-names "check, the microphone part: named" "topo_ui:mic runs on buddybox alone"
+is "check, the microphone part, prepared: exits 0" "$status:$said" "0:this Mac can run topo_ui:mic."
+is "check, the microphone part: the grant asked inside topo-mic" "$(grep -c '^tmux run-shell -t =topo-mic' "$CALLS")" 1
+FAKE_NO_SWITCH=1 check ui-mic-switch topo_ui:mic
+exits "check, the microphone part, no SwitchAudioSource: exits 3" 3
+names "check, the microphone part, no SwitchAudioSource: named" "SwitchAudioSource is not installed"
+FAKE_NO_BLACKHOLE=1 check ui-mic-blackhole topo_ui:mic
+exits "check, the microphone part, no BlackHole: exits 3" 3
+names "check, the microphone part, no BlackHole: named" "BlackHole 2ch is not among this Mac's audio inputs"
+FAKE_NO_SESSION=1 check ui-mic-session topo_ui:mic
+exits "check, the microphone part, no topo-mic session: exits 3" 3
+names "check, the microphone part, no topo-mic session: named" "no tmux session topo-mic is running"
+FAKE_GRANT=0 check ui-mic-grant topo_ui:mic
+exits "check, the microphone part, the session without the grant: exits 3" 3
+names "check, the microphone part, the session without the grant: named" "holds no microphone grant (auth=0)"
+# Unprepared and short of something else too: still the preparation's answer.
+FAKE_NO_SESSION=1 FAKE_FREE=1 check ui-mic-both topo_ui:mic
+exits "check, the microphone part, unprepared and short of disk: exits 3" 3
+# Prepared, but short of what any part wants: 1, asked again later.
+FAKE_FREE=1 check ui-mic-disk topo_ui:mic
+exits "check, the microphone part, prepared and short of disk: exits 1" 1
+FAKE_LOCKED=1 FAKE_VAULT=On check ui-mic-locked topo_ui:mic
+exits "check, the microphone part, encrypted and locked: exits 1" 1
+names "check, the microphone part, encrypted and locked: named" "is locked"
+# Nothing else asks for the preparation.
+FAKE_NO_SESSION=1 FAKE_NO_SWITCH=1 check ui-quiet-unprepared topo_ui:quiet
+is "check, the quiet part, an unprepared Mac: exits 0" "$status:$said" "0:this Mac can run topo_ui:quiet."
 # The quiet part is asked what topo_unit is, the unlocked session too.
 check ui-quiet topo_ui:quiet
 is "check, the quiet part: exits 0" "$status:$said" "0:this Mac can run topo_ui:quiet."

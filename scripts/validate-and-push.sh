@@ -257,7 +257,7 @@ left_in() { [ -s "$1/run" ] && going "$(sed -n 1p "$1/run")"; }
 eval "$readers"
 
 # A hold validates nothing, so it asks nothing of the tree: no commit, branch, fetch or suite.
-branch="by hand" sha="" short="${hold_command[0]-}" lane="" mic=yes chosen=()
+branch="by hand" sha="" short="${hold_command[0]-}" lane="" mic=yes mic_here=yes chosen=()
 short="${short##*/}"
 if [ "$hold" = no ]; then
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git worktree."
@@ -417,22 +417,21 @@ if [ "$hold" = no ]; then
     fi
   fi
 
-  # Kept out, topo_ui's microphone part is refused before any wait: it runs only on the Mac with
-  # the audio lane, which is this one, and never on a lent Mac (scripts/mac-suite.sh --check).
-  case "$carried:$mic: ${chosen[*]-} " in
-    ":yes: "*" topo_ui "* | ":yes: topo_ui "*) ! here_off || die "$short needs topo_ui's microphone part, which runs on buddybox alone, and $kept_out. Run it once buddybox takes suites again. Nothing is pushed or posted." ;;
-  esac
-  # topo_ui's microphone lane runs here whatever else is named, and hears only with the
-  # microphone granted to the process macOS holds responsible for this shell, which over ssh is
-  # sshd-keygen-wrapper and never has it (docs/simulator.md). Asked before any wait, so such a
-  # run takes no place in the line and no slot for a suite that would fail late. Asking never
-  # prompts and changes no grant: 3 is authorized, and 0 to 2 are not.
+  # topo_ui's microphone lane hears only with the microphone granted to the process macOS holds
+  # responsible for this shell, which over ssh is sshd-keygen-wrapper and never has it
+  # (docs/simulator.md). Asked before any wait, so a run that would run the part here and hear
+  # silence takes no place in the line and no slot for a suite that would fail late. Kept out,
+  # the part goes to a lent Mac prepared for it (scripts/mac-suite.sh --check), so no grant
+  # here is no refusal, and the part never runs here (mic_here) should the switch be undone
+  # mid-run. Asking never prompts and changes no grant: 3 is authorized, and 0 to 2 are not.
   case "$carried:$mic: ${chosen[*]-} " in
     ":yes: "*" topo_ui "* | ":yes: topo_ui "*)
       grant="$(osascript -l JavaScript -e 'ObjC.import("Foundation"); $.NSBundle.bundleWithPath("/System/Library/Frameworks/AVFoundation.framework").load; ObjC.unwrap($.NSClassFromString("AVCaptureDevice").authorizationStatusForMediaType("soun"))' 2>/dev/null || true)"
       case "$grant" in
         3) ;;
-        0 | 1 | 2) die "topo_ui's audio lane would hear silence: this shell holds no microphone grant (auth=$grant), which a shell started over ssh never does. Start the run in a session of its own on buddy's tmux server: ssh buddybox 'tmux -N new-session -d -s validate-<topic> -c <worktree> \"scripts/validate-and-push.sh > <log> 2>&1\"' (docs/testing.md). Nothing is pushed or posted." ;;
+        0 | 1 | 2)
+          mic_here=no
+          here_off || die "topo_ui's audio lane would hear silence: this shell holds no microphone grant (auth=$grant), which a shell started over ssh never does. Start the run in a session of its own on buddy's tmux server: ssh buddybox 'tmux -N new-session -d -s validate-<topic> -c <worktree> \"scripts/validate-and-push.sh > <log> 2>&1\"' (docs/testing.md). Nothing is pushed or posted." ;;
         *) echo "warning: could not ask whether this shell holds the microphone grant topo_ui's audio lane needs (got '$grant'); going on." >&2 ;;
       esac
       ;;
@@ -619,9 +618,40 @@ cd "$checkout" || refuse "could not enter $checkout"
 # way into it, so the jq, node and python3 it finds are the ones the suite'"'"'s will.
 session="${TOPO_VALIDATE_SESSION_RUN-/usr/local/libexec/gui-session-run}"
 as_suite() { if [ -n "$session" ] && [ -x "$session" ]; then sudo -n "$session" "$@"; else "$@"; fi; }
-as_suite /bin/bash -lc "cd \"$checkout\" && exec scripts/mac-suite.sh --check --cache \"$cache\" $suite" 6>&- 9>&- || exit 76
+# Its exit 3 is a Mac not prepared for the microphone part, which only its person mends (77 here).
+code=0
+as_suite /bin/bash -lc "cd \"$checkout\" && exec scripts/mac-suite.sh --check --cache \"$cache\" $suite" 6>&- 9>&- || code=$?
+case "$code" in 0) ;; 3) exit 77 ;; *) exit 76 ;; esac
 ls -1t "$cache/logs" 2>/dev/null | tail -n +6 | while IFS= read -r old; do going "$old" || rm -rf "${cache:?}/logs/$old"; done
 command="cd \"$checkout\" && exec env GIT_CONFIG_GLOBAL=/dev/null scripts/mac-suite.sh --lane $lane --results \"$results\" --cache \"$cache\" $suite"
+# The microphone part hears only from a process the Mac holds the microphone grant for, which
+# no way in over ssh is: it runs in a window of the tmux session topo-mic, which the Mac'"'"'s
+# person started from Terminal in the desktop session and --check found holding it. The window
+# writes its pid, the suite'"'"'s output and its exit, which are waited for here: the pid gone
+# with no exit is a suite that ended without one. new-window starts no server.
+if [ "$suite" = topo_ui:mic ]; then
+  window="$results/mic-window.sh"
+  { echo "echo \$\$ > \"$results/mic-window.pid\""
+    echo "/usr/bin/caffeinate -di /bin/bash -lc $(printf %q "$command") > \"$results/mic.out\" 2>&1"
+    echo "echo \$? > \"$results/mic.status\""; } > "$window"
+  tmux new-window -d -t "=topo-mic:" -n "validate-$run" "/bin/bash \"$window\"" 6>&- 9>&- \
+    || refuse "could not open a window in the tmux session topo-mic"
+  (
+    for _ in $(seq 60); do [ ! -s "$results/mic-window.pid" ] || break; sleep 0.5; done
+    [ -s "$results/mic-window.pid" ] || { echo "error: the window in topo-mic never began." >&2; exit 1; }
+    while [ ! -s "$results/mic.status" ]; do
+      kill -0 "$(cat "$results/mic-window.pid")" 2>/dev/null || [ -s "$results/mic.status" ] \
+        || { echo "error: the window in topo-mic ended with no exit from the suite." >&2; exit 1; }
+      sleep 1
+    done
+    exit "$(cat "$results/mic.status")"
+  ) 6>&- 9>&- &
+  child=$!
+  status=0
+  wait "$child" || status=$?
+  cat "$results/mic.out" 2>/dev/null
+  exit "$status"
+fi
 if [ -n "$session" ] && [ -x "$session" ]; then
   sudo -n "$session" /usr/bin/caffeinate -di /bin/bash -lc "$command" 6>&- 9>&- &
 else
@@ -676,6 +706,11 @@ run_on() {
   trap 'exit 143' TERM INT HUP
   case "$status" in
     75) echo "$suite: $at is busy with another validation."; return 1 ;;
+    77)
+      # Not prepared for the microphone part, which its person mends: not asked it again in this run.
+      echo "$suite: $at is not prepared for it, and is not asked it again in this run:"
+      tail -n "+$((logged + 1))" "$logs/mac-suite.log" | sed -n '/^error: /p' | tail -n 12
+      return 4 ;;
     76)
       # What --check refuses is often a moment's (a lid shut, a screen locked, a simulator
       # still being made): the Mac is asked again HOST_RETRY seconds on. One that refuses
@@ -1235,15 +1270,27 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   # Whether this Mac is kept out now, in $off: and kept out, a run with nowhere left to run what
   # it has (its lent Macs all taken back or dropped, or topo_ui's microphone part still to run,
   # which runs here alone) ends now rather than wait for what cannot come.
+  # Kept out, or with no microphone grant in this shell, topo_ui's microphone part runs on a lent
+  # Mac prepared for it alone, so one whose every lent Mac has said it is not prepared ends too.
   off=no
+  mic_unprepared=""   # the lent Macs that said they are not prepared for the microphone part
   kept_out_check() {
-    local lost
+    local lost at prepared=no why="this shell holds no microphone grant"
     off=no
+    if here_off || [ "$mic_here" = no ]; then
+      ! here_off || why="$kept_out"
+      case "$remaining" in
+        *" topo_ui "* | *" topo_ui:mic "*)
+          for at in $hosts; do case " $mic_unprepared " in *" $at "*) ;; *) prepared=yes ;; esac; done
+          if [ -n "$hosts" ] && [ "$prepared" = no ]; then
+            die "topo_ui's microphone part runs only on a lent Mac prepared for it, which none of $(echo $hosts) is (docs/simulator.md, *A lent Mac's microphone*), and $why. Nothing is pushed or posted."
+          fi
+          [ -n "$hosts" ] || here_off || die "no lent Mac is left to run topo_ui's microphone part, and $why. Nothing is pushed or posted."
+          ;;
+      esac
+    fi
     here_off || return 0
     off=yes
-    case "$remaining" in
-      *" topo_ui "* | *" topo_ui:mic "*) die "topo_ui's microphone part is still to run, which runs on buddybox alone, and $kept_out. Nothing is pushed or posted." ;;
-    esac
     if [ -z "$hosts" ]; then
       lost="$(echo $dropped)"
       die "no lent Mac is left to run $(echo $remaining)${lost:+ (dropped for this run: $lost)}, and $kept_out. Nothing is pushed or posted."
@@ -1265,8 +1312,15 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
       echo "Lent now: ${hosts:-none}"
       hosts_at=0
     fi
+    # The microphone's part is last when it runs here, and first when it is a lent Mac's (this Mac
+    # kept out, or no grant in this shell), so a lent Mac not prepared for it says so before the
+    # run has spent anything.
     if [ -n "$hosts" ]; then
-      case "$remaining" in *" topo_ui "*) remaining="${remaining/ topo_ui / topo_ui:quiet }topo_ui:mic " ;; esac
+      case "$remaining" in
+        *" topo_ui "*)
+          if here_off || [ "$mic_here" = no ]; then remaining=" topo_ui:mic${remaining/ topo_ui / topo_ui:quiet }"
+          else remaining="${remaining/ topo_ui / topo_ui:quiet }topo_ui:mic "; fi ;;
+      esac
     fi
     # Kept out, nothing runs here, so a run whose lent Macs are all gone (taken back, or dropped
     # for this run) has nowhere to run what it has left, and ends rather than wait for nothing.
@@ -1275,9 +1329,15 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     # to run that may leave this one.
     if [ -n "$hosts" ] && [ "$SECONDS" -ge "$hosts_at" ]; then
       for candidate in $remaining; do
-        case "$candidate" in topo_ui | topo_ui:mic) continue ;; esac
+        # topo_ui whole never leaves; its microphone part does only to a Mac that has not said it
+        # is not prepared for it, and only when it cannot run here.
+        case "$candidate" in
+          topo_ui) continue ;;
+          topo_ui:mic) [ "$off" = yes ] || [ "$mic_here" = no ] || continue ;;
+        esac
         for at in $hosts; do
           ! asked_after "$at" || continue
+          [ "$candidate" != topo_ui:mic ] || case " $mic_unprepared " in *" $at "*) continue ;; esac
           # Out of the line for as long as this takes: the Mac says it is busy on the same
           # connection that would start the suite, and nobody waits here behind a run that
           # is running there.
@@ -1288,6 +1348,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
             0) suite="$candidate"; break 2 ;;
             1) hosts_at=$((SECONDS + HOST_RETRY)) ;;
             3) ;;
+            4) mic_unprepared="$mic_unprepared$at " ;;
             *) dropped="$dropped$at "; hosts=" $hosts "; hosts="${hosts/ $at / }"; hosts="$(echo $hosts)" ;;
           esac
         done
@@ -1309,7 +1370,9 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
         # A part of topo_ui holds topo_ui's name here, the lane being one a Mac; and with both
         # parts still to run here they are the suite whole, in one call.
         name="${candidate%%:*}" what="$candidate"
-        case "$name:$remaining" in topo_ui:*" topo_ui:quiet "*) case "$remaining" in *" topo_ui:mic "*) what=topo_ui ;; esac ;; esac
+        # Without the grant here, the microphone's part is a lent Mac's, and the quiet part runs alone.
+        case "$candidate" in topo_ui | topo_ui:mic) [ "$mic_here" = yes ] || continue ;; esac
+        case "$mic_here:$name:$remaining" in yes:topo_ui:*" topo_ui:quiet "*) case "$remaining" in *" topo_ui:mic "*) what=topo_ui ;; esac ;; esac
         # All under the line's lock: free at a look that holds it for no longer than the
         # look, and not on record as running in some slot (one whose script is gone); then
         # the line, read holding no suite's lock; and only then the name's lock, on
@@ -1507,12 +1570,14 @@ for suite in ${chosen[@]+"${chosen[@]}"}; do
     where_ran="$where_ran${where_ran:+ + }$(sed -n "s/^$part=//p" <<<"$took")$unit on ${on:-$host}"
   done
   post "local/$suite" "$state" "$suite $said, $lane lane,$alone $where_ran;"
+  # Both name the Mac the microphone part ran on: here, or the lent Mac it was sent.
+  mic_on="$(sed -n "s/^topo_ui:mic=//p" <<<"$ran_on")"
   if [ "$suite" = topo_ui ] && [ "$lane" = full ] && [ "$state" = success ]; then
-    post local/real_ear success "Parakeet heard the fixture on $host;"
+    post local/real_ear success "Parakeet heard the fixture on ${mic_on:-$host};"
   fi
   # The microphone part's own word, so `test` can tell a topo_ui that ran it from one that did not.
   if [ "$suite" = topo_ui ] && [ "$mic" = yes ] && [ "$state" = success ]; then
-    post local/mic success "the microphone part passed on $host;"
+    post local/mic success "the microphone part passed on ${mic_on:-$host};"
   fi
 done
 
