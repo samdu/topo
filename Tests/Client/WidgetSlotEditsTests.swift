@@ -59,6 +59,29 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(told.lines, ["expect whole demo absent", "owe whole demo on disk"])
     }
 
+    /// What the layout check says goes into the answer and the slot's notes: a Mac's why, the
+    /// phone's lines as advice, and a check that could not draw as unchecked. Mutants: the hub's
+    /// `.unchecked` said as nothing; a check answering nil said as nothing.
+    func testTheLayoutCheckIsSaidAndKept() async {
+        let store = store
+        func edits(_ layout: WidgetSlotEdits.LayoutCheck) -> WidgetSlotEdits {
+            WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }, layout: layout)
+        }
+        let cases: [(WidgetSlotEdits.LayoutCheck, String)] = [
+            (.unchecked(WidgetSlotEdits.onAMac), "unchecked: layout: \(WidgetSlotEdits.onAMac)"),
+            (.check { _, _ in ["layout: systemSmall: a line"] }, "advice: layout: systemSmall: a line"),
+            (.check { _, _ in nil }, "unchecked: layout: \(WidgetSlotEdits.unlaid)"),
+        ]
+        for (layout, line) in cases {
+            let reply = await edits(layout).set("demo", document) { _ in .ok }
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            XCTAssertTrue(reply.text.contains(line + "\n"), reply.text)
+            XCTAssertTrue(store.notes(slot: "demo").contains(line), store.notes(slot: "demo").joined(separator: "\n"))
+        }
+        let skipped = await edits(.skipped).set("demo", document) { _ in .ok }
+        XCTAssertFalse(skipped.text.contains("layout"), skipped.text)
+    }
+
     /// What the slot owes that cannot be kept refuses the write: nothing is written and the expect
     /// is taken back. A call given up on before its write writes nothing either.
     func testAWriteWhoseDebtCannotBeKeptOrWhoseCallWasGivenUpOnIsNotMade() async {

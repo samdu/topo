@@ -159,7 +159,7 @@ final class WidgetPreviewTests: XCTestCase {
     /// the tiles drawn at the reference phone's sizes; the layout's lines left out of the answer.
     func testDrawsAtThePhonesSizesAndSaysTheLayout() async throws {
         var made = tool(store())
-        made.screen = { CGSize(width: 375, height: 667) }
+        made.phone = { WidgetPreview.Phone(screen: CGSize(width: 375, height: 667), typeSize: .large) }
         let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 120}]}}}"#
         let reply = await run(made, ["preview", "fit", tall])
         XCTAssertTrue(reply.text.contains("148×148 pt"), reply.text)

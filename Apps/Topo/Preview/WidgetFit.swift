@@ -13,21 +13,21 @@ enum WidgetFit {
     /// Room short by less than this is the layout's rounding, not a cut.
     static let tolerance: CGFloat = 0.5
 
-    /// What does not fit when `document` is drawn as slot `slot` at `now` on a phone whose screen
-    /// is `screen` points, its images read by `images`, as lines for `advice:`; nil when a family
+    /// What does not fit when `document` is drawn as slot `slot` at `now` on `phone`, at its sizes
+    /// and its text size, its images read by `images`, as lines for `advice:`; nil when a family
     /// could not be drawn, so nothing is said of a layout that was not made.
-    static func advice(_ document: WidgetDocument, slot: String, at now: Date, screen: CGSize,
+    static func advice(_ document: WidgetDocument, slot: String, at now: Date, on phone: WidgetPreview.Phone,
                        images: (String) -> Data?) -> [String]? {
         let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
         var lines: [String] = []
-        for (family, size, _) in WidgetPreview.families(on: screen) where offered.contains(family) {
+        for (family, size, _) in WidgetPreview.families(on: phone.screen) where offered.contains(family) {
             guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: now, images: images),
                   case .drawn = surface else { continue }
             let recorder = WidgetFitRecorder()
             let content = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }
                 .environment(\.widgetFit, recorder)
             let renderer = ImageRenderer(content: WidgetPreview.frame(content, surface: surface, family: family, size: size,
-                                                                      appearance: .light))
+                                                                      appearance: .light, typeSize: phone.typeSize))
             guard renderer.cgImage != nil else { return nil }
             lines += said(recorder, family: family)
         }

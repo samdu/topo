@@ -15,8 +15,8 @@ final class WidgetFitTests: XCTestCase {
         return reading.document
     }
 
-    private func advice(_ json: String, screen: CGSize = WidgetPreview.reference) throws -> [String] {
-        try XCTUnwrap(WidgetFit.advice(try document(json), slot: "fit", at: now, screen: screen,
+    private func advice(_ json: String, screen: CGSize = WidgetPreview.reference, typeSize: DynamicTypeSize = .large) throws -> [String] {
+        try XCTUnwrap(WidgetFit.advice(try document(json), slot: "fit", at: now, on: WidgetPreview.Phone(screen: screen, typeSize: typeSize),
                                        images: { $0 == "photo" ? WidgetSnapshotTests.photo : nil }))
     }
 
@@ -73,8 +73,34 @@ final class WidgetFitTests: XCTestCase {
         // A screen the table does not list, turned, takes the row of the widest it lists no wider.
         XCTAssertEqual(WidgetPreview.families(on: CGSize(width: 874, height: 402)).first?.size, CGSize(width: 158, height: 158))
         XCTAssertEqual(WidgetPreview.families(on: CGSize(width: 300, height: 600)).first?.size, CGSize(width: 148, height: 148))
-        // No screen to read, the smallest row.
+    }
+
+    /// A widget's words are laid out at the phone's text size. Mutant: the frame's text size left
+    /// to the default.
+    func testWordsAreLaidOutAtThePhonesTextSize() throws {
+        let words = Self.small(#"{"kind": "text", "text": "Good morning", "lines": 1}"#)
+        XCTAssertEqual(try advice(words), [])
+        let large = try advice(words, typeSize: .accessibility3)
+        XCTAssertEqual(large.count, 1, large.joined(separator: "\n"))
+        XCTAssertTrue(large.first?.contains(#"the text "Good morning" (at 0.0) is cut short"#) == true, large.joined(separator: "\n"))
+    }
+
+    /// A screen read is kept for a call with no screen to read; with none ever read, the table's
+    /// smallest row. A phone the table does not list says whose sizes it is drawn at. Mutants: a
+    /// call with no scene laid out at the reference phone's sizes; the caption's line left out.
+    func testAScreenNotReadIsTheLastOneRead() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "widget-fit-\(UUID().uuidString)"))
+        XCTAssertEqual(WidgetPreview.Phone.remembered(nil, in: defaults), .zero)
         XCTAssertEqual(WidgetPreview.families(on: .zero).first?.size, CGSize(width: 148, height: 148))
+        XCTAssertEqual(WidgetPreview.Phone.remembered(CGSize(width: 402, height: 874), in: defaults), CGSize(width: 402, height: 874))
+        XCTAssertEqual(WidgetPreview.Phone.remembered(nil, in: defaults), CGSize(width: 402, height: 874))
+        let document = try document(Self.small(Self.bar(20)))
+        let tiles = WidgetPreview.tiles(document, slot: "fit", at: now, on: WidgetPreview.Phone(screen: CGSize(width: 402, height: 874), typeSize: .large),
+                                        appearance: .light, images: { _ in nil }).tiles
+        XCTAssertEqual(tiles.first?.size, CGSize(width: 158, height: 158))
+        XCTAssertTrue(tiles.first?.approximate.contains { $0.contains("393×852 pt screen's sizes") } == true, "\(tiles.first?.approximate ?? [])")
+        let listed = WidgetPreview.tiles(document, slot: "fit", at: now, on: .reference, appearance: .light, images: { _ in nil }).tiles
+        XCTAssertFalse(listed.first?.approximate.contains { $0.contains("screen's sizes") } == true)
     }
 
     /// Past four lines a family says how many more there are.
@@ -113,8 +139,8 @@ final class WidgetFitTests: XCTestCase {
                 guard let surface = SurfaceProvider.surface(document: document, slot: "fit", family: family, at: now, images: images) else { continue }
                 let recorder = WidgetFitRecorder()
                 let probed = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }.environment(\.widgetFit, recorder)
-                let plain = try pixels(WidgetPreview.frame(SurfacePresentation(surface: surface), surface: surface, family: family, size: size, appearance: .light))
-                let measured = try pixels(WidgetPreview.frame(probed, surface: surface, family: family, size: size, appearance: .light))
+                let plain = try pixels(WidgetPreview.frame(SurfacePresentation(surface: surface), surface: surface, family: family, size: size, appearance: .light, typeSize: .large))
+                let measured = try pixels(WidgetPreview.frame(probed, surface: surface, family: family, size: size, appearance: .light, typeSize: .large))
                 XCTAssertTrue(plain == measured, "\(family.rawValue): the probes moved a pixel")
                 XCTAssertNotNil(recorder.tree, "\(family.rawValue): the probes were not laid out")
             }

@@ -12,7 +12,7 @@ import XCTest
 final class PreviewSheetTests: XCTestCase {
     private func tiles(_ document: WidgetDocument, _ appearance: PreviewSheet.Appearance = .light) -> [PreviewSheet.Tile] {
         WidgetPreview.tiles(document, slot: "fixture", at: Date(timeIntervalSince1970: 1_793_580_360),
-                            screen: WidgetPreview.reference, appearance: appearance,
+                            on: .reference, appearance: appearance,
                             images: { $0 == "photo" ? WidgetSnapshotTests.photo : nil }).tiles
     }
 

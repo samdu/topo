@@ -147,7 +147,7 @@ final class WidgetToolTests: XCTestCase {
     /// check*). Mutant: the phone's slot edits made with no check (`.skipped`).
     func testSetSaysWhatDoesNotFit() async throws {
         var tool = try await tool(loaded: false)
-        tool.screen = { WidgetPreview.reference }
+        tool.phone = { .reference }
         let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 200}]}}}"#
         let reply = await tool.run(["set", "demo", tall])
         XCTAssertEqual(reply.status, ToolReply.ok, reply.text)

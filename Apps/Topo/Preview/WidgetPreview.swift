@@ -52,11 +52,41 @@ enum WidgetPreview {
         return zip(titles, row.sizes).map { ($0.family, $1, $0.title) }
     }
 
-    /// This phone's screen, in points; none where there is no window scene, which
-    /// `families(on:)` takes as the table's smallest row, so a widget is never laid out larger
-    /// than it may be.
-    @MainActor static var screen: CGSize {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size ?? .zero
+    /// What a widget is laid out by on this phone: its screen, in points, whose row of the table
+    /// gives each family's size, and the text size the person set, which a widget's words follow.
+    struct Phone: Equatable, Sendable {
+        var screen: CGSize
+        var typeSize: DynamicTypeSize
+
+        /// The phone the references are drawn for, at the system's default text size.
+        static let reference = Phone(screen: WidgetPreview.reference, typeSize: .large)
+
+        /// This phone: the screen its window scene is on, or with no scene (a call that woke the
+        /// app in the background) the screen last read, and the text size it is set to.
+        @MainActor static var current: Phone {
+            let read = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size
+            return Phone(screen: remembered(read), typeSize: DynamicTypeSize(UIApplication.shared.preferredContentSizeCategory) ?? .large)
+        }
+
+        /// `read` kept in `defaults` for a later call with no screen to read; with none read
+        /// before either, no screen, which `families(on:)` takes as the table's smallest row, so a
+        /// widget is never laid out larger than it may be.
+        static func remembered(_ read: CGSize?, in defaults: UserDefaults = .standard) -> CGSize {
+            if let read {
+                defaults.set([Double(read.width), Double(read.height)], forKey: screenKey)
+                return read
+            }
+            guard let kept = defaults.array(forKey: screenKey) as? [Double], kept.count == 2 else { return .zero }
+            return CGSize(width: kept[0], height: kept[1])
+        }
+
+        static let screenKey = "widget.preview.screen"
+    }
+
+    /// Whether Apple's table lists `screen`, either way up: a screen it does not list is laid out
+    /// at a smaller screen's row, which the caption says.
+    static func listed(_ screen: CGSize) -> Bool {
+        sizes.contains { $0.screen == CGSize(width: min(screen.width, screen.height), height: max(screen.width, screen.height)) }
     }
 
     /// The margins the system puts round a home-screen widget's content, which it draws inside;
@@ -88,14 +118,17 @@ enum WidgetPreview {
     }
 
     /// The picture's surface for `family`, as `TopoSurface` draws it.
-    static func view(_ surface: Surface, family: WidgetFamilyName, size: CGSize, appearance: PreviewSheet.Appearance) -> some View {
-        frame(SurfacePresentation(surface: surface), surface: surface, family: family, size: size, appearance: appearance)
+    static func view(_ surface: Surface, family: WidgetFamilyName, size: CGSize, appearance: PreviewSheet.Appearance,
+                     typeSize: DynamicTypeSize) -> some View {
+        frame(SurfacePresentation(surface: surface), surface: surface, family: family, size: size, appearance: appearance,
+              typeSize: typeSize)
     }
 
     /// `content` where the extension draws a widget's presentation: inside the system's margins,
-    /// on the container's colour over the home screen's backing, cut to the widget's shape.
+    /// on the container's colour over the home screen's backing, cut to the widget's shape, its
+    /// words at the text size `typeSize`, as the phone's widgets draw them.
     static func frame(_ content: some View, surface: Surface, family: WidgetFamilyName, size: CGSize,
-                      appearance: PreviewSheet.Appearance) -> some View {
+                      appearance: PreviewSheet.Appearance, typeSize: DynamicTypeSize) -> some View {
         content
             .padding(margin(family))
             .frame(width: size.width, height: size.height)
@@ -103,17 +136,18 @@ enum WidgetPreview {
             .background(backing(family, appearance))
             .clipShape(RoundedRectangle(cornerRadius: family.isAccessory ? 0 : corner, style: .continuous))
             .environment(\.colorScheme, appearance.scheme)
+            .environment(\.dynamicTypeSize, typeSize)
     }
 
-    /// The tiles for `document` as slot `slot` at `now` on a phone whose screen is `screen`
-    /// points, at that phone's sizes, its images read by `images`, and the families it does not
-    /// fill.
-    static func tiles(_ document: WidgetDocument, slot: String, at now: Date, screen: CGSize, appearance: PreviewSheet.Appearance,
+    /// The tiles for `document` as slot `slot` at `now` on `phone`, at its sizes and its text
+    /// size, its images read by `images`, and the families it does not fill.
+    static func tiles(_ document: WidgetDocument, slot: String, at now: Date, on phone: Phone, appearance: PreviewSheet.Appearance,
                       images: (String) -> Data?) -> (tiles: [PreviewSheet.Tile], unfilled: [WidgetFamilyName]) {
         let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
         var tiles: [PreviewSheet.Tile] = []
         var unfilled: [WidgetFamilyName] = []
-        for (family, size, title) in families(on: screen) where offered.contains(family) {
+        let row = families(on: phone.screen)
+        for (family, size, title) in row where offered.contains(family) {
             guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: now, images: images),
                   case .drawn(let node, _, _, _) = surface else {
                 unfilled.append(family)
@@ -123,12 +157,19 @@ enum WidgetPreview {
             let own = document.families[family] != nil
             tiles.append(PreviewSheet.Tile(
                 surface: family.rawValue, title: title, size: size, appearance: appearance,
-                approximate: approximate(family, node: node),
+                approximate: approximate(family, node: node) + (listed(phone.screen) ? [] : [unlisted(row)]),
                 notes: [own ? "its own tree" : "the default's tree"],
-                view: AnyView(view(drawn, family: family, size: size, appearance: appearance)),
-                ground: AnyView(frame(Color.clear, surface: drawn, family: family, size: size, appearance: appearance))))
+                view: AnyView(view(drawn, family: family, size: size, appearance: appearance, typeSize: phone.typeSize)),
+                ground: AnyView(frame(Color.clear, surface: drawn, family: family, size: size, appearance: appearance,
+                                      typeSize: phone.typeSize))))
         }
         return (tiles, unfilled)
+    }
+
+    /// What a caption says of a phone Apple's table does not list: whose sizes it is drawn at.
+    static func unlisted(_ row: [(family: WidgetFamilyName, size: CGSize, title: String)]) -> String {
+        let screen = sizes.first { $0.sizes == row.map(\.size) }?.screen ?? .zero
+        return "at a \(Int(screen.width))×\(Int(screen.height)) pt screen's sizes, the nearest smaller in Apple's table, which does not list this phone"
     }
 
     /// The names of the images the tiles of `document` draw at `date` that `images` has no
