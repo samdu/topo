@@ -126,12 +126,15 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertTrue(previewed.text.contains("slots already"), previewed.text)
     }
 
-    /// Mutant: a family the extension offers left out, or a tile saying its tree is its own when
-    /// it is the default's.
     /// Review Focus 10: a hub's call keeps its pictures in records named for the call and writes
-    /// nothing into the guest's home; a login ended after the render saves none. Mutant:
-    /// `RemotePreview.current` not read, so the call writes into `previews/`.
+    /// nothing into the guest's home, nor sweeps it; a login ended after the render saves none.
+    /// Mutant: `RemotePreview.current` not read, so the call writes into `previews/`, or the
+    /// guest's sweep run for it.
     func testAHubsCallKeepsItsPicturesInRecords() async throws {
+        // An old picture of the tool's own, which the phone's own preview would sweep.
+        let old = try PreviewFiles.write([("systemSmall", Data("old".utf8))], slot: "demo", at: Date(timeIntervalSinceNow: -8 * 86400), under: home)
+        let oldFile = home.appendingPathComponent(PreviewFiles.folder).appendingPathComponent(try XCTUnwrap(old.first?.split(separator: "/").last.map(String.init)))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -8 * 86400)], ofItemAtPath: oldFile.path)
         let database = InMemoryRecordDatabase()
         let phone = DeviceID("phone-test"), call = "0badf00d-0000-4000-8000-00000000c0de"
         let remote = RemotePreview(call: call, save: { n, png in
@@ -139,7 +142,7 @@ final class WidgetPreviewTests: XCTestCase {
         })
         let widget = tool(store())
         let reply = await RemotePreview.$current.withValue(remote) { await run(widget, ["preview", "demo", Self.document]) }
-        XCTAssertEqual(pictures, [], "a hub's preview wrote into the guest's home")
+        XCTAssertEqual(pictures.map(\.lastPathComponent), [oldFile.lastPathComponent], "a hub's preview wrote into the guest's home, or swept it")
         let named = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix(PreviewImages.prefix) }
         XCTAssertEqual(named.count, SurfacePresentation.families.count, reply.text)
         for n in 1...named.count {
@@ -155,12 +158,56 @@ final class WidgetPreviewTests: XCTestCase {
         })
         onRendered = { [unowned self] in login.runTeardowns() }
         let ended = await RemotePreview.$current.withValue(ending) { await run(widget, ["preview", "demo", Self.document]) }
-        XCTAssertNotEqual(ended.status, ToolReply.ok, ended.text)
+        XCTAssertEqual(ended.status, ToolReply.failed, ended.text)
+        XCTAssertTrue(ended.text.contains("has ended"), ended.text)
         let kept = try await later.records(ofType: TurnAttachment.recordType)
         XCTAssertEqual(kept, [], "a call whose login ended saved its pictures")
-        XCTAssertEqual(pictures, [])
+        XCTAssertEqual(pictures.map(\.lastPathComponent), [oldFile.lastPathComponent])
+        try FileManager.default.removeItem(at: oldFile)
     }
 
+    /// Review Focus 5 and 10: a hub's call judges its login and its bound before each save, so a
+    /// call that ends or is given up on between two pictures saves no more. Mutant: either judged
+    /// once, before the first save, or not at all.
+    func testAHubsCallJudgesEachSave() async throws {
+        let three = [Data("1".utf8), Data("2".utf8), Data("3".utf8)]
+        let life = LoginLife()
+        let ending = Saves()
+        let ends = RemotePreview(call: "c", save: { n, _ in
+            await ending.add(n)
+            if n == 1 { await MainActor.run { life.moveEpoch() } }
+        })
+        guard case .ended = await ends.keep(three, login: life.epoch) else {
+            return XCTFail("a login that ended between two saves was not said")
+        }
+        let endedSaves = await ending.made
+        XCTAssertEqual(endedSaves, [1], "a picture was saved after the login ended")
+
+        let quitting = Saves()
+        let epoch = LoginLife().epoch
+        let quits = RemotePreview(call: "c", save: { n, _ in
+            await quitting.add(n)
+            if n == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+        })
+        // In a task of its own, so the cancel is the call's and not the test's.
+        let given = await Task { await quits.keep(three, login: epoch) }.value
+        guard case .givenUp = given else { return XCTFail("a call given up on between two saves was not said") }
+        let quitSaves = await quitting.made
+        XCTAssertEqual(quitSaves, [1], "a picture was saved after the call was given up on")
+    }
+
+    /// Review Focus 10: no argument of the guest's own `topo` makes a preview keep its pictures in
+    /// records. Mutant: a `RemotePreview` made from a flag of the arguments.
+    func testArgumentsCannotAskForRecords() async throws {
+        let call = "0badf00d-0000-4000-8000-00000000c0de"
+        for extra in [["--call", call], ["--records"], ["--appearance", "light", "--call", call], ["--remote", call]] {
+            let reply = await run(tool(store()), ["preview", "demo", Self.document] + extra)
+            XCTAssertFalse(reply.text.contains(PreviewImages.prefix), "\(extra): \(reply.text)")
+        }
+    }
+
+    /// Mutant: a family the extension offers left out, or a tile saying its tree is its own when
+    /// it is the default's.
     func testDrawsTheFamiliesSetWould() async throws {
         let reply = await run(tool(store()), ["preview", "demo", Self.document])
         let lines = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix("\(PreviewFiles.guestHome)/") }
@@ -235,4 +282,10 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertEqual(bare.status, ToolReply.failed, bare.text)
         XCTAssertEqual(pictures, [])
     }
+}
+
+/// The pictures a `RemotePreview`'s save was handed, by number.
+private actor Saves {
+    var made: [Int] = []
+    func add(_ n: Int) { made.append(n) }
 }

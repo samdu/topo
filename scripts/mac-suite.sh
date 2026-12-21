@@ -925,7 +925,7 @@ suite_scripts() {
     status=0
     names=()
     started=()
-    for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload hub-dev-build hub-release hub-mind \
+    for test in ci-audio-lane validate-and-push janitor simulator-run perf-run review-verdict ci-select-lane ci-select-suites asc-pem archive-upload hub-dev-build hub-release hub-mind hub-preview-measure \
                 suite-gate ci-require-tests check-built-plist check-identity check-app-ids check-built-assets maps-opens-nothing widget-extension-layout places-no-call build-ish fetch-phonon phonon-bundles ear-bundle \
                 model-manifest review-prompt review-cap review-carry validate-host mac-suite agent-simulator smartturn-mel review-dispatch ledger-recall buildbot \
                 fetch-yq; do

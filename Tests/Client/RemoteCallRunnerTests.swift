@@ -172,7 +172,7 @@ final class RemoteCallRunnerTests: XCTestCase {
 
     /// Review Focus 10. The guest's own `topo` reaches the tools through the tool service, which
     /// never sets `RemotePreview`, whatever the arguments: no call of the guest's writes a record.
-    /// Mutant: `RemotePreview.current` read from a flag of the arguments.
+    /// Mutant: the tool service setting `RemotePreview` for a call of the guest's.
     func testGuestCannotAskForRecords() async throws {
         let widget = PreviewProbe()
         let service = try ToolService(tools: [widget])

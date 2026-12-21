@@ -14,45 +14,46 @@
 # more than one in ten failed or the median passed 30 s: the bar past which the Mac drawing the
 # pictures is filed as an issue for the repo owner, with these numbers.
 #
-# TOPO names the hub's command, the hub's `bin/topo` in its mind's root unless set.
+# TOPO names the hub's command, the hub's `bin/topo` in its mind's root unless set, and TOPO_WORK
+# its mind's working directory, which the printed paths are from.
 set -u
 count="${1:-20}"
 case "$count" in ''|*[!0-9]*) echo "usage: $0 [COUNT]" >&2; exit 2 ;; esac
 topo="${TOPO:-$HOME/Library/Application Support/Topo Hub/bin/topo}"
+work="${TOPO_WORK:-$HOME/Library/Application Support/Topo Hub/home}"
 [ -x "$topo" ] || { echo "no hub command at $topo; is Topo Hub running? (TOPO= names another)" >&2; exit 2; }
 doc='{"families": {"default": {"kind": "vstack", "children": [{"kind": "text", "text": "Measure"}, {"kind": "symbol", "name": "sparkles"}]}}}'
 
-# One preview: prints "<status> <seconds> <path>…" on one line.
+# One preview: sets status, seconds and paths, the pictures' files in order. Each picture's line
+# is "previews/<call>/<n>.png | caption", its path from the working directory.
 preview() {
-  local start end out status
+  local start end out rel
   start=$(python3 -c 'import time; print(time.time())')
   out="$("$topo" widget preview measure "$doc" 2>&1)"; status=$?
   end=$(python3 -c 'import time; print(time.time())')
-  printf '%s %s' "$status" "$(python3 -c "print(round($end - $start, 2))")"
-  printf '%s\n' "$out" | sed -n 's|^\(/[^ ]*\.png\) | .*|\1|p' | while read -r path; do printf ' %s' "$path"; done
-  echo
+  seconds=$(python3 -c "print(round($end - $start, 2))")
+  paths=()
+  while IFS= read -r rel; do paths+=("$work/$rel"); done < <(printf '%s\n' "$out" | awk -F ' [|] ' '$1 ~ /^previews\/.*\.png$/ { print $1 }')
 }
 
 # The pictures' bytes, in order, as one digest.
-digest() { local paths=("$@"); [ ${#paths[@]} -gt 0 ] && cat "${paths[@]}" | shasum -a 256 | cut -d' ' -f1; }
+digest() { [ $# -gt 0 ] && cat "$@" | shasum -a 256 | cut -d' ' -f1; }
 
 echo "With Topo in front on the phone, press return."
 read -r _
-read -r status seconds paths <<<"$(preview)"
-[ "$status" = 0 ] && [ -n "${paths:-}" ] || { echo "the foreground preview did not draw (status $status); nothing to compare against" >&2; exit 1; }
-# shellcheck disable=SC2086
-front="$(digest $paths)"
+preview
+[ "$status" = 0 ] && [ ${#paths[@]} -gt 0 ] || { echo "the foreground preview did not draw (status $status); nothing to compare against" >&2; exit 1; }
+front="$(digest "${paths[@]}")"
 echo "foreground: drawn in ${seconds} s"
 
 echo "Lock the phone, wait until its screen is dark, and press return."
 read -r _
 times=(); drawn=0; never=0; unanswered=0; other=0; differ=0
 for i in $(seq 1 "$count"); do
-  read -r status seconds paths <<<"$(preview)"
+  preview
   case "$status" in
     0) drawn=$((drawn + 1)); times+=("$seconds")
-       # shellcheck disable=SC2086
-       [ "$(digest $paths)" = "$front" ] || differ=$((differ + 1)) ;;
+       [ "$(digest ${paths[@]+"${paths[@]}"})" = "$front" ] || differ=$((differ + 1)) ;;
     3) never=$((never + 1)) ;;
     4) unanswered=$((unanswered + 1)) ;;
     *) other=$((other + 1)) ;;

@@ -13,9 +13,11 @@ public struct HubPreviews: Sendable {
     public let hub: DeviceID
     public let database: any ZoneDatabase
     public let devices: @Sendable () async -> [Device]
-    /// The mind's working directory: the paths printed are beneath it.
+    /// The mind's working directory: the paths printed are from it.
     public let work: URL
-    /// The call to the phone, as `topo --device` makes it: a suite's stands in.
+    /// The call to the phone: `RemoteCalls.call`, with the alert `topo --device` sends when the
+    /// phone has not taken it after `alertAfter` seconds, since an app the person swiped away gets
+    /// no silent push (`docs/hub.md`). A suite's stands in.
     var call: @Sendable (_ argv: [String], _ phone: DeviceID) async throws -> RemoteCall
 
     public static let folder = "previews"
@@ -24,12 +26,19 @@ public struct HubPreviews: Sendable {
     public static let showThem = "show: the person sees a picture only when your reply carries it as ![caption](path), one for each that matters; one you only Read is not shown"
 
     public init(hub: DeviceID, database: any ZoneDatabase, devices: @escaping @Sendable () async -> [Device], work: URL,
+         alertAfter: @escaping @Sendable () -> TimeInterval = { 6 },
          call: (@Sendable (_ argv: [String], _ phone: DeviceID) async throws -> RemoteCall)? = nil) {
         self.hub = hub
         self.database = database
         self.devices = devices
         self.work = work
-        self.call = call ?? { argv, phone in try await RemoteCalls.call(argv, on: phone, from: hub, in: database) }
+        self.call = call ?? { argv, phone in
+            let after = alertAfter()
+            return try await RemoteCalls.call(argv, on: phone, from: hub, in: database, wakeAfter: max(after, 0)) { _ in
+                guard after >= 0 else { return }
+                try? await RemoteAlert(hub: hub, title: "Topo", body: "Drawing a widget preview").save(to: database)
+            }
+        }
     }
 
     /// Runs `widget preview` with `arguments` (the slot, the document and any flag) on the phone
@@ -57,7 +66,7 @@ public struct HubPreviews: Sendable {
         var lines = (answer.text ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         if lines.last == "" { lines.removeLast() }
         var placed = 0
-        for n in 1...PreviewImages.most {
+        for n in 1...PreviewImages.most where !Task.isCancelled {
             let name = PreviewImages.recordID(call: answer.id, n: n).name
             // The line the phone answered for the picture, if it named one: its caption is kept.
             guard let index = lines.firstIndex(where: { $0 == name || $0.hasPrefix(name + " | ") }) else { break }
@@ -75,7 +84,10 @@ public struct HubPreviews: Sendable {
                 continue
             }
             try? await database.delete([PreviewImages.recordID(call: answer.id, n: n)])
-            lines[index] = path + lines[index].dropFirst(name.count)
+            // Printed from the working directory: the absolute path has a space (`Application
+            // Support`), which a markdown image's path cannot carry unbracketed.
+            let shown = path.hasPrefix(work.path + "/") ? String(path.dropFirst(work.path.count + 1)) : path
+            lines[index] = shown + lines[index].dropFirst(name.count)
             placed += 1
         }
         if placed > 0 { lines.append(Self.showThem) }

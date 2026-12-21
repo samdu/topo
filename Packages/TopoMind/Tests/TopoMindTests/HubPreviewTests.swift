@@ -54,7 +54,8 @@ import TopoTools
         #expect(reply.status == 0)
         let lines = reply.text.split(separator: "\n").map(String.init)
         let folder = work.appending(path: HubPreviews.folder).appending(path: Self.call)
-        #expect(lines[1] == folder.appending(path: "1.png").path + " | Home Screen, small · 170×170 pt · light")
+        #expect(lines[1] == "\(HubPreviews.folder)/\(Self.call)/1.png | Home Screen, small · 170×170 pt · light",
+                "the path is not printed from the working directory")
         let placed = try (1...2).map { try Data(contentsOf: folder.appending(path: "\($0).png")) }
         #expect(placed == [one, two])
         #expect(lines.last == HubPreviews.showThem)
@@ -94,6 +95,21 @@ import TopoTools
         #expect(others != nil)
         let turns = try await database.fetch(TurnAttachment.recordID(nonce: "abc"))
         #expect(turns != nil)
+    }
+
+    /// Mutant: the hourly sweep not sweeping previews (`keepSweeping`).
+    @Test func theHourlySweepTakesPreviews() async throws {
+        let database = InMemoryRecordDatabase()
+        let now = Date()
+        let old = PreviewImages.recordID(call: Self.call, n: 1)
+        _ = try await database.save([Record(type: TurnAttachment.recordType, id: old, fields: [
+            "name": .string(old.name), "file": .assets([ReplyPicturesTests.png(4, 4)]), "device": .string("phone-test"),
+            "at": .date(now.addingTimeInterval(-PreviewImages.retention - 60)),
+        ])])
+        let pictures = ReplyPictures(root: work, database: database, zone: database, device: Self.hub, now: { now })
+        await pictures.keepSweeping(pause: { _ in throw CancellationError() })
+        let left = try await database.fetch(old)
+        #expect(left == nil, "the hourly sweep left a preview past its hour")
     }
 
     /// Mutant: the sweep's prefix check taken out, or its retention read as the reply pictures' day.
