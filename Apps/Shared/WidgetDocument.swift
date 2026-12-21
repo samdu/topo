@@ -939,10 +939,12 @@ indirect enum WidgetNode: Equatable, Sendable {
             var labels: [Label] = []
             /// A tick's length in points at each label, on the label's side of the plot; nil draws none.
             var ticks: Double?
-            /// Whether the document wrote `min` and `max`, so the kept copy holds them and a step
-            /// keeps them; an end not written is the points' own, under the tree and under each step.
-            var minWritten = false
-            var maxWritten = false
+            /// The `min` and `max` the document wrote and the axis took, as written, before a range
+            /// too narrow is widened: the kept copy holds these and a step's points are drawn against
+            /// them. An end not written, or written past a point and so the point's, is the points'
+            /// own under the tree and under each step.
+            var writtenMin: Double?
+            var writtenMax: Double?
         }
 
         var series: [Series] = []
@@ -1205,8 +1207,8 @@ extension WidgetNode.Chart {
     var json: [String: Any] {
         func axis(_ axis: Axis) -> [String: Any] {
             var object: [String: Any] = ["labels": axis.labels.map { ["at": $0.at, "text": $0.text] as [String: Any] }]
-            if axis.minWritten { object["min"] = axis.min }
-            if axis.maxWritten { object["max"] = axis.max }
+            if let low = axis.writtenMin { object["min"] = low }
+            if let high = axis.writtenMax { object["max"] = high }
             if let ticks = axis.ticks { object["ticks"] = ticks }
             return object
         }
@@ -1767,24 +1769,27 @@ final class WidgetReader {
             notes.removeSubrange(mark...)
             advice.removeSubrange(advised...)
             // A field this step sets is said under it even where an earlier step's was said alike.
-            for line in lines where !notes.contains(line) {
-                // A field's own notes, a chart's nested ones (`markers[0]`, `x.max`) among them.
-                let own = fields.keys.contains { key in [" ", ".", "["].contains { line.hasPrefix("\(path).\(key)\($0)") } }
-                if own || !(heard ?? []).contains(line.dropFirst(path.count)) { notes.append(line) }
-            }
-            heard?.formUnion(lines.map { $0.dropFirst(path.count) })
+            // A field's own notes, a chart's nested ones (`markers[0]`, `x.max`) among them.
+            func own(_ line: String) -> Bool { fields.keys.contains { key in [" ", ".", "["].contains { line.hasPrefix("\(path).\(key)\($0)") } } }
             guard let node else {
-                // A node the step's fields leave with nothing to draw: the step's fields for it are
-                // not read, and the steps after it lay theirs over the steps before it.
+                // A node the step's fields leave with nothing to draw in this family: the step's
+                // fields for it are not read here, and the steps after it lay theirs over the steps
+                // before it. Its fields' own refusals are said, and in place of the rest (the node as
+                // a whole, what its fields did to others) this; nothing of it is heard for the steps
+                // after.
                 laid = before
                 unsettable.insert("\(pending[index].index).\(id)")
-                let said = "\(path) leaves the \(kind) with nothing to draw, so the step's fields for it were not read"
-                if !notes.contains(said) { notes.append(said) }
+                for line in lines where !notes.contains(line) && own(line) { notes.append(line) }
+                let left = "\(path) leaves families.\(family.rawValue)'s \(kind) with nothing to draw, so the step's fields for it there were not read"
+                if !notes.contains(left) { notes.append(left) }
                 continue
             }
+            for line in lines where !notes.contains(line) && (own(line) || !(heard ?? []).contains(line.dropFirst(path.count))) { notes.append(line) }
+            heard?.formUnion(lines.map { $0.dropFirst(path.count) })
             // What is advised of the node as written is said there; a step is advised only of what
             // its own fields brought, once.
             for line in told where !advice.contains(line) && !heardAdvice.contains(line.dropFirst(path.count)) { advice.append(line) }
+            heardAdvice.formUnion(told.map { $0.dropFirst(path.count) })
             made.append((index, node.withStepID(id), fields))
         }
         return made
@@ -2178,13 +2183,13 @@ final class WidgetReader {
             } else {
                 if let low {
                     if low > axis.min { item.note("min", "is \(low), above a point at \(axis.min), and the axis starts there") }
+                    if low <= axis.min { axis.writtenMin = low }
                     axis.min = min(low, axis.min)
-                    axis.minWritten = true
                 }
                 if let high {
                     if high < axis.max { item.note("max", "is \(high), below a point at \(axis.max), and the axis ends there") }
+                    if high >= axis.max { axis.writtenMax = high }
                     axis.max = max(high, axis.max)
-                    axis.maxWritten = true
                 }
             }
         }
@@ -2195,9 +2200,6 @@ final class WidgetReader {
             let bound = WidgetDocument.chartBound, middle = axis.min / 2 + axis.max / 2
             (axis.min, axis.max) = middle + 0.5 > bound ? (bound - 1, bound)
                 : middle - 0.5 < -bound ? (-bound, -bound + 1) : (middle - 0.5, middle + 0.5)
-            // One end written and the range widened about it: both ends are kept, since the end
-            // not written would read back as the points' and narrow it again.
-            if axis.minWritten || axis.maxWritten { (axis.minWritten, axis.maxWritten) = (true, true) }
         }
         if let item {
             if let raw = item.take("ticks") {
