@@ -37,6 +37,7 @@ struct WidgetTool: Tool {
     static let imagePixels = WidgetSlotEdits.imagePixels
     static let example = WidgetSlotEdits.example
     /// The preview's last line: a picture the mind only Reads is one the person never sees.
+    /// A hub's call answers the records' names instead of paths, and the hub puts its own last line.
     static let showThem = "show: the person sees a picture only when your reply carries it as ![caption](path), one for each that matters; one you only Read is not shown"
 
     let name = "widget"
@@ -198,19 +199,24 @@ struct WidgetTool: Tool {
         }
         await rendered()
         let home = home()
-        enum Written { case paths([String]), ended, givenUp, failed(String) }
-        let written: Written = await MainActor.run {
-            // The login judged with nothing awaited between it and the first write, and a call
-            // the tool service gave up on writes nothing.
-            guard login.isCurrent else { return .ended }
-            guard !Task.isCancelled else { return .givenUp }
-            PreviewFiles.sweep(under: home)
-            do {
-                return .paths(try PreviewFiles.write(drawn.pictures.map { ($0.surface, $0.png) }, slot: slot, at: now, under: home))
-            } catch let failure as ToolFailure {
-                return .failed(failure.text)
-            } catch {
-                return .failed(error.localizedDescription)
+        let written: PreviewWritten
+        if let remote = RemotePreview.current {
+            // A hub's call: the pictures go to records named for the call, and nothing into the guest's home.
+            written = await remote.keep(drawn.pictures.map(\.png), login: login)
+        } else {
+            written = await MainActor.run {
+                // The login judged with nothing awaited between it and the first write, and a call
+                // the tool service gave up on writes nothing.
+                guard login.isCurrent else { return .ended }
+                guard !Task.isCancelled else { return .givenUp }
+                PreviewFiles.sweep(under: home)
+                do {
+                    return .paths(try PreviewFiles.write(drawn.pictures.map { ($0.surface, $0.png) }, slot: slot, at: now, under: home))
+                } catch let failure as ToolFailure {
+                    return .failed(failure.text)
+                } catch {
+                    return .failed(error.localizedDescription)
+                }
             }
         }
         let paths: [String]
@@ -228,7 +234,7 @@ struct WidgetTool: Tool {
         lines += drawn.blank
         lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }
         lines += judging
-        lines.append(WidgetTool.showThem)
+        if RemotePreview.current == nil { lines.append(WidgetTool.showThem) }
         let said = lines.joined(separator: "\n") + "\n"
         return judged.notes.isEmpty && drawn.blank.isEmpty ? .ok(said) : .refused(said)
     }
@@ -401,3 +407,37 @@ extension FilesTool: ArgumentReading { func read(_ arguments: [String]) throws {
 extension LogTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
 extension PhotosTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
 extension MusicTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+
+/// What became of a preview's pictures.
+enum PreviewWritten { case paths([String]), ended, givenUp, failed(String) }
+
+/// Where a preview a hub's call asked for keeps its pictures: in `Attachment` records named for
+/// the call (`PreviewImages`), which the hub fetches and places in its own mind's home. Set only by
+/// `RemoteCallRunner` around the call's run, in-process: the tool service never sets it, so no
+/// argument of the guest's own `topo` can ask for a record to be written.
+struct RemotePreview: Sendable {
+    @TaskLocal static var current: RemotePreview?
+
+    let call: String
+    let save: @Sendable (_ n: Int, _ png: Data) async throws -> Void
+
+    /// Saves each picture in turn, the login and the bound judged before each save, so a call
+    /// whose login ended or that was given up on saves nothing more. Answers the records' names.
+    func keep(_ pictures: [Data], login: LoginLife.Epoch) async -> PreviewWritten {
+        guard pictures.count <= PreviewImages.most else {
+            return .failed("more pictures than a call carries (\(PreviewImages.most))")
+        }
+        var names: [String] = []
+        for (index, png) in pictures.enumerated() {
+            guard await login.isCurrent else { return .ended }
+            guard !Task.isCancelled else { return .givenUp }
+            do {
+                try await save(index + 1, png)
+            } catch {
+                return .failed("picture \(index + 1) could not be saved to iCloud")
+            }
+            names.append(PreviewImages.recordID(call: call, n: index + 1).name)
+        }
+        return .paths(names)
+    }
+}

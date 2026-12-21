@@ -128,6 +128,39 @@ final class WidgetPreviewTests: XCTestCase {
 
     /// Mutant: a family the extension offers left out, or a tile saying its tree is its own when
     /// it is the default's.
+    /// Review Focus 10: a hub's call keeps its pictures in records named for the call and writes
+    /// nothing into the guest's home; a login ended after the render saves none. Mutant:
+    /// `RemotePreview.current` not read, so the call writes into `previews/`.
+    func testAHubsCallKeepsItsPicturesInRecords() async throws {
+        let database = InMemoryRecordDatabase()
+        let phone = DeviceID("phone-test"), call = "0badf00d-0000-4000-8000-00000000c0de"
+        let remote = RemotePreview(call: call, save: { n, png in
+            try await PreviewImages.save(call: call, n: n, data: png, by: phone, to: database)
+        })
+        let widget = tool(store())
+        let reply = await RemotePreview.$current.withValue(remote) { await run(widget, ["preview", "demo", Self.document]) }
+        XCTAssertEqual(pictures, [], "a hub's preview wrote into the guest's home")
+        let named = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix(PreviewImages.prefix) }
+        XCTAssertEqual(named.count, SurfacePresentation.families.count, reply.text)
+        for n in 1...named.count {
+            XCTAssertTrue(named[n - 1].hasPrefix(PreviewImages.recordID(call: call, n: n).name + " | "), named[n - 1])
+            let png = try await PreviewImages.fetch(call: call, n: n, from: phone, in: database)
+            XCTAssertEqual(png?.prefix(4), Data([0x89, 0x50, 0x4e, 0x47]), "picture \(n) is no PNG")
+        }
+        XCTAssertFalse(reply.text.contains(WidgetTool.showThem), "the phone put the line that is the hub's to put")
+        // A login that ends once the pictures are drawn saves none of them.
+        let later = InMemoryRecordDatabase(), again = "feedface-0000-4000-8000-00000000c0de"
+        let ending = RemotePreview(call: again, save: { n, png in
+            try await PreviewImages.save(call: again, n: n, data: png, by: phone, to: later)
+        })
+        onRendered = { [unowned self] in login.runTeardowns() }
+        let ended = await RemotePreview.$current.withValue(ending) { await run(widget, ["preview", "demo", Self.document]) }
+        XCTAssertNotEqual(ended.status, ToolReply.ok, ended.text)
+        let kept = try await later.records(ofType: TurnAttachment.recordType)
+        XCTAssertEqual(kept, [], "a call whose login ended saved its pictures")
+        XCTAssertEqual(pictures, [])
+    }
+
     func testDrawsTheFamiliesSetWould() async throws {
         let reply = await run(tool(store()), ["preview", "demo", Self.document])
         let lines = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix("\(PreviewFiles.guestHome)/") }

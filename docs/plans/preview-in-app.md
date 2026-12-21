@@ -211,14 +211,14 @@ The preview is stateless: the mind holds the document, as it does for `set` toda
     - SF Symbols, `Gauge`'s accessory styles and `Text`'s timer styles may draw differently too **(guess)**.
     - It is a second rendering path to keep in step with the first, which is the drift #987 asks to rule out.
 
-**What slice 4 measures before it is built:**
+**What the hub check measures** (on the hub release and the TestFlight build they share, since a development hub would need the owner's word; `scripts/hub-preview-measure.sh`):
 
 - Over 20 previews from the hub while the phone lies locked, it records:
     - the time from the call to the paths printed, median and slowest;
     - how many were never taken;
     - how many were taken and not answered.
 - It checks that a background wake's render matches the foreground's byte for byte.
-- If more than one in ten fail, or the median passes 30 s, the Mac render is put to the owner as the alternative, with those numbers.
+- If more than one in ten fail, or the median passes 30 s, the Mac render is filed as an issue for the owner, with those numbers, rather than slice 4 reworked.
 
 ## 6. Slices
 
@@ -249,7 +249,7 @@ Hours are an engineer's, excluding suite wall time.
 4. **The hub's half**, in two: the widget's (about 8 h, after #989's two slices, next after slice 2 and merged with it), and the activity's (with slice 3).
     - The phone's remote-call path to `Attachment` records.
     - The hub's `preview` forms placing them in the mind's home, and the sweep, which generalises #989's `ReplyPictures.sweep` to a prefix and a retention rather than writing a second.
-    - The measurement above, recorded in the PR.
+    - The measurement above, as a box of the hub check issue, its script in the PR.
     - Review Focus 10, 11.
     - Device boxes, on a hub release and a TestFlight phone build, since a development-signed phone and a released hub share no records (`docs/testflight.md`). They are a check issue of their own, run after the merge on the one release and build that carries the other hub checks waiting on it, and the feature is reported done only when they pass:
         - *switch the hub on, so Topo answers from the Mac, and ask it in the phone's chat to preview the same widget: the pictures appear in the chat and look the same as the ones from slice 2's first box, and nothing changes on the Home Screen or Lock Screen;*
@@ -270,7 +270,7 @@ Widgets are settled in (the owner's ruling above).
 
 1. **On the hub, should the phone draw the preview, or the Mac?** Recommendation: the phone.
     - It is the one renderer, so the hub's picture cannot drift from the phone's, and it costs no macOS port.
-    - Its price is that the phone must take the call, which slice 4 measures before it is built.
+    - Its price is that the phone must take the call, which the hub check measures on the hub release and the TestFlight build.
     - If more than one preview in ten fails, the Mac render comes back to you with the numbers.
 2. **In a Thing: wait for Things?** Recommendation: yes. The chat gets previews now. A preview is a file, which is what a Thing would show, and the Thing's own design (#936) decides whether it re-renders live.
 

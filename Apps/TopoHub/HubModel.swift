@@ -479,7 +479,10 @@ final class HubModel {
             let eventKit = EventKitStore()
             // The person's widgets, written from this Mac's mind to the slots' `Surface` records,
             // and anything owed when the hub last ended sent again now.
-            let widgets = try hubWidgets()
+            var widgets = try hubWidgets()
+            widgets.previews = (database as? any ZoneDatabase).map {
+                HubPreviews(hub: device, database: $0, devices: everyDevice, work: mindConfiguration.workingDirectory)
+            }
             let service = try ToolService(tools: [
                 CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
