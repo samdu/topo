@@ -1326,7 +1326,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     suite="" look_began=$SECONDS
     # The Macs lent now: one lent since the last look is asked at once. With one named, a
     # topo_ui not yet begun is its two parts: the quiet one, which may leave this Mac as any
-    # suite may, and the microphone's, which never does and is the last thing the run does.
+    # suite may, and the microphone's, which does only when it cannot run here.
     hosts_were="$hosts"
     read_hosts skip
     if [ "$hosts" != "$hosts_were" ]; then
