@@ -17,7 +17,7 @@
 # names the missing microphone grant when the meter reports auth=0, and only then; a muted
 # output (osascript is a fake too) is unmuted by start and named by check; and the defaults
 # stop restores are the Mac's own, never BlackHole, even when start finds BlackHole already the
-# default; start asks brew for nothing on a Mac that has BlackHole among its inputs and
+# default, and a saved device gone by stop gives way to another the Mac lists; start asks brew for nothing on a Mac that has BlackHole among its inputs and
 # SwitchAudioSource, and installs both on one that lacks either. The --talk
 # recipe in docs/simulator.md, run as written against a fake ssh and tmux, exits 1 naming the
 # desktop session when no tmux server is running and never starts one, waits for the run whether
@@ -445,6 +445,20 @@ TALK_EXIT=3 talk > "$work/talk-second.out" 2>&1; second_status=$?
 wait "$first"; first_status=$?
 hold "talk, overlapping runs: the second exits with its own status (got $second_status)" [ "$second_status" = 3 ]
 hold "talk, overlapping runs: the first exits with its own status (got $first_status)" [ "$first_status" = 0 ]
+
+# A saved output that leaves during the run (headphones taken away): stop puts the input back,
+# and the output on the first other device the Mac lists, saying so, and exits 0.
+printf 'Fake Microphone\n' > "$work/input"; printf 'Fake Headphones\n' > "$work/output"
+printf 'Fake Microphone\n' > "$work/input.all"; printf 'Fake Headphones\nFake Speakers\n' > "$work/output.all"
+run start "$work/fixture.wav" > "$work/departed.out" 2>&1
+record
+printf 'Fake Speakers\n' > "$work/output.all"
+run stop > "$work/departed-stop.out" 2>&1; status=$?
+hold "a saved output gone: stop exits 0 (got $status)" [ "$status" = 0 ]
+hold "a saved output gone: the input is back, the output on the other device" [ "$(cat "$work/input" "$work/output")" = "Fake Microphone
+Fake Speakers" ]
+hold "a saved output gone: said" grep -q 'the output start saved, "Fake Headphones", is no longer listed; the default output is "Fake Speakers"' "$work/departed-stop.out"
+hold "a saved output gone: nothing of the lane is left on record" [ ! -e "$state/previous-defaults" ]
 
 # A Mac without BlackHole among its inputs: start installs both, and the lane holds.
 touch "$work/no-blackhole"

@@ -605,7 +605,7 @@ stop() {
   fi
   exit 143
 }
-trap stop TERM INT HUP
+trap stop TERM INT HUP PIPE
 echo $$ > "$results/host.pid"
 # Slot 1'"'"'s checkout is $cache/checkout, slot n'"'"'s slots/n/checkout.
 if [ "$slot" = 1 ]; then checkout="$cache/checkout"; else checkout="$cache/slots/$slot/checkout"; fi
@@ -625,25 +625,31 @@ as_suite() { if [ -n "$session" ] && [ -x "$session" ]; then sudo -n "$session" 
 # Its exit 3 is a Mac not prepared for the microphone part, which only its person mends (77 here).
 code=0
 as_suite /bin/bash -lc "cd \"$checkout\" && exec scripts/mac-suite.sh --check --cache \"$cache\" $suite" 6>&- 9>&- || code=$?
-case "$code" in 0) ;; 3) exit 77 ;; *) exit 76 ;; esac
+case "$code:$suite" in 0:*) ;; 3:topo_ui:mic) exit 77 ;; *) exit 76 ;; esac
 ls -1t "$cache/logs" 2>/dev/null | tail -n +6 | while IFS= read -r old; do going "$old" || rm -rf "${cache:?}/logs/$old"; done
 command="cd \"$checkout\" && exec env GIT_CONFIG_GLOBAL=/dev/null scripts/mac-suite.sh --lane $lane --results \"$results\" --cache \"$cache\" $suite"
 # The microphone part hears only from a process the Mac holds the microphone grant for, which
 # no way in over ssh is: it runs in a window of the tmux session topo-mic, which the Mac'"'"'s
 # person started from Terminal in the desktop session and --check found holding it. The window
-# writes its pid, the suite'"'"'s output and its exit, which are waited for here: the pid gone
-# with no exit is a suite that ended without one. new-window starts no server.
+# writes its pid, the suite'"'"'s output and its exit, which are waited for here, the output sent on
+# up the connection as it comes: a connection gone is a write that fails, and the suite is ended
+# then (stop), as one this script started would end with its pipe. The pid gone with no exit is
+# a suite that ended without one. new-window starts no server.
 if [ "$suite" = topo_ui:mic ]; then
   window="$results/mic-window.sh"
   { echo "echo \$\$ > \"$results/mic-window.pid\""
     echo "/usr/bin/caffeinate -di /bin/bash -lc $(printf %q "$command") > \"$results/mic.out\" 2>&1"
     echo "echo \$? > \"$results/mic.status\""; } > "$window"
-  tmux new-window -d -t "=topo-mic:" -n "validate-$run" "/bin/bash \"$window\"" 6>&- 9>&- \
+  : > "$results/mic.out"
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" tmux new-window -d -t "=topo-mic:" -n "validate-$run" "/bin/bash \"$window\"" 6>&- 9>&- \
     || refuse "could not open a window in the tmux session topo-mic"
+  tail -n +1 -f "$results/mic.out" 6>&- 9>&- &
+  follow=$!
   (
-    for _ in $(seq 60); do [ ! -s "$results/mic-window.pid" ] || break; sleep 0.5; done
+    for _ in $(seq 240); do [ ! -s "$results/mic-window.pid" ] || break; sleep 0.5; done
     [ -s "$results/mic-window.pid" ] || { echo "error: the window in topo-mic never began." >&2; exit 1; }
     while [ ! -s "$results/mic.status" ]; do
+      kill -0 "$follow" 2>/dev/null || exit 141
       kill -0 "$(cat "$results/mic-window.pid")" 2>/dev/null || [ -s "$results/mic.status" ] \
         || { echo "error: the window in topo-mic ended with no exit from the suite." >&2; exit 1; }
       sleep 1
@@ -653,7 +659,10 @@ if [ "$suite" = topo_ui:mic ]; then
   child=$!
   status=0
   wait "$child" || status=$?
-  cat "$results/mic.out" 2>/dev/null
+  # The rest of the output, then the follower ended; a connection lost meanwhile ends the suite.
+  sleep 1
+  kill "$follow" 2>/dev/null; wait "$follow" 2>/dev/null
+  [ "$status" != 141 ] || stop
   exit "$status"
 fi
 if [ -n "$session" ] && [ -x "$session" ]; then
@@ -1363,7 +1372,10 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     # descriptor 6. A suite a killed script left going holds its name as a lock would. Only
     # with one found is a slot asked for, and it is this suite's alone: let go as it ends.
     held="" wanted="a suite" here=no wants="" mine="" waited_for=""
+    # Without the grant here the microphone's part is a lent Mac's, so it names nothing this run
+    # waits for here, and holds up nobody behind it in the line.
     for candidate in $remaining; do
+      case "$mic_here:$candidate" in no:topo_ui | no:topo_ui:mic) continue ;; esac
       case " $wants " in *" ${candidate%%:*} "*) ;; *) wants="$wants${wants:+ }${candidate%%:*}" ;; esac
     done
     # Read again after asking the Macs, which can take a whole suite: a switch made meanwhile
@@ -1437,12 +1449,14 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
       # Waiting for a suite's name is waiting in the line too, in this run's own place: its
       # ticket names what it waits for, and holds nobody up while none of those is free. Kept
       # out, the run waits for a lent Mac and is out of the line, its mark in $cache/waiting.
-      if [ "$off" = yes ]; then
+      # So is one with nothing left it may run here (the microphone's part, without the grant).
+      if [ "$off" = yes ] || [ -z "$wants" ]; then
         # The look is counted whole, its asks of the lent Macs (each up to a slow connection
         # and --check) and the pause after them, so the allowance is time on the clock.
         ticket_out; away_in
         sleep "$LOCK_POLL"
-        wanted="a lent Mac" held="; each of $hosts is busy or cannot run $(echo $remaining) now, and $kept_out" waited_for="$((SECONDS - look_began))"
+        why="$kept_out"; [ "$off" = yes ] || why="this shell holds no microphone grant"
+        wanted="a lent Mac" held="; each of $hosts is busy or cannot run $(echo $remaining) now, and $why" waited_for="$((SECONDS - look_began))"
       else
         away_out; ticket_in
       fi
@@ -1457,6 +1471,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     if [ "$here" = yes ]; then
       wants=""
       for candidate in $remaining; do
+        case "$mic_here:$candidate" in no:topo_ui | no:topo_ui:mic) continue ;; esac
         case " $wants " in *" ${candidate%%:*} "*) ;; *) wants="$wants${wants:+ }${candidate%%:*}" ;; esac
       done
       [ -z "$wants" ] || ticket_in

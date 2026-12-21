@@ -1407,6 +1407,25 @@ is "a signal with the microphone part in topo-mic: exits 143" "$?" 143
 for _ in $(seq 50); do kill -0 "$held" 2>/dev/null || break; perl -e 'select(undef,undef,undef,0.1)'; done
 kill -0 "$held" 2>/dev/null && fail "a signal with the microphone part in topo-mic: the suite still runs" || ok "a signal with the microphone part in topo-mic: the suite is ended"
 release "$work/away-mic-signal/hold"
+# Begun kept out with no grant, and the switch undone mid-run: the quiet part runs here, and the
+# microphone's part, a lent Mac's still, waits out of the line, holding up nobody here.
+scratch away-back Apps/Client/SettingsView.swift
+mkdir -p "$TOPO_VALIDATE_CACHE" "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/slots/1"
+: > "$TOPO_VALIDATE_CACHE/here.off"
+lockf -k "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/slots/1/lock" sh -c "echo \$\$ > '$work/away-back/held'; exec sleep 60" &
+holder=$!
+for _ in $(seq 100); do [ -s "$work/away-back/held" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+(cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_MIC=0 HOST_RETRY=0 LOCK_WAIT=30 TOPO_VALIDATE_HOSTS=laptop scripts/validate-and-push.sh --suites topo_ui > "$work/away-back/out" 2>&1) &
+back=$!
+for _ in $(seq 100); do grep -q "busy with another validation" "$work/away-back/out" && break; perl -e 'select(undef,undef,undef,0.1)'; done
+rm -f "$TOPO_VALIDATE_CACHE/here.off"
+for _ in $(seq 100); do grep -q "^topo_ui:quiet=success" "$FAKE_RECORD" 2>/dev/null || [ "$(recorded suites)" = topo_ui:quiet ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+perl -e 'select(undef,undef,undef,3)'
+is "kept out undone, no grant: the quiet part ran here" "$(recorded suites)" "topo_ui:quiet"
+is "kept out undone, no grant: no ticket in the line, a mark in waiting/" "$(ls "$TOPO_VALIDATE_CACHE/queue" 2>/dev/null | grep -c .):$(ls "$TOPO_VALIDATE_CACHE/waiting" 2>/dev/null | grep -c .)" "0:1"
+kill "$(cat "$work/away-back/held")" "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+wait "$back"; status=$?
+is "kept out undone, no grant: the part ran on the laptop once it was free" "$status:$(ls "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/" | grep -c 'topo_ui-mic$')" "0:1"
 # Here on with a Mac lent, the part stays here, last, and no window is opened.
 scratch here-mic Apps/Client/SettingsView.swift
 TOPO_VALIDATE_HOSTS=laptop validate
