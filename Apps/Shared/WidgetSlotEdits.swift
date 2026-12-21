@@ -458,11 +458,23 @@ struct WidgetSlotEdits: Sendable {
           ]
         },
         "accessoryRectangular": {
-          "kind": "vstack", "alignment": "leading", "children": [
-            {"kind": "text", "text": "Topo", "style": "headline"},
-            {"kind": "text", "text": "Nothing private here", "style": "caption"}
+          "kind": "hstack", "spacing": 6, "children": [
+            {"kind": "shape", "shape": "capsule", "colour": "highlight", "width": 4, "height": 40},
+            {"kind": "vstack", "alignment": "leading", "spacing": 2, "children": [
+              {"kind": "hstack", "spacing": 4, "children": [
+                {"kind": "zstack", "children": [
+                  {"kind": "glyph", "symbol": "circle.fill", "colour": "surface", "size": 16},
+                  {"kind": "glyph", "symbol": "sun.max.fill", "colour": "highlight", "size": 12}
+                ]},
+                {"kind": "text", "text": "Topo", "style": "headline"}
+              ]},
+              {"kind": "text", "text": "Nothing private here", "style": "caption"},
+              {"kind": "progress", "value": 0.4, "colour": "signal", "thickness": 4, "track": "border",
+               "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
+            ]}
           ]
         },
+        "accessoryCircular": {"kind": "gauge", "value": 18, "min": 0, "max": 30, "label": "°C", "style": "circularCapacity"},
         "accessoryInline": {"kind": "hstack", "children": [
           {"kind": "glyph", "symbol": "sparkles"}, {"kind": "text", "text": "Topo"}
         ]}

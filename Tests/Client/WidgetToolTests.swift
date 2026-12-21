@@ -276,7 +276,7 @@ final class WidgetToolTests: XCTestCase {
         let reading = WidgetDocument.read(WidgetTool.example)
         XCTAssertEqual(reading.notes, [])
         var kinds: Set<String> = []
-        reading.document.tree(for: .systemMedium)?.walk { kinds.insert($0.kind) }
+        for tree in reading.document.families.values { tree.walk { kinds.insert($0.kind) } }
         XCTAssertEqual(kinds, ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart", "topo",
                                "spacer", "divider", "button", "toggle", "link"])
     }
