@@ -151,7 +151,7 @@ final class WidgetToolTests: XCTestCase {
         let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 200}]}}}"#
         let reply = await tool.run(["set", "demo", tall])
         XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
-        let line = "advice: layout: systemSmall: the tree needs 138×200 pt and has 138×138 pt inside the widget's margins; what is past it is cut off"
+        let line = "advice: layout: systemSmall: the tree needs 138×200 pt and has 138×138 pt inside the widget's margins; what is past the widget's edge is cut off"
         XCTAssertTrue(reply.text.contains(line), reply.text)
         XCTAssertTrue(store.notes(slot: "demo").contains(line), store.notes(slot: "demo").joined(separator: "\n"))
     }

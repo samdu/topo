@@ -38,7 +38,12 @@ enum WidgetFit {
     static func said(_ recorder: WidgetFitRecorder, family: WidgetFamilyName) -> [String] {
         var found: [String] = []
         if let (wants, room) = recorder.tree, wants.width > room.width + tolerance || wants.height > room.height + tolerance {
-            found.append("the tree needs \(points(wants)) and has \(points(room)) inside the widget's margins; what is past it is cut off")
+            // The tree is centred in its room, so it runs half its excess past each side: into the
+            // system's margins, which are drawn, and past them the widget's edge, which cuts it.
+            let margin = WidgetPreview.margin(family)
+            let past = max(wants.width - room.width, wants.height - room.height) / 2
+            found.append("the tree needs \(points(wants)) and has \(points(room)) inside the widget's margins; "
+                + (past > margin + tolerance ? "what is past the widget's edge is cut off" : "it runs into the margins the system keeps clear"))
         }
         for text in recorder.texts where text.needs > text.has + tolerance {
             found.append("the text \(quoted(text.words)) (\(place(text.id, text.path))) is cut short: its words need \(Int(text.needs.rounded(.up))) pt of height and it has \(Int(text.has.rounded(.down)))")
@@ -62,7 +67,7 @@ enum WidgetFit {
 
     /// A text's words as said: the first 24 characters, quoted.
     static func quoted(_ words: String) -> String {
-        let shown = words.count > 24 ? String(words.prefix(24)) + "…" : words
+        let shown = words.count > 24 ? String(words.prefix(24)).trimmingCharacters(in: .whitespaces) + "…" : words
         return "\"\(shown)\""
     }
 }

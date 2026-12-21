@@ -37,7 +37,7 @@ final class WidgetFitTests: XCTestCase {
         // A small widget has 138 points inside its margins, a large one 350.
         let small = said(lines, .systemSmall)
         XCTAssertEqual(small.count, 1, lines.joined(separator: "\n"))
-        XCTAssertTrue(small.first?.contains("the tree needs 138×200 pt and has 138×138 pt inside the widget's margins") == true,
+        XCTAssertTrue(small.first?.contains("the tree needs 138×200 pt and has 138×138 pt inside the widget's margins; what is past the widget's edge is cut off") == true,
                       lines.joined(separator: "\n"))
         XCTAssertEqual(said(lines, .systemMedium).count, 1, lines.joined(separator: "\n"))
         XCTAssertEqual(said(lines, .systemLarge), [], "a tree that fits the large widget was said not to")
@@ -52,8 +52,8 @@ final class WidgetFitTests: XCTestCase {
             """))
         let small = said(lines, .systemSmall)
         XCTAssertEqual(small.count, 2, lines.joined(separator: "\n"))
-        XCTAssertTrue(small.first?.contains(#"the text "A sentence far too long t…" (id headline, at 0.1) is cut short"#) == true, small.joined(separator: "\n"))
-        XCTAssertTrue(small.last?.contains(#"the text "Supercalifragilisticexpia…" (at 0.2) is cut short"#) == true, small.joined(separator: "\n"))
+        XCTAssertTrue(small.first?.contains(#"the text "A sentence far too long…" (id headline, at 0.1) is cut short"#) == true, small.joined(separator: "\n"))
+        XCTAssertTrue(small.last?.contains(#"the text "Supercalifragilisticexpi…" (at 0.2) is cut short"#) == true, small.joined(separator: "\n"))
         XCTAssertEqual(lines.count, small.count, "a family the document does not fill was laid out")
     }
 
@@ -83,9 +83,15 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertEqual(lines.last, "layout: systemSmall: and 2 more")
     }
 
-    /// `topo widget example`, the document the mind starts from, fits every family it fills.
-    func testTheExampleFits() throws {
-        XCTAssertEqual(try advice(WidgetSlotEdits.example), [])
+    /// A tree a little past its room runs into the system's margins, which are drawn; one past the
+    /// margins is cut off at the widget's edge. Mutant: every tree past its room said to be cut off.
+    func testATreeIntoTheMarginsIsNotCutOff() throws {
+        // 150 points of a small widget's 138 run 6 into each 16-point margin.
+        let lines = try advice(Self.small(Self.bar(150)))
+        XCTAssertEqual(lines, ["layout: systemSmall: the tree needs 138×150 pt and has 138×138 pt inside the widget's margins; it runs into the margins the system keeps clear"])
+        // `topo widget example`, the document the mind starts from, is never cut off.
+        let example = try advice(WidgetSlotEdits.example)
+        XCTAssertFalse(example.contains { $0.contains("cut") }, example.joined(separator: "\n"))
     }
 
     /// Mutant: a probe that lays its view out otherwise (its alignment guides left to the

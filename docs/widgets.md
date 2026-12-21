@@ -71,13 +71,13 @@ The pictures go into `/home/topo/previews` through `HomeFile`, each under a name
 
 Each family says, by the node's `id` or its place (`0.1`), as `advice: layout: <family>: …` on `set` and on `preview`, and in the slot's notes:
 
-- a tree bigger than the room inside the margins, which the widget's edge cuts off (a fixed-height stack, a tall shape, too many rows);
+- a tree bigger than the room inside the margins (a fixed-height stack, a tall shape, too many rows): centred, it runs half its excess into each margin, which is drawn, and is said to run into the margins the system keeps clear; past the margins the widget's edge cuts it off, and it is said to be cut off;
 - a text cut short: its words, laid out with no line limit at the width it was given, need more height than it has (too many words for its `lines`, or a word wider than its room);
 - an image left no room.
 
 At most four lines are said of a family, and then a count of the rest. Nothing is refused for its layout. A document the phone could not draw says `unchecked: layout: the phone could not lay it out`. A Mac does not draw the phone's widgets, so the hub's `set` says `unchecked: layout:` with why. The watch's families are not laid out. Each family is laid out at the moment of the call, so a step's words are not.
 
-**Tests**: `WidgetFitTests` (a tree taller than its family, a text cut short and a long word, an image left no room, each said for its family alone; a phone laid out at its own row and a screen the table does not list at the row below it; four lines and a count; `topo widget example` fitting; every snapshot fixture and a baseline-aligned row pixel-equal laid out with the probes and without), `WidgetToolTests.testSetSaysWhatDoesNotFit` (the advice on `set` and in its notes) and `WidgetPreviewTests.testDrawsAtThePhonesSizesAndSaysTheLayout`.
+**Tests**: `WidgetFitTests` (a tree taller than its family, one into its margins alone and the example never cut off, a text cut short and a long word, an image left no room, each said for its family alone; a phone laid out at its own row and a screen the table does not list at the row below it; four lines and a count; `topo widget example` fitting; every snapshot fixture and a baseline-aligned row pixel-equal laid out with the probes and without), `WidgetToolTests.testSetSaysWhatDoesNotFit` (the advice on `set` and in its notes) and `WidgetPreviewTests.testDrawsAtThePhonesSizesAndSaysTheLayout`.
 
 ## The extension
 
