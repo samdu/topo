@@ -591,9 +591,9 @@ exec 5>&-
 [ -n "$slot" ] || busy "every checkout ($slots) is held by another validation"
 rm -rf "$results"
 mkdir -p "$results" || refuse "could not make $results"
-child=""
+child="" follow=""
 stop() {
-  trap "" TERM INT HUP
+  trap "" TERM INT HUP PIPE
   if [ -n "$child" ]; then
     for _ in $(seq 80); do
       [ ! -s "$results/mac-suite.pids" ] || break
@@ -603,6 +603,7 @@ stop() {
     [ ! -s "$results/mac-suite.pids" ] || kill "$(head -n 1 "$results/mac-suite.pids")" 2>/dev/null
     wait "$child" 2>/dev/null
   fi
+  [ -z "$follow" ] || { kill "$follow" 2>/dev/null; wait "$follow" 2>/dev/null; }
   exit 143
 }
 trap stop TERM INT HUP PIPE

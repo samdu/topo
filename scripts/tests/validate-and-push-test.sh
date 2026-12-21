@@ -1406,6 +1406,7 @@ kill -TERM "$run"; wait "$run"
 is "a signal with the microphone part in topo-mic: exits 143" "$?" 143
 for _ in $(seq 50); do kill -0 "$held" 2>/dev/null || break; perl -e 'select(undef,undef,undef,0.1)'; done
 kill -0 "$held" 2>/dev/null && fail "a signal with the microphone part in topo-mic: the suite still runs" || ok "a signal with the microphone part in topo-mic: the suite is ended"
+is "a signal with the microphone part in topo-mic: nothing follows its output" "$(ps -axww -o args= | grep -v grep | grep -c "tail -n +1 -f $FAKE_HOSTS/")" 0
 release "$work/away-mic-signal/hold"
 # Begun kept out with no grant, and the switch undone mid-run: the quiet part runs here, and the
 # microphone's part, a lent Mac's still, waits out of the line, holding up nobody here.
