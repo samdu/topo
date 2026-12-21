@@ -1,6 +1,15 @@
 # Voice
 
-Push to talk, the on-device ear and voice, the audio session and the background hold, and how the models get onto the phone. The invariants a change here must keep are in CLAUDE.md's *Where the risk lives* (audio lifecycle, the press path).
+Push to talk, the on-device ear and voice, the audio session and the background hold, and how the models get onto the phone.
+
+## Invariants
+
+- No handle into mediaserverd (an engine, its input node, a tap, a player or time-pitch node) is created, read, started or spoken to until `AudioSession.ensureActive()` has returned since the last reset, a failure is a refusal, the tap carries the very format object the guard judged, and a reset handler rebuilds nothing (device only: a breach is an uncatchable `NSException`).
+- Voice processing (`VoiceInput.setVoiceProcessing`) is set at the press alone, on a stopped engine, after `ensureActive` and before the one read of the formats, to `AudioSession.voiceProcessed` (device only, the same exception).
+- While a hold stands, the microphone is open or opening, or a conversation keeps its input, the session is not reconfigured or handed back, and behind the lock only an interruption's end or a reset's re-apply activates it, because iOS refuses a non-mixable session from the background and leaves it invalid (device only). *The hand-back*
+- Every configure and deactivation runs on `AudioSession`'s `sessionQueue`, the input engine, node and tap only on `InputEngine`'s queue, and no block on either waits on the main actor, whose calls into them are `sync`.
+- A background hold outlives neither its reply nor its ceiling (120 s; 15 min only while `Speaker.waitCarried` hears audio and the turn runs), and the lock screen's `.began` does not drop it. *Waiting behind the lock*
+- No reply is read into a microphone that is open or opening (`Speaker.microphoneOpen` answers `VoiceInput.busy`), and every path that closes it tells `Speaker.microphoneClosed`.
 
 ## Push to talk, the ear and the voice
 
