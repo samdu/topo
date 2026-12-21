@@ -1270,6 +1270,22 @@ extension WidgetDocumentTests {
         }
     }
 
+    /// A step keeps its node's `accent` as it keeps `private`, and a colour a step sets counts in
+    /// the colour advice as the tree's own does: a state told by red, then by green, reads as one
+    /// colour on a tinted Home Screen whichever moment it is.
+    func testAStepKeepsItsNodesAccentAndItsColoursAreAdvisedOn() throws {
+        let reading = document(#"""
+        {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "gauge", "id": "g", "value": 5, "min": 0, "max": 10, "accent": true},
+          {"kind": "shape", "id": "s", "colour": "#FF0000", "width": 8, "height": 8}]}}
+        """#, #"[{"at": "\#(at(0))", "set": {"g": {"value": 8}, "s": {"colour": "#00FF00"}}}]"#)
+        XCTAssertEqual(reading.notes, [])
+        let after = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(0))))
+        XCTAssertEqual(after.map(\.marks.accent), [true, false], "a step lost its node's accent")
+        XCTAssertEqual(reading.advice.count, 1, "\(reading.advice)")
+        XCTAssertTrue(reading.advice.first?.contains("#00FF00, #FF0000 in what it does not mark accent") == true, "\(reading.advice)")
+    }
+
     /// Each settable field a step sets out of its range is read as the tree's own would be: a
     /// gauge's value held to its bounds, words cut to the family's length, a symbol the system
     /// lacks drawn as the tree's fallback, each with a note under the step's path; a colour refused

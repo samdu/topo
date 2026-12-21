@@ -1732,12 +1732,20 @@ final class WidgetReader {
                 }
             }
         }
+        document.steps = keptSteps()
         // A tinted or clear Home Screen, and an accented watch face, draw each group in one colour,
-        // so two colours in one group that say different things read the same.
+        // so two colours in one group that say different things read the same: in the tree as
+        // written, or as any step of the timeline draws it.
         if source == .mind {
             for family in WidgetFamilyName.allCases {
                 guard let tree = document.families[family] else { continue }
-                let groups = WidgetMarks.colourGroups(tree)
+                let moments = document.steps.filter { !($0.nodes[family] ?? [:]).isEmpty }.compactMap { document.tree(for: family, at: $0.at) }
+                var groups: (accented: Set<String>, rest: Set<String>) = ([], [])
+                for drawn in [tree] + moments {
+                    let each = WidgetMarks.colourGroups(drawn)
+                    groups.accented.formUnion(each.accented)
+                    groups.rest.formUnion(each.rest)
+                }
                 for (accented, colours) in [(true, groups.accented), (false, groups.rest)] where colours.count > 1 {
                     let group = accented ? "its accented nodes" : "what it does not mark accent"
                     advice.append("families.\(family.rawValue) draws \(colours.sorted().joined(separator: ", ")) in \(group), which a tinted or clear Home Screen and an accented watch face draw as one colour: say the state in words or a glyph, or mark one side \"accent\"")
@@ -1748,7 +1756,6 @@ final class WidgetReader {
         if source == .mind, let fallback = document.families[.default], document.families[.accessoryInline] == nil {
             _ = inline(fallback, "families.default, on accessoryInline,")
         }
-        document.steps = keptSteps()
         return document
     }
 
