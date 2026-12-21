@@ -939,6 +939,10 @@ indirect enum WidgetNode: Equatable, Sendable {
             var labels: [Label] = []
             /// A tick's length in points at each label, on the label's side of the plot; nil draws none.
             var ticks: Double?
+            /// Whether the document wrote `min` and `max`, so the kept copy holds them and a step
+            /// keeps them; an end not written is the points' own, under the tree and under each step.
+            var minWritten = false
+            var maxWritten = false
         }
 
         var series: [Series] = []
@@ -946,6 +950,8 @@ indirect enum WidgetNode: Equatable, Sendable {
         var markers: [Marker] = []
         var x = Axis(min: 0, max: 1)
         var y = Axis(min: 0, max: 1)
+        /// The name a step of the document's `timeline` changes this chart by.
+        var id: String?
     }
 
     /// A filled shape: a rule, a swatch, a bar, or with both sides given a badge's ground. A side
@@ -995,6 +1001,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         "gauge": ["value", "min", "max", "label", "colour"],
         "progress": ["value", "colour"],
         "shape": ["colour", "width", "height"],
+        "chart": ["series", "band", "markers", "x", "y"],
     ]
 
     /// The id a step changes this node by, for the kinds a step sets.
@@ -1005,6 +1012,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         case .gauge(let gauge): gauge.id
         case .progress(let progress): progress.id
         case .shape(let shape): shape.id
+        case .chart(let chart): chart.id
         default: nil
         }
     }
@@ -1017,6 +1025,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         case .gauge(var gauge): gauge.id = id; return .gauge(gauge)
         case .progress(var progress): progress.id = id; return .progress(progress)
         case .shape(var shape): shape.id = id; return .shape(shape)
+        case .chart(var chart): chart.id = id; return .chart(chart)
         default: return self
         }
     }
@@ -1195,7 +1204,9 @@ extension WidgetNode {
 extension WidgetNode.Chart {
     var json: [String: Any] {
         func axis(_ axis: Axis) -> [String: Any] {
-            var object: [String: Any] = ["min": axis.min, "max": axis.max, "labels": axis.labels.map { ["at": $0.at, "text": $0.text] as [String: Any] }]
+            var object: [String: Any] = ["labels": axis.labels.map { ["at": $0.at, "text": $0.text] as [String: Any] }]
+            if axis.minWritten { object["min"] = axis.min }
+            if axis.maxWritten { object["max"] = axis.max }
             if let ticks = axis.ticks { object["ticks"] = ticks }
             return object
         }
@@ -1666,7 +1677,7 @@ final class WidgetReader {
             for id in step.set.keys.sorted() where step.kept[id] == nil && !unsettable.contains("\(step.index).\(id)") {
                 let why = ids[id] != nil
                     ? "names a control, which a step does not change, since a tap is looked up by its id"
-                    : "names no text, glyph, gauge, progress or shape kept in any family"
+                    : "names no text, glyph, gauge, progress, shape or chart kept in any family"
                 note("timeline[\(step.index)].set.\(id)", why + ", and was not read")
             }
             guard !step.kept.isEmpty, !step.nodes.isEmpty else { continue }
@@ -1676,8 +1687,8 @@ final class WidgetReader {
         return kept
     }
 
-    /// The steps already noted for setting nothing a step sets on the node they name, by
-    /// `"<index>.<id>"`, so `keptSteps` does not note them again.
+    /// The steps already noted for setting nothing a step sets on the node they name, or for
+    /// leaving it nothing to draw, by `"<index>.<id>"`, so `keptSteps` does not note them again.
     private var unsettable: Set<String> = []
 
     /// The node id `fields` carries, for a node of `kind`, or nil with a note when there is none
@@ -1725,7 +1736,7 @@ final class WidgetReader {
         var laid: [String: Any] = [:]
         // What was said of the node as written, and of it under the steps before this one, each
         // without its path, so a step is told only what its own fields brought.
-        var heard: Set<Substring>?
+        var heard: Set<Substring>?, heardAdvice: Set<Substring> = []
         for index in pending.indices {
             guard let patch = pending[index].set[id] else { continue }
             let path = "timeline[\(pending[index].index)].set.\(id)"
@@ -1741,25 +1752,37 @@ final class WidgetReader {
                 unsettable.insert("\(pending[index].index).\(id)")
                 continue
             }
+            let before = laid
             laid.merge(fields, uniquingKeysWith: { $1 })
-            let mark = notes.count
+            let mark = notes.count, advised = advice.count
             if heard == nil {
                 _ = readStep(kind, object, path)
                 heard = Set(notes[mark...].map { $0.dropFirst(path.count) })
+                heardAdvice = Set(advice[advised...].map { $0.dropFirst(path.count) })
                 notes.removeSubrange(mark...)
+                advice.removeSubrange(advised...)
             }
-            guard let node = readStep(kind, object.merging(laid, uniquingKeysWith: { $1 }), path) else {
-                notes.removeSubrange(mark...)
-                continue
-            }
-            let lines = Array(notes[mark...])
+            let node = readStep(kind, object.merging(laid, uniquingKeysWith: { $1 }), path)
+            let lines = Array(notes[mark...]), told = Array(advice[advised...])
             notes.removeSubrange(mark...)
+            advice.removeSubrange(advised...)
             // A field this step sets is said under it even where an earlier step's was said alike.
             for line in lines where !notes.contains(line) {
                 let own = fields.keys.contains { line.hasPrefix("\(path).\($0) ") }
                 if own || !(heard ?? []).contains(line.dropFirst(path.count)) { notes.append(line) }
             }
             heard?.formUnion(lines.map { $0.dropFirst(path.count) })
+            guard let node else {
+                // A node the step's fields leave with nothing to draw: the step's fields for it are
+                // not read, and the steps after it lay theirs over the steps before it.
+                laid = before
+                unsettable.insert("\(pending[index].index).\(id)")
+                notes.append("\(path) leaves the \(kind) with nothing to draw, so the step's fields for it were not read")
+                continue
+            }
+            // What is advised of the node as written is said there; a step is advised only of what
+            // its own fields brought, once.
+            for line in told where !advice.contains(line) && !heardAdvice.contains(line.dropFirst(path.count)) { advice.append(line) }
             made.append((index, node.withStepID(id), fields))
         }
         return made
@@ -1776,6 +1799,7 @@ final class WidgetReader {
         case "gauge": made = .gauge(gauge(fields))
         case "progress": made = .progress(progress(fields))
         case "shape": made = .shape(shape(fields))
+        case "chart": made = chart(fields)
         default: made = nil
         }
         fields.finish()
@@ -2153,10 +2177,12 @@ final class WidgetReader {
                 if let low {
                     if low > axis.min { item.note("min", "is \(low), above a point at \(axis.min), and the axis starts there") }
                     axis.min = min(low, axis.min)
+                    axis.minWritten = true
                 }
                 if let high {
                     if high < axis.max { item.note("max", "is \(high), below a point at \(axis.max), and the axis ends there") }
                     axis.max = max(high, axis.max)
+                    axis.maxWritten = true
                 }
             }
         }
@@ -2167,6 +2193,9 @@ final class WidgetReader {
             let bound = WidgetDocument.chartBound, middle = axis.min / 2 + axis.max / 2
             (axis.min, axis.max) = middle + 0.5 > bound ? (bound - 1, bound)
                 : middle - 0.5 < -bound ? (-bound, -bound + 1) : (middle - 0.5, middle + 0.5)
+            // One end written and the range widened about it: both ends are kept, since the end
+            // not written would read back as the points' and narrow it again.
+            if axis.minWritten || axis.maxWritten { (axis.minWritten, axis.maxWritten) = (true, true) }
         }
         if let item {
             if let raw = item.take("ticks") {

@@ -1214,6 +1214,68 @@ extension WidgetDocumentTests {
         }
     }
 
+    /// A chart's markers move at each step, drawn where the step puts them on the mind's read and
+    /// on the kept copy's, with nothing said.
+    func testAChartStepMovesItsMarker() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[6, 9], [12, 16], [18, 14]]}], "markers": [{"x": 6, "y": 9, "text": "now"}]}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"c": {"markers": [{"x": 12, "y": 16, "text": "now"}]}}}, {"at": "\#(at(10))", "set": {"c": {"markers": [{"x": 18, "y": 14, "text": "now"}]}}}]"#)
+        XCTAssertEqual(reading.notes, [])
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, [])
+        for document in [reading.document, kept.document] {
+            func marker(_ minute: Int) -> [Double]? {
+                guard case .chart(let chart)? = document.tree(for: .systemSmall, at: moment(minute)) else { return nil }
+                return chart.markers.first.map { [$0.at.x, $0.at.y] }
+            }
+            XCTAssertEqual(marker(-1), [6, 9])
+            XCTAssertEqual(marker(0), [12, 16])
+            XCTAssertEqual(marker(10), [18, 14])
+        }
+    }
+
+    /// An axis end the document did not write is the points' own under each step, wider or
+    /// narrower than the tree's, and one it wrote holds; nothing is said of an end not written,
+    /// and the kept copy draws the same at every moment.
+    func testAChartAxisNotWrittenFitsEachStepsPoints() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[6, 9], [24, 14]]}], "y": {"min": 0, "max": 30}}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"c": {"series": [{"points": [[0, 5], [30, 20]]}]}}}, {"at": "\#(at(10))", "set": {"c": {"series": [{"points": [[10, 10], [12, 11]]}]}}}]"#)
+        XCTAssertEqual(reading.notes, [])
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, [])
+        for (minute, x) in [(-1, [6.0, 24]), (0, [0, 30]), (10, [10, 12])] {
+            for document in [reading.document, kept.document] {
+                guard case .chart(let chart)? = document.tree(for: .systemSmall, at: moment(minute)) else { return XCTFail("not a chart") }
+                XCTAssertEqual([chart.x.min, chart.x.max], x, "x at \(minute)")
+                XCTAssertEqual([chart.y.min, chart.y.max], [0, 30], "y at \(minute)")
+            }
+        }
+    }
+
+    /// A step that leaves a chart with nothing to draw is not read for it, with a note, and the
+    /// step after it lays its fields over the tree's, not over the bad step's.
+    func testAChartStepWithNothingToDrawCostsItselfAlone() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[6, 9], [12, 16]]}]}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"c": {"series": [{"points": [[1, 1]]}]}}}, {"at": "\#(at(10))", "set": {"c": {"markers": [{"x": 12, "y": 16}]}}}]"#)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.c leaves the chart with nothing to draw") }, "\(reading.notes)")
+        XCTAssertEqual(reading.document.steps.map(\.at), [moment(10)])
+        for document in [reading.document, WidgetDocument.read(reading.document.text, from: .store).document] {
+            guard case .chart(let chart)? = document.tree(for: .systemSmall, at: moment(10)) else { return XCTFail("not a chart") }
+            XCTAssertEqual(chart.series.first?.points.count, 2)
+            XCTAssertEqual(chart.markers.count, 1)
+        }
+    }
+
+    /// What is advised of a chart as written is advised once, under the tree, and not again under
+    /// a step that does not change it; a step that brings its own is advised of it.
+    func testAChartsAdviceIsSaidOnceAndAStepsOwnUnderIt() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[6, 9], [12, 16]]}], "x": {"min": 0}}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"c": {"markers": [{"x": 6, "y": 9}]}}}, {"at": "\#(at(10))", "set": {"c": {"x": {"min": 6, "max": 30}}}}]"#)
+        let runs = reading.advice.filter { $0.contains(".x runs ") }
+        XCTAssertEqual(runs.filter { $0.hasPrefix("families.systemSmall.x runs ") }.count, 1, "\(runs)")
+        XCTAssertFalse(runs.contains { $0.hasPrefix("timeline[0]") }, "\(runs)")
+        XCTAssertEqual(runs.filter { $0.hasPrefix("timeline[1].set.c.x runs ") }.count, 1, "\(runs)")
+    }
+
     /// Steps add up: what an earlier step set stands under a later one that sets other fields.
     func testStepsAddUp() throws {
         let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#,
