@@ -34,7 +34,9 @@ The question is whether it should be built this way — not whether the
 feature is wanted (that is decided) and not the code (there is none yet).
 
 Read CLAUDE.md and docs/design.md in the topo checkout first; they hold the
-invariants and the decisions already taken. The other directories under
+invariants and the decisions already taken. CLAUDE.md's table names a doc
+for each area: where the plan touches one, read the *Invariants* section
+that opens its doc. The other directories under
 your working directory are background: the design reasoning and the coding
 rules the project works to. Read what the plan touches.
 

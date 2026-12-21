@@ -1,6 +1,29 @@
 # The guest
 
-Claude Code on the phone: the Alpine userland iSH runs inside the app, the internet it reaches directly, its API calls included, the tool service its `topo` command calls, the one resident process, and the bridge that makes it the chat's brain. What the guest may reach is decided at its holes (`docs/design.md`); the invariants are in CLAUDE.md's *Where the risk lives* (the resident process, the bridge, the holes, the guest's login, the tool service).
+Claude Code on the phone: the Alpine userland iSH runs inside the app, the internet it reaches directly, its API calls included, the tool service its `topo` command calls, the one resident process, and the bridge that makes it the chat's brain. What the guest may reach is decided at its holes (`docs/design.md`).
+
+## Invariants
+
+- An input is recorded in the ledger (`Pending`, or `Early` for words given ahead) before it is sent, and a ledger, transcript or folder that cannot be read, or an end not confirmed, is no answer: nothing is sent until a read settles it, so no turn is lost or sent twice. *The bridge*
+- Coverage advances only once the reply is in the log, and only over turns the guest was told; never by time.
+- A line is a turn's only after its input's echo (`StreamEvent.received`): Claude Code runs turns of its own between a write and the echo.
+- Nothing from before a sign-out or a demotion (a reply, a ledger record, a session id, a compaction's end) reaches the guest, the log or the disk after it; the bridge checks the login after every wait.
+- A teardown answers only once the root is reaped, no descendant runs and both pipes are closed, and otherwise says `NOT confirmed` with what stayed; no background task is held past its bound.
+- A frozen process is continued only inside `continueIfStill`, with its stop confirmed, its ports reclaimed and Claude Code signed in. *The freeze*
+- The app never reads Claude Code's credential nor hands the guest a token (a debug launch with a developer's excepted), no launch is told a base URL, and the guest's home stays out of `Documents` and backups (`docs/auth.md`).
+- The guest reaches the host only through the home, Claude Code's mount, the memory's vault folder, `/opt/topo/zoneinfo`, the tool service and the DNS forwarder; only the resident's launcher sets `IS_SANDBOX` and the bypass, always with `--disallowedTools` for `SendToProject` and `SendToProjectContext`.
+- The app writes into the guest's home by descriptor with no link followed (`HomeFile`, `GuestTools.install`).
+- A launch is told the port of a tool-service listener started for it (`LaunchPorts`): iOS may give a suspended app's old port to another process.
+- The model, the threshold, the threads variable and the memory change only through the session's staleness check, at an idle replacement.
+- Every blocking read, write, wait and dnssd call has a queue of its own, never the cooperative pool, and a guest task is spawned with `SIGUSR1` unblocked. *The userland*
+- Each turn registers its own `BGContinuedProcessingTask` identifier once (iOS refuses the wildcard and kills an app that registers twice), and on iOS 27 submits it off the main thread, which only a device shows.
+- `ToolService` listens on `127.0.0.1` alone and answers only `POST /run` carrying the token, a `Host` of `127.0.0.1[:port]` and no `Origin` or `Sec-Fetch-*` header: every process and web page on the device reaches loopback. *The tool service*
+- `TOPO_TOOLS_TOKEN` is only in the launched process's environment and the request body, and no log line holds it, a call's arguments or a tool's output: `topo log` hands the guest every app line, `.private` values whole.
+- No tool changes or deletes a record of the person's but marking a reminder done; `topo photos save` adds one photo, and `topo home set` writes one characteristic of one accessory by id, judged against its metadata first.
+- `topo github` and `topo secret` keep no token, `op` is asked only to read, and nothing is answered or saved across a clear or while a refused clear stands (`ConnectionsLeftBehind`, `SecretRequests`).
+- A tool keeps state under the login its call carries (`ToolCall.context`), never a mark it read after an await.
+- Screen stills and their copies in the home stand only while this phone is signed in and holds the role (`Screen/_open.json`); device only, as the extension runs on no simulator. *`topo screen`*
+- A permission is asked only at a tool's own call, once for all waiters (`PermissionBroker`), and a usage string missing from the built product kills the process (`scripts/check-built-plist.sh`).
 
 ## The userland
 

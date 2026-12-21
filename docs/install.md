@@ -4,6 +4,12 @@ Topo is not in the App Store yet. The public Topo comes from TestFlight (`docs/t
 
 Every merge to main is cut and published to the page: the janitor (`docs/janitor.md`) runs `publish-topo.sh origin/main` (under *Cutting a build*) within fifteen minutes of the page's commit falling behind origin/main. A build reaches a device in one of two ways, and neither is automatic: the person installs it from the page, or Sam asks for a push to a device he names. The watch app rides inside the phone app as its companion (`Topo.app/Watch/TopoWatch.app`), so every build carries it, and the phone hands it to the watch (*The watch*, below).
 
+## Invariants
+
+- Topo Test acts on nothing of the public Topo's: every name the system holds one of (an app group, a keychain group, a background task, the URL scheme, the iCloud Drive folder) is written in terms of `TOPO_ID` and read from `TopoIdentity`, never as a literal, and every bundle is among those `scripts/check-identity.py` reads. *Topo Test*
+- No script registers or changes anything in the Apple Developer account, signs Topo Test for any CloudKit environment but Development, or uploads it. *Topo Test*
+- No script installs a development-signed build under the public app's ID, or deletes the public app from a phone.
+
 ## Install from the page
 
 1. On the iPhone, open Safari (it must be Safari) at https://topo.hexagon.zone/install and tap **Install Topo Test (main)**, or for a PR's build the **Install Topo Test (#<PR>)** button of the PR you want (the page shows **Install dev** in their place only when no PR's build is published), then **Install** on the system prompt.
