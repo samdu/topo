@@ -82,7 +82,7 @@ trap 'rm -rf "$work"' EXIT
 # names what it means. A wait no case bounds is a minute, so a lock left held fails a case
 # and does not hang the test.
 unset TOPO_VALIDATE_SLOTS TOPO_VALIDATE_HOSTS TOPO_VALIDATE_HERE TOPO_VALIDATE_REPO TOPO_VALIDATE_CACHE TOPO_VALIDATE_LOGS POST_RETRY \
-  FAKE_MIC FAKE_DROP FAKE_CHECK_SEQ FAKE_CHECK_TIMES FAKE_SUITE_SLOW FAKE_LSTART FAKE_CHECK_SLOW FAKE_SUITES FAKE_HOLD FAKE_HOLD_SUITE FAKE_LEAVE FAKE_CHECK FAKE_CHECK_ONCE FAKE_LOST_IN FAKE_UNREACHABLE FAKE_POST FAKE_RUN FAKE_TEST_JOB \
+  FAKE_MIC FAKE_UNPREPARED FAKE_NO_WINDOW FAKE_DROP FAKE_CHECK_SEQ FAKE_CHECK_TIMES FAKE_SUITE_SLOW FAKE_LSTART FAKE_CHECK_SLOW FAKE_SUITES FAKE_HOLD FAKE_HOLD_SUITE FAKE_LEAVE FAKE_CHECK FAKE_CHECK_ONCE FAKE_LOST_IN FAKE_UNREACHABLE FAKE_POST FAKE_RUN FAKE_TEST_JOB \
   FAKE_SIM_RUNTIME FAKE_SIM_CREATE HOLD_SIM_BOUND FAKE_PS_HOME FAKE_PS_SILENT_PID FAKE_PS_NO_LISTING FAKE_PS_LISTING_FIRST \
   FAKE_PS_HIDE_ALL FAKE_PS_NO_START FAKE_PS_HIDE FAKE_PS_START_ONCE FAKE_PS_HIDE_HELD FAKE_PS_TURN
 export LOCK_WAIT=60 LOCK_POLL=1
@@ -138,6 +138,20 @@ case "${FAKE_DROP-}:$*" in 1:"bash -s"*) HOME="$FAKE_HOSTS/$host" bash -c "$*"; 
 HOME="$FAKE_HOSTS/$host" exec bash -c "$*"
 SSH
 chmod +x "$work/bin/ssh"
+# tmux new-window, as a lent Mac's topo-mic session takes the microphone part: its command run
+# in the background, as a window of that session runs it, unless FAKE_NO_WINDOW. Each call logged.
+cat > "$work/bin/tmux" <<'TMUX'
+#!/usr/bin/env bash
+echo "tmux $*" >> "$SSH_CALLS.tmux"
+case "$1" in
+  new-window)
+    [ -z "${FAKE_NO_WINDOW-}" ] || { echo "can't find session: topo-mic" >&2; exit 1; }
+    nohup bash -c "${@: -1}" > /dev/null 2>&1 &
+    ;;
+  *) exit 1 ;;
+esac
+TMUX
+chmod +x "$work/bin/tmux"
 
 # xcrun simctl, as a hold asks it: each device a file under FAKE_SIMS/devices named for its udid,
 # holding its name, type and runtime, and every call noted in FAKE_SIMS/calls. The runtime the
@@ -244,6 +258,8 @@ if [ "$check" = yes ]; then
   [ -z "${FAKE_CHECK_TIMES-}" ] || perl -MTime::HiRes=time -e "printf q(%.2f), time; print qq(\\n)" >> "$FAKE_CHECK_TIMES"
   [ -z "${FAKE_CHECK_SLOW-}" ] || perl -e "select(undef,undef,undef,3)"
   [ -z "${FAKE_CHECK-}" ] || { echo "error: $FAKE_CHECK" >&2; exit 1; }
+  # A Mac FAKE_UNPREPARED names is not prepared for the microphone part, as the real check exits 3.
+  case " ${suites[*]} " in *" topo_ui:mic "*) case " ${FAKE_UNPREPARED-} " in *" ${HOME##*/} "*) echo "error: no tmux session topo-mic is running for t" >&2; exit 3 ;; esac ;; esac
   # One answer an ask, off the top of a file: a line is the reason for a refusal, "ok" a pass, and an
   # empty file a pass.
   if [ -n "${FAKE_CHECK_SEQ-}" ] && [ -s "$FAKE_CHECK_SEQ" ]; then
@@ -1344,12 +1360,54 @@ case "$out" in *"no Mac is lent"*"kept out of validation"*) ok "kept out, no Mac
 scratch away-docs docs/design.md
 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS= validate
 is "kept out, no Mac lent, a commit that needs no suite: exits 0, pushed" "$status:$(origin_head)" "0:$sha"
-# topo_ui: refused before any wait and any Mac is asked, whatever the microphone grant.
+# topo_ui with its microphone part, kept out and with no grant in this shell: the part goes to the
+# lent Mac first, in a window of its topo-mic session, and the quiet part after; both pass there,
+# and every status names the Mac they ran on.
 scratch away-ui Apps/Client/SettingsView.swift
 FAKE_MIC=0 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
-is "kept out, topo_ui: exits 2, nothing run" "$status:$(recorded suites)" "2:"
-is "kept out, topo_ui: no Mac asked, nothing posted" "$(grep -c . "$SSH_CALLS"):$(posted)" "0:"
-case "$out" in *"needs topo_ui's microphone part, which runs on buddybox alone"*) ok "kept out, topo_ui: said" ;; *) fail "kept out, topo_ui: $out" ;; esac
+is "kept out, topo_ui: exits 0, nothing here" "$status:$(here_checkout)" "0:none"
+is "kept out, topo_ui: the microphone's part first, all on the laptop" "$(recorded suites)" "topo_ui:mic topo_unit topo_ui:quiet others"
+is "kept out, topo_ui: the part in a window of topo-mic" "$(grep -c '^tmux new-window -d -t =topo-mic: -n validate-' "$SSH_CALLS.tmux")" 1
+is "kept out, topo_ui: posted, the microphone part with it" "$(posted)" "local/topo_unit=success local/topo_ui=success local/mic=success local/others=success "
+grep -q "context=local/mic -f state=success -f description=the microphone part passed on laptop;" "$GH_CALLS" && ok "kept out, topo_ui: local/mic names the laptop" || fail "kept out, topo_ui: local/mic: $(grep local/mic "$GH_CALLS")"
+grep -q "context=local/topo_ui -f state=success -f description=topo_ui passed, fast lane, [0-9]* min on laptop + [0-9]* on laptop;" "$GH_CALLS" && ok "kept out, topo_ui: both parts on the laptop" || fail "kept out, topo_ui: $(grep local/topo_ui "$GH_CALLS")"
+grep -q "^topo_ui:mic=success$" "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/"*-topo_ui-mic/suites.txt && ok "kept out, topo_ui: the window's suite wrote its result there" || fail "kept out, topo_ui: no result from the window"
+# On the full lane, local/real_ear names the laptop too.
+scratch away-ui-full Apps/Client/SettingsView.swift
+TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate --lane full --suites topo_ui
+is "kept out, topo_ui on the full lane: exits 0" "$status:$(recorded lane)" "0:full"
+grep -q "context=local/real_ear -f state=success -f description=Parakeet heard the fixture on laptop;" "$GH_CALLS" && ok "kept out, the full lane: local/real_ear names the laptop" || fail "kept out, the full lane: $(grep real_ear "$GH_CALLS")"
+# A lent Mac not prepared for the part says so at the first ask, before anything else runs there,
+# and is not asked again: with no other, the run ends, nothing pushed or posted.
+scratch away-unprepared Apps/Client/SettingsView.swift
+FAKE_UNPREPARED=laptop TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out, an unprepared Mac: exits 2, nothing run, nothing posted" "$status:$(recorded suites):$(posted)" "2::"
+is "kept out, an unprepared Mac: asked once" "$(grep -c '^laptop bash -s' "$SSH_CALLS")" 1
+case "$out" in *"laptop is not prepared for it"*"no tmux session topo-mic"*"prepared for it, which none of laptop is"*"kept out of validation"*) ok "kept out, an unprepared Mac: the Mac and its lack said" ;; *) fail "kept out, an unprepared Mac: $out" ;; esac
+# Two lent, one not prepared: the part goes to the other.
+scratch away-one-prepared Apps/Client/SettingsView.swift
+FAKE_UNPREPARED=laptop TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS="laptop studio" validate
+is "kept out, one Mac unprepared: exits 0" "$status" 0
+is "kept out, one Mac unprepared: the part ran on the other" "$(ls "$FAKE_HOSTS/studio/Library/Caches/topo-validate/logs/" | grep -c 'topo_ui-mic$'):$(ls "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/" 2>/dev/null | grep -c 'topo_ui-mic$')" "1:0"
+grep -q "context=local/mic -f state=success -f description=the microphone part passed on studio;" "$GH_CALLS" && ok "kept out, one Mac unprepared: local/mic names the other" || fail "kept out, one Mac unprepared: $(grep local/mic "$GH_CALLS")"
+# A session that takes no window: the Mac cannot run it now, and is asked again.
+scratch away-no-window Apps/Client/SettingsView.swift
+FAKE_NO_WINDOW=1 HOST_RETRY=0 HOST_REFUSED_RETRY=0 LOCK_WAIT=3 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
+is "kept out, no window in topo-mic: exits 2, nothing posted" "$status:$(posted)" "2:"
+case "$out" in *"could not open a window in the tmux session topo-mic"*) ok "kept out, no window in topo-mic: said" ;; *) fail "kept out, no window in topo-mic: $out" ;; esac
+# A signal while the part runs in the window ends it there.
+scratch away-mic-signal Apps/Client/SettingsView.swift
+begin "$repo" "$work/away-mic-signal/record" "$work/away-mic-signal/hold" FAKE_MIC=0 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop FAKE_HOLD_SUITE=topo_ui:mic
+held="$(cat "$work/away-mic-signal/hold")"
+kill -TERM "$run"; wait "$run"
+is "a signal with the microphone part in topo-mic: exits 143" "$?" 143
+for _ in $(seq 50); do kill -0 "$held" 2>/dev/null || break; perl -e 'select(undef,undef,undef,0.1)'; done
+kill -0 "$held" 2>/dev/null && fail "a signal with the microphone part in topo-mic: the suite still runs" || ok "a signal with the microphone part in topo-mic: the suite is ended"
+release "$work/away-mic-signal/hold"
+# Here on with a Mac lent, the part stays here, last, and no window is opened.
+scratch here-mic Apps/Client/SettingsView.swift
+TOPO_VALIDATE_HOSTS=laptop validate
+is "here, a Mac lent: the microphone's part here, last, no window" "$status:$(recorded suites):$(grep -c . "$SSH_CALLS.tmux" 2>/dev/null || echo 0)" "0:topo_unit topo_ui:quiet others topo_ui:mic:0"
 # Off the press path on the fast lane, topo_ui is its quiet part alone: kept out, it goes to the
 # lent Mac like any suite, nothing is refused, and local/topo_ui is posted with no local/mic.
 scratch away-quiet Apps/Client/Quiet.swift
