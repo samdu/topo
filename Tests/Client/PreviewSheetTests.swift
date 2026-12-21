@@ -74,6 +74,15 @@ final class PreviewSheetTests: XCTestCase {
         // the room beside Topo's turns come off that, not off the screen.
         XCTAssertEqual(PreviewSheet.Canvas.chat(screenWidth: 852, scale: 3).column, 672 - 2 * 16 - 70)
         XCTAssertEqual(PreviewSheet.Canvas.chat(screenWidth: 320, scale: 2).column, 320 - 2 * 16 - 70)
+        // This phone's canvas is the look the chat wears, not the compiled one: a `look.json`
+        // that draws pictures shorter, or the transcript's margins wider, draws the canvas so.
+        // Mutant: `phone` laid out by the compiled look.
+        var worn = Look()
+        worn.markdown.imageMaxHeight = 120
+        worn.transcript.horizontalPadding = 30
+        let compiled = PreviewSheet.Canvas.phone(look: Look()), wearing = PreviewSheet.Canvas.phone(look: worn)
+        XCTAssertEqual(wearing.maxHeight, 120, "the phone's canvas is not as tall as the worn look draws a picture")
+        XCTAssertEqual(wearing.column, compiled.column - 2 * (30 - 16), "the phone's canvas is not the worn look's column")
         for canvas in [phone, PreviewSheet.Canvas(column: 400, maxHeight: 320, scale: 2)] {
             for (family, tile) in try fixtures() {
                 let layout = PreviewSheet.layout(tile, on: canvas)

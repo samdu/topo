@@ -27,7 +27,7 @@ struct WidgetTool: Tool {
     /// The appearance a preview draws in when the call names none: the phone's own.
     var appearance: @MainActor @Sendable () -> PreviewSheet.Appearance = { .current }
     /// What a preview's pictures are drawn into: the chat's column on this phone.
-    var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas = { .phone }
+    var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas = { .phone(look: Look()) }
     /// Awaited by a preview once its pictures are drawn and encoded, before the login is judged
     /// and the files written: a test ends the login there.
     var rendered: @MainActor @Sendable () async -> Void = {}
@@ -177,7 +177,7 @@ struct WidgetTool: Tool {
             return .refused(lines.joined(separator: "\n") + "\n")
         }
         let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
-        let missing = WidgetPreview.missingImages(document, images: images)
+        let missing = WidgetPreview.missingImages(document, at: now, images: images)
         let drawn = await MainActor.run { () -> (pictures: [(surface: String, png: Data, line: String)], blank: [String], unfilled: [WidgetFamilyName]) in
             let appearance = named ?? appearance()
             let canvas = canvas()

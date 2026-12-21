@@ -40,13 +40,14 @@ enum PreviewSheet {
             return Canvas(column: max(column, 1), maxHeight: look.markdown.imageMaxHeight, scale: scale)
         }
 
-        /// This phone's chat: its window's width inside the safe area (a split screen's or a
-        /// turned phone's), at the screen's scale.
-        @MainActor static var phone: Canvas {
+        /// This phone's chat as `look` lays it out, the look the chat wears (the vault's
+        /// `look.json` read onto the compiled one): its window's width inside the safe area (a
+        /// split screen's or a turned phone's), at the screen's scale.
+        @MainActor static func phone(look: Look) -> Canvas {
             let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
             let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
             let width = window.map { $0.bounds.width - $0.safeAreaInsets.left - $0.safeAreaInsets.right }
-            return chat(screenWidth: width ?? scene?.screen.bounds.width ?? 393, scale: scene?.screen.scale ?? 3)
+            return chat(screenWidth: width ?? scene?.screen.bounds.width ?? 393, scale: scene?.screen.scale ?? 3, look: look)
         }
     }
 
