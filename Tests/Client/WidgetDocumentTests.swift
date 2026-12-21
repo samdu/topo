@@ -1375,7 +1375,7 @@ extension WidgetDocumentTests {
         {"systemSmall": {"kind": "vstack", "children": [
           {"kind": "gauge", "id": "g", "value": 5, "min": 0, "max": 10, "accent": true},
           {"kind": "shape", "id": "s", "colour": "#FF0000", "width": 8, "height": 8}]}}
-        """#, #"[{"at": "\#(at(0))", "set": {"g": {"value": 8}, "s": {"colour": "#00FF00"}}}]"#)
+        """#, ##"[{"at": "\##(at(0))", "set": {"g": {"value": 8}, "s": {"colour": "#00FF00"}}}]"##)
         XCTAssertEqual(reading.notes, [])
         let after = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(0))))
         XCTAssertEqual(after.map(\.marks.accent), [true, false], "a step lost its node's accent")
