@@ -114,6 +114,9 @@ struct WidgetDocument: Equatable, Sendable {
     /// back the same: a billion, which seconds since 1970 are past.
     static let chartBound = 1e9
     static let markTextLimit = 16
+    /// The lengths an axis's ticks may be, in points, and the length `"ticks": true` draws.
+    static let tickLengths: ClosedRange<Double> = 1...12
+    static let tickLength: Double = 4
     /// The narrowest range a chart's axis keeps; one narrower is widened to 1 about its middle,
     /// or at the bound to the 1 that ends there.
     static let chartLeastSpan = 1e-6
@@ -749,6 +752,8 @@ indirect enum WidgetNode: Equatable, Sendable {
             var min: Double
             var max: Double
             var labels: [Label] = []
+            /// A tick's length in points at each label, on the label's side of the plot; nil draws none.
+            var ticks: Double?
         }
 
         var series: [Series] = []
@@ -952,7 +957,9 @@ extension WidgetNode {
 extension WidgetNode.Chart {
     var json: [String: Any] {
         func axis(_ axis: Axis) -> [String: Any] {
-            ["min": axis.min, "max": axis.max, "labels": axis.labels.map { ["at": $0.at, "text": $0.text] as [String: Any] }]
+            var object: [String: Any] = ["min": axis.min, "max": axis.max, "labels": axis.labels.map { ["at": $0.at, "text": $0.text] as [String: Any] }]
+            if let ticks = axis.ticks { object["ticks"] = ticks }
+            return object
         }
         var object: [String: Any] = ["x": axis(x), "y": axis(y)]
         object["series"] = series.map { series in
@@ -1645,7 +1652,7 @@ final class WidgetReader {
         var item: Fields?
         if let raw = fields.take(key) {
             if let object = raw as? [String: Any] { item = Fields(object, "\(fields.path).\(key)", self) }
-            else { fields.note(key, "is not an object of min, max and labels, so the axis is the points' own") }
+            else { fields.note(key, "is not an object of min, max, labels and ticks, so the axis is the points' own") }
         }
         if let item {
             let bounds = -WidgetDocument.chartBound...WidgetDocument.chartBound
@@ -1672,6 +1679,16 @@ final class WidgetReader {
                 : middle - 0.5 < -bound ? (-bound, -bound + 1) : (middle - 0.5, middle + 0.5)
         }
         if let item {
+            if let raw = item.take("ticks") {
+                let range = WidgetDocument.tickLengths
+                if let on = raw as? NSNumber, CFGetTypeID(on) == CFBooleanGetTypeID() {
+                    axis.ticks = on.boolValue ? WidgetDocument.tickLength : nil
+                } else if let length = finite(raw), range.contains(length) {
+                    axis.ticks = length
+                } else {
+                    item.note("ticks", "is not true, false or a length from \(Int(range.lowerBound)) to \(Int(range.upperBound)) points, so no ticks are drawn")
+                }
+            }
             for label in objects(item, "labels", limit: WidgetDocument.markLimit) {
                 let at = label.take("at").flatMap(charted), text = markText(label)
                 label.finish()
