@@ -152,6 +152,25 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertTrue(one.text.contains("not filled: systemSmall, systemMedium, systemLarge, accessoryCircular, accessoryInline"), one.text)
     }
 
+    /// Review Focus 2: the images said to be missing are those the tiles draw at the preview's
+    /// moment, a step's node in its id's place, as `SurfaceProvider` draws them. Mutant: the walk
+    /// over `tree(for:)`, the tree before any step.
+    func testMissingImagesAreTheDrawnTrees() throws {
+        let now = Date()
+        var document = WidgetDocument.read(#"""
+        {"families": {"default": {"kind": "vstack", "children": [
+          {"kind": "text", "id": "t", "text": "x"}, {"kind": "image", "name": "old"}]}}}
+        """#).document
+        let image = try XCTUnwrap(WidgetDocument.read(#"{"families": {"default": {"kind": "image", "name": "new"}}}"#).document.families[.default])
+        // A step already past draws the image "new" where the text was.
+        document.steps = [WidgetStep(at: now.addingTimeInterval(-60), nodes: [.default: ["t": image]])]
+        XCTAssertEqual(WidgetPreview.missingImages(document, at: now, images: { _ in nil }), ["new", "old"],
+                       "a missing image a past step draws was not said")
+        // One still to come draws nothing yet.
+        document.steps = [WidgetStep(at: now.addingTimeInterval(60), nodes: [.default: ["t": image]])]
+        XCTAssertEqual(WidgetPreview.missingImages(document, at: now, images: { _ in nil }), ["old"])
+    }
+
     /// Mutant: the preview calling `set`'s write, `SurfaceWrites.expect`, the reloader or the
     /// local-network ask.
     func testPreviewTouchesNothing() async throws {

@@ -26,8 +26,11 @@ struct WidgetTool: Tool {
     var now: @Sendable () -> Date = { Date() }
     /// The appearance a preview draws in when the call names none: the phone's own.
     var appearance: @MainActor @Sendable () -> PreviewSheet.Appearance = { .current }
-    /// What a preview's pictures are drawn into: the chat's column on this phone.
-    var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas = { .phone(look: Look()) }
+    /// What a preview's pictures are drawn into: the chat's column on this phone, as the look the
+    /// chat wears lays it out (`PreviewSheet.Canvas.phone(look: .worn(memory))`). It has no
+    /// default, so a registration that leaves it out does not build, rather than drawing to the
+    /// compiled look.
+    var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas
     /// Awaited by a preview once its pictures are drawn and encoded, before the login is judged
     /// and the files written: a test ends the login there.
     var rendered: @MainActor @Sendable () async -> Void = {}
