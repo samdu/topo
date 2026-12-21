@@ -782,23 +782,30 @@ extension EnvironmentValues {
 /// against the height its words need, each image's room, and the tree's own size against the
 /// room inside the family's margins. Layout runs more than once a render, so each is kept by
 /// its place, the last pass's.
-@MainActor final class WidgetFitRecorder {
+/// SwiftUI lays a tree out on the main thread, but `Layout`'s calls are not isolated to it, so
+/// what is told is kept under a lock.
+final class WidgetFitRecorder: @unchecked Sendable {
     struct Text: Equatable { var path: String; var id: String?; var words: String; var needs: CGFloat; var has: CGFloat }
     struct Image: Equatable { var path: String; var name: String; var has: CGSize }
-    private(set) var texts: [Text] = []
-    private(set) var images: [Image] = []
-    /// The tree's size where it is offered `room`, and the room.
-    private(set) var tree: (wants: CGSize, room: CGSize)?
+    private let lock = NSLock()
+    private var told: (texts: [Text], images: [Image], tree: (wants: CGSize, room: CGSize)?) = ([], [], nil)
 
-    nonisolated init() {}
+    var texts: [Text] { lock.withLock { told.texts } }
+    var images: [Image] { lock.withLock { told.images } }
+    /// The tree's size where it is offered `room`, and the room.
+    var tree: (wants: CGSize, room: CGSize)? { lock.withLock { told.tree } }
 
     func text(_ each: Text) {
-        if let at = texts.firstIndex(where: { $0.path == each.path }) { texts[at] = each } else { texts.append(each) }
+        lock.withLock {
+            if let at = told.texts.firstIndex(where: { $0.path == each.path }) { told.texts[at] = each } else { told.texts.append(each) }
+        }
     }
     func image(_ each: Image) {
-        if let at = images.firstIndex(where: { $0.path == each.path }) { images[at] = each } else { images.append(each) }
+        lock.withLock {
+            if let at = told.images.firstIndex(where: { $0.path == each.path }) { told.images[at] = each } else { told.images.append(each) }
+        }
     }
-    func tree(wants: CGSize, room: CGSize) { tree = (wants, room) }
+    func tree(wants: CGSize, room: CGSize) { lock.withLock { told.tree = (wants, room) } }
 }
 
 /// Lays out its first view as if it stood alone, and asks its second, hidden, how tall it is at
