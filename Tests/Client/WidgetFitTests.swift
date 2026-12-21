@@ -94,8 +94,7 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertFalse(example.contains { $0.contains("cut") }, example.joined(separator: "\n"))
     }
 
-    /// Mutant: a probe that lays its view out otherwise (its alignment guides left to the
-    /// default, or the room it was given proposed to the text unbounded).
+    /// Mutant: the text's probe sized by its words with no line limit, as the hidden copy is.
     func testTheProbesMoveNoPixel() throws {
         let baseline = try document(#"""
         {"families": {"default": {"kind": "vstack", "children": [

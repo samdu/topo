@@ -809,8 +809,9 @@ final class WidgetFitRecorder: @unchecked Sendable {
 }
 
 /// Lays out its first view as if it stood alone, and asks its second, hidden, how tall it is at
-/// the first's width: the text as drawn, and its words with no line limit. Its size, its
-/// alignment guides and the first's place are the first's, so the tree is laid out as without it.
+/// the first's width: the text as drawn, and its words with no line limit. Its size and the
+/// first's place are the first's, and a layout's guides are its views' (a stack's baselines
+/// included), so the tree is laid out as without it.
 struct WidgetFitText: Layout {
     let recorder: WidgetFitRecorder
     let path: String
@@ -827,16 +828,6 @@ struct WidgetFitText: Layout {
         subviews[1].place(at: bounds.origin, proposal: unbounded)
         recorder.text(.init(path: path, id: id, words: words, needs: subviews[1].sizeThatFits(unbounded).height, has: bounds.height))
     }
-
-    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
-                           subviews: Subviews, cache: inout ()) -> CGFloat? {
-        bounds.minY + subviews[0].dimensions(in: ProposedViewSize(bounds.size))[guide]
-    }
-
-    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
-                           subviews: Subviews, cache: inout ()) -> CGFloat? {
-        bounds.minX + subviews[0].dimensions(in: ProposedViewSize(bounds.size))[guide]
-    }
 }
 
 /// Lays out its one view as if it stood alone and tells the recorder the room it was given.
@@ -852,16 +843,6 @@ struct WidgetFitBox: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
         recorder.image(.init(path: path, name: name, has: bounds.size))
-    }
-
-    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
-                           subviews: Subviews, cache: inout ()) -> CGFloat? {
-        bounds.minY + subviews[0].dimensions(in: ProposedViewSize(bounds.size))[guide]
-    }
-
-    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
-                           subviews: Subviews, cache: inout ()) -> CGFloat? {
-        bounds.minX + subviews[0].dimensions(in: ProposedViewSize(bounds.size))[guide]
     }
 }
 
