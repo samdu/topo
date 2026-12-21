@@ -603,6 +603,14 @@ stop() {
     [ ! -s "$results/mac-suite.pids" ] || kill "$(head -n 1 "$results/mac-suite.pids")" 2>/dev/null
     wait "$child" 2>/dev/null
   fi
+  # A suite in a topo-mic window is not this script'"'"'s child: its end is its window'"'"'s exit, or
+  # the window gone, which is waited for (its trap stops the lane) before the slot'"'"'s record goes.
+  if [ -s "$results/mic-window.pid" ]; then
+    for _ in $(seq 180); do
+      [ ! -s "$results/mic.status" ] && kill -0 "$(cat "$results/mic-window.pid")" 2>/dev/null || break
+      sleep 0.5
+    done
+  fi
   [ -z "$follow" ] || { kill "$follow" 2>/dev/null; wait "$follow" 2>/dev/null; }
   exit 143
 }

@@ -46,7 +46,7 @@
 # never here; a busy or refusing Mac is waited for, a run that loses its last one or has none
 # exits 2; topo_ui's microphone part goes to the lent Mac first, whatever this shell's grant, and
 # runs in a window of its topo-mic session, the statuses naming that Mac, a signal ending it
-# there; a Mac not prepared for it is asked once and passed over for one that is, and with none
+# there, as does a connection lost under it; a Mac not prepared for it is asked once and passed over for one that is, and with none
 # the run exits 2 before anything else runs; nothing is pushed or posted then;
 # a commit that needs no suite needs no Mac; a hold runs nothing, one already waiting included; a
 # switch made mid-run holds from the next look, a lost suite there not coming back here; and a run
@@ -85,7 +85,7 @@ trap 'rm -rf "$work"' EXIT
 # names what it means. A wait no case bounds is a minute, so a lock left held fails a case
 # and does not hang the test.
 unset TOPO_VALIDATE_SLOTS TOPO_VALIDATE_HOSTS TOPO_VALIDATE_HERE TOPO_VALIDATE_REPO TOPO_VALIDATE_CACHE TOPO_VALIDATE_LOGS POST_RETRY \
-  FAKE_MIC FAKE_UNPREPARED FAKE_NO_WINDOW FAKE_DROP FAKE_CHECK_SEQ FAKE_CHECK_TIMES FAKE_SUITE_SLOW FAKE_LSTART FAKE_CHECK_SLOW FAKE_SUITES FAKE_HOLD FAKE_HOLD_SUITE FAKE_LEAVE FAKE_CHECK FAKE_CHECK_ONCE FAKE_LOST_IN FAKE_UNREACHABLE FAKE_POST FAKE_RUN FAKE_TEST_JOB \
+  FAKE_MIC FAKE_UNPREPARED FAKE_NO_WINDOW FAKE_CUT FAKE_DROP FAKE_CHECK_SEQ FAKE_CHECK_TIMES FAKE_SUITE_SLOW FAKE_LSTART FAKE_CHECK_SLOW FAKE_SUITES FAKE_HOLD FAKE_HOLD_SUITE FAKE_LEAVE FAKE_CHECK FAKE_CHECK_ONCE FAKE_LOST_IN FAKE_UNREACHABLE FAKE_POST FAKE_RUN FAKE_TEST_JOB \
   FAKE_SIM_RUNTIME FAKE_SIM_CREATE HOLD_SIM_BOUND FAKE_PS_HOME FAKE_PS_SILENT_PID FAKE_PS_NO_LISTING FAKE_PS_LISTING_FIRST \
   FAKE_PS_HIDE_ALL FAKE_PS_NO_START FAKE_PS_HIDE FAKE_PS_START_ONCE FAKE_PS_HIDE_HELD FAKE_PS_TURN
 export LOCK_WAIT=60 LOCK_POLL=1
@@ -138,6 +138,8 @@ mkdir -p "$FAKE_HOSTS/$host"
 cd "$FAKE_HOSTS/$host" || exit 255
 # A connection that ends badly once the suite there has ended: what ran, and then ssh's own failure.
 case "${FAKE_DROP-}:$*" in 1:"bash -s"*) HOME="$FAKE_HOSTS/$host" bash -c "$*"; exit 255 ;; esac
+# A connection whose reader is gone from the start: every write there fails.
+case "${FAKE_CUT-}:$*" in 1:"bash -s"*) HOME="$FAKE_HOSTS/$host" bash -c "$*" | true; exit 255 ;; esac
 HOME="$FAKE_HOSTS/$host" exec bash -c "$*"
 SSH
 chmod +x "$work/bin/ssh"
@@ -291,6 +293,7 @@ mv -f "$FAKE_RECORD.new" "$FAKE_RECORD"
 # pid, two minutes at most: a case that failed before its `release` does not hold the test.
 if [ "${FAKE_SUITES-}" = held ] && case " ${FAKE_HOLD_SUITE-} " in "  " | *" ${suites[0]} "*) true ;; *) false ;; esac; then
   echo $$ > "$FAKE_HOLD"
+  echo "held: ${suites[*]}"
   held=0
   while [ -s "$FAKE_HOLD" ] && [ "$held" -lt 1200 ]; do perl -e "select(undef,undef,undef,0.1)"; held=$((held + 1)); done
 fi
@@ -1427,6 +1430,20 @@ is "kept out undone, no grant: no ticket in the line, a mark in waiting/" "$(ls 
 kill "$(cat "$work/away-back/held")" "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 wait "$back"; status=$?
 is "kept out undone, no grant: the part ran on the laptop once it was free" "$status:$(cat "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/"*-topo_ui-mic/suites.txt 2>/dev/null | grep -c '^topo_ui:mic=success$')" "0:1"
+# A connection lost while the part runs in the window: the first write up it fails, and the
+# suite there is ended and waited for, its follower too.
+scratch away-mic-cut Apps/Client/SettingsView.swift
+: > "$work/away-mic-cut/hold"
+(cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_CUT=1 FAKE_MIC=0 FAKE_SUITES=held FAKE_HOLD_SUITE=topo_ui:mic FAKE_HOLD="$work/away-mic-cut/hold" LOCK_WAIT=5 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop scripts/validate-and-push.sh > "$work/away-mic-cut/out" 2>&1) &
+cut_run=$!
+for _ in $(seq 300); do [ -s "$work/away-mic-cut/hold" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+held="$(cat "$work/away-mic-cut/hold")"
+wait "$cut_run"; status=$?
+is "a connection lost under the part: exits 2, nothing posted" "$status:$(posted)" "2:"
+for _ in $(seq 50); do kill -0 "$held" 2>/dev/null || break; perl -e 'select(undef,undef,undef,0.1)'; done
+kill -0 "$held" 2>/dev/null && fail "a connection lost under the part: the suite still runs there" || ok "a connection lost under the part: the suite is ended there"
+is "a connection lost under the part: its exit was waited for, and nothing follows its output" "$(cat "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/"*-topo_ui-mic/mic.status 2>/dev/null | grep -c .):$(ps -axww -o args= | grep -v grep | grep -c "tail -n +1 -f $FAKE_HOSTS/")" "1:0"
+release "$work/away-mic-cut/hold"
 # Here on with a Mac lent, the part stays here, last, and no window is opened.
 scratch here-mic Apps/Client/SettingsView.swift
 TOPO_VALIDATE_HOSTS=laptop validate
