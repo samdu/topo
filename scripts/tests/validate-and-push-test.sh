@@ -1391,7 +1391,7 @@ case "$out" in *"laptop is not prepared for it"*"no tmux session topo-mic"*"prep
 scratch away-one-prepared Apps/Client/SettingsView.swift
 FAKE_UNPREPARED=laptop TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS="laptop studio" validate
 is "kept out, one Mac unprepared: exits 0" "$status" 0
-is "kept out, one Mac unprepared: the part ran on the other" "$(ls "$FAKE_HOSTS/studio/Library/Caches/topo-validate/logs/" | grep -c 'topo_ui-mic$'):$(ls "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/" 2>/dev/null | grep -c 'topo_ui-mic$')" "1:0"
+is "kept out, one Mac unprepared: the part ran on the other" "$(cat "$FAKE_HOSTS/studio/Library/Caches/topo-validate/logs/"*-topo_ui-mic/suites.txt 2>/dev/null | grep -c '^topo_ui:mic='):$(cat "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/"*-topo_ui-mic/suites.txt 2>/dev/null | grep -c '^topo_ui:mic=')" "1:0"
 grep -q "context=local/mic -f state=success -f description=the microphone part passed on studio;" "$GH_CALLS" && ok "kept out, one Mac unprepared: local/mic names the other" || fail "kept out, one Mac unprepared: $(grep local/mic "$GH_CALLS")"
 # A session that takes no window: the Mac cannot run it now, and is asked again.
 scratch away-no-window Apps/Client/SettingsView.swift
@@ -1425,7 +1425,7 @@ is "kept out undone, no grant: the quiet part ran here" "$(recorded suites)" "to
 is "kept out undone, no grant: no ticket in the line, a mark in waiting/" "$(ls "$TOPO_VALIDATE_CACHE/queue" 2>/dev/null | grep -c .):$(ls "$TOPO_VALIDATE_CACHE/waiting" 2>/dev/null | grep -c .)" "0:1"
 kill "$(cat "$work/away-back/held")" "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 wait "$back"; status=$?
-is "kept out undone, no grant: the part ran on the laptop once it was free" "$status:$(ls "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/" | grep -c 'topo_ui-mic$')" "0:1"
+is "kept out undone, no grant: the part ran on the laptop once it was free" "$status:$(cat "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/"*-topo_ui-mic/suites.txt 2>/dev/null | grep -c '^topo_ui:mic=success$')" "0:1"
 # Here on with a Mac lent, the part stays here, last, and no window is opened.
 scratch here-mic Apps/Client/SettingsView.swift
 TOPO_VALIDATE_HOSTS=laptop validate
@@ -1480,14 +1480,15 @@ switch_on_ask
 FAKE_SUITE_SLOW=3 FAKE_DROP=1 TOPO_VALIDATE_HOSTS=laptop validate
 wait "$switcher"
 is "kept out while a suite there is lost: exits 2, not run here" "$status:$(here_checkout)" "2:none"
-# Kept out with topo_ui's microphone part still to run: ends at once, not at the allowance's end.
+# Kept out mid-run with topo_ui's microphone part still to run: the part goes to the lent Mac,
+# and nothing more runs here.
 scratch away-flip-ui Apps/Client/SettingsView.swift
 mkdir -p "$TOPO_VALIDATE_CACHE"
 switch_on_ask
 FAKE_SUITE_SLOW=3 LOCK_WAIT=600 TOPO_VALIDATE_HOSTS=laptop validate
 wait "$switcher"
-is "kept out with the microphone's part to run: exits 2, nothing posted" "$status:$(posted)" "2:"
-case "$out" in *"microphone part is still to run"*) ok "kept out with the microphone's part to run: said" ;; *) fail "kept out, microphone part: $out" ;; esac
+is "kept out with the microphone's part to run: exits 0, the part on the laptop" "$status:$(grep -c "^topo_ui:mic=success$" "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/"*-topo_ui-mic/suites.txt 2>/dev/null)" "0:1"
+grep -q "context=local/mic -f state=success -f description=the microphone part passed on laptop;" "$GH_CALLS" && ok "kept out with the microphone's part to run: local/mic names the laptop" || fail "kept out, microphone part: $(grep local/mic "$GH_CALLS")"
 # A hold waiting in the line when the Mac is kept out runs nothing.
 scratch away-hold-wait Apps/TopoHub/HubModel.swift
 mkdir -p "$TOPO_VALIDATE_CACHE/slots/1"
