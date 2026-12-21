@@ -53,7 +53,7 @@
 #     names only for targets outside the Topo scheme selects `others`; any other pin (one
 #     project.yml does not name, a transitive pin) runs all three.
 #   .github/workflows/pr-validate.yaml — at least `scripts`. A difference confined to SUITE_RULES,
-#     VOICE_PATHS and the review jobs selects `scripts`; anything else all three.
+#     VOICE_PATHS, PRESS_PATHS and the review jobs selects `scripts`; anything else all three.
 # Anything that cannot be read or judged runs all three and says why: no commits (paths on stdin),
 # a side missing (added, deleted), git or yq or jq failing or printing nothing, no yq or a yq not
 # at the pin, YAML anchors, aliases or merge keys (through which an edit under one key changes
@@ -456,11 +456,11 @@ read_workflow() {
   done
   out="$(jq -r --slurpfile a "$scratch_dir/workflow.base.json" --slurpfile b "$scratch_dir/workflow.head.json" -n "$jq_lib"'
     def lists: if type == "array" then map(if (.id | v) == "suites" then del(.env.SUITE_RULES)
-                                          elif (.id | v) == "lane" then del(.env.VOICE_PATHS) else . end) else . end;
+                                          elif (.id | v) == "lane" then del(.env.VOICE_PATHS, .env.PRESS_PATHS) else . end) else . end;
     def strip: del(.jobs.review_cap, .jobs.codex, .jobs.post_feedback, .jobs.reviewer_ran, .jobs.review_gate)
                | if (.jobs.select | type) == "object" then .jobs.select.steps |= lists else . end;
     ($a[0] | strip) as $x | ($b[0] | strip) as $y
-    | if $x == $y then "scripts|only comments, SUITE_RULES, VOICE_PATHS or the review jobs changed, whose tests the scripts suite runs"
+    | if $x == $y then "scripts|only comments, SUITE_RULES, VOICE_PATHS, PRESS_PATHS or the review jobs changed, whose tests the scripts suite runs"
       else "all|\([($x | keys) + ($y | keys) | unique[] as $k | select($x[$k] != $y[$k])
                   | if $k == "jobs" then ([($x.jobs // {} | keys) + ($y.jobs // {} | keys) | unique[] | select($x.jobs[.] != $y.jobs[.]) | "job " + .] | join(", ")) else $k end]
                  | join(", ")) changed" end' 2>/dev/null)" \
