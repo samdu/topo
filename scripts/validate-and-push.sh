@@ -1290,8 +1290,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   started=$SECONDS
 
   # Whether this Mac is kept out now, in $off: and kept out, a run with nowhere left to run what
-  # it has (its lent Macs all taken back or dropped, or topo_ui's microphone part still to run,
-  # which runs here alone) ends now rather than wait for what cannot come.
+  # it has (its lent Macs all taken back or dropped) ends now rather than wait for what cannot come.
   # Kept out, or with no microphone grant in this shell, topo_ui's microphone part runs on a lent
   # Mac prepared for it alone, so one whose every lent Mac has said it is not prepared ends too.
   off=no
@@ -1374,6 +1373,11 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
             *) dropped="$dropped$at "; hosts=" $hosts "; hosts="${hosts/ $at / }"; hosts="$(echo $hosts)" ;;
           esac
         done
+        # The microphone's part waiting for a Mac prepared for it, busy now, leaves the others the
+        # suites after it; with none prepared nothing more is begun, and the run ends below.
+        if [ "$candidate" = topo_ui:mic ] && [ -n "$mic_unprepared" ]; then
+          for at in $hosts; do case " $mic_unprepared " in *" $at "*) ;; *) continue 2 ;; esac; done
+        fi
         break
       done
     fi

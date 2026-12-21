@@ -1396,6 +1396,16 @@ FAKE_UNPREPARED=laptop TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS="laptop studio
 is "kept out, one Mac unprepared: exits 0" "$status" 0
 is "kept out, one Mac unprepared: the part ran on the other" "$(cat "$FAKE_HOSTS/studio/Library/Caches/topo-validate/logs/"*-topo_ui-mic/suites.txt 2>/dev/null | grep -c '^topo_ui:mic='):$(cat "$FAKE_HOSTS/laptop/Library/Caches/topo-validate/logs/"*-topo_ui-mic/suites.txt 2>/dev/null | grep -c '^topo_ui:mic=')" "1:0"
 grep -q "context=local/mic -f state=success -f description=the microphone part passed on studio;" "$GH_CALLS" && ok "kept out, one Mac unprepared: local/mic names the other" || fail "kept out, one Mac unprepared: $(grep local/mic "$GH_CALLS")"
+# The prepared one busy: the other takes the suites after the part meanwhile, and the part, which
+# nothing prepared ever took, ends the run on time with nothing posted.
+scratch away-prepared-busy Apps/Client/SettingsView.swift
+mkdir -p "$FAKE_HOSTS/studio/Library/Caches/topo-validate/slots/1"
+lockf -k "$FAKE_HOSTS/studio/Library/Caches/topo-validate/slots/1/lock" sh -c "echo \$\$ > '$work/away-prepared-busy/held'; exec sleep 60" &
+holder=$!
+for _ in $(seq 100); do [ -s "$work/away-prepared-busy/held" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+FAKE_UNPREPARED=laptop HOST_RETRY=0 LOCK_WAIT=4 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS="laptop studio" validate
+is "kept out, the prepared Mac busy: the other ran the rest, nothing posted" "$status:$(recorded suites):$(posted)" "2:topo_unit topo_ui:quiet others:"
+kill "$(cat "$work/away-prepared-busy/held")" "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 # A session that takes no window: the Mac cannot run it now, and is asked again.
 scratch away-no-window Apps/Client/SettingsView.swift
 FAKE_NO_WINDOW=1 HOST_RETRY=0 HOST_REFUSED_RETRY=0 LOCK_WAIT=3 TOPO_VALIDATE_HERE=off TOPO_VALIDATE_HOSTS=laptop validate
