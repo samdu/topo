@@ -145,7 +145,7 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertEqual(pictures.map(\.lastPathComponent), [oldFile.lastPathComponent], "a hub's preview wrote into the guest's home, or swept it")
         let named = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix(PreviewImages.prefix) }
         XCTAssertEqual(named.count, SurfacePresentation.families.count, reply.text)
-        for n in 1...named.count {
+        for n in named.indices.map({ $0 + 1 }) {
             XCTAssertTrue(named[n - 1].hasPrefix(PreviewImages.recordID(call: call, n: n).name + " | "), named[n - 1])
             let png = try await PreviewImages.fetch(call: call, n: n, from: phone, in: database)
             XCTAssertEqual(png?.prefix(4), Data([0x89, 0x50, 0x4e, 0x47]), "picture \(n) is no PNG")
