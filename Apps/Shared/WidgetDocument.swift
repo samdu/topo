@@ -778,6 +778,19 @@ indirect enum WidgetNode: Equatable, Sendable {
             var labels: [Label] = []
             /// A tick's length in points at each label, on the label's side of the plot; nil draws none.
             var ticks: Double?
+
+            /// The axis of a hidden chart: over its labels' span, or one either side of a lone
+            /// label, or 0 to 1 with none, so nothing of the range the values set is drawn.
+            var valueless: Axis {
+                var axis = self
+                let at = labels.map(\.at)
+                switch (at.min(), at.max()) {
+                case let (low?, high?) where high > low: (axis.min, axis.max) = (low, high)
+                case let (low?, _): (axis.min, axis.max) = (low - 1, low + 1)
+                default: (axis.min, axis.max) = (0, 1)
+                }
+                return axis
+            }
         }
 
         var series: [Series] = []
@@ -794,6 +807,11 @@ indirect enum WidgetNode: Equatable, Sendable {
             chart.series = []
             chart.band = nil
             chart.markers = []
+            // An axis's range is read from what the chart draws, so it is a value too: each is
+            // drawn over its labels' own span, which the document wrote, and its labels and ticks
+            // stand where they would whatever the values were.
+            chart.x = chart.x.valueless
+            chart.y = chart.y.valueless
             return chart
         }
     }

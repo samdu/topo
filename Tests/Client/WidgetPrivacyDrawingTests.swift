@@ -30,8 +30,20 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
         return data as Data
     }()
 
+    /// Another picture of the same size: other colours, another split.
+    static let other: Data = {
+        let renderer = ImageRenderer(content: VStack(spacing: 0) { Color.green; Color.yellow; Color.black }.frame(width: 40, height: 40))
+        renderer.scale = 1
+        let data = NSMutableData()
+        guard let image = renderer.cgImage,
+              let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return Data() }
+        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationFinalize(destination)
+        return data as Data
+    }()
+
     static func pixels(_ node: WidgetNode, redacted: Bool) throws -> [UInt8] {
-        let context = WidgetContext(slot: "private", revision: 1, family: .systemSmall, images: ["photo": photo], now: Date(timeIntervalSince1970: 0))
+        let context = WidgetContext(slot: "private", revision: 1, family: .systemSmall, images: ["photo": photo, "other": other], now: Date(timeIntervalSince1970: 0))
         let surface = Surface.drawn(node: node, context: context, tint: nil, tap: nil)
         // On the container's colour, as the extension draws it, so no picture is empty: a renderer
         // handed nothing to draw is no evidence of what a node hid.
@@ -111,6 +123,17 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
             chart.x.labels = [.init(at: 0, text: "06"), .init(at: 1, text: "24")]
             return .chart(chart)
         }
+        func ranged(_ top: Double) -> WidgetNode {
+            var chart = WidgetNode.Chart()
+            chart.series = [.init(points: [.init(x: 0, y: 0), .init(x: 1, y: top)])]
+            chart.y.max = top
+            chart.y.labels = [.init(at: 0.5, text: "0.5"), .init(at: 1, text: "1")]
+            chart.x.labels = [.init(at: 0, text: "06"), .init(at: 1, text: "24")]
+            return .chart(chart)
+        }
+        func toggle(_ on: Bool) -> WidgetNode {
+            .control(WidgetControl(kind: .toggle, id: "lights", label: [.text(.init(text: "Lights"))], action: .run(["home", "set", "x"]), on: on))
+        }
         let pairs: [(WidgetNode, WidgetNode)] = [
             (.gauge(.init(value: 0.8, label: "HR")), .gauge(.init(value: 0.2, label: "HR"))),
             (.gauge(.init(value: 0.8, style: .linear)), .gauge(.init(value: 0.2, style: .linear))),
@@ -122,6 +145,12 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
             // And which symbol a glyph is: locked or open.
             (.glyph(.init(symbol: "lock.fill")), .glyph(.init(symbol: "lock.open.fill"))),
             (.glyph(.init(symbol: "minus")), .glyph(.init(symbol: "rectangle.split.3x1.fill"))),
+            // Which picture an image is.
+            (.image(.init(name: "photo")), .image(.init(name: "other"))),
+            // A chart's range, which the reader takes from what it draws, moves its labels.
+            (ranged(1), ranged(4)),
+            // A toggle under a marked stack: on or off.
+            (.stack(.init(axis: .hstack, children: [toggle(true)])), .stack(.init(axis: .hstack, children: [toggle(false)]))),
             (.gauge(.init(value: 0.5, colour: .token(.signal))), .gauge(.init(value: 0.5, colour: .token(.highlight)))),
             (.progress(.init(value: 0.5, colour: .token(.signal))), .progress(.init(value: 0.5, colour: .token(.highlight)))),
             (.progress(.init(value: 0.5, thickness: 12, track: .token(.signal))), .progress(.init(value: 0.5, thickness: 12, track: .token(.highlight)))),

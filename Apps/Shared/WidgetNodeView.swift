@@ -369,14 +369,14 @@ struct WidgetNodeView: View {
             case (.toggle, .turn):
                 Toggle(isOn: control.on, intent: WatchCueIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                turningOn: !control.on)) { label(control) }
-                    .toggleStyle(WidgetSwitch())
+                    .toggleStyle(WidgetSwitch(hidden: hidden))
             case (_, .turn):
                 Button(intent: WatchCueIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
             case (.toggle, _):
                 Toggle(isOn: control.on, intent: WatchOpenIntent()) { label(control) }
-                    .toggleStyle(WidgetSwitch())
+                    .toggleStyle(WidgetSwitch(hidden: hidden))
             case (_, .open), (_, .run), (_, .request), (_, .url):
                 Button(intent: WatchOpenIntent()) { label(control) }
             }
@@ -393,17 +393,17 @@ struct WidgetNodeView: View {
             case (.toggle, .turn):
                 Toggle(isOn: control.on, intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                 turningOn: !control.on)) { label(control) }
-                    .toggleStyle(WidgetSwitch())
+                    .toggleStyle(WidgetSwitch(hidden: hidden))
             case (.toggle, _) where control.unlock:
                 Toggle(isOn: control.on, intent: WidgetUnlockedRunIntent(slot: context.slot, control: control.id,
                                                                         revision: context.revision, turningOn: !control.on)) {
                     label(control)
                 }
-                .toggleStyle(WidgetSwitch())
+                .toggleStyle(WidgetSwitch(hidden: hidden))
             case (.toggle, _):
                 Toggle(isOn: control.on, intent: WidgetRunIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                 turningOn: !control.on)) { label(control) }
-                    .toggleStyle(WidgetSwitch())
+                    .toggleStyle(WidgetSwitch(hidden: hidden))
             case (_, .turn):
                 Button(intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
@@ -760,6 +760,10 @@ enum ChartMarks {
 /// A toggle drawn in shapes: the system's switch is UIKit's, which draws on a widget and nowhere
 /// a test can render it. The state drawn is the document's `on`; the tap is the intent's.
 struct WidgetSwitch: ToggleStyle {
+    /// Under a private stack on a locked phone: the switch says neither on nor off, its knob
+    /// centred on the track's own colour and its state read out as nothing.
+    var hidden = false
+
     func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.isOn.toggle()
@@ -767,11 +771,12 @@ struct WidgetSwitch: ToggleStyle {
             HStack(spacing: 6) {
                 configuration.label
                 Capsule()
-                    .fill(configuration.isOn ? Theme.primary : Theme.border)
+                    .fill(configuration.isOn && !hidden ? Theme.primary : Theme.border)
                     .frame(width: 34, height: 20)
-                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    .overlay(alignment: hidden ? .center : configuration.isOn ? .trailing : .leading) {
                         Circle().fill(Theme.onPrimary).padding(2)
                     }
+                    .accessibilityHidden(hidden)
             }
         }
         .buttonStyle(.plain)
