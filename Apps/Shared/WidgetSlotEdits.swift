@@ -102,7 +102,8 @@ struct WidgetSlotEdits: Sendable {
         var notes = reading.notes
         var unchecked: [String] = []
         var unlocks: [String] = []
-        let advice = reading.advice.map { "advice: \($0)" }
+        var advice = reading.advice.map { "advice: \($0)" }
+        if let timeline = WidgetTimeline.advice(reading.document, now: Date()) { advice.append("advice: \(timeline)") }
         for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
             var unlock = control.unlock ? (control.action.unlockReason ?? "the document asks for it") : nil
             let verdict = await judge(control)
@@ -360,8 +361,15 @@ struct WidgetSlotEdits: Sendable {
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family), \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) of kept PNGs a slot,
     and a family's timeline archive, estimated, \(WidgetArchive.megabytes(WidgetArchive.budget)): WidgetKit draws past \(WidgetArchive.megabytes(WidgetArchive.ceiling)) a blank box. A mark or a
-    minutes text has the tree counted at \(WidgetArchive.entryLimit) entries, each drawn whole, so gauges (the heaviest node), chart lines and words beside
-    one count \(WidgetArchive.entryLimit) times over; what passes is cut with a note.
+    minutes text has the tree counted at \(WidgetArchive.entryLimit) entries, and each step one more up to \(WidgetArchive.entryLimit), each drawn whole, so gauges (the heaviest node), chart lines and words beside
+    one count that many times over, a node a step changes at its heaviest; what passes is cut with a note.
+    A document changes itself through the day with "timeline": up to \(WidgetDocument.stepLimit) steps {"at": ISO 8601, "set": {"ID": {fields}}}, at least
+    \(Int(WidgetDocument.stepSpacing / 60)) minutes apart and before "until", a step that sets nothing on the tree as written taking no place. From its "at" a step sets fields of each node whose "id" it names, read as that node's own
+    over the node as read, a field refused or clamped there drawn so; each step's fields add to those of the steps before it, the latest at or before a moment holding. A node's "id" is [a-z0-9-], one per family, the same id in another family
+    being the same node there. A step sets a text's text and colour; a glyph's symbol and colour; a gauge's value, min, max, label and
+    colour; a progress's value and colour; a shape's colour, width and height. Nothing else: not a date or a mark, an image or a control.
+    One timeline holds \(WidgetArchive.entryLimit) entries with the caret's and minutes' moments, the earliest kept; a step past them is drawn once WidgetKit
+    reloads the widget (about 40 to 70 times a day), and set says how far the first timeline reaches on an advice: line.
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
     {"kind": "run", "topo": [...]} runs any one topo call with no turn, judged at set by its tool's own reader;
     {"kind": "request", "method": "POST", "url": "http://…", "headers": {"Authorization": "${secret:NAME}"}, "body": "…"}
@@ -392,7 +400,7 @@ struct WidgetSlotEdits: Sendable {
             {"kind": "hstack", "spacing": 8, "children": [
               {"kind": "topo", "pose": "writing"},
               {"kind": "vstack", "alignment": "leading", "children": [
-                {"kind": "text", "text": "Good morning", "style": "headline", "colour": "primary"},
+                {"kind": "text", "id": "greeting", "text": "Good morning", "style": "headline", "colour": "primary"},
                 {"kind": "text", "text": "Updated", "date": "2030-06-15T12:00:00Z", "dateStyle": "relative", "style": "caption", "colour": "textMuted"}
               ]},
               {"kind": "spacer"},
@@ -447,7 +455,11 @@ struct WidgetSlotEdits: Sendable {
         "accessoryInline": {"kind": "hstack", "children": [
           {"kind": "glyph", "symbol": "sparkles"}, {"kind": "text", "text": "Topo"}
         ]}
-      }
+      },
+      "timeline": [
+        {"at": "2030-06-15T12:00:00Z", "set": {"greeting": {"text": "Good afternoon"}}},
+        {"at": "2030-06-15T18:00:00Z", "set": {"greeting": {"text": "Good evening", "colour": "secondary"}}}
+      ]
     }
     """#
 }

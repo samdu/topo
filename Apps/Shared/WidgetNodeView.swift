@@ -53,6 +53,10 @@ struct WidgetContext: Sendable {
     /// The moment the entry stands for: where a progress bar's caret is drawn in its window, and
     /// what a text's `minutes` are counted from.
     var now = Date()
+    /// What the family draws from each later moment a step of the document's timeline changes it
+    /// (`WidgetDocument.stages`), which `Surface.at` draws an entry with. The view draws the node
+    /// it is handed and reads none of these.
+    var stages: [WidgetStage] = []
     /// No entry comes after this one (the watch's Smart Stack card), so `minutes` would stand still:
     /// to a time still ahead it is drawn `relative`, which the system ticks.
     var standsAlone = false
