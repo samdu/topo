@@ -45,16 +45,23 @@ enum WidgetFit {
             found.append("the tree needs \(points(wants)) and has \(points(room)) inside the widget's margins; "
                 + (past > margin + tolerance ? "what is past the widget's edge is cut off" : "it runs into the margins the system keeps clear"))
         }
-        for text in recorder.texts where text.needs > text.has + tolerance {
+        // Layout reaches the nodes in its own order; they are said in the tree's.
+        for text in recorder.texts.sorted(by: { order($0.path, $1.path) }) where text.needs > text.has + tolerance {
             found.append("the text \(quoted(text.words)) (\(place(text.id, text.path))) is cut short: its words need \(Int(text.needs.rounded(.up))) pt of height and it has \(Int(text.has.rounded(.down)))")
         }
-        for image in recorder.images where image.has.width < 1 || image.has.height < 1 {
+        for image in recorder.images.sorted(by: { order($0.path, $1.path) }) where image.has.width < 1 || image.has.height < 1 {
             found.append("the image \(image.name) (at \(image.path)) is left no room")
         }
         if found.count > linesPerFamily {
             found = Array(found.prefix(linesPerFamily)) + ["and \(found.count - linesPerFamily) more"]
         }
         return found.map { "layout: \(family.rawValue): \($0)" }
+    }
+
+    /// Whether the node at `a` comes before the one at `b` in the tree: their places' indexes
+    /// compared as numbers, so `0.2` comes before `0.10`.
+    static func order(_ a: String, _ b: String) -> Bool {
+        a.split(separator: ".").map { Int($0) ?? 0 }.lexicographicallyPrecedes(b.split(separator: ".").map { Int($0) ?? 0 })
     }
 
     static func points(_ size: CGSize) -> String {
