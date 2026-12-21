@@ -423,7 +423,7 @@ struct WidgetSlotEdits: Sendable {
              "series": [{"points": [[6, 12], [12, 19], [18, 16], [24, 11]], "colour": "primary"},
                         {"points": [[6, 10], [12, 16], [18, 15], [24, 12]], "colour": "secondary", "width": 1, "dashed": true}],
              "band": {"points": [[6, 9, 14], [12, 14, 21], [18, 12, 19], [24, 8, 13]]},
-             "markers": [{"x": 6, "y": 12, "text": "12°", "colour": "signal"}],
+             "markers": [{"x": 12, "y": 19, "text": "19°", "colour": "signal"}],
              "x": {"labels": [{"at": 6, "text": "06"}, {"at": 12, "text": "12"}, {"at": 18, "text": "18"}, {"at": 24, "text": "24"}], "ticks": true},
              "y": {"min": 5, "max": 25}}
           ]
@@ -451,8 +451,8 @@ struct WidgetSlotEdits: Sendable {
         ]}
       },
       "timeline": [
-        {"at": "2030-06-15T12:00:00Z", "set": {"greeting": {"text": "Good afternoon"}, "temp": {"markers": [{"x": 12, "y": 19, "text": "19°", "colour": "signal"}]}}},
-        {"at": "2030-06-15T18:00:00Z", "set": {"greeting": {"text": "Good evening", "colour": "secondary"}, "temp": {"markers": [{"x": 18, "y": 16, "text": "16°", "colour": "signal"}]}}}
+        {"at": "2030-06-15T12:00:00Z", "set": {"greeting": {"text": "Good afternoon"}, "temp": {"markers": [{"x": 18, "y": 16, "text": "16°", "colour": "signal"}]}}},
+        {"at": "2030-06-15T18:00:00Z", "set": {"greeting": {"text": "Good evening", "colour": "secondary"}, "temp": {"markers": [{"x": 24, "y": 11, "text": "11°", "colour": "signal"}]}}}
       ]
     }
     """#
