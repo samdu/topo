@@ -110,6 +110,8 @@ expected=(
   'scripts/tests/hub-release-test.sh scripts'
   'scripts/hub-mind.sh scripts'
   'scripts/tests/hub-mind-test.sh scripts'
+  'scripts/hub-preview-measure.sh scripts'
+  'scripts/tests/hub-preview-measure-test.sh scripts'
   'scripts/review-verdicts.sh scripts'
   'scripts/tests/review-verdict-test.sh scripts'
   'scripts/review-lib.sh scripts'
