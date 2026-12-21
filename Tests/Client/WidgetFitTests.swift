@@ -73,6 +73,8 @@ final class WidgetFitTests: XCTestCase {
         // A screen the table does not list, turned, takes the row of the widest it lists no wider.
         XCTAssertEqual(WidgetPreview.families(on: CGSize(width: 874, height: 402)).first?.size, CGSize(width: 158, height: 158))
         XCTAssertEqual(WidgetPreview.families(on: CGSize(width: 300, height: 600)).first?.size, CGSize(width: 148, height: 148))
+        // No screen to read, the smallest row.
+        XCTAssertEqual(WidgetPreview.families(on: .zero).first?.size, CGSize(width: 148, height: 148))
     }
 
     /// Past four lines a family says how many more there are.

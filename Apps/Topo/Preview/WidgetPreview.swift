@@ -52,9 +52,11 @@ enum WidgetPreview {
         return zip(titles, row.sizes).map { ($0.family, $1, $0.title) }
     }
 
-    /// This phone's screen, in points; the references' where there is no window scene.
+    /// This phone's screen, in points; none where there is no window scene, which
+    /// `families(on:)` takes as the table's smallest row, so a widget is never laid out larger
+    /// than it may be.
     @MainActor static var screen: CGSize {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size ?? reference
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size ?? .zero
     }
 
     /// The margins the system puts round a home-screen widget's content, which it draws inside;
