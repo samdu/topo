@@ -149,6 +149,33 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(store.notes(slot: "demo"), [advice])
     }
 
+    /// Steps past what the first timeline holds are set as written, with status 0 and an advice
+    /// line saying how far that timeline reaches and that the rest waits on WidgetKit's reloads,
+    /// which the slot's notes keep; a step the reader refuses is said as refused, the rest written.
+    /// Both minds' `set` say this, since both call here.
+    func testStepsPastTheFirstTimelineAreAdvised() async throws {
+        let told = Told()
+        let start = Date().addingTimeInterval(3600)
+        let steps = (0..<40).map { #"{"at": "\#(WidgetReader.dates.string(from: start + Double($0) * 1800))", "set": {"t": {"text": "s\#($0)"}}}"# }
+        let document = #"{"version": 1, "families": {"systemSmall": {"kind": "text", "id": "t", "text": "base"}}, "timeline": [\#(steps.joined(separator: ", "))]}"#
+        let reply = await edits(told).set("demo", document) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let lines = reply.text.split(separator: "\n").map(String.init)
+        let advice = try XCTUnwrap(lines.first { $0.hasPrefix("advice: timeline: ") }, reply.text)
+        let reach = WidgetReader.dates.string(from: start + 30 * 1800)
+        XCTAssertTrue(advice.contains("its steps run to \(WidgetReader.dates.string(from: start + 39 * 1800))"), advice)
+        XCTAssertTrue(advice.contains("systemSmall's first, with its caret's and minutes' moments, reaches \(reach)"), advice)
+        XCTAssertEqual(store.notes(slot: "demo"), [advice])
+        XCTAssertEqual(store.read(slot: "demo")?.document.steps.count, 40)
+
+        let few = #"{"version": 1, "families": {"systemSmall": {"kind": "text", "id": "t", "text": "base"}}, "timeline": [\#(steps[0]), {"at": "never", "set": {"t": {"text": "x"}}}]}"#
+        let refused = await edits(told).set("other", few) { _ in .ok }
+        XCTAssertEqual(refused.status, ToolReply.refused, refused.text)
+        XCTAssertTrue(refused.text.contains("refused: timeline[1].at is not an ISO 8601 date and time, and the step was dropped"), refused.text)
+        XCTAssertFalse(refused.text.contains("advice:"), refused.text)
+        XCTAssertEqual(store.read(slot: "other")?.document.steps.count, 1)
+    }
+
     /// A run the judge finds sensitive keeps its call and asks for unlock, said with status 0, as
     /// does a request, which asks whatever the judge says; the kept document carries it.
     func testAnUnlockIsSaidAndKept() async throws {
