@@ -396,7 +396,7 @@ final class PhoneSurfacesTests: XCTestCase {
     func testTheSlotLimitCountsTheHubsSlots() async throws {
         for index in 0..<WidgetDocument.slotLimit { try await saves("hub-\(index)", "slot \(index)") }
         await cache().fetch()
-        let reply = await Self.set(WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }), "one-more", "one more")
+        let reply = await Self.set(WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }, layout: .skipped), "one-more", "one more")
         XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
         XCTAssertNil(store.read(slot: "one-more"))
     }

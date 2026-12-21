@@ -1,0 +1,122 @@
+import SwiftUI
+import XCTest
+@testable import Topo
+
+/// The layout check (docs/widgets.md, *The layout check*): a document laid out in each family the
+/// preview draws, at this phone's sizes, through the extension's own presentation, says what does
+/// not fit, and the probes it lays the tree out with leave every pixel where it was.
+@MainActor
+final class WidgetFitTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_793_580_360)
+
+    private func document(_ json: String) throws -> WidgetDocument {
+        let reading = WidgetDocument.read(json, from: .mind)
+        guard case .read = reading.state else { throw XCTSkip("unread: \(json)") }
+        return reading.document
+    }
+
+    private func advice(_ json: String, screen: CGSize = WidgetPreview.reference) throws -> [String] {
+        try XCTUnwrap(WidgetFit.advice(try document(json), slot: "fit", at: now, screen: screen,
+                                       images: { $0 == "photo" ? WidgetSnapshotTests.photo : nil }))
+    }
+
+    private func said(_ lines: [String], _ family: WidgetFamilyName) -> [String] {
+        lines.filter { $0.hasPrefix("layout: \(family.rawValue): ") }
+    }
+
+    private static func small(_ children: String, spacing: Int? = nil) -> String {
+        let spaced = spacing.map { #", "spacing": \#($0)"# } ?? ""
+        return #"{"families": {"systemSmall": {"kind": "vstack"\#(spaced), "children": [\#(children)]}}}"#
+    }
+
+    private static func bar(_ height: Int) -> String { #"{"kind": "shape", "shape": "rectangle", "height": \#(height)}"# }
+
+    /// Mutant: the root's probe telling the recorder nothing.
+    func testATreeTallerThanItsFamilyIsSaid() throws {
+        let lines = try advice(#"{"families": {"default": {"kind": "vstack", "children": [\#(Self.bar(200))]}}}"#)
+        // A small widget has 138 points inside its margins, a large one 350.
+        let small = said(lines, .systemSmall)
+        XCTAssertEqual(small.count, 1, lines.joined(separator: "\n"))
+        XCTAssertTrue(small.first?.contains("the tree needs 138×200 pt and has 138×138 pt inside the widget's margins") == true,
+                      lines.joined(separator: "\n"))
+        XCTAssertEqual(said(lines, .systemMedium).count, 1, lines.joined(separator: "\n"))
+        XCTAssertEqual(said(lines, .systemLarge), [], "a tree that fits the large widget was said not to")
+    }
+
+    /// Mutant: the text's probe telling the recorder nothing.
+    func testATextCutShortIsSaid() throws {
+        let lines = try advice(Self.small("""
+            {"kind": "text", "text": "Short", "lines": 1},
+            {"kind": "text", "id": "headline", "text": "A sentence far too long to sit on one line of a small widget", "lines": 1},
+            {"kind": "text", "text": "Supercalifragilisticexpialidocious", "style": "title", "lines": 1}
+            """))
+        let small = said(lines, .systemSmall)
+        XCTAssertEqual(small.count, 2, lines.joined(separator: "\n"))
+        XCTAssertTrue(small.first?.contains(#"the text "A sentence far too long t…" (id headline, at 0.1) is cut short"#) == true, small.joined(separator: "\n"))
+        XCTAssertTrue(small.last?.contains(#"the text "Supercalifragilisticexpia…" (at 0.2) is cut short"#) == true, small.joined(separator: "\n"))
+        XCTAssertEqual(lines.count, small.count, "a family the document does not fill was laid out")
+    }
+
+    /// Mutant: the image's probe telling the recorder nothing.
+    func testAnImageLeftNoRoomIsSaid() throws {
+        let lines = try advice(Self.small(Self.bar(138) + #", {"kind": "image", "name": "photo"}"#, spacing: 0))
+        XCTAssertEqual(lines, ["layout: systemSmall: the image photo (at 0.1) is left no room"])
+    }
+
+    /// Mutant: every phone laid out at the reference phone's sizes.
+    func testAPhoneIsLaidOutAtItsOwnSizes() throws {
+        let fits = Self.small(Self.bar(120))
+        XCTAssertEqual(try advice(fits), [], "120 points were said not to fit the 138 inside a 170-point widget")
+        let smaller = try advice(fits, screen: CGSize(width: 375, height: 667))
+        XCTAssertEqual(smaller.count, 1, smaller.joined(separator: "\n"))
+        XCTAssertTrue(smaller.first?.contains("and has 116×116 pt") == true, smaller.joined(separator: "\n"))
+        // A screen the table does not list, turned, takes the row of the widest it lists no wider.
+        XCTAssertEqual(WidgetPreview.families(on: CGSize(width: 874, height: 402)).first?.size, CGSize(width: 158, height: 158))
+        XCTAssertEqual(WidgetPreview.families(on: CGSize(width: 300, height: 600)).first?.size, CGSize(width: 148, height: 148))
+    }
+
+    /// Past four lines a family says how many more there are.
+    func testAFamilySaysAtMostFourLines() throws {
+        let long = #"{"kind": "text", "text": "A sentence far too long to sit on one line", "lines": 1}"#
+        let lines = try advice(Self.small(Array(repeating: long, count: 6).joined(separator: ", "), spacing: 0))
+        XCTAssertEqual(lines.count, WidgetFit.linesPerFamily + 1, lines.joined(separator: "\n"))
+        XCTAssertEqual(lines.last, "layout: systemSmall: and 2 more")
+    }
+
+    /// `topo widget example`, the document the mind starts from, fits every family it fills.
+    func testTheExampleFits() throws {
+        XCTAssertEqual(try advice(WidgetSlotEdits.example), [])
+    }
+
+    /// Mutant: a probe that lays its view out otherwise (its alignment guides left to the
+    /// default, or the room it was given proposed to the text unbounded).
+    func testTheProbesMoveNoPixel() throws {
+        let baseline = try document(#"""
+        {"families": {"default": {"kind": "vstack", "children": [
+          {"kind": "hstack", "alignment": "firstTextBaseline", "children": [
+            {"kind": "text", "text": "Big", "style": "largeTitle"}, {"kind": "text", "text": "small words that wrap a while", "style": "caption2"}]},
+          {"kind": "image", "name": "photo"},
+          {"kind": "text", "text": "A sentence far too long to sit on one line of a widget", "lines": 1}]}}}
+        """#)
+        var documents = try WidgetPreview.referenceFamilies.map { try WidgetSnapshotTests.fixture($0.family) }
+        documents.append(baseline)
+        let images: (String) -> Data? = { $0 == "photo" ? WidgetSnapshotTests.photo : nil }
+        for document in documents {
+            for (family, size, _) in WidgetPreview.referenceFamilies {
+                guard let surface = SurfaceProvider.surface(document: document, slot: "fit", family: family, at: now, images: images) else { continue }
+                let recorder = WidgetFitRecorder()
+                let probed = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }.environment(\.widgetFit, recorder)
+                let plain = try pixels(WidgetPreview.frame(SurfacePresentation(surface: surface), surface: surface, family: family, size: size, appearance: .light))
+                let measured = try pixels(WidgetPreview.frame(probed, surface: surface, family: family, size: size, appearance: .light))
+                XCTAssertEqual(plain, measured, "\(family.rawValue): the probes moved a pixel")
+                XCTAssertNotNil(recorder.tree, "\(family.rawValue): the probes were not laid out")
+            }
+        }
+    }
+
+    private func pixels(_ view: some View) throws -> [UInt8] {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        return WidgetSnapshotTests.pixels(try XCTUnwrap(renderer.cgImage))
+    }
+}

@@ -116,6 +116,7 @@ struct HubWidgetTool: Tool {
         return WidgetSlotEdits(store: store,
                                expect: { slots, owed in try await MainActor.run { for slot in slots { try writes.expect(owed, slot: slot) } } },
                                changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
+                               layout: .unchecked(WidgetSlotEdits.onAMac),
                                unexpect: { slots in await MainActor.run { for slot in slots { writes.unexpect(slot: slot) } } })
     }
 

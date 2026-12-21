@@ -48,6 +48,8 @@ struct WidgetSlotEdits: Sendable {
     let store: SurfaceStore
     let expect: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async throws -> Void
     let changed: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async -> Void
+    /// How a document's layout is checked as it is judged (docs/widgets.md, *The layout check*).
+    let layout: LayoutCheck
     /// Told the slots `expect` was told of whose write was not made: each owes what it owed before,
     /// so the copy the write would have replaced is never sent.
     var unexpect: @Sendable (_ slots: [String]) async -> Void = { _ in }
@@ -68,6 +70,19 @@ struct WidgetSlotEdits: Sendable {
 
     // MARK: Set
 
+    /// How `judge` checks a document's layout: on the phone, laid out as the extension draws it
+    /// (`WidgetFit`), each line it gives said as `advice:`, and nil said as unchecked; on a Mac,
+    /// which does not draw the phone's widgets, said as unchecked with why; in a test of
+    /// something else, not at all.
+    enum LayoutCheck: Sendable {
+        case check(@Sendable (_ document: WidgetDocument, _ slot: String) async -> [String]?)
+        case unchecked(String)
+        case skipped
+    }
+
+    static let unlaid = "the phone could not lay it out"
+    static let onAMac = "a Mac does not draw the phone's widgets, so it was not laid out; the phone's topo widget set and preview lay a document out at its widget sizes"
+
     /// A document as `set` judged it, before anything is written: the document as it would be kept
     /// (a refused `run` rewritten to open Topo, a sensitive one's `unlock` set), the reader's and
     /// the judge's notes, the runs left unchecked and the controls that ask for unlock.
@@ -77,6 +92,8 @@ struct WidgetSlotEdits: Sendable {
         var unchecked: [String]
         var advice: [String]
         var unlocks: [String]
+        /// What the layout check said: `advice:` lines, or one `unchecked:` line.
+        var layout: [String] = []
     }
 
     enum Judging {
@@ -120,7 +137,14 @@ struct WidgetSlotEdits: Sendable {
             }
             if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
         }
-        return .judged(Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks))
+        let laidOut: [String]
+        switch layout {
+        case .check(let check):
+            laidOut = await check(document, slot).map { $0.map { "advice: \($0)" } } ?? ["unchecked: layout: \(Self.unlaid)"]
+        case .unchecked(let why): laidOut = ["unchecked: layout: \(why)"]
+        case .skipped: laidOut = []
+        }
+        return .judged(Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks, layout: laidOut))
     }
 
     /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
@@ -132,7 +156,8 @@ struct WidgetSlotEdits: Sendable {
         case .answered(let reply): return reply
         case .judged(let done): judged = done
         }
-        let (document, notes, unchecked, advice, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.advice, judged.unlocks)
+        let (document, notes, unchecked, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.unlocks)
+        let advice = judged.advice + judged.layout
         if let refused = await expecting([slot], .whole) { return refused }
         let revision: Int
         do {

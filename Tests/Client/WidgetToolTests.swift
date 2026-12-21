@@ -143,6 +143,19 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertFalse(good.text.contains("unchecked"), good.text)
     }
 
+    /// The layout check's advice at `set`, kept in the slot's notes (docs/widgets.md, *The layout
+    /// check*). Mutant: the phone's slot edits made with no check (`.skipped`).
+    func testSetSaysWhatDoesNotFit() async throws {
+        var tool = try await tool(loaded: false)
+        tool.screen = { WidgetPreview.reference }
+        let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 200}]}}}"#
+        let reply = await tool.run(["set", "demo", tall])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let line = "advice: layout: systemSmall: the tree needs 138×200 pt and has 138×138 pt inside the widget's margins; what is past it is cut off"
+        XCTAssertTrue(reply.text.contains(line), reply.text)
+        XCTAssertTrue(store.notes(slot: "demo").contains(line), store.notes(slot: "demo").joined(separator: "\n"))
+    }
+
     func testRunActionUncheckedWithoutHome() async throws {
         let tool = try await tool(loaded: false)
         let reply = await tool.run(["set", "demo", Self.document(Self.button("fan", ["home", "set", "Attic fan", "power", "on"]))])

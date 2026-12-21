@@ -7,15 +7,55 @@ import WidgetKit
 /// one `PreviewSheet.Tile` a family the document fills.
 enum WidgetPreview {
     /// Each family's size in points, on the phone the references are drawn for
-    /// (`WidgetSnapshotTests`), and what the caption calls it.
-    static let families: [(family: WidgetFamilyName, size: CGSize, title: String)] = [
-        (.systemSmall, CGSize(width: 170, height: 170), "Home Screen, small"),
-        (.systemMedium, CGSize(width: 364, height: 170), "Home Screen, medium"),
-        (.systemLarge, CGSize(width: 364, height: 382), "Home Screen, large"),
-        (.accessoryCircular, CGSize(width: 76, height: 76), "Lock Screen, circular"),
-        (.accessoryRectangular, CGSize(width: 172, height: 76), "Lock Screen, rectangular"),
-        (.accessoryInline, CGSize(width: 257, height: 26), "Lock Screen, inline"),
+    /// (`WidgetSnapshotTests`, a 430-point screen), and what the caption calls it.
+    static let referenceFamilies = families(on: reference)
+
+    /// The screen the references are drawn for.
+    static let reference = CGSize(width: 430, height: 932)
+
+    /// What the caption calls each family, in the order the pictures are drawn.
+    static let titles: [(family: WidgetFamilyName, title: String)] = [
+        (.systemSmall, "Home Screen, small"), (.systemMedium, "Home Screen, medium"), (.systemLarge, "Home Screen, large"),
+        (.accessoryCircular, "Lock Screen, circular"), (.accessoryRectangular, "Lock Screen, rectangular"),
+        (.accessoryInline, "Lock Screen, inline"),
     ]
+
+    /// The widget sizes of each iPhone screen, in points, portrait: Apple's table (Human Interface
+    /// Guidelines, *Widgets*, *Specifications*), in the families' order, less its 320-point
+    /// screen, which has no lock-screen widgets.
+    static let sizes: [(screen: CGSize, sizes: [CGSize])] = [
+        row(430, 932, [(170, 170), (364, 170), (364, 382), (76, 76), (172, 76), (257, 26)]),
+        row(428, 926, [(170, 170), (364, 170), (364, 382), (76, 76), (172, 76), (257, 26)]),
+        row(414, 896, [(169, 169), (360, 169), (360, 379), (76, 76), (160, 72), (248, 26)]),
+        row(414, 736, [(159, 159), (348, 157), (348, 357), (76, 76), (170, 76), (248, 26)]),
+        row(393, 852, [(158, 158), (338, 158), (338, 354), (72, 72), (160, 72), (234, 26)]),
+        row(390, 844, [(158, 158), (338, 158), (338, 354), (72, 72), (160, 72), (234, 26)]),
+        row(375, 812, [(155, 155), (329, 155), (329, 345), (72, 72), (157, 72), (225, 26)]),
+        row(375, 667, [(148, 148), (321, 148), (321, 324), (68, 68), (153, 68), (225, 26)]),
+        row(360, 780, [(155, 155), (329, 155), (329, 345), (72, 72), (157, 72), (225, 26)]),
+    ]
+
+    private static func row(_ width: CGFloat, _ height: CGFloat, _ sizes: [(CGFloat, CGFloat)]) -> (screen: CGSize, sizes: [CGSize]) {
+        (CGSize(width: width, height: height), sizes.map { CGSize(width: $0.0, height: $0.1) })
+    }
+
+    /// Each family's size on a phone whose screen is `screen` points, either way up, and what the
+    /// caption calls it: the table's row for that screen, or for one it does not list, the row of
+    /// the widest screen listed no wider and no taller than it, and the smallest row past them
+    /// all, so a tile is never drawn larger than the table has it on a smaller screen.
+    static func families(on screen: CGSize) -> [(family: WidgetFamilyName, size: CGSize, title: String)] {
+        let upright = CGSize(width: min(screen.width, screen.height), height: max(screen.width, screen.height))
+        let row = sizes.first { $0.screen == upright }
+            ?? sizes.filter { $0.screen.width <= upright.width && $0.screen.height <= upright.height }
+                .max { ($0.screen.width, $0.screen.height) < ($1.screen.width, $1.screen.height) }
+            ?? sizes.min { $0.sizes[0].width < $1.sizes[0].width }!
+        return zip(titles, row.sizes).map { ($0.family, $1, $0.title) }
+    }
+
+    /// This phone's screen, in points; the references' where there is no window scene.
+    @MainActor static var screen: CGSize {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size ?? reference
+    }
 
     /// The margins the system puts round a home-screen widget's content, which it draws inside;
     /// a lock-screen family has none.
@@ -63,14 +103,15 @@ enum WidgetPreview {
             .environment(\.colorScheme, appearance.scheme)
     }
 
-    /// The tiles for `document` as slot `slot` at `now`, its images read by `images`, and the
-    /// families it does not fill.
-    static func tiles(_ document: WidgetDocument, slot: String, at now: Date, appearance: PreviewSheet.Appearance,
+    /// The tiles for `document` as slot `slot` at `now` on a phone whose screen is `screen`
+    /// points, at that phone's sizes, its images read by `images`, and the families it does not
+    /// fill.
+    static func tiles(_ document: WidgetDocument, slot: String, at now: Date, screen: CGSize, appearance: PreviewSheet.Appearance,
                       images: (String) -> Data?) -> (tiles: [PreviewSheet.Tile], unfilled: [WidgetFamilyName]) {
         let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
         var tiles: [PreviewSheet.Tile] = []
         var unfilled: [WidgetFamilyName] = []
-        for (family, size, title) in families where offered.contains(family) {
+        for (family, size, title) in families(on: screen) where offered.contains(family) {
             guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: now, images: images),
                   case .drawn(let node, _, _, _) = surface else {
                 unfilled.append(family)
@@ -93,7 +134,7 @@ enum WidgetPreview {
     /// through `SurfaceProvider`), a family's own or the default's.
     static func missingImages(_ document: WidgetDocument, at date: Date, images: (String) -> Data?) -> [String] {
         var names: [String] = []
-        for (family, _, _) in families {
+        for (family, _) in titles {
             document.tree(for: family, at: date)?.walk { node in
                 if case .image(let image) = node, !names.contains(image.name), images(image.name) == nil { names.append(image.name) }
             }

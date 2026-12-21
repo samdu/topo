@@ -155,6 +155,17 @@ final class WidgetPreviewTests: XCTestCase {
     /// Review Focus 2: the images said to be missing are those the tiles draw at the preview's
     /// moment, a step's node in its id's place, as `SurfaceProvider` draws them. Mutant: the walk
     /// over `tree(for:)`, the tree before any step.
+    /// A preview is drawn at this phone's sizes, and says what of it does not fit there. Mutants:
+    /// the tiles drawn at the reference phone's sizes; the layout's lines left out of the answer.
+    func testDrawsAtThePhonesSizesAndSaysTheLayout() async throws {
+        var made = tool(store())
+        made.screen = { CGSize(width: 375, height: 667) }
+        let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 120}]}}}"#
+        let reply = await run(made, ["preview", "fit", tall])
+        XCTAssertTrue(reply.text.contains("148×148 pt"), reply.text)
+        XCTAssertTrue(reply.text.contains("advice: layout: systemSmall: the tree needs 116×120 pt and has 116×116 pt"), reply.text)
+    }
+
     func testMissingImagesAreTheDrawnTrees() throws {
         let now = Date()
         var document = WidgetDocument.read(#"""
