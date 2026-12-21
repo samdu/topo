@@ -354,6 +354,9 @@ struct WidgetSlotEdits: Sendable {
     A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
     Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them.
     Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, chart, topo, spacer, divider, button, toggle, link.
+    A zstack lays its children over each other. A glyph is {"kind": "glyph", "symbol": an SF Symbol, "size": 8 to 64, "colour": …};
+    a gauge {"kind": "gauge", "value": …, "min": …, "max": …, "label": "°C", "style": "circular"|"circularCapacity"|"linear",
+    "colour": …}; a progress {"kind": "progress", "value": 0 to 1, "colour": …}, a bar.
     A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
     that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say. Its
     "thickness" (1 to 32 points) and "track" (the colour of the part not filled) style the bar; make the track
@@ -425,16 +428,6 @@ struct WidgetSlotEdits: Sendable {
               {"kind": "image", "name": "photo", "fit": "fill", "corner": 8}
             ]},
             {"kind": "divider"},
-            {"kind": "hstack", "spacing": 8, "children": [
-              {"kind": "shape", "shape": "capsule", "colour": "highlight", "width": 4, "height": 24},
-              {"kind": "zstack", "children": [
-                {"kind": "glyph", "symbol": "circle.fill", "colour": "surface", "size": 24},
-                {"kind": "glyph", "symbol": "sun.max.fill", "colour": "highlight", "size": 18}
-              ]},
-              {"kind": "gauge", "value": 18, "min": 0, "max": 30, "label": "°C", "style": "circularCapacity"},
-              {"kind": "progress", "value": 0.4, "colour": "signal", "thickness": 5, "track": "border",
-               "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
-            ]},
             {"kind": "hstack", "spacing": 8, "children": [
               {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}],
                "action": {"kind": "turn", "say": "hi from the widget"}},

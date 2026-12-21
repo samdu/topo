@@ -117,9 +117,13 @@ final class WidgetFitTests: XCTestCase {
         // 150 points of a small widget's 138 run 6 into each 16-point margin.
         let lines = try advice(Self.small(Self.bar(150)))
         XCTAssertEqual(lines, ["layout: systemSmall: the tree needs 138×150 pt and has 138×138 pt inside the widget's margins; it runs into the margins the system keeps clear"])
-        // `topo widget example`, the document the mind starts from, is never cut off.
-        let example = try advice(WidgetSlotEdits.example)
-        XCTAssertFalse(example.contains { $0.contains("cut") }, example.joined(separator: "\n"))
+    }
+
+    /// `topo widget example`, the document the mind starts from, fits every family it fills on
+    /// the largest phone and on the smallest, so the check says nothing of it.
+    func testTheExampleFits() throws {
+        XCTAssertEqual(try advice(WidgetSlotEdits.example), [])
+        XCTAssertEqual(try advice(WidgetSlotEdits.example, screen: CGSize(width: 375, height: 667)), [])
     }
 
     /// Mutant: the text's probe sized by its words with no line limit, as the hidden copy is.
