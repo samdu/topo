@@ -1276,6 +1276,60 @@ extension WidgetDocumentTests {
         XCTAssertEqual(runs.filter { $0.hasPrefix("timeline[1].set.c.x runs ") }.count, 1, "\(runs)")
     }
 
+    /// A chart step's bad fields are refused as the tree's are, each under the step's own path and
+    /// again under a later step that sets them again, and the kept copy draws what was taken.
+    func testAChartStepsBadFieldsAreSaidUnderEachStep() throws {
+        // Nine markers, the first with an x that is not a number.
+        let nine = #"[{"x": "a", "y": 1}, "# + (1..<9).map { #"{"x": \#($0), "y": 1}"# }.joined(separator: ", ") + "]"
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[0, 0], [10, 10]]}]}}"#, #"""
+        [{"at": "\#(at(0))", "set": {"c": {"series": [{"points": [[0, 0], [5], [1e10, 1], [10, 10]]}], "band": {"points": [[0, 5, 1], [2, 1, 3], [10, 1, 3]]}, "markers": \#(nine)}}},
+         {"at": "\#(at(10))", "set": {"c": {"markers": \#(nine)}}}]
+        """#)
+        let notes = reading.notes
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.c.series[0].points ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.c.band.points ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.c.markers has 9") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.c.markers has 9") }, "a later step's own refusal went unsaid: \(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.c.markers[0] has an x or a y") }, "a later step's own nested refusal went unsaid: \(notes)")
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, [])
+        for minute in [0, 10] {
+            XCTAssertEqual(kept.document.tree(for: .systemSmall, at: moment(minute)), reading.document.tree(for: .systemSmall, at: moment(minute)), "at \(minute)")
+        }
+        guard case .chart(let chart)? = reading.document.tree(for: .systemSmall, at: moment(0)) else { return XCTFail("not a chart") }
+        XCTAssertEqual(chart.series.first?.points.count, 2)
+        XCTAssertEqual(chart.band?.spans.count, 2)
+        XCTAssertEqual(chart.markers.count, WidgetDocument.markLimit - 1)
+    }
+
+    /// A chart a step fills with points is charged at that step: the room that holds the chart as
+    /// written cuts it when a step's series would not fit, and the steps go with it.
+    func testAChartIsChargedAtItsHeaviestStep() throws {
+        let gauge = #"{"kind": "gauge", "value": 0.4}"#
+        let body = #"{"kind": "vstack", "children": [\#(Array(repeating: gauge, count: 25).joined(separator: ", ")), {"kind": "chart", "id": "c", "series": [{"points": [[0, 0], [99, 5]]}]}]}"#
+        let line = (0..<WidgetDocument.pointLimit).map { WidgetNode.Chart.Point(x: Double($0), y: Double($0 % 7)) }
+        let heavyChart = WidgetNode.Chart(series: Array(repeating: .init(points: line), count: WidgetDocument.seriesLimit))
+        let lightChart = WidgetNode.Chart(series: [.init(points: [.init(x: 0, y: 0), .init(x: 99, y: 5)])], markers: [.init(at: .init(x: 1, y: 1))])
+        let left = WidgetArchive.room(entries: WidgetArchive.entryLimit, images: false) - WidgetArchive.stack - 25 * WidgetArchive.cost(.gauge(.init(value: 0)))
+        XCTAssertGreaterThanOrEqual(left, WidgetArchive.cost(.chart(lightChart)))
+        XCTAssertLessThan(left, WidgetArchive.cost(.chart(heavyChart)))
+        let series = "[" + Array(repeating: #"{"points": [\#(line.map { "[\(Int($0.x)), \(Int($0.y))]" }.joined(separator: ", "))]}"#, count: WidgetDocument.seriesLimit).joined(separator: ", ") + "]"
+        func steps(heavy: Bool) -> String {
+            "[" + (0..<31).map { index in
+                let fields = heavy && index == 7 ? #"{"series": \#(series)}"# : #"{"markers": [{"x": 1, "y": 1}]}"#
+                return #"{"at": "\#(at(index * 5))", "set": {"c": \#(fields)}}"#
+            }.joined(separator: ", ") + "]"
+        }
+        let heavy = document(#"{"systemLarge": \#(body)}"#, steps(heavy: true))
+        XCTAssertEqual(try children(tree(heavy, .systemLarge)).count, 25, "\(heavy.notes)")
+        XCTAssertTrue(heavy.notes.contains { $0.hasPrefix("families.systemLarge.children[25] is cut") && $0.contains("32 entries, for its steps,") }, "\(heavy.notes)")
+        XCTAssertEqual(heavy.document.steps, [], "a cut chart kept its steps")
+        let light = document(#"{"systemLarge": \#(body)}"#, steps(heavy: false))
+        XCTAssertEqual(light.notes, [])
+        XCTAssertEqual(try children(tree(light, .systemLarge)).count, 26)
+        XCTAssertEqual(light.document.steps.count, 31)
+    }
+
     /// Steps add up: what an earlier step set stands under a later one that sets other fields.
     func testStepsAddUp() throws {
         let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#,
