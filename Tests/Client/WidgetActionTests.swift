@@ -661,6 +661,73 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(made.policy, .after(try XCTUnwrap(made.entries.last).date))
     }
 
+    /// The words of the one text a timeline's entry draws, in whatever stack holds it.
+    private func words(_ entry: SurfaceEntry) -> String {
+        guard case .drawn(let node, _, _, _) = entry.surface else { return "not drawn" }
+        var found: [String] = []
+        node.walk { if case .text(let text) = $0, text.id == "t" { found.append(text.text) } }
+        return found.joined(separator: "|")
+    }
+
+    /// Every entry draws the step that holds at its own moment, a caret's and `until`'s included:
+    /// the step already come at now, each later step from its own entry, which the timeline makes
+    /// beside the caret's, and the default past `until`.
+    func testEveryEntryDrawsTheStepAtItsMoment() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let dates = WidgetReader.dates
+        func at(_ minutes: Double) -> String { dates.string(from: now + minutes * 60) }
+        let text = #"""
+        {"until": "\#(at(50))", "families": {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "text", "id": "t", "text": "base"},
+          {"kind": "progress", "value": 0.4, "mark": {"from": "\#(at(-60))", "to": "\#(at(120))"}}]}},
+         "timeline": [{"at": "\#(at(-10))", "set": {"t": {"text": "a"}}},
+                      {"at": "\#(at(12))", "set": {"t": {"text": "b"}}},
+                      {"at": "\#(at(31))", "set": {"t": {"text": "c"}}},
+                      {"at": "\#(at(49.5))", "set": {"t": {"text": "d"}}}]}
+        """#
+        try store.write(WidgetDocument.read(text).document, slot: "demo")
+        let timeline = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: now, store: store)
+        let minutes = timeline.entries.map { $0.date.timeIntervalSince(now) / 60 }
+        XCTAssertEqual(minutes, [0, 5, 10, 12, 15, 20, 25, 30, 31, 35, 40, 45, 49.5, 50])
+        for entry in timeline.entries.dropLast() {
+            let at = entry.date.timeIntervalSince(now) / 60
+            let expected = at >= 49.5 ? "d" : at >= 31 ? "c" : at >= 12 ? "b" : "a"
+            XCTAssertEqual(words(entry), expected, "at \(at) minutes")
+            guard case .drawn(_, let context, _, _) = entry.surface else { return XCTFail("not drawn") }
+            XCTAssertEqual(context.now, entry.date)
+        }
+        XCTAssertFalse(["base", "a", "b", "c", "d"].contains(words(try XCTUnwrap(timeline.entries.last))), "the slot's tree was drawn past until")
+    }
+
+    /// Steps past what one timeline holds are cut from the latest, the provider asked again at the
+    /// last kept, and the timeline then made draws each later step at its own moment.
+    func testStepsPastTheTimelineAreDrawnAfterAReload() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let steps = (1...40).map { #"{"at": "\#(WidgetReader.dates.string(from: now + Double($0) * 1800))", "set": {"t": {"text": "s\#($0)"}}}"# }
+        let text = #"{"families": {"systemSmall": {"kind": "text", "id": "t", "text": "base"}}, "timeline": [\#(steps.joined(separator: ", "))]}"#
+        let made = try timeline(text, now: now)
+        XCTAssertEqual(made.entries.count, SurfaceProvider.entryLimit)
+        let last = try XCTUnwrap(made.entries.last)
+        XCTAssertEqual(made.policy, .after(last.date))
+        XCTAssertEqual(made.entries.map(words), ["base"] + (1...31).map { "s\($0)" })
+        let again = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: last.date, store: store)
+        XCTAssertEqual(again.entries.map(words), (31...40).map { "s\($0)" })
+        XCTAssertEqual(again.policy, .never, "nothing moves after the last step")
+    }
+
+    /// A toggle's tap writes its slot's document again, and the steps and their ids stand in it.
+    func testAToggleTapKeepsTheTimeline() async throws {
+        let home = CountingTool("home")
+        let text = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "toggle", "id": "go", "label": "Go", "action": {"kind": "run", "topo": ["home", "set", "LAMP", "power"]}}, {"kind": "text", "id": "t", "text": "base"}]}}, "timeline": [{"at": "2030-06-15T12:00:00Z", "set": {"t": {"text": "later"}}}]}"#
+        let reading = WidgetDocument.read(text)
+        XCTAssertEqual(reading.notes, [])
+        let revision = try store.write(reading.document, slot: "demo")
+        await actions([home]).run(slot: "demo", control: "go", revision: revision, turningOn: true)
+        let kept = try XCTUnwrap(store.read(slot: "demo")?.document)
+        XCTAssertEqual(kept.controls["go"]?.on, true)
+        XCTAssertEqual(kept.steps, reading.document.steps)
+    }
+
     /// A control's runs land in the order its taps were handled, whichever call is quicker, and a
     /// run that fails holds up none after it.
     func testAControlsRunsLandInTheOrderItsTapsWere() async throws {
