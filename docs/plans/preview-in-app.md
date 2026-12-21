@@ -89,7 +89,7 @@ Each entry is pinned to the test that catches it, in the slice named.
     - Until slice 4, `RemoteCallRunner` refuses `activity preview` and `widget preview`.
     - From slice 4, a remote call's preview writes nothing into the guest's home. It saves each picture as an `Attachment` record named `preview-image/<call>-<n>` (n from 1 to at most 12), create-only, under the call's mark judged after the render. The call's text answer names the records.
     - The phone knows a call is remote because `RemoteCallRunner` hands the tool a records destination in-process, as a task-local (`RemotePreview.current`) that only it sets and the tool service never does. There is no argument the guest's own `topo` could pass to ask for record writes.
-    - Pins: `RemoteCallRunnerTests.previewIsRefused` (slices 2, 3), then `.previewWritesNoHomeFile` and `.guestCannotAskForRecords` (slice 4).
+    - Pins: `RemoteCallRunnerTests.previewIsRefused` (slices 2, 3), then `RemoteCallRunnerTests.previewWritesNoHomeFile` and `WidgetPreviewTests.argumentsCannotAskForRecords` (slice 4).
 11. **The hub taking a picture that is not its call's.**
     - The hub fetches `preview-image/<call>-<n>` by ID. It takes a record only when the record's `name` is the call's id and `n`, and its `device` is the phone the call named.
     - It writes each with `MindAttachments.place`'s walk, then deletes the record by ID.
