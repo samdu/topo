@@ -22,12 +22,13 @@ enum Surface: Sendable {
     /// Nothing written: the phone is signed out, or has never been signed in.
     case signedOut
 
-    /// The same drawing at another moment: where the carets fall and what the minutes count to are
-    /// all that differs.
+    /// The same drawing at another moment: where the carets fall, what the minutes count to, and
+    /// the step of the document's timeline that holds then (`WidgetContext.stages`).
     func at(_ moment: Date) -> Surface {
         guard case .drawn(let node, var context, let tint, let tap) = self else { return self }
         context.now = moment
-        return .drawn(node: node, context: context, tint: tint, tap: tap)
+        let staged = context.stages.last { $0.at <= moment }?.node ?? node
+        return .drawn(node: staged, context: context, tint: tint, tap: tap)
     }
 }
 
@@ -63,108 +64,47 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     }
     #endif
 
-    /// The most entries one timeline holds. WidgetKit archives every entry's view, in light and
-    /// in dark, and chronod refuses a timeline whose archive passes `WidgetArchive.ceiling`, which
-    /// leaves the widget its grey placeholder with nothing logged by Topo (#1015). The reader
-    /// counts a tree with a mark or minutes at this many entries and cuts what would take its
-    /// estimated archive past `WidgetArchive.budget` (#1019).
-    static let entryLimit = WidgetArchive.entryLimit
+    /// The timeline's sizes, which are `WidgetTimeline`'s (in `Apps/Shared`, so `topo widget set`
+    /// on the phone's mind and the hub's says what this provider makes).
+    static let entryLimit = WidgetTimeline.entryLimit
+    static let markStep = WidgetTimeline.markStep
+    static let markHorizon = WidgetTimeline.markHorizon
+    static let minuteEntries = WidgetTimeline.minuteEntries
+    static let minuteTimes = WidgetTimeline.minuteTimes
 
-    /// How often a caret's entries are made, and how far ahead: a five-minute step is a caret
-    /// that moves a hair at a time on a bar a few hundred points wide, and as far ahead as leaves
-    /// an entry now and one at `until` within `entryLimit`, after which the provider is asked again.
-    static let markStep: TimeInterval = 5 * 60
-    static let markHorizon: TimeInterval = markStep * Double(entryLimit - 2)
-
-    /// How many entries texts counting `minutes` are given before the provider is asked again: as
-    /// many as leave an entry now and one at `until` within `entryLimit`, half an hour of one time.
-    static let minuteEntries = entryLimit - 2
-    /// Where every time's minutes do not fit in `minuteEntries`, how many of the times still ahead,
-    /// the soonest first, have an entry at each of theirs. One past these is drawn afresh at the
-    /// others' entries, so it lags by under a minute.
-    static let minuteTimes = 3
-
-    /// One entry now; while a progress bar's mark runs, one every `markStep` with the caret moved
-    /// on, up to the last mark's end or `markHorizon`; while a text counts the minutes to a time
-    /// ahead, one at each moment its number changes (`minuteMoments`); and one at the slot's
-    /// `until` when it has one, after which the default is drawn. The provider is asked again at
-    /// the earliest of the caret's last entry, the last of minutes cut at `minuteEntries`, and
-    /// `until`, so what runs past its entries keeps moving under a later `until`. A caret's and
-    /// minutes' entries together past what `entryLimit` leaves beside now and `until` are cut
-    /// there, the earliest kept, and the provider is asked again at the last kept. A document with none of them, or whose times have
-    /// all come, is read again only when the app reloads it.
+    /// One entry now, one at each moment `WidgetTimeline.plan` keeps (a caret's, a minute's, a
+    /// step's), each the same drawing at its own moment with the step that holds then, and one at
+    /// the slot's `until` when it has one, after which the default is drawn. The provider is asked
+    /// again when the plan says; a document with nothing to move, or whose times have all come,
+    /// is read again only when the app reloads it.
     static func timeline(slot: String?, family: WidgetFamilyName, now: Date,
                          store: SurfaceStore? = SurfaceStore.shared()) -> Timeline<SurfaceEntry> {
         let current = SurfaceEntry(date: now, surface: surface(slot: slot, family: family, at: now, store: store))
         let until = slot.flatMap { store?.read(slot: $0)?.document.until }.flatMap { $0 > now ? $0 : nil }
-        var moments: Set<Date> = []
-        var refresh: Date?
-        if let end = markEnd(current.surface, after: now) {
-            let stop = min(end, now + markHorizon, until ?? .distantFuture)
-            var moment = now + markStep
-            while moment < stop {
-                moments.insert(moment)
-                moment += markStep
-            }
-            // The window's end, or the horizon, is its own entry, so the caret reaches the end of
-            // the bar and moves on to the horizon whenever the reload comes; `until` has its own.
-            if stop < (until ?? .distantFuture) { moments.insert(stop) }
-            refresh = stop
+        let plan: WidgetTimeline.Plan
+        if case .drawn(let node, let context, _, _) = current.surface {
+            plan = WidgetTimeline.plan(node, steps: context.stages.map(\.at), now: now, until: until)
+        } else {
+            plan = WidgetTimeline.Plan()
         }
-        let minutes = minuteMoments(current.surface, after: now, before: until ?? .distantFuture)
-        moments.formUnion(minutes)
-        if minutes.count == minuteEntries, let last = minutes.last { refresh = min(refresh ?? last, last) }
-        // The moments are cut, the entry now and the one at `until` always kept, so the default is
-        // drawn at `until` whether or not a reload comes first.
-        var kept = moments.sorted()
-        let room = entryLimit - 1 - (until == nil ? 0 : 1)
-        if kept.count > room {
-            kept.removeLast(kept.count - room)
-            if let last = kept.last { refresh = min(refresh ?? last, last) }
-        }
-        var entries = [current] + kept.map { SurfaceEntry(date: $0, surface: current.surface.at($0)) }
+        var entries = [current] + plan.moments.map { SurfaceEntry(date: $0, surface: current.surface.at($0)) }
         if let until {
             entries.append(SurfaceEntry(date: until, surface: surface(slot: slot, family: family, at: until, store: store)))
-            return Timeline(entries: entries, policy: .after(min(refresh ?? until, until)))
+            return Timeline(entries: entries, policy: .after(min(plan.refresh ?? until, until)))
         }
-        return Timeline(entries: entries, policy: refresh.map { .after($0) } ?? .never)
+        return Timeline(entries: entries, policy: plan.refresh.map { .after($0) } ?? .never)
     }
 
-    /// The moments after `now` and before `end` at which a text drawn as `minutes` changes, in
-    /// order: every one of every time's when they fit in `minuteEntries`, and otherwise that many of
-    /// the soonest `minuteTimes` times still ahead at each.
+    /// `WidgetTimeline.minuteMoments` of what is drawn.
     static func minuteMoments(_ surface: Surface, after now: Date, before end: Date) -> [Date] {
         guard case .drawn(let node, _, _, _) = surface else { return [] }
-        var times: Set<Date> = []
-        node.walk { each in
-            if case .text(let text) = each, text.dateStyle == .minutes, let date = text.date { times.insert(date) }
-        }
-        let soonest = times.sorted()
-        func moments(of count: Int) -> [Date] {
-            var moments: [Date] = []
-            var moment = now
-            while moments.count < minuteEntries,
-                  let next = soonest.lazy.compactMap({ WidgetNode.Text.nextMinute(to: $0, after: moment) }).prefix(count).min(),
-                  next < end {
-                moments.append(next)
-                moment = next
-            }
-            return moments
-        }
-        let every = moments(of: soonest.count)
-        return every.count < minuteEntries ? every : moments(of: minuteTimes)
+        return WidgetTimeline.minuteMoments(node, after: now, before: end)
     }
 
-    /// The latest end of a mark still running after `now` in what is drawn, or nil.
+    /// `WidgetTimeline.markEnd` of what is drawn.
     static func markEnd(_ surface: Surface, after now: Date) -> Date? {
         guard case .drawn(let node, _, _, _) = surface else { return nil }
-        var end: Date?
-        node.walk { each in
-            if case .progress(let progress) = each, let mark = progress.mark, mark.to > now {
-                end = max(end ?? mark.to, mark.to)
-            }
-        }
-        return end
+        return WidgetTimeline.markEnd(node, after: now)
     }
 
     /// The slot's tree for `family` while it has one and its `until` has not passed; the default's
@@ -194,7 +134,7 @@ struct SurfaceProvider: AppIntentTimelineProvider {
                         images read: (String) -> Data?, failed: () -> Set<String> = { [] },
                         privateText: Bool = false) -> Surface? {
         if let until = document.until, until <= date { return nil }
-        guard let node = document.tree(for: family) else { return nil }
+        guard let node = document.tree(for: family, at: date) else { return nil }
         var images: [String: Data] = [:]
         node.walk { each in
             if case .image(let image) = each, images[image.name] == nil {
@@ -203,7 +143,8 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         }
         let context = WidgetContext(slot: slot, revision: document.revision, family: family, images: images,
                                     privateText: privateText, failed: failed(),
-                                    relevance: document.relevance, now: date)
+                                    relevance: document.relevance, now: date,
+                                    stages: document.stages(for: family, after: date))
         return .drawn(node: node, context: context, tint: document.tint, tap: document.tap)
     }
 }

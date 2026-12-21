@@ -102,7 +102,8 @@ struct WidgetSlotEdits: Sendable {
         var notes = reading.notes
         var unchecked: [String] = []
         var unlocks: [String] = []
-        let advice = reading.advice.map { "advice: \($0)" }
+        var advice = reading.advice.map { "advice: \($0)" }
+        if let timeline = WidgetTimeline.advice(reading.document, now: Date()) { advice.append("advice: \(timeline)") }
         for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
             var unlock = control.unlock ? (control.action.unlockReason ?? "the document asks for it") : nil
             let verdict = await judge(control)
@@ -342,18 +343,26 @@ struct WidgetSlotEdits: Sendable {
     Stack card cannot count, and draws a time ahead as relative.
     A chart draws lines: "series": up to \(WidgetDocument.seriesLimit) of {"points": [[x, y], …], "colour", "width" (0.5 to 8), "dashed": true}, with
     "band": {"points": [[x, low, high], …], "colour"} shaded behind them, "markers": up to \(WidgetDocument.markLimit) of
-    {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}]}.
+    {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}], "ticks"}.
+    "ticks": true draws a short tick at each label, between it and the plot, with no axis line; a number is the tick's length (\(Int(WidgetDocument.tickLengths.lowerBound)) to \(Int(WidgetDocument.tickLengths.upperBound)) points).
     x and y are plain numbers within a billion of 0 (an hour, a degree; not seconds since 1970), at most \(WidgetDocument.pointLimit) points a line; a range left out is the points' own.
     The x axis holds the band and markers too, so either reaching past the lines' ends, or an x "min" or "max" past them, leaves the lines short of the plot's sides; set says so on an advice: line, with the lines' range, and takes the chart as written.
-    A marker's or a label's text is at most \(WidgetDocument.markTextLimit) characters, and a label wider than its room (an x label the plot's width, a y label four tenths of the chart's) is cut short.
+    A marker's or a label's text is at most \(WidgetDocument.markTextLimit) characters, and a label wider than its room (an x label the plot's width, a y label four tenths of the chart's, less its tick) is cut short.
     A marker's words need about 14 points past its dot, so give y a "max" above the highest one's, and a "min" below the lowest one's that is "below". A chart shares the
     room with what is beside it, words included, which may wrap or be cut: give it a row of its own. It has no height of
     its own and takes what the rows above and below it leave, so a column of fixed rows can leave its words too little room to stand apart.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family), \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) of kept PNGs a slot,
     and a family's timeline archive, estimated, \(WidgetArchive.megabytes(WidgetArchive.budget)): WidgetKit draws past \(WidgetArchive.megabytes(WidgetArchive.ceiling)) a blank box. A mark or a
-    minutes text has the tree counted at \(WidgetArchive.entryLimit) entries, each drawn whole, so gauges (the heaviest node), chart lines and words beside
-    one count \(WidgetArchive.entryLimit) times over; what passes is cut with a note.
+    minutes text has the tree counted at \(WidgetArchive.entryLimit) entries, and each step one more up to \(WidgetArchive.entryLimit), each drawn whole, so gauges (the heaviest node), chart lines and words beside
+    one count that many times over, a node a step changes at its heaviest; what passes is cut with a note.
+    A document changes itself through the day with "timeline": up to \(WidgetDocument.stepLimit) steps {"at": ISO 8601, "set": {"ID": {fields}}}, at least
+    \(Int(WidgetDocument.stepSpacing / 60)) minutes apart and before "until", a step that sets nothing on the tree as written taking no place. From its "at" a step sets fields of each node whose "id" it names, read as that node's own
+    over the node as read, a field refused or clamped there drawn so; each step's fields add to those of the steps before it, the latest at or before a moment holding. A node's "id" is [a-z0-9-], one per family, the same id in another family
+    being the same node there. A step sets a text's text and colour; a glyph's symbol and colour; a gauge's value, min, max, label and
+    colour; a progress's value and colour; a shape's colour, width and height. Nothing else: not a date or a mark, an image or a control.
+    One timeline holds \(WidgetArchive.entryLimit) entries with the caret's and minutes' moments, the earliest kept; a step past them is drawn once WidgetKit
+    reloads the widget (about 40 to 70 times a day), and set says how far the first timeline reaches on an advice: line.
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
     {"kind": "run", "topo": [...]} runs any one topo call with no turn, judged at set by its tool's own reader;
     {"kind": "request", "method": "POST", "url": "http://…", "headers": {"Authorization": "${secret:NAME}"}, "body": "…"}
@@ -384,7 +393,7 @@ struct WidgetSlotEdits: Sendable {
             {"kind": "hstack", "spacing": 8, "children": [
               {"kind": "topo", "pose": "writing"},
               {"kind": "vstack", "alignment": "leading", "children": [
-                {"kind": "text", "text": "Good morning", "style": "headline", "colour": "primary"},
+                {"kind": "text", "id": "greeting", "text": "Good morning", "style": "headline", "colour": "primary"},
                 {"kind": "text", "text": "Updated", "date": "2030-06-15T12:00:00Z", "dateStyle": "relative", "style": "caption", "colour": "textMuted"}
               ]},
               {"kind": "spacer"},
@@ -414,7 +423,7 @@ struct WidgetSlotEdits: Sendable {
                         {"points": [[6, 10], [12, 16], [18, 15], [24, 12]], "colour": "secondary", "width": 1, "dashed": true}],
              "band": {"points": [[6, 9, 14], [12, 14, 21], [18, 12, 19], [24, 8, 13]]},
              "markers": [{"x": 12, "y": 19, "text": "19°", "colour": "signal"}],
-             "x": {"labels": [{"at": 6, "text": "06"}, {"at": 12, "text": "12"}, {"at": 18, "text": "18"}, {"at": 24, "text": "24"}]},
+             "x": {"labels": [{"at": 6, "text": "06"}, {"at": 12, "text": "12"}, {"at": 18, "text": "18"}, {"at": 24, "text": "24"}], "ticks": true},
              "y": {"min": 5, "max": 25}}
           ]
         },
@@ -439,7 +448,11 @@ struct WidgetSlotEdits: Sendable {
         "accessoryInline": {"kind": "hstack", "children": [
           {"kind": "glyph", "symbol": "sparkles"}, {"kind": "text", "text": "Topo"}
         ]}
-      }
+      },
+      "timeline": [
+        {"at": "2030-06-15T12:00:00Z", "set": {"greeting": {"text": "Good afternoon"}}},
+        {"at": "2030-06-15T18:00:00Z", "set": {"greeting": {"text": "Good evening", "colour": "secondary"}}}
+      ]
     }
     """#
 }
