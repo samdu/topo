@@ -61,6 +61,8 @@ struct TopoApp: App {
         signIn.refused = { TopoLog(.auth).notice("\($0)") }
         // What the login's requests uploaded goes with it.
         LoginLife.shared.onEnd { ThreadSampler.shared.clear() }
+        // A preview's pictures go with the login.
+        PreviewFiles.follow(.shared, home: { GuestResident.homeDirectory })
         GuestResident.shared.booted = { await signIn.refresh() }
         Harness.recordsWhere = { await AppRecords.recordsWhere() }
         let harness = Harness.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone)
@@ -112,7 +114,9 @@ struct TopoApp: App {
             MusicTool(service: AppleMusicService(), authorizer: MusicAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
             ScreenTool(),
-            WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable })),
+            // A preview's canvas is the chat's as the look it wears lays it out.
+            WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
+                       canvas: { .phone(look: .worn(memory)) }),
             ControlTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
                         leftBehind: connections.leftBehind),
             ActivityTool(host: { ActivityKeeper.shared.host }, keeper: { ActivityKeeper.shared }),
