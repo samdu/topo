@@ -16,7 +16,8 @@ extension SurfaceFetches {
     static let shared = SurfaceFetches(
         fetch: {
             guard let store = SurfaceStore.shared() else { return }
-            await SurfaceCache(records: SurfaceRecords(database: TopoCloudKit.database()), store: store).fetch()
+            await SurfaceCache(records: SurfaceRecords(database: TopoCloudKit.database()), store: store,
+                               relisted: { WidgetCenter.shared.invalidateConfigurationRecommendations() }).fetch()
         },
         schedule: { date in
             WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: date, userInfo: nil) { _ in }

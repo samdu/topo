@@ -37,6 +37,9 @@ final class SurfaceCache {
     /// from the start in another environment that lists no slot still confirms their removal by
     /// name, while one in the environment named here is over its own slots.
     static let switchedKey = "topo.surfaces.switched"
+    /// The slots `relisted` was last called for, so a slot kept by a build or a process that
+    /// never called it is still told of at the next fetch.
+    static let listedKey = "topo.surfaces.listed"
     /// An earlier build's list of the slots the phone followed from a hub, removed at a sign-out.
     static let followedKey = "topo.surfaces.followed"
 
@@ -69,16 +72,22 @@ final class SurfaceCache {
     /// What a change in the cache sets going: the timelines reloaded and, on a watch below
     /// watchOS 11, the relevance donated again.
     let changed: @MainActor () -> Void
+    /// Called at a fetch's end when the copy's slot names are not the ones it was last called
+    /// for. The watch's complication picker lists the slots and is asked for them again only when
+    /// told (`WatchSurfaces`); nil on the phone, whose picker asks each time it is opened.
+    let relisted: (@MainActor () -> Void)?
 
     init(records: SurfaceRecords, store: SurfaceStore, defaults: UserDefaults = .standard,
          environment: CloudEnvironment? = CloudEnvironment.current, writer: Writer? = nil,
-         changed: @escaping @MainActor () -> Void = SurfaceCache.reloadWidgets) {
+         changed: @escaping @MainActor () -> Void = SurfaceCache.reloadWidgets,
+         relisted: (@MainActor () -> Void)? = nil) {
         self.records = records
         self.store = store
         self.defaults = defaults
         self.environment = environment
         self.writer = writer
         self.changed = changed
+        self.relisted = relisted
     }
 
     /// A login ended: the group was emptied with it, so the next login reads the feed from the
@@ -292,7 +301,16 @@ final class SurfaceCache {
             + (unconfirmed ? "; the token kept back" : ""))
         if !unconfirmed { keep(token: changes.token) }
         if moved { changed() }
+        relist()
         return true
+    }
+
+    private func relist() {
+        guard let relisted else { return }
+        let slots = store.slots()
+        guard defaults.stringArray(forKey: Self.listedKey) != slots else { return }
+        relisted()
+        defaults.set(slots, forKey: Self.listedKey)
     }
 
     /// The token kept for this build's environment, or nil. One kept for another environment, or

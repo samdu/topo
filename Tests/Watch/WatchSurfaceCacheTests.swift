@@ -55,6 +55,8 @@ final class WatchSurfaceCacheTests: XCTestCase {
     private var cache: WatchSurfaceCache!
     private var defaults: UserDefaults!
     private var reloads = 0
+    /// The slots the copy held each time the picker was told to ask again.
+    private var listings: [[String]] = []
 
     static func document(_ words: String) -> String {
         #"{"version": 1, "families": {"default": {"kind": "text", "text": "\#(words)"}}}"#
@@ -67,6 +69,7 @@ final class WatchSurfaceCacheTests: XCTestCase {
         zone = Zone(database)
         defaults = UserDefaults(suiteName: "topo.watch.tests.\(UUID().uuidString)")!
         reloads = 0
+        listings = []
         cache = cache(in: .development, over: zone)
     }
 
@@ -112,7 +115,8 @@ final class WatchSurfaceCacheTests: XCTestCase {
     /// group and defaults, another server.
     private func cache(in environment: CloudEnvironment?, over zone: Zone) -> WatchSurfaceCache {
         WatchSurfaceCache(records: SurfaceRecords(database: zone), store: store, defaults: defaults,
-                          environment: environment, changed: { [unowned self] in reloads += 1 })
+                          environment: environment, changed: { [unowned self] in reloads += 1 },
+                          relisted: { [unowned self] in listings.append(store.slots()) })
     }
 
     /// A token is the server's: a TestFlight build installed over a debug one shares the defaults
@@ -259,6 +263,39 @@ final class WatchSurfaceCacheTests: XCTestCase {
         // The next fetch reads only what moved since: nothing, and no reload.
         await cache.fetch()
         XCTAssertEqual(reloads, 1)
+    }
+
+    /// The complication picker lists the slots and asks again only when told, so it is told when
+    /// a slot arrives or goes, once the copy holds the change, and not when a slot it lists is
+    /// written anew.
+    func testThePickerIsToldWhenTheSlotsChange() async throws {
+        try await phoneSets("weather", Self.document("rain"), revision: 1)
+        await cache.fetch()
+        XCTAssertEqual(listings, [["weather"]])
+        try await phoneSets("weather", Self.document("sun"), revision: 2)
+        await cache.fetch()
+        await cache.fetch()
+        XCTAssertEqual(reloads, 2)
+        XCTAssertEqual(listings, [["weather"]], "told of a slot it already lists")
+        try await phoneSets("greeting", Self.document("Good morning"), revision: 1)
+        await cache.fetch()
+        XCTAssertEqual(listings, [["weather"], ["greeting", "weather"]], "a new slot was not told of")
+        try await phoneClears("weather")
+        await cache.fetch()
+        XCTAssertEqual(listings.last, ["greeting"], "a cleared slot was not told of")
+        XCTAssertEqual(listings.count, 3)
+    }
+
+    /// A slot the copy already holds that the picker was never told of (kept by a build that told
+    /// it nothing) is told of at the next fetch, though that fetch brings nothing new.
+    func testASlotKeptBeforeThePickerWasToldIsToldOf() async throws {
+        try await phoneSets("greeting", Self.document("Good morning"), revision: 1)
+        await cache.fetch()
+        defaults.removeObject(forKey: WatchSurfaceCache.listedKey)
+        listings = []
+        await cache.fetch()
+        XCTAssertEqual(reloads, 1, "the second fetch was to bring nothing new")
+        XCTAssertEqual(listings, [["greeting"]])
     }
 
     func testMissingDropsTheCache() async throws {
