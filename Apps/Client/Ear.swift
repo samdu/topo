@@ -337,11 +337,12 @@ final class Ear {
         }
     }
 
-    /// A glance mid-utterance, for the caption: the audio so far, decoded bare. No rescore,
-    /// because the caption is provisional by definition and the CTC pass would double the cost
-    /// of something thrown away a second later.
-    func glance(_ samples: [Float]) async throws -> String {
-        try await engine.transcribe(samples, boosted: false)
+    /// A glance mid-utterance, for the caption: the caption's window of the audio (`CaptionWindow`),
+    /// decoded bare, with when each word was heard. No rescore, because the caption is
+    /// provisional by definition and the CTC pass would double the cost of something thrown away
+    /// a second later.
+    func glance(_ samples: [Float]) async throws -> Glimpse {
+        try await engine.glimpse(samples)
     }
 
     /// The whole utterance, decoded and rescored on the vocabulary: what becomes the turn.
@@ -374,9 +375,16 @@ protocol SpeechEngine: Sendable {
     /// Throws when the session cannot be built, which leaves the ear ready without it.
     func rebuild(terms: [String], match: NameMatch, version: Int) async throws
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String
+    /// `samples` decoded bare, with each word's times.
+    func glimpse(_ samples: [Float]) async throws -> Glimpse
 }
 
 extension SpeechEngine {
+    /// A double's glimpse is its bare decode's text, with no word's times.
+    func glimpse(_ samples: [Float]) async throws -> Glimpse {
+        Glimpse(text: try await transcribe(samples, boosted: false), words: [])
+    }
+
     /// A double with no spotter loads one by doing nothing.
     func loadSpotter(_ ctc: URL, onProgress: @escaping @Sendable (String) -> Void) async throws {}
 }
@@ -397,6 +405,167 @@ enum EarError: LocalizedError {
 
     var errorDescription: String? {
         switch self { case .unavailable(let why): return why }
+    }
+}
+
+/// A word as a decode heard it, its times in seconds from the start of the samples decoded.
+struct HeardWord: Sendable, Equatable {
+    let text: String
+    let start: TimeInterval
+    let end: TimeInterval
+
+    /// One of a decode's pieces (a token, as FluidAudio times it): its text with the word
+    /// boundary's mark taken off, and whether it begins a word.
+    struct Piece: Sendable, Equatable {
+        let text: String
+        let beginsWord: Bool
+        let start: TimeInterval
+        let end: TimeInterval
+    }
+
+    /// The words the pieces spell: each begun by a piece that begins a word (or by the first),
+    /// running to the end of its last piece. A word with no letters in it is none.
+    static func words(_ pieces: [Piece]) -> [HeardWord] {
+        var words: [HeardWord] = []
+        for piece in pieces {
+            if let last = words.last, !piece.beginsWord {
+                words[words.count - 1] = HeardWord(text: last.text + piece.text, start: last.start, end: piece.end)
+            } else {
+                words.append(HeardWord(text: piece.text, start: piece.start, end: piece.end))
+            }
+        }
+        return words.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+}
+
+/// A glance's decode: what it heard, and its words with their times, which are empty where the
+/// engine gives none (a double), and then `text` is all there is.
+struct Glimpse: Sendable, Equatable {
+    let text: String
+    let words: [HeardWord]
+}
+
+/// The caption of one press, glanced a window at a time. A glance decodes from `from` to the
+/// audio's end and never more than `longest`, one window of the model's, so its cost and what it
+/// holds are the same at a minute and a half as at ten seconds: a glance at the whole utterance
+/// grows the process's footprint with the utterance on the Neural Engine and never gives it back
+/// (#1067). Once the window holds `settleAt`, the words that end `context` before its end can be
+/// settled: kept as heard and drawn ahead of the rest, with the window moved on past them. Where
+/// it moves to is read off the audio, not the decode's times: Parakeet's times share a pause out
+/// between the words either side of it and run a word's start into the pause before it, and a
+/// window begun inside a word's sound hears the word again. So the cut is the middle of a pause
+/// (150 ms below the level of speech), and the words before it are counted by the decode's
+/// boundary inside that pause (`seam`); with no pause, nothing is settled until one comes or the
+/// window is 13 s, when its quietest place has to do. What is settled is drawn as heard from then
+/// on, and the turn is the release's own decode of the whole utterance, not the caption. A glance
+/// held up past `settleAt`'s margin, which finds more than `longest` waiting, decodes the last
+/// window, and what lies before it is missing from the caption alone. What a glance draws after
+/// the settled words is its decode's text, as on main. A decode whose words' times do not spell
+/// all of its text (a double's, which has none, or a head repair kept with none of its own)
+/// settles nothing that glance; with no settling, the window is the last `longest` of the audio.
+struct CaptionWindow: Equatable {
+    /// The most a glance decodes: one window of Parakeet's, 15 s at the ear's rate.
+    static let longest = 15 * Ear.rate
+    /// How much the window holds before its early words are settled: 5 s short of `longest`, a
+    /// margin of glances at `VoiceInput.glanceEvery` for a slow decode.
+    static let settleAt = 10 * Ear.rate
+    /// How long after a word the glance must have heard before the word is settled: its right
+    /// context, so a word is settled only as a decode with what follows it heard it.
+    static let context: TimeInterval = 4
+
+    /// The words settled, in order.
+    private(set) var settled: [String] = []
+    /// The sample the window starts at.
+    private(set) var from = 0
+
+    /// The samples a glance at `count` samples of audio decodes.
+    mutating func window(of count: Int) -> Range<Int> {
+        if count - from > Self.longest { from = count - Self.longest }
+        return from..<count
+    }
+
+    /// The caption once `window` has been heard as `glimpse`, settling what it can. `audio` is
+    /// the window's samples, the ones the glance decoded.
+    mutating func heard(_ glimpse: Glimpse, over window: Range<Int>, audio: [Float]) -> String {
+        var live = glimpse.text
+        // The words' times can be trusted to place the text only when they spell all of it: a
+        // decode whose times leave part of its text out (a head repair kept with none of its
+        // own) is drawn as its text, and settles nothing.
+        let words = glimpse.words
+        let spelled = !words.isEmpty && words.map(\.text) == glimpse.text.split(whereSeparator: \.isWhitespace).map(String.init)
+        if spelled, window.count >= Self.settleAt {
+            let heardFor = Double(window.count) / Double(Ear.rate)
+            let ready = words.prefix { $0.end <= heardFor - Self.context }.count
+            let late = window.count >= Self.longest - Self.lastResort
+            if ready > 0, let seam = Self.seam(words, ready: ready, heardFor: heardFor, audio: audio, anyway: late) {
+                settled += words[..<seam.words].map(\.text)
+                from = window.lowerBound + seam.at
+                live = words[seam.words...].map(\.text).joined(separator: " ")
+            }
+        }
+        return (settled + [live]).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// The pause a seam is cut in: 150 ms of the audio below the level of speech, longer than the
+    /// gap between two words said together or the closure of a stop inside one, neither of which a
+    /// decode's times tell from a pause.
+    static let pause = Ear.rate * 3 / 20
+    /// The step the audio is read at for quiet: 10 ms.
+    static let step = Ear.rate / 100
+    /// How close to `longest` a window comes before it is cut at its quietest place whether or
+    /// not that is a pause: a seam that may split a word is one word's slip in the caption, and a
+    /// window clipped at `longest` drops everything before it from the caption.
+    static let lastResort = 2 * Ear.rate
+
+    /// Where to cut and how many words come before it. The pause is found first and the words
+    /// counted after: the latest run of the audio below the level of speech
+    /// (`HeadRepair.speechLevel`, over the window) that lasts `pause`, before `context` from the
+    /// end, is cut at its middle, and the words settled are those before the decode's boundary
+    /// nearest that middle, among the first `ready` words', when that boundary lies inside the
+    /// run. A decode shares a pause out between the words either side of it, so a boundary inside
+    /// the run is the pause's, and one outside it is another's. A run the window opens on is the
+    /// quiet before its first word, and no seam. With no such run, nil, unless the window is out
+    /// of time (`anyway`): then the quietest `pause` centred at or after the first word's
+    /// boundary, so the cut never comes before the first word settled, and the boundary nearest
+    /// that.
+    static func seam(_ words: [HeardWord], ready: Int, heardFor: TimeInterval,
+                     audio: [Float], anyway: Bool = false) -> (words: Int, at: Int)? {
+        let rate = Double(Ear.rate)
+        let limit = min(audio.count, Int((heardFor - context) * rate))
+        let boundaries = (1...ready).map { settling in
+            (words: settling, at: settling < words.count
+                ? (words[settling - 1].end + words[settling].start) / 2 : words[settling - 1].end)
+        }
+        func nearest(_ at: TimeInterval) -> (words: Int, at: TimeInterval) {
+            boundaries.min { abs($0.at - at) < abs($1.at - at) }!
+        }
+        let gate = HeadRepair.speechLevel(audio)
+        var runs: [Range<Int>] = []
+        var at = 0, quietFrom: Int?
+        while at + step <= limit {
+            let quiet = HeadRepair.rms(audio[at..<(at + step)]) < gate
+            if quiet, quietFrom == nil { quietFrom = at }
+            if !quiet, let from = quietFrom { runs.append(from..<at); quietFrom = nil }
+            at += step
+        }
+        if let from = quietFrom { runs.append(from..<at) }
+        for run in runs.reversed() where run.count >= pause && run.lowerBound > 0 {
+            let middle = Double(run.lowerBound + run.upperBound) / 2 / rate
+            let boundary = nearest(middle)
+            if boundary.at * rate >= Double(run.lowerBound), boundary.at * rate <= Double(run.upperBound) {
+                return (boundary.words, (run.lowerBound + run.upperBound) / 2)
+            }
+        }
+        guard anyway else { return nil }
+        var quietest: (at: Int, level: Float)?
+        at = max(0, Int(boundaries[0].at * rate) - pause / 2)
+        while at + pause <= limit {
+            let level = HeadRepair.rms(audio[at..<(at + pause)])
+            if quietest == nil || level < quietest!.level { quietest = (at + pause / 2, level) }
+            at += step
+        }
+        guard let quietest else { return nil }
+        return (nearest(Double(quietest.at) / rate).words, quietest.at)
     }
 }
 
@@ -553,7 +722,8 @@ enum HeadRepair {
         return min(ceiling, max(floor, reference * 0.3))
     }
 
-    private static func rms(_ slice: ArraySlice<Float>) -> Float {
+    /// The root mean square of `slice`: its level.
+    static func rms(_ slice: ArraySlice<Float>) -> Float {
         var sum: Float = 0
         for sample in slice { sum += sample * sample }
         return (sum / Float(slice.count)).squareRoot()
@@ -678,6 +848,21 @@ actor EarEngine: SpeechEngine {
     /// no real utterance gets. A head the decode passed over is decoded again on its own
     /// (`HeadRepair`) before the rescore, which is handed both decodes' timings.
     func transcribe(_ samples: [Float], boosted: Bool) async throws -> String {
+        try await decoded(samples, boosted: boosted).text
+    }
+
+    /// The bare decode with its words' times, from FluidAudio's token timings grouped into words
+    /// by its own word-boundary rule (`isWordBoundary`).
+    func glimpse(_ samples: [Float]) async throws -> Glimpse {
+        let (text, timings) = try await decoded(samples, boosted: false)
+        let pieces = timings.map {
+            HeardWord.Piece(text: stripWordBoundaryPrefix($0.token), beginsWord: isWordBoundary($0.token),
+                            start: $0.startTime, end: $0.endTime)
+        }
+        return Glimpse(text: text, words: HeardWord.words(pieces))
+    }
+
+    private func decoded(_ samples: [Float], boosted: Bool) async throws -> (text: String, timings: [TokenTiming]) {
         guard let asr else { throw EarError.unavailable("Parakeet is not loaded") }
         let layers = await asr.decoderLayerCount
         func decode(_ audio: [Float]) async throws -> ASRResult {
@@ -714,7 +899,7 @@ actor EarEngine: SpeechEngine {
                 text = rescored
             }
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (text.trimmingCharacters(in: .whitespacesAndNewlines), timings)
     }
 }
 #endif

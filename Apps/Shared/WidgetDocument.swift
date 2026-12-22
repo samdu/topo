@@ -47,14 +47,47 @@ struct WidgetDocument: Equatable, Sendable {
     /// When the slot matters, any one of which makes it so: the watch's Smart Stack brings the
     /// slot up then, placed or not. The phone keeps it and draws nothing from it.
     var relevant: [WidgetRelevant] = []
+    /// Where the phone's widget extension fetches the slot's drawing from, and how often it asks
+    /// to (`SlotPoll`). The document it is a field of is the slot's own, drawn until a fetch
+    /// answers and kept for its `tap`, its `until` and its controls' revision.
+    var poll: WidgetPoll?
+    /// The changes the document makes to itself through the day (`timeline`), in order of `at`.
+    var steps: [WidgetStep] = []
 
     /// The tree drawn for `family`: its own, or the document's `default`, its texts cut to the
     /// family's limit, since `default` is read with the home screen's, and on `accessoryInline`
     /// drawn as that family's one line. The projection is not kept, so the document holds only
-    /// what its budget counted.
+    /// what its budget counted. This is the tree as written, before any step.
     func tree(for family: WidgetFamilyName) -> WidgetNode? {
         if let own = families[family] { return own }
         guard let fallback = families[.default] else { return nil }
+        return Self.projected(fallback, family)
+    }
+
+    /// The tree drawn for `family` at `date`: `tree(for:)` with every node a step at or before
+    /// `date` names put in its place, the latest step's where two name one, the default's steps
+    /// laid on the default before it is cut to a lock-screen family.
+    func tree(for family: WidgetFamilyName, at date: Date) -> WidgetNode? {
+        let source: WidgetFamilyName = families[family] == nil ? .default : family
+        guard let base = families[source] else { return nil }
+        var nodes: [String: WidgetNode] = [:]
+        for step in steps where step.at <= date {
+            nodes.merge(step.nodes[source] ?? [:]) { $1 }
+        }
+        let resolved = nodes.isEmpty ? base : base.replacing(nodes)
+        return source == family ? resolved : Self.projected(resolved, family)
+    }
+
+    /// The moments after `date` at which a step changes what `family` draws, each with the tree
+    /// drawn from it on.
+    func stages(for family: WidgetFamilyName, after date: Date) -> [WidgetStage] {
+        let source: WidgetFamilyName = families[family] == nil ? .default : family
+        return steps.filter { $0.at > date && !($0.nodes[source] ?? [:]).isEmpty }.compactMap { step in
+            tree(for: family, at: step.at).map { WidgetStage(at: step.at, node: $0) }
+        }
+    }
+
+    private static func projected(_ fallback: WidgetNode, _ family: WidgetFamilyName) -> WidgetNode {
         guard family.isAccessory else { return fallback }
         let cut = fallback.cuttingTexts(to: family.textLimit)
         return family == .accessoryInline ? cut.inlined().0 : cut
@@ -105,6 +138,11 @@ struct WidgetDocument: Equatable, Sendable {
     static let sayLimit = 200
     static let labelLimit = 60
     static let relevantLimit = 4
+    /// The steps a `timeline` holds: a day at half-hours.
+    static let stepLimit = 48
+    /// The least time between two steps: WidgetKit asks a provider for entries about 5 minutes
+    /// apart at least (Apple, *Keeping a widget up to date*).
+    static let stepSpacing: TimeInterval = 5 * 60
     static let seriesLimit = 4
     /// A series' points, or a band's.
     static let pointLimit = 100
@@ -114,6 +152,9 @@ struct WidgetDocument: Equatable, Sendable {
     /// back the same: a billion, which seconds since 1970 are past.
     static let chartBound = 1e9
     static let markTextLimit = 16
+    /// The lengths an axis's ticks may be, in points, and the length `"ticks": true` draws.
+    static let tickLengths: ClosedRange<Double> = 1...12
+    static let tickLength: Double = 4
     /// The narrowest range a chart's axis keeps; one narrower is widened to 1 about its middle,
     /// or at the bound to the 1 that ends there.
     static let chartLeastSpan = 1e-6
@@ -147,11 +188,19 @@ struct WidgetDocument: Equatable, Sendable {
         var state: State
         /// Every refusal, in the order the document was walked. Empty is a document taken whole.
         var notes: [String] = []
+        /// What was taken whole as written but would draw better written otherwise, which is not a
+        /// refusal: a chart's x axis stretched past its lines.
+        var advice: [String] = []
 
         var readable: Bool { if case .read = state { true } else { false } }
     }
 
-    static func read(_ text: String, from source: Source = .mind) -> Reading {
+    /// `polled` reads a document a slot's poll fetched (`SlotPoll`): as the mind's, held to the
+    /// byte budget with no revision read, and with nothing a tap or the slot's own timeline is
+    /// judged by, since those are the slot's set document's: a control, `tap`, `until`, `timeline`,
+    /// `relevant` and `poll` are refused with a note, and so is an image, since a polled document
+    /// has no slot of images of its own.
+    static func read(_ text: String, from source: Source = .mind, polled: Bool = false) -> Reading {
         let empty = WidgetDocument()
         // The kept copy is the app's own writing of a document already judged, so only the
         // mind's is held to the byte budget; the node budgets bound both.
@@ -171,16 +220,194 @@ struct WidgetDocument: Equatable, Sendable {
             }
         }
         let reader = WidgetReader(source: source)
+        reader.polled = polled
         let document = reader.document(root)
         guard !document.families.isEmpty else {
             return Reading(document: document, state: .unreadable("draws no family: \(reader.notes.first ?? "families is missing")"),
                            notes: reader.notes)
         }
-        return Reading(document: document, state: .read(nodes: reader.nodes), notes: reader.notes)
+        return Reading(document: document, state: .read(nodes: reader.nodes), notes: reader.notes, advice: reader.advice)
+    }
+}
+
+/// One change a document makes to itself at a moment: from `at` on, each node a step names by
+/// id is drawn as the step's node in its place.
+struct WidgetStep: Equatable, Sendable {
+    var at: Date
+    /// Per family, the node drawn for each id from `at` on: that family's node read again with
+    /// the step's fields laid over it, so each is judged as the tree's own nodes are.
+    var nodes: [WidgetFamilyName: [String: WidgetNode]] = [:]
+    /// The fields the step sets, by id, as written (those a step may set, of ids a node took),
+    /// as JSON with sorted keys: what the kept copy writes back, judged again at each read.
+    var set = "{}"
+}
+
+/// What a family draws from a step's moment on (`WidgetDocument.stages`).
+struct WidgetStage: Equatable, Sendable {
+    var at: Date
+    var node: WidgetNode
+}
+
+// MARK: The timeline's moments
+
+/// The moments a family's timeline is drawn at, besides now and `until`: the provider's, on the
+/// phone and the watch, and what `topo widget set` says of them on the phone's mind and the hub's.
+enum WidgetTimeline {
+    /// The most entries one timeline holds. WidgetKit archives every entry's view, in light and
+    /// in dark, and chronod refuses a timeline whose archive passes `WidgetArchive.ceiling`, which
+    /// leaves the widget its grey placeholder with nothing logged by Topo (#1015). The reader
+    /// counts a tree with a mark, minutes or steps at up to this many entries and cuts what would
+    /// take its estimated archive past `WidgetArchive.budget` (#1019).
+    static let entryLimit = WidgetArchive.entryLimit
+
+    /// How often a caret's entries are made, and how far ahead: a five-minute step is a caret
+    /// that moves a hair at a time on a bar a few hundred points wide, and as far ahead as leaves
+    /// an entry now and one at `until` within `entryLimit`, after which the provider is asked again.
+    static let markStep: TimeInterval = 5 * 60
+    static let markHorizon: TimeInterval = markStep * Double(entryLimit - 2)
+
+    /// How many entries texts counting `minutes` are given before the provider is asked again: as
+    /// many as leave an entry now and one at `until` within `entryLimit`, half an hour of one time.
+    static let minuteEntries = entryLimit - 2
+    /// Where every time's minutes do not fit in `minuteEntries`, how many of the times still ahead,
+    /// the soonest first, have an entry at each of theirs. One past these is drawn afresh at the
+    /// others' entries, so it lags by under a minute.
+    static let minuteTimes = 3
+
+    struct Plan: Equatable, Sendable {
+        /// After now and before `until`, in order.
+        var moments: [Date] = []
+        /// When the provider is asked again, or nil for only when the app reloads it.
+        var refresh: Date?
+    }
+
+    /// The moments of a timeline drawing `node` from `now`: while a progress bar's mark runs, one
+    /// every `markStep` up to the last mark's end or `markHorizon`; while a text counts the minutes
+    /// to a time ahead, one at each moment its number changes (`minuteMoments`); and one at each
+    /// of `steps`, the moments a step of the document changes what is drawn. Together past what
+    /// `entryLimit` leaves beside now and `until` they are cut there, the earliest kept, so what
+    /// is kept is a stretch of time drawn whole; the provider is asked again at the earliest of
+    /// the caret's last entry, the last of minutes cut at `minuteEntries` and the last moment kept
+    /// of a cut, and a step past it is drawn by the timeline that reload makes.
+    static func plan(_ node: WidgetNode, steps: [Date], now: Date, until: Date?) -> Plan {
+        var moments: Set<Date> = []
+        var refresh: Date?
+        if let end = markEnd(node, after: now) {
+            let stop = min(end, now + markHorizon, until ?? .distantFuture)
+            var moment = now + markStep
+            while moment < stop {
+                moments.insert(moment)
+                moment += markStep
+            }
+            // The window's end, or the horizon, is its own entry, so the caret reaches the end of
+            // the bar and moves on to the horizon whenever the reload comes; `until` has its own.
+            if stop < (until ?? .distantFuture) { moments.insert(stop) }
+            refresh = stop
+        }
+        let minutes = minuteMoments(node, after: now, before: until ?? .distantFuture)
+        moments.formUnion(minutes)
+        if minutes.count == minuteEntries, let last = minutes.last { refresh = min(refresh ?? last, last) }
+        moments.formUnion(steps.filter { $0 > now && $0 < (until ?? .distantFuture) })
+        // The moments are cut, the entry now and the one at `until` always kept, so the default is
+        // drawn at `until` whether or not a reload comes first.
+        var kept = moments.sorted()
+        let room = entryLimit - 1 - (until == nil ? 0 : 1)
+        if kept.count > room {
+            kept.removeLast(kept.count - room)
+            if let last = kept.last { refresh = min(refresh ?? last, last) }
+        }
+        return Plan(moments: kept, refresh: refresh)
+    }
+
+    /// The moments after `now` and before `end` at which a text drawn as `minutes` changes, in
+    /// order: every one of every time's when they fit in `minuteEntries`, and otherwise that many of
+    /// the soonest `minuteTimes` times still ahead at each.
+    static func minuteMoments(_ node: WidgetNode, after now: Date, before end: Date) -> [Date] {
+        var times: Set<Date> = []
+        node.walk { each in
+            if case .text(let text) = each, text.dateStyle == .minutes, let date = text.date { times.insert(date) }
+        }
+        let soonest = times.sorted()
+        func moments(of count: Int) -> [Date] {
+            var moments: [Date] = []
+            var moment = now
+            while moments.count < minuteEntries,
+                  let next = soonest.lazy.compactMap({ WidgetNode.Text.nextMinute(to: $0, after: moment) }).prefix(count).min(),
+                  next < end {
+                moments.append(next)
+                moment = next
+            }
+            return moments
+        }
+        let every = moments(of: soonest.count)
+        return every.count < minuteEntries ? every : moments(of: minuteTimes)
+    }
+
+    /// The latest end of a mark still running after `now` in `node`, or nil.
+    static func markEnd(_ node: WidgetNode, after now: Date) -> Date? {
+        var end: Date?
+        node.walk { each in
+            if case .progress(let progress) = each, let mark = progress.mark, mark.to > now {
+                end = max(end ?? mark.to, mark.to)
+            }
+        }
+        return end
+    }
+
+    /// What `topo widget set` says of a document's steps at `now`, when the first timeline of a
+    /// family ends before its last step: how far the steps run, how far that timeline reaches and
+    /// that what follows waits on WidgetKit's reloads. Nil when every family's first timeline
+    /// holds all its steps. The family said is the one whose first timeline ends soonest.
+    static func advice(_ document: WidgetDocument, now: Date) -> String? {
+        let until = document.until.flatMap { $0 > now ? $0 : nil }
+        var soonest: (family: WidgetFamilyName, reach: Date)?
+        var last: Date?
+        for family in WidgetFamilyName.allCases where document.families[family] != nil {
+            let steps = document.stages(for: family, after: now).map(\.at).filter { $0 < (until ?? .distantFuture) }
+            guard let final = steps.last, let node = document.tree(for: family, at: now) else { continue }
+            last = max(last ?? final, final)
+            let made = Self.plan(node, steps: steps, now: now, until: until)
+            guard let reach = made.moments.last, reach < final else { continue }
+            if soonest == nil || reach < soonest!.reach { soonest = (family, reach) }
+        }
+        guard let soonest, let last else { return nil }
+        let stamp = WidgetReader.dates
+        return "timeline: its steps run to \(stamp.string(from: last)), and a widget's timeline holds \(entryLimit) entries, so \(soonest.family.rawValue)'s first, with its caret's and minutes' moments, reaches \(stamp.string(from: soonest.reach)); each step after that is drawn once WidgetKit reloads it, which it does about 40 to 70 times a day"
     }
 }
 
 // MARK: The values
+
+/// A slot's poll: the https URL the phone's widget extension fetches the slot's document from,
+/// and how often it asks to, in minutes, which the system grants within its budget.
+struct WidgetPoll: Equatable, Sendable {
+    var url: String
+    var every: Int
+
+    static let urlLimit = 512
+    static let minutes: ClosedRange<Int> = 5...1440
+    static let everyDefault = 15
+    /// The whole of one fetch, inside the extension's timeline call (`SlotPoll`): WidgetKit
+    /// documents no bound on that call, only that the system may stop an extension that takes
+    /// too long, and a fetch cut short keeps the last document, so a slow server costs freshness
+    /// and never a drawing.
+    static let deadline: Duration = .seconds(8)
+
+    /// Why `url` is not one a slot polls, or nil: https alone (App Transport Security refuses
+    /// anything else in the extension), a host, on one line, at most `urlLimit` characters, and
+    /// no user or password, since a poll carries no secret.
+    static func refusal(_ url: String) -> String? {
+        guard url.count <= urlLimit else { return "is \(url.count) characters, over the \(urlLimit) a poll's URL may be" }
+        guard !url.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
+            return "is not one line with no spaces"
+        }
+        guard let components = URLComponents(string: url), let scheme = components.scheme else { return "is not a URL" }
+        guard scheme.lowercased() == "https" else { return "is \(scheme), and a poll is https alone" }
+        guard let host = components.host, !host.isEmpty else { return "names no host" }
+        guard !ControlRequest.hasUserinfo(url) else { return "carries a user or a password, and a poll carries no secret" }
+        return nil
+    }
+}
 
 /// One context in which a slot matters, as RelevanceKit names them. A context the running
 /// watchOS lacks is skipped there, not refused here.
@@ -629,6 +856,62 @@ indirect enum WidgetNode: Equatable, Sendable {
         var dateStyle: DateStyle = .relative
         /// What `minutes` draws once the date has come, in place of 0.
         var past: String?
+        /// The time now in a named zone, which the system keeps current by itself; a text has a
+        /// clock or a date, not both.
+        var clock: Clock?
+
+        /// A clock: the time in `zone`, to the minute, in one of a few fixed formats.
+        struct Clock: Equatable, Sendable {
+            enum Format: String, CaseIterable, Sendable {
+                case hours24 = "HH:mm", hours24Short = "H:mm", hours12 = "h:mm a", hours12Bare = "h:mm"
+            }
+            var zone: TimeZone
+            var format: Format = .hours24
+
+            /// A zone this system names: an IANA name it makes a zone of (`Region/City`, an `Etc/`
+            /// zone, or one it lists), or UTC or GMT. An abbreviation such as PST is refused, since
+            /// it says a standard offset and not the clock a place keeps.
+            static func zone(_ name: String) -> TimeZone? {
+                guard name == "UTC" || name == "GMT" || name.contains("/") || TimeZone.knownTimeZoneIdentifiers.contains(name) else { return nil }
+                return TimeZone(identifier: name)
+            }
+
+            /// What draws the clock, with the zone and the format fixed in it. `locale` says the am
+            /// and pm and the figures. A view drawing it sets its environment's zone to `zone` too,
+            /// since SwiftUI draws a style in the environment's zone, not the style's own.
+            func style(locale: Locale) -> Date.VerbatimFormatStyle {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = zone
+                let format: Date.FormatString = switch self.format {
+                case .hours24: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)"
+                case .hours24Short: "\(hour: .defaultDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)"
+                case .hours12: "\(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)):\(minute: .twoDigits) \(dayPeriod: .standard(.abbreviated))"
+                case .hours12Bare: "\(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)):\(minute: .twoDigits)"
+                }
+                return Date.VerbatimFormatStyle(format: format, locale: locale, timeZone: zone, calendar: calendar)
+            }
+
+            /// What the clock draws at its widest, in the locale's own figures: a two-figure hour in
+            /// the morning and in the afternoon, since am and pm draw at different widths. Laid
+            /// hidden under the clock, in figures of one width, they are its room, since a text
+            /// that keeps time by itself takes every point of width it is offered.
+            func widest(locale: Locale) -> [String] {
+                let style = style(locale: locale)
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = zone
+                let day = DateComponents(calendar: calendar, timeZone: zone, year: 2027, month: 1, day: 4, minute: 0)
+                let drawn = [10, 22].compactMap { hour -> String? in
+                    var at = day
+                    at.hour = hour
+                    return at.date.map { style.format($0) }
+                }
+                // One of each: without a day period the two are the same drawing.
+                return drawn.enumerated().filter { !drawn[..<$0.offset].contains($0.element) }.map(\.element)
+            }
+        }
+
+        /// The name a step of the document's `timeline` changes this text by.
+        var id: String?
 
         /// What `minutes` draws at `now`: the whole minutes left to `date`, rounded down, at most
         /// `furthest`'s, and once it has come `past`, or 0. Not the system's own timer format, which at a minute's
@@ -659,6 +942,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var symbol: String
         var colour: WidgetColour?
         var size: Double = 17
+        var id: String?
     }
 
     struct Image: Equatable, Sendable {
@@ -676,6 +960,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var label: String?
         var style: Style = .circular
         var colour: WidgetColour?
+        var id: String?
     }
 
     struct Progress: Equatable, Sendable {
@@ -688,6 +973,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         /// bar is drawn in shapes, since the system's gauge takes neither.
         var thickness: Double?
         var track: WidgetColour?
+        var id: String?
 
         struct Mark: Equatable, Sendable {
             var from: Date
@@ -746,6 +1032,14 @@ indirect enum WidgetNode: Equatable, Sendable {
             var min: Double
             var max: Double
             var labels: [Label] = []
+            /// A tick's length in points at each label, on the label's side of the plot; nil draws none.
+            var ticks: Double?
+            /// The `min` and `max` the document wrote and the axis took, as written, before a range
+            /// too narrow is widened: the kept copy holds these and a step's points are drawn against
+            /// them. An end not written, or written past a point and so the point's, is the points'
+            /// own under the tree and under each step.
+            var writtenMin: Double?
+            var writtenMax: Double?
         }
 
         var series: [Series] = []
@@ -753,6 +1047,8 @@ indirect enum WidgetNode: Equatable, Sendable {
         var markers: [Marker] = []
         var x = Axis(min: 0, max: 1)
         var y = Axis(min: 0, max: 1)
+        /// The name a step of the document's `timeline` changes this chart by.
+        var id: String?
     }
 
     /// A filled shape: a rule, a swatch, a bar, or with both sides given a badge's ground. A side
@@ -765,6 +1061,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var height: Double?
         /// A rectangle's alone: a capsule's ends are round already.
         var corner: Double = 0
+        var id: String?
     }
 
     /// Topo himself, in one of the poses the engine draws for work, and idle.
@@ -790,6 +1087,54 @@ indirect enum WidgetNode: Equatable, Sendable {
     }
 
     var control: WidgetControl? { if case .control(let control) = self { control } else { nil } }
+
+    /// The fields a step of a document's `timeline` may set on a node of each kind, each replaced
+    /// whole. Nothing that makes moments (a date, a mark) is here, so the caret's and the minutes'
+    /// moments are the base tree's; nor a stack's children, an image or a control, whose tap is
+    /// looked up by id in the document and so means one thing at every moment.
+    static let settable: [String: [String]] = [
+        "text": ["text", "colour"],
+        "glyph": ["symbol", "colour"],
+        "gauge": ["value", "min", "max", "label", "colour"],
+        "progress": ["value", "colour"],
+        "shape": ["colour", "width", "height"],
+        "chart": ["series", "band", "markers", "x", "y"],
+    ]
+
+    /// The id a step changes this node by, for the kinds a step sets.
+    var stepID: String? {
+        switch self {
+        case .text(let text): text.id
+        case .glyph(let glyph): glyph.id
+        case .gauge(let gauge): gauge.id
+        case .progress(let progress): progress.id
+        case .shape(let shape): shape.id
+        case .chart(let chart): chart.id
+        default: nil
+        }
+    }
+
+    /// This node with `id` as its step id, where its kind takes one.
+    func withStepID(_ id: String?) -> WidgetNode {
+        switch self {
+        case .text(var text): text.id = id; return .text(text)
+        case .glyph(var glyph): glyph.id = id; return .glyph(glyph)
+        case .gauge(var gauge): gauge.id = id; return .gauge(gauge)
+        case .progress(var progress): progress.id = id; return .progress(progress)
+        case .shape(var shape): shape.id = id; return .shape(shape)
+        case .chart(var chart): chart.id = id; return .chart(chart)
+        default: return self
+        }
+    }
+
+    /// This tree with each node `nodes` names by its step id put in its place. A control's label
+    /// is not looked into: a step changes no control.
+    func replacing(_ nodes: [String: WidgetNode]) -> WidgetNode {
+        if let id = stepID, let node = nodes[id] { return node }
+        guard case .stack(var stack) = self else { return self }
+        stack.children = stack.children.map { $0.replacing(nodes) }
+        return .stack(stack)
+    }
 
     /// Every node of the tree, this one first, then its children and a control's label in order.
     /// This tree as `accessoryInline` draws it, one glyph and one text on one line, and the kinds
@@ -866,6 +1211,13 @@ extension WidgetDocument {
         if let tap { object["tap"] = tap.json }
         if let relevance { object["relevance"] = relevance }
         if !relevant.isEmpty { object["relevant"] = relevant.map(\.json) }
+        if let poll { object["poll"] = ["url": poll.url, "every": poll.every] }
+        if !steps.isEmpty {
+            object["timeline"] = steps.map { step -> [String: Any] in
+                ["at": WidgetReader.fractionalDates.string(from: step.at),
+                 "set": (try? JSONSerialization.jsonObject(with: Data(step.set.utf8))) ?? [String: Any]()]
+            }
+        }
         return object
     }
 
@@ -890,6 +1242,10 @@ extension WidgetNode {
             object["design"] = text.design.rawValue
             if let colour = text.colour { object["colour"] = colour.json }
             if let lines = text.lines { object["lines"] = lines }
+            if let clock = text.clock {
+                object["clock"] = clock.zone.identifier
+                object["format"] = clock.format.rawValue
+            }
             if let date = text.date {
                 object["date"] = WidgetReader.dates.string(from: date)
                 object["dateStyle"] = text.dateStyle.rawValue
@@ -942,6 +1298,7 @@ extension WidgetNode {
             if control.kind == .toggle { object["on"] = control.on }
             if control.unlock { object["unlock"] = true }
         }
+        if let id = stepID { object["id"] = id }
         return object
     }
 }
@@ -949,7 +1306,11 @@ extension WidgetNode {
 extension WidgetNode.Chart {
     var json: [String: Any] {
         func axis(_ axis: Axis) -> [String: Any] {
-            ["min": axis.min, "max": axis.max, "labels": axis.labels.map { ["at": $0.at, "text": $0.text] as [String: Any] }]
+            var object: [String: Any] = ["labels": axis.labels.map { ["at": $0.at, "text": $0.text] as [String: Any] }]
+            if let low = axis.writtenMin { object["min"] = low }
+            if let high = axis.writtenMax { object["max"] = high }
+            if let ticks = axis.ticks { object["ticks"] = ticks }
+            return object
         }
         var object: [String: Any] = ["x": axis(x), "y": axis(y)]
         object["series"] = series.map { series in
@@ -972,25 +1333,148 @@ extension WidgetNode.Chart {
     }
 }
 
+// MARK: The archive
+
+/// What a family's timeline costs WidgetKit, judged where the document is read. WidgetKit archives
+/// every entry's view, in light and in dark, and each image the tree draws once, at the bytes of
+/// the PNG kept; chronod refuses a timeline whose archive passes `ceiling` (`reload: failed with
+/// too large timeline archive <bytes>`, `CHSErrorDomain` 1050) and the widget draws its blank
+/// placeholder, with nothing logged by Topo (#1015, #1019). The costs below are an entry's bytes
+/// for each kind of node, measured on the iOS 27.3 simulator's own WidgetKit and taken at or above
+/// every measurement (`docs/widgets.md`, *The archive*); the phone archives heavier, since it
+/// refused every time a document the simulator archives at 6.3 MB, so a view is counted at
+/// `phoneFactor` times what the simulator measured.
+enum WidgetArchive {
+    /// chronod's ceiling, bracketed on the iOS 27.3 simulator: 10,338,952 bytes archived and
+    /// 10,741,544 were refused.
+    static let ceiling = 10 * 1024 * 1024
+    /// What a family's estimate is held to, a megabyte under the ceiling.
+    static let budget = 9 * 1024 * 1024
+    /// What a slot's kept PNGs may come to together (`topo widget image`). A tree that draws any
+    /// image keeps this much of `budget` for them, whichever images they are.
+    static let imageBudget = 3 * 1024 * 1024
+    /// The most entries one timeline holds (`SurfaceProvider.timeline`). A tree with a `mark` or a
+    /// text counted in `minutes` is counted at this many; any other at one.
+    static let entryLimit = 32
+    static let phoneFactor = 2
+
+    /// An entry's own bytes, whatever it draws.
+    static let entry = 4_500
+    static let stack = 300
+    static let control = 2_500
+
+    /// The bytes one entry's drawing of `node` adds, its children and a control's label apart. A
+    /// line's first ten points cost the most (a ten-point line measured nearly what a hundred did);
+    /// a gauge is the heaviest node short of a chart.
+    static func cost(_ node: WidgetNode) -> Int {
+        switch node {
+        case .stack: stack
+        case .control: control
+        case .text(let text): 900 + 4 * (text.text.count + (text.past?.count ?? 0))
+        case .glyph: 500
+        case .image: 1_000
+        case .gauge: 4_500
+        case .progress: 700
+        case .shape, .spacer, .divider: 300
+        case .topo: 400
+        case .chart(let chart):
+            7_000 + chart.series.reduce(0) { $0 + line($1.points.count, first: 450, then: 110) }
+                + (chart.band.map { line($0.spans.count, first: 120, then: 30) } ?? 0)
+                + 600 * (chart.markers.count + chart.x.labels.count + chart.y.labels.count)
+        }
+    }
+
+    private static func line(_ points: Int, first: Int, then: Int) -> Int {
+        1_000 + first * min(points, 10) + then * max(points - 10, 0)
+    }
+
+    /// The entries a tree's timeline is counted at.
+    static func entries(_ tree: WidgetNode) -> Int {
+        var timed = false
+        tree.walk { node in
+            switch node {
+            case .progress(let progress) where progress.mark != nil: timed = true
+            case .text(let text) where text.dateStyle == .minutes && text.date != nil: timed = true
+            default: break
+            }
+        }
+        return timed ? entryLimit : 1
+    }
+
+    /// The archive a tree is estimated at: its views at every entry, and its images' share.
+    static func estimate(_ tree: WidgetNode) -> Int {
+        var bytes = entry
+        var images = false
+        tree.walk { node in
+            bytes += cost(node)
+            if case .image = node { images = true }
+        }
+        return phoneFactor * entries(tree) * bytes + (images ? imageBudget : 0)
+    }
+
+    /// The bytes an entry's nodes may come to in a tree counted at `entries` that does or does
+    /// not draw an image, so that `estimate` stays within `budget`.
+    static func room(entries: Int, images: Bool) -> Int {
+        (budget - (images ? imageBudget : 0)) / (phoneFactor * entries) - entry
+    }
+
+    static func megabytes(_ bytes: Int) -> String {
+        String(format: "%.1f MB", Double(bytes) / Double(1024 * 1024))
+    }
+}
+
 // MARK: The reader
 
 /// One read of one document: the notes and the counts it gathers as it walks.
 final class WidgetReader {
     private(set) var notes: [String] = []
+    /// What the document draws as written but would draw better otherwise (`Reading.advice`).
+    private(set) var advice: [String] = []
     /// Nodes kept across the whole document, which the node budget is held against.
     private(set) var nodes = 0
     private let source: WidgetDocument.Source
     private var family: WidgetFamilyName = .default
     private var controls = 0
     private var images = 0
+    /// The bytes an entry of the family being read has come to (`WidgetArchive.cost`), what they
+    /// may come to, and what that room was reckoned on: the entries the family is counted at and
+    /// whether it draws an image, both read from the tree as written, before anything is cut.
+    private var weight = 0
+    private var room = Int.max
+    private var entries = 1
+    private var imaged = false
+    /// Whether `entries` counts the steps that name the tree's nodes rather than a mark or minutes.
+    private var stepCounted = false
     /// Every control id kept, with its action, so an id reused in another family names the same
     /// control and nothing else.
     private var ids: [String: WidgetControl] = [:]
     private var idsInFamily: Set<String> = []
+    /// Every node's step id kept, with its kind, so an id names nodes of one kind in every family.
+    private var nodeKinds: [String: String] = [:]
+    /// The `timeline`'s steps as written and judged so far, in order of `at`: each node a step
+    /// names is read with it, as the node is.
+    private var pending: [PendingStep] = []
+
+    private struct PendingStep {
+        /// Where the step stands in the list as written, which its notes name.
+        let index: Int
+        let at: Date
+        /// The fields as written, by id.
+        let set: [String: [String: Any]]
+        /// Whether it names a node of the families as written with a field a step sets on that
+        /// node's kind, so it takes a place in the spacing and the limit; one that does not is
+        /// read only to be told why it sets nothing.
+        let counts: Bool
+        /// The settable fields as written, by id, for each id a family's node took.
+        var kept: [String: [String: Any]] = [:]
+        var nodes: [WidgetFamilyName: [String: WidgetNode]] = [:]
+    }
     /// Reading a Live Activity's region (`ActivityDocument`): the lock screen's text budget, and
     /// no control and no image, since an activity's tap hands on nothing and it has no slot of
     /// images.
     private var activity = false
+    /// Reading a document a slot's poll fetched (`WidgetDocument.read(_:from:polled:)`).
+    var polled = false
 
     init(source: WidgetDocument.Source) {
         self.source = source
@@ -1002,6 +1486,8 @@ final class WidgetReader {
         activity = true
         family = .accessoryRectangular
         controls = 0
+        // A Live Activity has no timeline to archive.
+        room = Int.max
         idsInFamily = []
         return node(tree, path, depth: 1)
     }
@@ -1021,12 +1507,63 @@ final class WidgetReader {
     /// Another reader's notes, taken as this one's (a tracker's, read inside an activity).
     func append(notes more: [String]) { notes += more }
 
+    /// The entries a tree as written is counted at: `WidgetArchive.entryLimit` for a `mark` or a
+    /// text counted in `minutes`, and otherwise one and one more for each of `steps` (the ids each
+    /// step of the timeline names) that names a node of the tree, up to that limit; whether it
+    /// draws an image; and whether its steps are what it is counted at. Read before the tree is, so
+    /// what is cut for the archive is cut against the most the tree could ask for.
+    static func timeline(_ tree: [String: Any], steps: [Set<String>] = []) -> (entries: Int, images: Bool, steps: Bool) {
+        var timed = false, images = false
+        var named: Set<String> = []
+        func scan(_ object: [String: Any]) {
+            if let id = object["id"] as? String, object["kind"] as? String != nil { named.insert(id) }
+            switch object["kind"] as? String {
+            case "progress" where object["mark"] != nil: timed = true
+            case "text" where object["dateStyle"] as? String == "minutes" && object["date"] != nil: timed = true
+            case "image": images = true
+            default: break
+            }
+            // A control's label may be one node rather than a list of them, as the reader takes it.
+            for key in ["children", "label"] {
+                let held = object[key].map { ($0 as? [Any]) ?? [$0] } ?? []
+                for child in held { if let child = child as? [String: Any] { scan(child) } }
+            }
+        }
+        scan(tree)
+        // A step that names a node of the tree is an entry of its own.
+        let stepped = steps.filter { !$0.isDisjoint(with: named) }.count
+        return (timed ? WidgetArchive.entryLimit : min(WidgetArchive.entryLimit, 1 + stepped), images, !timed && stepped > 0)
+    }
+
+    /// Takes `bytes` of an entry against the family's archive, or says why the node at `path` is
+    /// cut: with it, the family's timeline is estimated past `WidgetArchive.budget`.
+    private func charge(_ bytes: Int, _ path: String) -> Bool {
+        guard weight + bytes > room else {
+            weight += bytes
+            return true
+        }
+        let estimate = WidgetArchive.phoneFactor * entries * (WidgetArchive.entry + weight + bytes) + (imaged ? WidgetArchive.imageBudget : 0)
+        let counted = entries == 1 ? "one entry" : "\(entries) entries, for its \(stepCounted ? "steps" : "mark or minutes"),"
+        let images = imaged ? " with \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) kept for its images" : ""
+        let fewer = entries == 1 ? "" : stepCounted ? ", or fewer steps" : ", or no mark and no minutes"
+        note(path, "is cut: with it this family's timeline would archive at about \(WidgetArchive.megabytes(estimate)) (\(counted) drawn in light and dark\(images)), past the \(WidgetArchive.megabytes(WidgetArchive.budget)) a widget is held to, and WidgetKit draws a widget past \(WidgetArchive.megabytes(WidgetArchive.ceiling)) as a blank box; fewer gauges, chart points or words fit\(fewer)")
+        return false
+    }
+
     // MARK: The top level
 
     func document(_ root: [String: Any]) -> WidgetDocument {
         var document = WidgetDocument()
-        let known: Set<String> = ["version", "revision", "families", "tint", "until", "tap", "relevance", "relevant"]
+        let known: Set<String> = ["version", "revision", "families", "tint", "until", "tap", "relevance", "relevant", "poll", "timeline"]
         for key in root.keys.sorted() where !known.contains(key) { note(key, "is not a field of a widget") }
+        if polled {
+            // The slot's own, the set document's: a tap is judged against its controls and its
+            // revision, and its timeline ends at its `until`.
+            for key in ["tap", "until", "relevant", "poll"] where root[key] != nil {
+                note(key, "is the slot's own, kept from the document set on it, and was not read")
+            }
+            if root["timeline"] != nil { note("timeline", "is not read in a polled document, which draws no steps of its own") }
+        }
         if let revision = root["revision"] {
             switch source {
             case .mind: note("revision", "is the app's to write, and was not read")
@@ -1038,10 +1575,10 @@ final class WidgetReader {
         if let tint = root["tint"] {
             if let colour = WidgetColour(tint) { document.tint = colour } else { note("tint", Self.notAColour) }
         }
-        if let until = root["until"] {
+        if !polled, let until = root["until"] {
             if let date = date(until) { document.until = date } else { note("until", Self.notADate) }
         }
-        if let tap = root["tap"] {
+        if !polled, let tap = root["tap"] {
             // The whole widget's tap is a URL the system opens, which carries no intent.
             document.tap = action(tap, "tap", allowing: ["turn", "open"])
         }
@@ -1049,7 +1586,10 @@ final class WidgetReader {
             if let number = finite(relevance), (0...1).contains(number) { document.relevance = number }
             else { note("relevance", "is not a number between 0 and 1") }
         }
-        if let relevant = root["relevant"] { document.relevant = self.relevant(relevant) }
+        if !polled, let relevant = root["relevant"] { document.relevant = self.relevant(relevant) }
+        if !polled, let poll = root["poll"] { document.poll = self.poll(poll) }
+        // Before the trees, so each node a step names is read with its steps.
+        if !polled, let timeline = root["timeline"] { pending = steps(timeline, until: document.until, targets: Self.targets(root["families"])) }
         guard let trees = root["families"] else { note("families", "is missing"); return document }
         guard let object = trees as? [String: Any] else { note("families", "is not an object"); return document }
         // The default first, so a family written after it counts against the same budget in a
@@ -1067,6 +1607,9 @@ final class WidgetReader {
                 note(path, "is not a node")
                 continue
             }
+            (entries, imaged, stepCounted) = Self.timeline(tree, steps: pending.filter(\.counts).map { Set($0.set.keys) })
+            weight = 0
+            room = WidgetArchive.room(entries: entries, images: imaged)
             guard var node = self.node(tree, path, depth: 1) else { continue }
             if family == .accessoryInline { node = inline(node, path) }
             document.families[family] = node
@@ -1077,6 +1620,10 @@ final class WidgetReader {
         if source == .mind, let fallback = document.families[.default], let missing = lockScreen.first(where: { document.families[$0] == nil }) {
             var longest = 0
             fallback.walk { if case .text(let text) = $0 { longest = max(longest, text.text.count, text.past?.count ?? 0) } }
+            // A step's words are cut there too.
+            for step in pending {
+                for case .text(let text) in (step.nodes[.default] ?? [:]).values { longest = max(longest, text.text.count) }
+            }
             if longest > WidgetDocument.accessoryTextLimit {
                 note("families.default", "has a text of \(longest) characters, and draws on \(missing.rawValue), a lock-screen family, cut to \(WidgetDocument.accessoryTextLimit)")
             }
@@ -1085,7 +1632,41 @@ final class WidgetReader {
         if source == .mind, let fallback = document.families[.default], document.families[.accessoryInline] == nil {
             _ = inline(fallback, "families.default, on accessoryInline,")
         }
+        document.steps = keptSteps()
         return document
+    }
+
+    /// A slot's `poll`, `{"url": "https://…", "every": minutes}`: a URL `WidgetPoll.refusal`
+    /// refuses polls nothing, with a note, and the rest of the document stands; `every` is
+    /// `WidgetPoll.everyDefault` where it is missing, and outside `WidgetPoll.minutes` is the bound.
+    func poll(_ raw: Any, _ path: String = "poll") -> WidgetPoll? {
+        let shape = "{\"url\": \"https://…\", \"every\": minutes}"
+        guard let object = raw as? [String: Any] else {
+            note(path, "is not a poll: \(shape), and the slot polls nothing")
+            return nil
+        }
+        for key in object.keys.sorted() where !["url", "every"].contains(key) { note("\(path).\(key)", "is not a field of a poll") }
+        guard let url = object["url"] as? String else {
+            note("\(path).url", "is missing or not a string, and the slot polls nothing")
+            return nil
+        }
+        if let why = WidgetPoll.refusal(url) {
+            note("\(path).url", why + ", and the slot polls nothing")
+            return nil
+        }
+        var every = WidgetPoll.everyDefault
+        if let raw = object["every"] {
+            let range = WidgetPoll.minutes
+            if let minutes = integer(raw) {
+                every = min(max(minutes, range.lowerBound), range.upperBound)
+                if every != minutes {
+                    note("\(path).every", "is \(minutes) minutes, outside \(range.lowerBound) to \(range.upperBound), and is \(every)")
+                }
+            } else {
+                note("\(path).every", "is not a whole number of minutes, and is \(every)")
+            }
+        }
+        return WidgetPoll(url: url, every: every)
     }
 
     /// `relevant`: at most `relevantLimit` contexts, each read on its own, so one that lies is
@@ -1161,6 +1742,221 @@ final class WidgetReader {
         return line
     }
 
+    // MARK: The timeline
+
+    /// The fields a step may set on each node id of the families as written, by the kinds of the
+    /// nodes that carry it, so a step that names none of them takes no other step's place: each
+    /// node of a kind a step sets, reached through stacks no deeper than `depthLimit`, as the
+    /// reader walks the tree. A control's label is not walked, since no step changes it. A node
+    /// counted here may still be refused as it is read (an id another node or control has, past
+    /// the node budget, cut for the archive), and its step keeps the place it took.
+    static func targets(_ families: Any?) -> [String: Set<String>] {
+        var targets: [String: Set<String>] = [:]
+        func scan(_ object: [String: Any], depth: Int) {
+            guard depth <= WidgetDocument.depthLimit, let kind = object["kind"] as? String else { return }
+            if let id = object["id"] as? String, let allowed = WidgetNode.settable[kind] { targets[id, default: []].formUnion(allowed) }
+            guard ["vstack", "hstack", "zstack"].contains(kind) else { return }
+            for child in (object["children"] as? [Any]) ?? [] { if let child = child as? [String: Any] { scan(child, depth: depth + 1) } }
+        }
+        for (key, tree) in (families as? [String: Any]) ?? [:] where WidgetFamilyName(rawValue: key) != nil {
+            if let tree = tree as? [String: Any] { scan(tree, depth: 1) }
+        }
+        return targets
+    }
+
+    /// `timeline`'s steps, each read on its own so one that lies is dropped with a note and the
+    /// rest stand: an `at` and a `set` of fields by id, before `until`, at least
+    /// `WidgetDocument.stepSpacing` after the step read before it, and at most
+    /// `WidgetDocument.stepLimit` of them. Only a step that names one of `targets` with a field it
+    /// may set there is spaced and counted, so a step that sets nothing on the tree as written
+    /// costs no other its place.
+    /// What each id's fields are worth is judged with the node it names (`stepped`).
+    private func steps(_ raw: Any, until: Date?, targets: [String: Set<String>]) -> [PendingStep] {
+        guard let list = raw as? [Any] else {
+            note("timeline", "is not a list of steps, and was not read")
+            return []
+        }
+        var read: [PendingStep] = []
+        for (index, item) in list.enumerated() {
+            let path = "timeline[\(index)]"
+            guard let object = item as? [String: Any] else { note(path, "is not a step {\"at\": …, \"set\": {…}}, and was dropped"); continue }
+            for key in object.keys.sorted() where key != "at" && key != "set" { note("\(path).\(key)", "is not a field of a step") }
+            guard let at = object["at"].flatMap(date) else { note("\(path).at", Self.notADate + ", and the step was dropped"); continue }
+            // `until` is kept to the second, so a step is judged against it as the kept copy is.
+            if let until, at >= Date(timeIntervalSince1970: until.timeIntervalSince1970.rounded(.down)) {
+                note("\(path).at", "is at or past until, when the slot draws the default, so the step would never draw and was dropped")
+                continue
+            }
+            guard let fields = object["set"] as? [String: Any] else { note("\(path).set", "is not an object of fields by node id, and the step was dropped"); continue }
+            var set: [String: [String: Any]] = [:]
+            for id in fields.keys.sorted() {
+                guard WidgetDocument.isName(id) else { note("\(path).set.\(id)", "is not a node id ([a-z0-9-], 1 to 32 characters), and was not read"); continue }
+                guard let patch = fields[id] as? [String: Any] else { note("\(path).set.\(id)", "is not an object of fields, and was not read"); continue }
+                set[id] = patch
+            }
+            guard !set.isEmpty else { note("\(path).set", "sets nothing, and the step was dropped"); continue }
+            let counts = set.contains { id, patch in !(targets[id] ?? []).isDisjoint(with: patch.keys) }
+            read.append(PendingStep(index: index, at: at, set: set, counts: counts))
+        }
+        var kept: [PendingStep] = [], counted: [PendingStep] = []
+        for step in read.sorted(by: { ($0.at, $0.index) < ($1.at, $1.index) }) {
+            let path = "timeline[\(step.index)]"
+            guard step.counts else { kept.append(step); continue }
+            if let last = counted.last, step.at.timeIntervalSince(last.at) < WidgetDocument.stepSpacing {
+                note("\(path).at", "is \(Int(step.at.timeIntervalSince(last.at))) seconds after timeline[\(last.index)], and steps are at least \(Int(WidgetDocument.stepSpacing / 60)) minutes apart, so it was dropped")
+                continue
+            }
+            guard counted.count < WidgetDocument.stepLimit else {
+                note(path, "is past the \(WidgetDocument.stepLimit) steps a timeline holds, and was dropped")
+                continue
+            }
+            kept.append(step)
+            counted.append(step)
+        }
+        return kept
+    }
+
+    /// The steps kept, with a note for each id a step names that no family's node took.
+    private func keptSteps() -> [WidgetStep] {
+        var kept: [WidgetStep] = []
+        for step in pending {
+            for id in step.set.keys.sorted() where step.kept[id] == nil && !unsettable.contains("\(step.index).\(id)") {
+                let why = ids[id] != nil
+                    ? "names a control, which a step does not change, since a tap is looked up by its id"
+                    : "names no text, glyph, gauge, progress, shape or chart kept in any family"
+                note("timeline[\(step.index)].set.\(id)", why + ", and was not read")
+            }
+            guard !step.kept.isEmpty, !step.nodes.isEmpty else { continue }
+            let data = (try? JSONSerialization.data(withJSONObject: step.kept, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8)
+            kept.append(WidgetStep(at: step.at, nodes: step.nodes, set: String(decoding: data, as: UTF8.self)))
+        }
+        return kept
+    }
+
+    /// The steps already noted for setting nothing a step sets on the node they name, or for
+    /// leaving it nothing to draw, by `"<index>.<id>"`, so `keptSteps` does not note them again.
+    private var unsettable: Set<String> = []
+
+    /// The node id `fields` carries, for a node of `kind`, or nil with a note when there is none
+    /// to keep: one a step cannot set, one that is not a name, or one another node or control has
+    /// in this family, or another family has for a control or a node of another kind.
+    private func nodeID(_ fields: Fields, _ kind: String) -> String? {
+        guard let id = fields.string("id") else { return nil }
+        guard WidgetNode.settable[kind] != nil else {
+            fields.note("id", "names a \(kind), which no step sets, so it was not kept")
+            return nil
+        }
+        guard WidgetDocument.isName(id) else {
+            fields.note("id", "is not a node id ([a-z0-9-], 1 to 32 characters), so it was not kept")
+            return nil
+        }
+        guard !idsInFamily.contains(id) else {
+            fields.note("id", "is \(id), which another node or control in this family has, so it was not kept")
+            return nil
+        }
+        if ids[id] != nil {
+            fields.note("id", "is \(id), which another family uses for a control, so it was not kept")
+            return nil
+        }
+        if let other = nodeKinds[id], other != kind {
+            fields.note("id", "is \(id), which another family uses for a \(other), so it was not kept")
+            return nil
+        }
+        idsInFamily.insert(id)
+        nodeKinds[id] = kind
+        return id
+    }
+
+    /// The node each step that names `id` draws in place of `object`, a node of `kind` as kept
+    /// (`WidgetNode.json`, so a read of the kept copy lays the steps on the same fields), from its
+    /// moment on: `object` with the fields of every step so far that names `id` laid over it, the
+    /// later over the earlier, read as the node is in this family, so a field the reader refuses
+    /// falls back to the reader's default as it does in the tree. What the reader says of the
+    /// step that it did not say of the node as kept (a field refused, or a field the step's
+    /// fields put out of its range, such as a gauge's value under a new `max`) is said once,
+    /// under the step's path. The fields kept are the step's own as written, so every read of the
+    /// kept copy, in every family, judges them again as this one did.
+    private func stepped(_ id: String, _ kind: String, _ object: [String: Any]) -> [(index: Int, node: WidgetNode, fields: [String: Any])] {
+        let allowed = WidgetNode.settable[kind] ?? []
+        var made: [(index: Int, node: WidgetNode, fields: [String: Any])] = []
+        var laid: [String: Any] = [:]
+        // What was said of the node as written, and of it under the steps before this one, each
+        // without its path, so a step is told only what its own fields brought.
+        var heard: Set<Substring>?, heardAdvice: Set<Substring> = []
+        for index in pending.indices {
+            guard let patch = pending[index].set[id] else { continue }
+            let path = "timeline[\(pending[index].index)].set.\(id)"
+            var fields: [String: Any] = [:]
+            for key in patch.keys.sorted() {
+                if allowed.contains(key) { fields[key] = patch[key] }
+                else {
+                    let said = "\(path).\(key) is not a field a step sets on a \(kind), and was not read; a step sets \(allowed.joined(separator: ", "))"
+                    if !notes.contains(said) { notes.append(said) }
+                }
+            }
+            guard !fields.isEmpty else {
+                unsettable.insert("\(pending[index].index).\(id)")
+                continue
+            }
+            let before = laid
+            laid.merge(fields, uniquingKeysWith: { $1 })
+            let mark = notes.count, advised = advice.count
+            if heard == nil {
+                _ = readStep(kind, object, path)
+                heard = Set(notes[mark...].map { $0.dropFirst(path.count) })
+                heardAdvice = Set(advice[advised...].map { $0.dropFirst(path.count) })
+                notes.removeSubrange(mark...)
+                advice.removeSubrange(advised...)
+            }
+            let node = readStep(kind, object.merging(laid, uniquingKeysWith: { $1 }), path)
+            let lines = Array(notes[mark...]), told = Array(advice[advised...])
+            notes.removeSubrange(mark...)
+            advice.removeSubrange(advised...)
+            // A field this step sets is said under it even where an earlier step's was said alike.
+            // A field's own notes, a chart's nested ones (`markers[0]`, `x.max`) among them.
+            func own(_ line: String) -> Bool { fields.keys.contains { key in [" ", ".", "["].contains { line.hasPrefix("\(path).\(key)\($0)") } } }
+            guard let node else {
+                // A node the step's fields leave with nothing to draw in this family: the step's
+                // fields for it are not read here, and the steps after it lay theirs over the steps
+                // before it. Its fields' own refusals are said, and in place of the rest (the node as
+                // a whole, what its fields did to others) this; nothing of it is heard for the steps
+                // after.
+                laid = before
+                unsettable.insert("\(pending[index].index).\(id)")
+                for line in lines where !notes.contains(line) && own(line) { notes.append(line) }
+                let left = "\(path) leaves families.\(family.rawValue)'s \(kind) with nothing to draw, so the step's fields for it there were not read"
+                if !notes.contains(left) { notes.append(left) }
+                continue
+            }
+            for line in lines where !notes.contains(line) && (own(line) || !(heard ?? []).contains(line.dropFirst(path.count))) { notes.append(line) }
+            heard?.formUnion(lines.map { $0.dropFirst(path.count) })
+            // What is advised of the node as written is said there; a step is advised only of what
+            // its own fields brought, once.
+            for line in told where !advice.contains(line) && !heardAdvice.contains(line.dropFirst(path.count)) { advice.append(line) }
+            heardAdvice.formUnion(told.map { $0.dropFirst(path.count) })
+            made.append((index, node.withStepID(id), fields))
+        }
+        return made
+    }
+
+    /// A node of a kind a step sets, read from `object` at `path` with nothing counted.
+    private func readStep(_ kind: String, _ object: [String: Any], _ path: String) -> WidgetNode? {
+        let fields = Fields(object, path, self)
+        fields.skip(["id"])
+        let made: WidgetNode?
+        switch kind {
+        case "text": made = .text(text(fields))
+        case "glyph": made = glyph(fields)
+        case "gauge": made = .gauge(gauge(fields))
+        case "progress": made = .progress(progress(fields))
+        case "shape": made = .shape(shape(fields))
+        case "chart": made = chart(fields)
+        default: made = nil
+        }
+        fields.finish()
+        return made
+    }
+
     // MARK: A node
 
     private static let kinds = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart",
@@ -1189,8 +1985,28 @@ final class WidgetReader {
             note(path, "is past the \(WidgetDocument.nodeLimit) nodes a document holds, and was cut")
             return nil
         }
+        // A stack and a control are charged before what they hold, as they are counted; every
+        // other node once it is read, at what it draws.
+        let holder: Int? = switch kind {
+        case "vstack", "hstack", "zstack": WidgetArchive.stack
+        case "button", "toggle", "link": WidgetArchive.control
+        default: nil
+        }
+        // A control dropped after its label was read gives back its label's bytes with its own,
+        // and a node dropped or cut takes its charts' advice with it: none of them is drawn.
+        let before = weight, advised = advice.count
+        if let holder, !charge(holder, path) { return nil }
         let fields = Fields(object, path, self)
-        let made: WidgetNode?
+        // A control's id is its own (`control`); any other node's names it to the timeline's steps.
+        let isControl = WidgetControl.Kind(rawValue: kind) != nil
+        var id: String?
+        if labelOnly, object["id"] != nil {
+            _ = fields.take("id")
+            fields.note("id", "is on a control's label, which no step changes, so it was not kept")
+        } else if !isControl, object["id"] != nil {
+            id = nodeID(fields, kind)
+        }
+        var made: WidgetNode?
         switch kind {
         case "vstack", "hstack", "zstack": made = stack(.init(rawValue: kind)!, fields, depth: depth)
         case "text": made = .text(text(fields))
@@ -1206,7 +2022,29 @@ final class WidgetReader {
         default: made = control(.init(rawValue: kind)!, fields, depth: depth)
         }
         fields.finish()
-        if made != nil { nodes += 1 }
+        made = made?.withStepID(id)
+        guard let made else {
+            weight = before
+            advice.removeSubrange(advised...)
+            return nil
+        }
+        // A node a step names is charged at its heaviest, since every entry draws the whole tree.
+        // Read over the node as kept, which is what the kept copy holds, so every read agrees.
+        let steps = id.map { id in pending.contains { $0.set[id] != nil } ? stepped(id, kind, made.json) : [] } ?? []
+        let heaviest = steps.map { WidgetArchive.cost($0.node) }.max() ?? 0
+        if holder == nil, !charge(max(WidgetArchive.cost(made), heaviest), path) {
+            // An image cut for the archive is not one of the document's images.
+            if case .image = made { images -= 1 }
+            advice.removeSubrange(advised...)
+            return nil
+        }
+        if let id {
+            for (index, node, fields) in steps {
+                pending[index].nodes[family, default: [:]][id] = node
+                pending[index].kept[id] = fields
+            }
+        }
+        nodes += 1
         return made
     }
 
@@ -1243,10 +2081,17 @@ final class WidgetReader {
         text.design = fields.named("design", WidgetNode.Text.Design.self) ?? .default
         text.colour = fields.colour("colour")
         text.lines = fields.number("lines", in: 1...8, "a whole number of lines from 1 to 8", whole: true).map { Int($0) }
+        // A text given a clock is a clock whether or not its zone is known, so its date is set
+        // aside either way and a bad zone draws the words alone.
+        let given = clock(fields), clocked = given.0
+        text.clock = given.1
         if let raw = fields.take("date") {
-            if let date = date(raw) { text.date = date } else { fields.note("date", Self.notADate) }
+            if clocked { fields.note("date", "is not read: this text was given a clock, which draws the time now or, with no zone it knows, nothing") }
+            else if let date = date(raw) { text.date = date } else { fields.note("date", Self.notADate) }
         }
-        text.dateStyle = fields.named("dateStyle", WidgetNode.Text.DateStyle.self) ?? .relative
+        let dateStyle = fields.named("dateStyle", WidgetNode.Text.DateStyle.self)
+        if clocked, dateStyle != nil { fields.note("dateStyle", "is not read: this text was given a clock") }
+        text.dateStyle = clocked ? .relative : dateStyle ?? .relative
         let past = words(fields, "past")
         if activity, text.dateStyle == .minutes {
             fields.note("dateStyle", "is minutes, which an activity has no timeline to count down by, so it is drawn relative, with no past; timer counts by itself")
@@ -1257,6 +2102,28 @@ final class WidgetReader {
             fields.note("past", "is what a date drawn as minutes says once it has come, and this text draws none, so it was not read")
         }
         return text
+    }
+
+    /// A text's clock: a zone this system knows and a format, the format alone noted.
+    /// Whether the text was given a clock, and the clock, nil where its zone is not one.
+    private func clock(_ fields: Fields) -> (Bool, WidgetNode.Text.Clock?) {
+        typealias Clock = WidgetNode.Text.Clock
+        guard let raw = fields.take("clock") else {
+            if fields.take("format") != nil { fields.note("format", "is a clock's, and this text has no clock, so it was not read") }
+            return (false, nil)
+        }
+        guard let name = raw as? String, let zone = Clock.zone(name) else {
+            let named = (raw as? String).map { "\"\(String($0.prefix(64)).replacingOccurrences(of: "\n", with: " "))\"" } ?? "not text"
+            fields.note("clock", "is \(named), not a time zone this system knows (an IANA name such as Europe/London, or UTC), so this text draws its words alone")
+            _ = fields.take("format")
+            return (true, nil)
+        }
+        var clock = Clock(zone: zone)
+        if let format = fields.take("format") {
+            if let text = format as? String, let known = Clock.Format(rawValue: text) { clock.format = known }
+            else { fields.note("format", "is not one of \(Clock.Format.allCases.map(\.rawValue).joined(separator: ", ")) (no seconds), so the clock is HH:mm") }
+        }
+        return (true, clock)
     }
 
     /// A text's words, cut to the family's length with a note.
@@ -1293,6 +2160,11 @@ final class WidgetReader {
     private func image(_ fields: Fields) -> WidgetNode? {
         guard !activity else {
             fields.note("kind", "is image, and an activity has no images, so it was dropped")
+            fields.skip(["name", "fit", "corner"])
+            return nil
+        }
+        guard !polled else {
+            fields.note("kind", "is image, and a polled document has no images of its own, so it was dropped")
             fields.skip(["name", "fit", "corner"])
             return nil
         }
@@ -1400,11 +2272,34 @@ final class WidgetReader {
         let points = chart.series.flatMap(\.points) + chart.markers.map(\.at)
         chart.x = axis(fields, "x", holding: points.map(\.x) + spans.map(\.x))
         chart.y = axis(fields, "y", holding: points.map(\.y) + spans.flatMap { [$0.low, $0.high] })
+        stretched(fields, chart)
         guard !chart.series.isEmpty || chart.band != nil else {
             note(fields.path, "is a chart with no series and no band to draw, and was dropped")
             return nil
         }
         return .chart(chart)
+    }
+
+    /// Advice when the x axis runs past the series' own x, for the band, a marker or the
+    /// document's `min` or `max`: the lines then stop short of the plot's sides by as much, and the
+    /// advice names what stretched it and the series' range. It is not a refusal, since all of it
+    /// is drawn as written. The y axis is not advised on, since room above and below the lines is
+    /// what marker words and a band need. The mind is told when it sets the document; a kept copy
+    /// is read without it.
+    private func stretched(_ fields: Fields, _ chart: WidgetNode.Chart) {
+        let line = chart.series.flatMap(\.points).map(\.x), band = chart.band?.spans.map(\.x) ?? [], marks = chart.markers.map(\.at.x)
+        // A series narrower than the least span is drawn on a range of 1 about its middle whatever
+        // is beside it, so it has no range of its own to keep to.
+        guard source == .mind, let low = line.min(), let high = line.max(), high - low >= WidgetDocument.chartLeastSpan,
+              chart.x.min < low || chart.x.max > high else { return }
+        let drawn = line + band + marks
+        guard let first = drawn.min(), let last = drawn.max() else { return }
+        let past = { (values: [Double]) in values.contains { $0 < low || $0 > high } }
+        let causes = [past(band) ? "the band" : nil, past(marks) ? "a marker" : nil,
+                      chart.x.min < first ? "x.min" : nil, chart.x.max > last ? "x.max" : nil].compactMap { $0 }
+        advice.append("\(fields.path).x runs \(chart.x.min) to \(chart.x.max) for \(causes.joined(separator: " and ")), past the series' "
+                      + "\(low) to \(high), so the lines stop short of the plot's sides; with the band, the markers and x's min and max "
+                      + "within \(low) to \(high) they reach them")
     }
 
     /// The objects of a list, at most `limit`, one that is not an object dropped alone.
@@ -1456,7 +2351,7 @@ final class WidgetReader {
         var item: Fields?
         if let raw = fields.take(key) {
             if let object = raw as? [String: Any] { item = Fields(object, "\(fields.path).\(key)", self) }
-            else { fields.note(key, "is not an object of min, max and labels, so the axis is the points' own") }
+            else { fields.note(key, "is not an object of min, max, labels and ticks, so the axis is the points' own") }
         }
         if let item {
             let bounds = -WidgetDocument.chartBound...WidgetDocument.chartBound
@@ -1466,10 +2361,12 @@ final class WidgetReader {
             } else {
                 if let low {
                     if low > axis.min { item.note("min", "is \(low), above a point at \(axis.min), and the axis starts there") }
+                    if low <= axis.min { axis.writtenMin = low }
                     axis.min = min(low, axis.min)
                 }
                 if let high {
                     if high < axis.max { item.note("max", "is \(high), below a point at \(axis.max), and the axis ends there") }
+                    if high >= axis.max { axis.writtenMax = high }
                     axis.max = max(high, axis.max)
                 }
             }
@@ -1483,6 +2380,16 @@ final class WidgetReader {
                 : middle - 0.5 < -bound ? (-bound, -bound + 1) : (middle - 0.5, middle + 0.5)
         }
         if let item {
+            if let raw = item.take("ticks") {
+                let range = WidgetDocument.tickLengths
+                if let on = raw as? NSNumber, CFGetTypeID(on) == CFBooleanGetTypeID() {
+                    axis.ticks = on.boolValue ? WidgetDocument.tickLength : nil
+                } else if let length = finite(raw), range.contains(length) {
+                    axis.ticks = length
+                } else {
+                    item.note("ticks", "is not true, false or a length from \(Int(range.lowerBound)) to \(Int(range.upperBound)) points, so no ticks are drawn")
+                }
+            }
             for label in objects(item, "labels", limit: WidgetDocument.markLimit) {
                 let at = label.take("at").flatMap(charted), text = markText(label)
                 label.finish()
@@ -1512,13 +2419,18 @@ final class WidgetReader {
             fields.skip(["id", "label", "action", "on", "unlock"])
             return nil
         }
+        guard !polled else {
+            fields.note("kind", "is \(kind.rawValue), and a polled document draws no control, since a tap is judged against the slot's set document, so it was dropped")
+            fields.skip(["id", "label", "action", "on", "unlock"])
+            return nil
+        }
         guard let id = fields.string("id"), WidgetDocument.isName(id) else {
             fields.note("id", "is not a control id ([a-z0-9-], 1 to 32 characters), and the \(kind.rawValue) was dropped")
             fields.skip(["label", "action", "on", "unlock"])
             return nil
         }
         guard !idsInFamily.contains(id) else {
-            fields.note("id", "is \(id), which another control in this family has, and the \(kind.rawValue) was dropped")
+            fields.note("id", "is \(id), which another control or node in this family has, and the \(kind.rawValue) was dropped")
             fields.skip(["label", "action", "on", "unlock"])
             return nil
         }
@@ -1546,11 +2458,13 @@ final class WidgetReader {
                         note(path, "is past the \(WidgetDocument.nodeLimit) nodes a document holds, and was cut")
                         continue
                     }
+                    let word = WidgetNode.text(.init(text: String(words.prefix(WidgetDocument.labelLimit))))
+                    guard charge(WidgetArchive.cost(word), path) else { continue }
                     nodes += 1
                     if words.count > WidgetDocument.labelLimit {
                         note(path, "is \(words.count) characters, and a label holds \(WidgetDocument.labelLimit), so it was cut")
                     }
-                    label.append(.text(.init(text: String(words.prefix(WidgetDocument.labelLimit)))))
+                    label.append(word)
                 } else if let object = entry as? [String: Any], let node = node(object, path, depth: depth + 1, labelOnly: true) {
                     label.append(node)
                 } else if !(entry is [String: Any]) {
@@ -1559,8 +2473,13 @@ final class WidgetReader {
             }
         }
         if label.isEmpty {
+            let word = WidgetNode.text(.init(text: id))
+            guard charge(WidgetArchive.cost(word), "\(fields.path).label") else {
+                fields.skip(["action", "on", "unlock"])
+                return nil
+            }
             fields.note("label", "draws nothing, so the control is labelled with its id")
-            label = [.text(.init(text: id))]
+            label = [word]
             nodes += 1
         }
         let allowing: Set<String> = switch kind {
@@ -1592,6 +2511,10 @@ final class WidgetReader {
         }
         // What the document asked for, or what the action asks for itself; a kept copy says it.
         control.unlock = (fields.bool("unlock") ?? false) || control.action.unlockReason != nil
+        if let other = nodeKinds[id] {
+            fields.note("id", "is \(id), which another family uses for a \(other), and the \(kind.rawValue) was dropped")
+            return nil
+        }
         if let earlier = ids[id], earlier != control {
             fields.note("id", "is \(id), which another family uses for a different control, and the \(kind.rawValue) was dropped")
             return nil

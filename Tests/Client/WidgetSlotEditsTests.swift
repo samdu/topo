@@ -1,6 +1,9 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import TopoCore
 import TopoTools
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import Topo
@@ -36,7 +39,7 @@ final class WidgetSlotEditsTests: XCTestCase {
             switch owed {
             case .whole: "whole"
             case .clear: "clear"
-            case .parts(let toggles, let images): "parts " + (toggles.sorted() + images.sorted()).joined(separator: ",")
+            case .parts(let toggles, let images, let poll): "parts " + (toggles.sorted() + images.sorted() + (poll ? ["poll"] : [])).joined(separator: ",")
             }
         }
         return WidgetSlotEdits(store: store, expect: { slots, owed in
@@ -111,6 +114,25 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(rewrite.status, ToolReply.ok, rewrite.text)
     }
 
+    /// #1041: a clock in a zone this system does not know is refused at the set with the zone
+    /// named, as the phone's tool and the hub's both answer it (they share this set), and the rest
+    /// of the slot is written; a known zone is taken without a word.
+    func testAnUnknownZoneIsRefusedAtTheSetWithTheZoneNamed() async throws {
+        let told = Told()
+        let clocks = #"{"version": 1, "families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "text", "text": "London", "clock": "Europe/Lodnon"}, {"kind": "text", "text": "Chicago", "clock": "America/Chicago", "format": "h:mm a"}]}}}"#
+        let reply = await edits(told).set("clocks", clocks) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+        XCTAssertTrue(reply.text.contains(#"clock is "Europe/Lodnon", not a time zone this system knows"#), reply.text)
+        let kept = try XCTUnwrap(store.read(slot: "clocks")).document
+        guard case .stack(let stack) = try XCTUnwrap(kept.families[.systemSmall]),
+              case .text(let london) = stack.children[0], case .text(let chicago) = stack.children[1] else { return XCTFail("not two texts") }
+        XCTAssertNil(london.clock)
+        XCTAssertEqual(london.text, "London")
+        XCTAssertEqual(chicago.clock, .init(zone: TimeZone(identifier: "America/Chicago")!, format: .hours12))
+        let known = await edits(Told()).set("clocks", clocks.replacingOccurrences(of: "Lodnon", with: "London")) { _ in .ok }
+        XCTAssertEqual(known.status, ToolReply.ok, known.text)
+    }
+
     func testARefusedRunOpensTopoInsteadAndAnUncheckedOneIsSaid() async throws {
         let told = Told()
         let controls = #"""
@@ -132,6 +154,45 @@ final class WidgetSlotEditsTests: XCTestCase {
         let kept = try XCTUnwrap(store.read(slot: "demo")).document
         XCTAssertEqual(kept.controls["a"]?.action, .open)
         XCTAssertEqual(kept.controls["b"]?.action, .run(["notify", "hi"]))
+    }
+
+    /// A chart whose x axis runs past its lines is set as written, with status 0 and an advice line,
+    /// which the slot's notes keep.
+    func testAStretchedChartIsSetWithAdvice() async throws {
+        let told = Told()
+        let chart = #"{"version": 1, "families": {"systemSmall": {"kind": "chart", "series": [{"points": [[0, 10], [7, 14], [14, 18]]}], "band": {"points": [[0, 8, 12], [24, 9, 14]]}}}}"#
+        let reply = await edits(told).set("demo", chart) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let advice = "advice: families.systemSmall.x runs 0.0 to 24.0 for the band, past the series' 0.0 to 14.0, so the lines stop short of the plot's sides; with the band, the markers and x's min and max within 0.0 to 14.0 they reach them"
+        XCTAssertEqual(reply.text, "set: demo, revision 1\n\(advice)\n")
+        XCTAssertEqual(store.notes(slot: "demo"), [advice])
+    }
+
+    /// Steps past what the first timeline holds are set as written, with status 0 and an advice
+    /// line saying how far that timeline reaches and that the rest waits on WidgetKit's reloads,
+    /// which the slot's notes keep; a step the reader refuses is said as refused, the rest written.
+    /// Both minds' `set` say this, since both call here.
+    func testStepsPastTheFirstTimelineAreAdvised() async throws {
+        let told = Told()
+        let start = Date().addingTimeInterval(3600)
+        let steps = (0..<40).map { #"{"at": "\#(WidgetReader.dates.string(from: start + Double($0) * 1800))", "set": {"t": {"text": "s\#($0)"}}}"# }
+        let document = #"{"version": 1, "families": {"systemSmall": {"kind": "text", "id": "t", "text": "base"}}, "timeline": [\#(steps.joined(separator: ", "))]}"#
+        let reply = await edits(told).set("demo", document) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let lines = reply.text.split(separator: "\n").map(String.init)
+        let advice = try XCTUnwrap(lines.first { $0.hasPrefix("advice: timeline: ") }, reply.text)
+        let reach = WidgetReader.dates.string(from: start + 30 * 1800)
+        XCTAssertTrue(advice.contains("its steps run to \(WidgetReader.dates.string(from: start + 39 * 1800))"), advice)
+        XCTAssertTrue(advice.contains("systemSmall's first, with its caret's and minutes' moments, reaches \(reach)"), advice)
+        XCTAssertEqual(store.notes(slot: "demo"), [advice])
+        XCTAssertEqual(store.read(slot: "demo")?.document.steps.count, 40)
+
+        let few = #"{"version": 1, "families": {"systemSmall": {"kind": "text", "id": "t", "text": "base"}}, "timeline": [\#(steps[0]), {"at": "never", "set": {"t": {"text": "x"}}}]}"#
+        let refused = await edits(told).set("other", few) { _ in .ok }
+        XCTAssertEqual(refused.status, ToolReply.refused, refused.text)
+        XCTAssertTrue(refused.text.contains("refused: timeline[1].at is not an ISO 8601 date and time, and the step was dropped"), refused.text)
+        XCTAssertFalse(refused.text.contains("advice:"), refused.text)
+        XCTAssertEqual(store.read(slot: "other")?.document.steps.count, 1)
     }
 
     /// A run the judge finds sensitive keeps its call and asks for unlock, said with status 0, as
@@ -216,5 +277,194 @@ final class WidgetSlotEditsTests: XCTestCase {
         let reply = await edits(told).image(slot: "demo", name: "photo") { png }
         XCTAssertEqual(reply.text, "image: demo/photo\n")
         XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts photo demo on disk", "owe parts photo demo on disk"])
+    }
+
+    // MARK: Poll
+
+    /// `set … --poll URL [--every M]` and `poll SLOT URL [--every M]` or `poll SLOT off`, read the
+    /// same on every device; anything else is neither, and the tools answer it with their usage.
+    func testThePollCallsAreReadTheSameEverywhere() {
+        typealias Call = WidgetSlotEdits.Call
+        typealias Poll = WidgetSlotEdits.Poll
+        let url = "https://example.com/n"
+        XCTAssertEqual(Call(["set", "s", "{}"]), .set(slot: "s", text: "{}", poll: nil))
+        XCTAssertEqual(Call(["set", "s", "{}", "--poll", url]), .set(slot: "s", text: "{}", poll: Poll(url: url, every: nil)))
+        XCTAssertEqual(Call(["set", "s", "{}", "--poll", url, "--every", "30"]), .set(slot: "s", text: "{}", poll: Poll(url: url, every: "30")))
+        XCTAssertEqual(Call(["set", "s", "{}", "--every", "30", "--poll", url]), .set(slot: "s", text: "{}", poll: Poll(url: url, every: "30")))
+        XCTAssertEqual(Call(["poll", "s", url]), .poll(slot: "s", poll: Poll(url: url, every: nil)))
+        XCTAssertEqual(Call(["poll", "s", url, "--every", "5"]), .poll(slot: "s", poll: Poll(url: url, every: "5")))
+        XCTAssertEqual(Call(["poll", "s", "off"]), .poll(slot: "s", poll: nil))
+        for neither in [["set", "s"], ["set", "s", "{}", "--every", "30"], ["set", "s", "{}", "--poll"], ["set", "s", "{}", "--poll", url, "--poll", url],
+                        ["set", "s", "{}", "extra"], ["poll", "s"], ["poll", "s", "off", "--every", "5"], ["poll", "s", url, "--poll", url],
+                        ["poll", "s", url, "--every"], ["image", "s", "x"]] {
+            XCTAssertNil(Call(neither), neither.joined(separator: " "))
+        }
+    }
+
+    /// `set --poll` writes the document with its poll, the whole slot owed, over any poll the
+    /// document names, which is said; a URL the reader refuses writes the rest with a note.
+    func testSetWithAPollWritesItIntoTheDocument() async throws {
+        let told = Told()
+        let url = "https://example.com/n"
+        let reply = await edits(told).set("demo", document, poll: .init(url: url, every: "30")) { _ in .ok }
+        XCTAssertEqual(reply.text, "set: demo, revision 1\n")
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: url, every: 30))
+        XCTAssertEqual(told.lines, ["expect whole demo absent", "owe whole demo on disk"])
+
+        let named = #"{"version": 1, "poll": {"url": "https://example.com/other"}, "families": {"systemSmall": {"kind": "text", "text": "hi"}}}"#
+        let over = await edits(told).set("demo", named, poll: .init(url: url, every: nil)) { _ in .ok }
+        XCTAssertEqual(over.status, ToolReply.refused)
+        XCTAssertEqual(over.text, "set: demo, revision 2\nrefused: poll is given by --poll, which stands over the document's\n")
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: url, every: 15))
+
+        let plain = await edits(told).set("demo", document, poll: .init(url: "http://example.com/n", every: nil)) { _ in .ok }
+        XCTAssertEqual(plain.status, ToolReply.refused)
+        XCTAssertEqual(plain.text, "set: demo, revision 3\nrefused: poll.url is http, and a poll is https alone, and the slot polls nothing\n")
+        XCTAssertNil(store.read(slot: "demo")?.document.poll)
+    }
+
+    /// `poll` lays the poll alone on the slot, at its revision: that poll is owed, before the
+    /// write and after it, never the whole slot. Off takes it away; the same poll again writes
+    /// and owes nothing.
+    func testAPollOwesThePollAloneAndKeepsTheRevision() async throws {
+        let told = Told()
+        _ = await edits(told).set("demo", document) { _ in .ok }
+        let url = "https://example.com/n"
+        let reply = await edits(told).poll("demo", .init(url: url, every: "20"))
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertEqual(reply.text, "poll: demo, https://example.com/n every 20 min\n")
+        XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts poll demo on disk", "owe parts poll demo on disk"])
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: url, every: 20))
+        XCTAssertEqual(store.read(slot: "demo")?.document.revision, 1, "the revision moved, staling every tap drawn")
+
+        // The same poll again is owed again: the record may hold another device's poll since.
+        let again = await edits(told).poll("demo", .init(url: url, every: "20"))
+        XCTAssertEqual(again.text, "poll: demo, https://example.com/n every 20 min\n")
+        XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts poll demo on disk", "owe parts poll demo on disk"])
+        XCTAssertEqual(told.lines.count, 6)
+
+        let off = await edits(told).poll("demo", nil)
+        XCTAssertEqual(off.text, "poll: demo, off\n")
+        XCTAssertNil(store.read(slot: "demo")?.document.poll)
+        XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts poll demo on disk", "owe parts poll demo on disk"])
+    }
+
+    /// A URL refused writes nothing (status 2); an interval out of range is its bound (status 6);
+    /// a slot with no document has no poll to set.
+    func testAPollsRefusalsAndBounds() async throws {
+        let told = Told()
+        let none = await edits(told).poll("demo", .init(url: "https://example.com/n", every: nil))
+        XCTAssertEqual(none.status, ToolReply.failed)
+        XCTAssertEqual(none.text, "topo: there is no slot demo; set it first\n")
+        _ = await edits(told).set("demo", document) { _ in .ok }
+        let plain = await edits(told).poll("demo", .init(url: "http://example.com/n", every: nil))
+        XCTAssertEqual(plain.status, ToolReply.usage)
+        XCTAssertEqual(plain.text, "topo: poll.url is http, and a poll is https alone, and the slot polls nothing; nothing was written\n")
+        XCTAssertNil(store.read(slot: "demo")?.document.poll)
+        let often = await edits(told).poll("demo", .init(url: "https://example.com/n", every: "1"))
+        XCTAssertEqual(often.status, ToolReply.refused)
+        XCTAssertEqual(often.text, "poll: demo, https://example.com/n every 5 min\nrefused: poll.every is 1 minutes, outside 5 to 1440, and is 5\n")
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll?.every, 5)
+        XCTAssertEqual(told.lines.filter { $0.contains("poll") }.count, 2, "a refused URL owed a write")
+    }
+
+    /// The listing names the poll on every device; the phone's says how its last fetch went, and
+    /// a device that fetches none says the result is the phone's.
+    func testTheListingSaysThePollAndWhoseResultItIs() async throws {
+        let told = Told()
+        _ = await edits(told).set("demo", document, poll: .init(url: "https://example.com/n", every: nil)) { _ in .ok }
+        let hub = WidgetSlotEdits.lines(slot: "demo", store: store, behind: nil)
+        XCTAssertEqual(Array(hub.suffix(2)), ["  poll: https://example.com/n every 15 min",
+                                              "  poll result unavailable: phone not reachable; topo --device iphone widget lists it"])
+        let phone = WidgetSlotEdits.lines(slot: "demo", store: store, behind: nil, fetches: true)
+        XCTAssertEqual(Array(phone.suffix(2)), ["  poll: https://example.com/n every 15 min", "  not fetched yet; drawing the set document"])
+    }
+
+    /// A picture of noise `side` pixels square, as a JPEG small enough to pass the input's bound,
+    /// whose kept PNG is many times larger: what the input's bound does not hold (#1019).
+    private func noise(_ side: Int) throws -> URL {
+        var pixels = (0..<side * side * 4).map { $0 % 4 == 3 ? UInt8(255) : UInt8.random(in: 0...255) }
+        let context = try XCTUnwrap(CGContext(data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("noise.jpg")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.2] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return url
+    }
+
+    /// A slot's kept PNGs are held to `WidgetArchive.imageBudget` together, since WidgetKit
+    /// archives each one a widget draws at its kept bytes: a JPEG of noise within the input's
+    /// 512 KB keeps a PNG of over a quarter of it, so the slot's fourth image would once have
+    /// been taken and drawn a blank widget. The one past the budget is refused with a reply that
+    /// names the condition, and an image put again under its own name is counted in its place.
+    func testASlotsImagesAreHeldToTheArchiveBudget() async throws {
+        let url = try noise(768)
+        let png = try WidgetSlotEdits.png(file: open(url.path, O_RDONLY), path: url.path)
+        XCTAssertGreaterThan(png.count, WidgetArchive.imageBudget / 4, "four of these pass the input's bound and not the archive")
+        let fit = WidgetArchive.imageBudget / png.count
+        XCTAssertGreaterThanOrEqual(fit, 1)
+        let writes = edits(Told())
+        for index in 0..<fit {
+            let reply = await writes.image(slot: "demo", name: "noise\(index)") { png }
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        }
+        let past = await writes.image(slot: "demo", name: "past") { png }
+        XCTAssertEqual(past.status, ToolReply.refused, past.text)
+        XCTAssertTrue(past.text.hasPrefix("topo: past is kept as a PNG of \(WidgetArchive.megabytes(png.count)), and with the slot's other images (\(WidgetArchive.megabytes(fit * png.count))) \(WidgetArchive.megabytes((fit + 1) * png.count)), past the 3.0 MB a slot's images may come to: "), past.text)
+        XCTAssertTrue(past.text.contains("WidgetKit archives a widget's images in its timeline and draws a widget whose timeline passes 10.0 MB as a blank box"), past.text)
+        XCTAssertTrue(past.text.hasSuffix("; nothing was copied\n"), past.text)
+        XCTAssertFalse(store.imageNames(slot: "demo").contains("past"))
+        let again = await writes.image(slot: "demo", name: "noise0") { png }
+        XCTAssertEqual(again.status, ToolReply.ok, again.text)
+    }
+
+    /// Two image calls for one slot that both pass the first look, each waiting on `expect` until
+    /// the other has passed it too, are judged again as each writes: the slot keeps to the
+    /// budget, and the call refused takes back what it told `expect`.
+    func testImageCallsRacingOnOneSlotKeepToTheBudget() async throws {
+        let url = try noise(768)
+        let png = try WidgetSlotEdits.png(file: open(url.path, O_RDONLY), path: url.path)
+        let fit = WidgetArchive.imageBudget / png.count
+        let edits = edits(Told())
+        for index in 0..<(fit - 1) {
+            let reply = await edits.image(slot: "demo", name: "noise\(index)") { png }
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        }
+        // Room for one more: each call passes the first look, then waits until both have.
+        let gate = Gate(count: 2)
+        let unexpected = Told()
+        var made = WidgetSlotEdits(store: store, expect: { _, _ in await gate.arrive() }, changed: { _, _ in })
+        made.unexpect = { slots in unexpected.add(slots.joined()) }
+        let racing = made
+        async let first = racing.image(slot: "demo", name: "first") { png }
+        async let second = racing.image(slot: "demo", name: "second") { png }
+        let replies = await [first, second]
+        XCTAssertEqual(replies.filter { $0.status == ToolReply.ok }.count, 1, replies.map(\.text).joined())
+        XCTAssertEqual(replies.filter { $0.status == ToolReply.refused }.count, 1, replies.map(\.text).joined())
+        XCTAssertTrue(replies.contains { $0.text.contains("past the 3.0 MB a slot's images may come to") }, replies.map(\.text).joined())
+        let kept = store.imageNames(slot: "demo").reduce(0) { $0 + (store.imageData(slot: "demo", name: $1)?.count ?? 0) }
+        XCTAssertLessThanOrEqual(kept, WidgetArchive.imageBudget)
+        XCTAssertEqual(store.imageNames(slot: "demo").count, fit)
+        XCTAssertEqual(unexpected.lines, ["demo"])
+    }
+
+    /// Holds each arrival until `count` have arrived.
+    private actor Gate {
+        let count: Int
+        private var arrived = 0
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        init(count: Int) { self.count = count }
+        func arrive() async {
+            arrived += 1
+            if arrived >= count {
+                for waiter in waiting { waiter.resume() }
+                waiting = []
+            } else {
+                await withCheckedContinuation { waiting.append($0) }
+            }
+        }
     }
 }

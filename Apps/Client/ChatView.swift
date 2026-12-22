@@ -63,6 +63,15 @@ struct ChatView: View {
     /// and the pane's own are. Each is nil until something has measured it, and the pane is drawn
     /// whole while any of them is.
     @State private var contentBottomInTranscript: CGFloat?
+    /// Whether the transcript is scrolled far enough above its end for the way back to be
+    /// offered (`JumpToLatest`), and how many times it has been pressed.
+    @State private var jumpShown = false
+    @State private var jumps = 0
+    #if DEBUG
+    /// How many times `jumpShown` has changed, which a UI suite reads to see a scroll tell the
+    /// chat of a crossing and of nothing else.
+    @State private var jumpCrossings = 0
+    #endif
     #if DEBUG
     /// What a tap on a reply's link asked to be opened, over a fixture transcript.
     @State private var debugOpened: [URL] = []
@@ -491,6 +500,7 @@ struct ChatView: View {
                                                         overridePin: Tuning.shared.pin,
                                                         presence: panePresence,
                                                         contentBottom: contentBottomInTranscript,
+                                                        jumpCrossings: jumpCrossings,
                                                         opened: debugOpened,
                                                         guestHome: GuestImages.Mounts.shared.home,
                                                         model: harness.model))
@@ -586,7 +596,8 @@ struct ChatView: View {
                                   answer: row.answer(in: harness), cue: speaker.cue,
                                   work: shownWork, liveWork: look.work.shown ? work?.live : nil,
                                   writingWork: look.work.shown ? shownWriting : nil, workOpened: work?.opened,
-                                  askStep: look.work.shown ? work.map { work in { work.ask($1, of: $0) } } : nil, rowNonce: row.sent)
+                                  askStep: look.work.shown ? work.map { work in { work.ask($1, of: $0) } } : nil, rowNonce: row.sent,
+                                  jumps: jumps)
             // Until the first read of the log returns, the empty page says it is being read. A
             // read that failed says so in the bar, and the loop's next pass reads again.
             .overlay {
@@ -615,6 +626,17 @@ struct ChatView: View {
                 geometry.contentSize.height - geometry.contentOffset.y
                     - geometry.contentInsets.top - look.transcript.spacing
             } action: { _, bottom in contentBottomInTranscript = bottom }
+            // Whether the way back to the newest turn is offered: a `Bool` off the same geometry,
+            // so the action runs when a scroll crosses the line and at none of its other frames.
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                JumpToLatest.shown(content: geometry.contentSize.height, seenBottom: geometry.visibleRect.maxY,
+                                   seen: geometry.visibleRect.height, screens: look.composer.jumpScreens)
+            } action: { _, shown in
+                jumpShown = shown
+                #if DEBUG
+                jumpCrossings += 1
+                #endif
+            }
             .topEdge(in: Self.space) { transcriptTop = $0 }
     }
 
@@ -680,7 +702,8 @@ struct ChatView: View {
                             micHeld: { micPress.hold() },
                             micReport: micReport,
                             focused: { focused = $0 },
-                            room: room)
+                            room: room,
+                            jump: jumpShown ? { jumps += 1 } : nil)
             .environment(\.composerMenu, composerMenu)
         view.topEdge(in: Self.space) { paneTop = $0 }
     }

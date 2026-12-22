@@ -10,13 +10,17 @@
 #
 #   1. Chooses the suites and the lane as the `select` job does, from the paths the commit
 #      changes against its merge base with origin/main (fetched first), with the commit's own
-#      scripts/ci-select-suites.sh and scripts/ci-select-lane.sh over the SUITE_RULES and
-#      VOICE_PATHS lists read out of the commit's own .github/workflows/pr-validate.yaml.
+#      scripts/ci-select-suites.sh and scripts/ci-select-lane.sh over the SUITE_RULES,
+#      VOICE_PATHS and PRESS_PATHS lists read out of the commit's own .github/workflows/pr-validate.yaml.
+#      topo_ui takes its microphone part (`mic`) on the full lane or when a changed path is on
+#      PRESS_PATHS, and is its quiet part alone (`topo_ui:quiet`, on any Mac) otherwise; --lane full,
+#      and --suites naming topo_ui or all, run it whole.
 #      --suites and --lane override the choice, for a head whose `test` job names a status this
 #      choice left out (the two read different diffs once main has moved under the branch).
-#      With `topo_ui` chosen it asks whether this shell holds the microphone grant the audio
+#      With `topo_ui` and its microphone part chosen it asks whether this shell holds the microphone grant the audio
 #      lane needs, and exits 2 at once when it does not, as a shell started over ssh never
-#      does: such a run is started in a session of its own on buddy's tmux server (docs/testing.md).
+#      does, unless this Mac is kept out (step 3): such a run is started in a session of its own
+#      on buddy's tmux server (docs/testing.md).
 #      A head whose tree differs from a green head of the branch (origin's, or the commit's
 #      first parent when origin is at the commit) only in paths that select no suite, a merge
 #      of main that brought documentation, runs nothing: each suite chosen has a success on
@@ -66,8 +70,12 @@
 #      the Mac can run the suite, and the suite run in its login session, held awake, its
 #      results copied into this run's logs. `topo_ui` goes as its two parts then: the
 #      quiet one (`topo_ui:quiet`, every UI class but the microphone's) there as any suite,
-#      and the microphone's (`topo_ui:mic`) here whatever is named, the audio lane being
-#      buddybox's, and last. With the Mac
+#      and the microphone's (`topo_ui:mic`) here, last, while this Mac takes suites and this
+#      shell holds the microphone grant. With this Mac kept out, or no grant here, it goes to a
+#      lent Mac instead, asked first: one whose --check says it is not prepared for it (exit 3:
+#      no BlackHole among its inputs, no SwitchAudioSource, or no tmux session topo-mic holding
+#      the grant) is not asked it again, and with none prepared the run exits 2. There it runs in a
+#      window of that session, its output copied into this run's log. With the Mac
 #      busy, unusable or losing the quiet part, `topo_ui` runs here whole in one call. A Mac that lacks something is said
 #      and asked again (a minute on, then every ten), its suites running here meanwhile; one
 #      that is not reached or loses the suite partway is said and runs nothing more of this
@@ -75,17 +83,17 @@
 #      wrote is red, as this Mac's would be, whatever there made it so. With this Mac kept out
 #      (TOPO_VALIDATE_HERE=off, or here.off in the cache, which `validate-host.sh here off`
 #      writes) nothing runs here: every suite waits for a lent Mac, in the same allowance, out of
-#      the line with a mark in waiting/; a run that needs topo_ui, or has suites and no lent Mac,
-#      is refused before it waits, one that loses its last lent Mac or still has topo_ui's
-#      microphone part when the switch is made exits 2, and a hold is refused, waiting or not.
+#      the line with a mark in waiting/; a run that has suites and no lent Mac is refused before
+#      it waits, one that loses its last lent Mac exits 2, and a hold is refused, waiting or not.
 #   4. Pushes the commit to its branch on origin, without force, only when every suite passed.
 #      A red suite pushes nothing. --no-push never pushes. A push to a PR that is ready and whose
 #      newest Codex verdict read an earlier head is refused before any suite runs, since it
 #      would start a review round nobody chose; --after-verdict pushes it anyway.
 #   5. Posts the statuses to the commit, once origin's branch is at it: `local/<suite>` as
 #      `success` or `failure` for each suite run, and `local/real_ear` beside a `topo_ui` that
-#      passed on the full lane. `topo_ui` run as its two parts is the one status, a success
-#      when both are. GitHub takes a status only for a commit it has, which is why the
+#      passed on the full lane, and `local/mic` beside one whose microphone part ran and passed.
+#      `topo_ui` run as its two parts is the one status, a success when both are; without its
+#      microphone part it is the quiet part's, and its description says `quiet part`. GitHub takes a status only for a commit it has, which is why the
 #      push comes first; a commit that was already origin's head when the run began (a draft
 #      pushed without this script) gets its statuses whatever the suites did. A suite the choice
 #      left out gets none, and `test` asks for none.
@@ -95,7 +103,8 @@
 #      on it.
 #
 # Each status's description says pass or fail, the lane, the minutes and where the logs are:
-# ~/Library/Logs/topo-validate/<sha>/ on this Mac, one directory per run inside it (named for
+# this Mac, by its name, and ~/Library/Logs/topo-validate/<sha>/ on it (the Mac alone where
+# the two would pass GitHub's 140 characters, cut at its end where even that would), one directory per run inside it (named for
 # when the run began, UTC), so a head run again after a red
 # keeps the red run's logs. The ten newest commits are kept, and each one's five newest runs. It exits 0
 # when every suite passed and the statuses are posted, 1 on a red suite, 2 on anything that
@@ -252,7 +261,7 @@ left_in() { [ -s "$1/run" ] && going "$(sed -n 1p "$1/run")"; }
 eval "$readers"
 
 # A hold validates nothing, so it asks nothing of the tree: no commit, branch, fetch or suite.
-branch="by hand" sha="" short="${hold_command[0]-}" lane="" chosen=()
+branch="by hand" sha="" short="${hold_command[0]-}" lane="" mic=yes mic_here=yes chosen=()
 short="${short##*/}"
 if [ "$hold" = no ]; then
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git worktree."
@@ -314,6 +323,9 @@ if [ "$hold" = no ]; then
   }
   rules="$(list suites SUITE_RULES)" || die "could not read SUITE_RULES from $short's workflow."
   voice="$(list lane VOICE_PATHS)" || die "could not read VOICE_PATHS from $short's workflow."
+  # The lane step was read for VOICE_PATHS, so a PRESS_PATHS not read is one not there, and then
+  # the microphone part runs, as it did before the list.
+  press="$(list lane PRESS_PATHS 2>/dev/null)" || press=""
 
   # The selectors are the commit's own too, as `select` runs them: a copy edited and not committed
   # in this worktree would choose here what the workflow does not.
@@ -334,6 +346,13 @@ if [ "$hold" = no ]; then
   selection="$(YQ="$yq" SUITE_RULES="$rules" bash "$selectors/ci-select-suites.sh" --git "$base" "$sha" 2>/dev/null)" || die "scripts/ci-select-suites.sh failed."
   lane="$(VOICE_PATHS="$voice" bash "$selectors/ci-select-lane.sh" --git "$base" "$sha" 2>/dev/null | sed -n 's/^lane=//p')"
   case "$lane" in full | fast) ;; *) die "scripts/ci-select-lane.sh gave no lane." ;; esac
+  # topo_ui's microphone part: on the full lane, or a changed path on the press path. Anything
+  # but `fast` over that list, an unread diff or a missing list included, runs it.
+  mic=yes
+  if [ "$lane" = fast ] && [ -n "$press" ] \
+    && [ "$(VOICE_PATHS="$press" bash "$selectors/ci-select-lane.sh" --git "$base" "$sha" 2>/dev/null | sed -n 's/^lane=//p')" = fast ]; then
+    mic=no
+  fi
   chosen=()
   for suite in "${SUITES[@]}"; do
     case "$(sed -n "s/^$suite=//p" <<<"$selection")" in
@@ -342,7 +361,7 @@ if [ "$hold" = no ]; then
       *) die "scripts/ci-select-suites.sh said neither true nor false for $suite." ;;
     esac
   done
-  echo "select: ${chosen[*]:-no suite} ($(sed -n 's/^reason=//p' <<<"$selection")); lane $lane"
+  echo "select: ${chosen[*]:-no suite} ($(sed -n 's/^reason=//p' <<<"$selection")); lane $lane; microphone part $mic"
   case "$suites_arg" in
     "") ;;
     all) chosen=("${EVERY[@]}") ;;
@@ -356,7 +375,10 @@ if [ "$hold" = no ]; then
       ;;
   esac
   [ -z "$lane_arg" ] || lane="$lane_arg"
-  [ -z "$suites_arg$lane_arg" ] || echo "asked for: ${chosen[*]:-no suite}; lane $lane"
+  # The full lane, or topo_ui named by hand, runs the part: --suites runs what it names whole.
+  [ "$lane" = fast ] || mic=yes
+  case " $suites_arg " in *" topo_ui "* | " all ") mic=yes ;; esac
+  [ -z "$suites_arg$lane_arg" ] || echo "asked for: ${chosen[*]:-no suite}; lane $lane; microphone part $mic"
 
   # A head whose tree differs from a green one of the branch's only where no suite looks (a
   # merge of main that brought documentation, its conflict resolved) carries that head's
@@ -364,8 +386,8 @@ if [ "$hold" = no ]; then
   # green head is origin's branch, or the commit's first parent when origin is at the commit
   # already, and an ancestor of it; the difference is judged by the commit's own selector
   # over the two trees, as the suites are chosen; and every suite chosen here has a success
-  # on it on this lane (a full lane's success serves a fast one, and topo_ui's full lane
-  # wants local/real_ear beside it). Anything unread or unmet runs the suites as ever, and
+  # on it on this lane (a full lane's success serves a fast one, topo_ui's full lane wants
+  # local/real_ear beside it, and its microphone part local/mic). Anything unread or unmet runs the suites as ever, and
   # --suites or --lane always does.
   carried=""
   if [ -z "$suites_arg$lane_arg" ] && [ "${#chosen[@]}" -gt 0 ]; then
@@ -386,7 +408,12 @@ if [ "$hold" = no ]; then
         esac
       done
       case "$lane: ${chosen[*]} " in
-        "full: "*" topo_ui "*) grep -q "^local/real_ear"$'\t'"success"$'\t' <<<"$statuses" || carried="" ;;
+        "full: "*" topo_ui "* | "full: topo_ui "*) grep -q "^local/real_ear"$'\t'"success"$'\t' <<<"$statuses" || carried="" ;;
+      esac
+      # The microphone part called for wants it passed there too: a quiet part's topo_ui, or a
+      # head from before local/mic, carries nothing.
+      case "$mic: ${chosen[*]} " in
+        "yes: "*" topo_ui "* | "yes: topo_ui "*) grep -q "^local/mic"$'\t'"success"$'\t' <<<"$statuses" || carried="" ;;
       esac
     fi
     if [ -n "$carried" ]; then
@@ -394,23 +421,22 @@ if [ "$hold" = no ]; then
     fi
   fi
 
-  # Kept out, topo_ui is refused before any wait: its microphone part runs only on the Mac with
-  # the audio lane, which is this one, and never on a lent Mac (scripts/mac-suite.sh --check).
-  case "$carried: ${chosen[*]-} " in
-    ": "*" topo_ui "*) ! here_off || die "$short needs topo_ui, whose microphone part runs on buddybox alone, and $kept_out. Run it once buddybox takes suites again. Nothing is pushed or posted." ;;
-  esac
-  # topo_ui's microphone lane runs here whatever else is named, and hears only with the
-  # microphone granted to the process macOS holds responsible for this shell, which over ssh is
-  # sshd-keygen-wrapper and never has it (docs/simulator.md). Asked before any wait, so such a
-  # run takes no place in the line and no slot for a suite that would fail late. Asking never
-  # prompts and changes no grant: 3 is authorized, and 0 to 2 are not.
-  case "$carried: ${chosen[*]-} " in
-    ": "*" topo_ui "*)
-      mic="$(osascript -l JavaScript -e 'ObjC.import("Foundation"); $.NSBundle.bundleWithPath("/System/Library/Frameworks/AVFoundation.framework").load; ObjC.unwrap($.NSClassFromString("AVCaptureDevice").authorizationStatusForMediaType("soun"))' 2>/dev/null || true)"
-      case "$mic" in
+  # topo_ui's microphone lane hears only with the microphone granted to the process macOS holds
+  # responsible for this shell, which over ssh is sshd-keygen-wrapper and never has it
+  # (docs/simulator.md). Asked before any wait, so a run that would run the part here and hear
+  # silence takes no place in the line and no slot for a suite that would fail late. Kept out,
+  # the part goes to a lent Mac prepared for it (scripts/mac-suite.sh --check), so no grant
+  # here is no refusal, and the part never runs here (mic_here) should the switch be undone
+  # mid-run. Asking never prompts and changes no grant: 3 is authorized, and 0 to 2 are not.
+  case "$carried:$mic: ${chosen[*]-} " in
+    ":yes: "*" topo_ui "* | ":yes: topo_ui "*)
+      grant="$(osascript -l JavaScript -e 'ObjC.import("Foundation"); $.NSBundle.bundleWithPath("/System/Library/Frameworks/AVFoundation.framework").load; ObjC.unwrap($.NSClassFromString("AVCaptureDevice").authorizationStatusForMediaType("soun"))' 2>/dev/null || true)"
+      case "$grant" in
         3) ;;
-        0 | 1 | 2) die "topo_ui's audio lane would hear silence: this shell holds no microphone grant (auth=$mic), which a shell started over ssh never does. Start the run in a session of its own on buddy's tmux server: ssh buddybox 'tmux -N new-session -d -s validate-<topic> -c <worktree> \"scripts/validate-and-push.sh > <log> 2>&1\"' (docs/testing.md). Nothing is pushed or posted." ;;
-        *) echo "warning: could not ask whether this shell holds the microphone grant topo_ui's audio lane needs (got '$mic'); going on." >&2 ;;
+        0 | 1 | 2)
+          mic_here=no
+          here_off || die "topo_ui's audio lane would hear silence: this shell holds no microphone grant (auth=$grant), which a shell started over ssh never does. Start the run in a session of its own on buddy's tmux server: ssh buddybox 'tmux -N new-session -d -s validate-<topic> -c <worktree> \"scripts/validate-and-push.sh > <log> 2>&1\"' (docs/testing.md). Nothing is pushed or posted." ;;
+        *) echo "warning: could not ask whether this shell holds the microphone grant topo_ui's audio lane needs (got '$grant'); going on." >&2 ;;
       esac
       ;;
   esac
@@ -418,7 +444,9 @@ fi
 
 commit_logs="$logs_root/$sha"
 logs=""   # this run's own directory under the commit's, made once the slot is held
-host="$(hostname -s)"
+# The Mac the run began on, as ssh names it: lent Macs are named in lower case, and macOS may
+# answer with a laptop's name capitalised.
+host="$(hostname -s | tr '[:upper:]' '[:lower:]')"
 results=""   # `<suite>=success|failure` lines, as mac-suite.sh wrote them
 took=""      # `<suite>=<minutes>` lines
 minutes=0
@@ -563,9 +591,9 @@ exec 5>&-
 [ -n "$slot" ] || busy "every checkout ($slots) is held by another validation"
 rm -rf "$results"
 mkdir -p "$results" || refuse "could not make $results"
-child=""
+child="" follow=""
 stop() {
-  trap "" TERM INT HUP
+  trap "" TERM INT HUP PIPE
   if [ -n "$child" ]; then
     for _ in $(seq 80); do
       [ ! -s "$results/mac-suite.pids" ] || break
@@ -575,9 +603,18 @@ stop() {
     [ ! -s "$results/mac-suite.pids" ] || kill "$(head -n 1 "$results/mac-suite.pids")" 2>/dev/null
     wait "$child" 2>/dev/null
   fi
+  # A suite in a topo-mic window is not this script'"'"'s child: its end is its window'"'"'s exit, or
+  # the window gone, which is waited for (its trap stops the lane) before the slot'"'"'s record goes.
+  if [ -s "$results/mic-window.pid" ]; then
+    for _ in $(seq 180); do
+      [ ! -s "$results/mic.status" ] && kill -0 "$(cat "$results/mic-window.pid")" 2>/dev/null || break
+      sleep 0.5
+    done
+  fi
+  [ -z "$follow" ] || { kill "$follow" 2>/dev/null; wait "$follow" 2>/dev/null; }
   exit 143
 }
-trap stop TERM INT HUP
+trap stop TERM INT HUP PIPE
 echo $$ > "$results/host.pid"
 # Slot 1'"'"'s checkout is $cache/checkout, slot n'"'"'s slots/n/checkout.
 if [ "$slot" = 1 ]; then checkout="$cache/checkout"; else checkout="$cache/slots/$slot/checkout"; fi
@@ -594,9 +631,55 @@ cd "$checkout" || refuse "could not enter $checkout"
 # way into it, so the jq, node and python3 it finds are the ones the suite'"'"'s will.
 session="${TOPO_VALIDATE_SESSION_RUN-/usr/local/libexec/gui-session-run}"
 as_suite() { if [ -n "$session" ] && [ -x "$session" ]; then sudo -n "$session" "$@"; else "$@"; fi; }
-as_suite /bin/bash -lc "cd \"$checkout\" && exec scripts/mac-suite.sh --check --cache \"$cache\" $suite" 6>&- 9>&- || exit 76
+# Its exit 3 is a Mac not prepared for the microphone part, which only its person mends (77 here).
+code=0
+as_suite /bin/bash -lc "cd \"$checkout\" && exec scripts/mac-suite.sh --check --cache \"$cache\" $suite" 6>&- 9>&- || code=$?
+case "$code:$suite" in 0:*) ;; 3:topo_ui:mic) exit 77 ;; *) exit 76 ;; esac
 ls -1t "$cache/logs" 2>/dev/null | tail -n +6 | while IFS= read -r old; do going "$old" || rm -rf "${cache:?}/logs/$old"; done
 command="cd \"$checkout\" && exec env GIT_CONFIG_GLOBAL=/dev/null scripts/mac-suite.sh --lane $lane --results \"$results\" --cache \"$cache\" $suite"
+# The microphone part hears only from a process the Mac holds the microphone grant for, which
+# no way in over ssh is: it runs in a window of the tmux session topo-mic, which the Mac'"'"'s
+# person started from Terminal in the desktop session and --check found holding it. The window
+# writes its pid, the suite'"'"'s output and its exit, which are waited for here, the output sent on
+# up the connection as it comes, with a line of this script'"'"'s own every MIC_BEAT seconds: a
+# connection gone is a write that fails, whether the suite is saying anything or not, and the
+# suite is ended then (stop), as one this script started would end with its pipe. The pid gone with no exit is
+# a suite that ended without one. new-window starts no server.
+if [ "$suite" = topo_ui:mic ]; then
+  window="$results/mic-window.sh"
+  { echo "echo \$\$ > \"$results/mic-window.pid\""
+    echo "/usr/bin/caffeinate -di /bin/bash -lc $(printf %q "$command") > \"$results/mic.out\" 2>&1"
+    echo "echo \$? > \"$results/mic.status\""; } > "$window"
+  : > "$results/mic.out"
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" tmux new-window -d -t "=topo-mic:" -n "validate-$run" "/bin/bash \"$window\"" 6>&- 9>&- \
+    || refuse "could not open a window in the tmux session topo-mic"
+  tail -n +1 -f "$results/mic.out" 6>&- 9>&- &
+  follow=$!
+  (
+    for _ in $(seq 240); do [ ! -s "$results/mic-window.pid" ] || break; sleep 0.5; done
+    [ -s "$results/mic-window.pid" ] || { echo "error: the window in topo-mic never began." >&2; exit 1; }
+    beat=$SECONDS
+    while [ ! -s "$results/mic.status" ]; do
+      kill -0 "$follow" 2>/dev/null || exit 141
+      if [ $((SECONDS - beat)) -ge "${MIC_BEAT:-30}" ]; then
+        beat=$SECONDS
+        echo "topo_ui:mic: still running in topo-mic" 2>/dev/null || exit 141
+      fi
+      kill -0 "$(cat "$results/mic-window.pid")" 2>/dev/null || [ -s "$results/mic.status" ] \
+        || { echo "error: the window in topo-mic ended with no exit from the suite." >&2; exit 1; }
+      sleep 1
+    done
+    exit "$(cat "$results/mic.status")"
+  ) 6>&- 9>&- &
+  child=$!
+  status=0
+  wait "$child" || status=$?
+  # The rest of the output, then the follower ended; a connection lost meanwhile ends the suite.
+  sleep 1
+  kill "$follow" 2>/dev/null; wait "$follow" 2>/dev/null
+  [ "$status" != 141 ] || stop
+  exit "$status"
+fi
 if [ -n "$session" ] && [ -x "$session" ]; then
   sudo -n "$session" /usr/bin/caffeinate -di /bin/bash -lc "$command" 6>&- 9>&- &
 else
@@ -651,6 +734,11 @@ run_on() {
   trap 'exit 143' TERM INT HUP
   case "$status" in
     75) echo "$suite: $at is busy with another validation."; return 1 ;;
+    77)
+      # Not prepared for the microphone part, which its person mends: not asked it again in this run.
+      echo "$suite: $at is not prepared for it, and is not asked it again in this run:"
+      tail -n "+$((logged + 1))" "$logs/mac-suite.log" | sed -n '/^error: /p' | tail -n 12
+      return 4 ;;
     76)
       # What --check refuses is often a moment's (a lid shut, a screen locked, a simulator
       # still being made): the Mac is asked again HOST_RETRY seconds on. One that refuses
@@ -1208,38 +1296,58 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   started=$SECONDS
 
   # Whether this Mac is kept out now, in $off: and kept out, a run with nowhere left to run what
-  # it has (its lent Macs all taken back or dropped, or topo_ui's microphone part still to run,
-  # which runs here alone) ends now rather than wait for what cannot come.
+  # it has (its lent Macs all taken back or dropped) ends now rather than wait for what cannot come.
+  # Kept out, or with no microphone grant in this shell, topo_ui's microphone part runs on a lent
+  # Mac prepared for it alone, so one whose every lent Mac has said it is not prepared ends too.
   off=no
+  mic_unprepared=""   # the lent Macs that said they are not prepared for the microphone part
   kept_out_check() {
-    local lost
+    local lost at prepared=no why="this shell holds no microphone grant"
     off=no
+    if here_off || [ "$mic_here" = no ]; then
+      ! here_off || why="$kept_out"
+      case "$remaining" in
+        *" topo_ui "* | *" topo_ui:mic "*)
+          for at in $hosts; do case " $mic_unprepared " in *" $at "*) ;; *) prepared=yes ;; esac; done
+          if [ -n "$hosts" ] && [ "$prepared" = no ]; then
+            die "topo_ui's microphone part runs only on a lent Mac prepared for it, which none of $(echo $hosts) is (docs/simulator.md, *A lent Mac's microphone*), and $why. Nothing is pushed or posted."
+          fi
+          [ -n "$hosts" ] || here_off || die "no lent Mac is left to run topo_ui's microphone part, and $why. Nothing is pushed or posted."
+          ;;
+      esac
+    fi
     here_off || return 0
     off=yes
-    case "$remaining" in
-      *" topo_ui "* | *" topo_ui:mic "*) die "topo_ui's microphone part is still to run, which runs on buddybox alone, and $kept_out. Nothing is pushed or posted." ;;
-    esac
     if [ -z "$hosts" ]; then
       lost="$(echo $dropped)"
       die "no lent Mac is left to run $(echo $remaining)${lost:+ (dropped for this run: $lost)}, and $kept_out. Nothing is pushed or posted."
     fi
   }
   remaining=" ${chosen[*]} "
+  # Without its microphone part, topo_ui is its quiet part alone, which runs anywhere as any suite.
+  [ "$mic" = yes ] || remaining="${remaining/ topo_ui / topo_ui:quiet }"
   hosts_at=0   # when a host found busy is asked again
   refused_once=""   # the hosts whose --check has refused a suite once already
   while [ "$remaining" != " " ]; do
     suite="" look_began=$SECONDS
     # The Macs lent now: one lent since the last look is asked at once. With one named, a
     # topo_ui not yet begun is its two parts: the quiet one, which may leave this Mac as any
-    # suite may, and the microphone's, which never does and is the last thing the run does.
+    # suite may, and the microphone's, which does only when it cannot run here.
     hosts_were="$hosts"
     read_hosts skip
     if [ "$hosts" != "$hosts_were" ]; then
       echo "Lent now: ${hosts:-none}"
       hosts_at=0
     fi
+    # The microphone's part is last when it runs here, and first when it is a lent Mac's (this Mac
+    # kept out, or no grant in this shell), so a lent Mac not prepared for it says so before the
+    # run has spent anything.
     if [ -n "$hosts" ]; then
-      case "$remaining" in *" topo_ui "*) remaining="${remaining/ topo_ui / topo_ui:quiet }topo_ui:mic " ;; esac
+      case "$remaining" in
+        *" topo_ui "*)
+          if here_off || [ "$mic_here" = no ]; then remaining=" topo_ui:mic${remaining/ topo_ui / topo_ui:quiet }"
+          else remaining="${remaining/ topo_ui / topo_ui:quiet }topo_ui:mic "; fi ;;
+      esac
     fi
     # Kept out, nothing runs here, so a run whose lent Macs are all gone (taken back, or dropped
     # for this run) has nowhere to run what it has left, and ends rather than wait for nothing.
@@ -1248,9 +1356,15 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     # to run that may leave this one.
     if [ -n "$hosts" ] && [ "$SECONDS" -ge "$hosts_at" ]; then
       for candidate in $remaining; do
-        case "$candidate" in topo_ui | topo_ui:mic) continue ;; esac
+        # topo_ui whole never leaves; its microphone part does only to a Mac that has not said it
+        # is not prepared for it, and only when it cannot run here.
+        case "$candidate" in
+          topo_ui) continue ;;
+          topo_ui:mic) [ "$off" = yes ] || [ "$mic_here" = no ] || continue ;;
+        esac
         for at in $hosts; do
           ! asked_after "$at" || continue
+          [ "$candidate" != topo_ui:mic ] || case " $mic_unprepared " in *" $at "*) continue ;; esac
           # Out of the line for as long as this takes: the Mac says it is busy on the same
           # connection that would start the suite, and nobody waits here behind a run that
           # is running there.
@@ -1261,9 +1375,15 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
             0) suite="$candidate"; break 2 ;;
             1) hosts_at=$((SECONDS + HOST_RETRY)) ;;
             3) ;;
+            4) mic_unprepared="$mic_unprepared$at " ;;
             *) dropped="$dropped$at "; hosts=" $hosts "; hosts="${hosts/ $at / }"; hosts="$(echo $hosts)" ;;
           esac
         done
+        # The microphone's part waiting for a Mac prepared for it, busy now, leaves the others the
+        # suites after it; with none prepared nothing more is begun, and the run ends below.
+        if [ "$candidate" = topo_ui:mic ] && [ -n "$mic_unprepared" ]; then
+          for at in $hosts; do case " $mic_unprepared " in *" $at "*) ;; *) continue 2 ;; esac; done
+        fi
         break
       done
     fi
@@ -1271,7 +1391,10 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     # descriptor 6. A suite a killed script left going holds its name as a lock would. Only
     # with one found is a slot asked for, and it is this suite's alone: let go as it ends.
     held="" wanted="a suite" here=no wants="" mine="" waited_for=""
+    # Without the grant here the microphone's part is a lent Mac's, so it names nothing this run
+    # waits for here, and holds up nobody behind it in the line.
     for candidate in $remaining; do
+      case "$mic_here:$candidate" in no:topo_ui | no:topo_ui:mic) continue ;; esac
       case " $wants " in *" ${candidate%%:*} "*) ;; *) wants="$wants${wants:+ }${candidate%%:*}" ;; esac
     done
     # Read again after asking the Macs, which can take a whole suite: a switch made meanwhile
@@ -1282,7 +1405,9 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
         # A part of topo_ui holds topo_ui's name here, the lane being one a Mac; and with both
         # parts still to run here they are the suite whole, in one call.
         name="${candidate%%:*}" what="$candidate"
-        case "$name:$remaining" in topo_ui:*" topo_ui:quiet "*) case "$remaining" in *" topo_ui:mic "*) what=topo_ui ;; esac ;; esac
+        # Without the grant here, the microphone's part is a lent Mac's, and the quiet part runs alone.
+        case "$candidate" in topo_ui | topo_ui:mic) [ "$mic_here" = yes ] || continue ;; esac
+        case "$mic_here:$name:$remaining" in yes:topo_ui:*" topo_ui:quiet "*) case "$remaining" in *" topo_ui:mic "*) what=topo_ui ;; esac ;; esac
         # All under the line's lock: free at a look that holds it for no longer than the
         # look, and not on record as running in some slot (one whose script is gone); then
         # the line, read holding no suite's lock; and only then the name's lock, on
@@ -1343,12 +1468,14 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
       # Waiting for a suite's name is waiting in the line too, in this run's own place: its
       # ticket names what it waits for, and holds nobody up while none of those is free. Kept
       # out, the run waits for a lent Mac and is out of the line, its mark in $cache/waiting.
-      if [ "$off" = yes ]; then
+      # So is one with nothing left it may run here (the microphone's part, without the grant).
+      if [ "$off" = yes ] || [ -z "$wants" ]; then
         # The look is counted whole, its asks of the lent Macs (each up to a slow connection
         # and --check) and the pause after them, so the allowance is time on the clock.
         ticket_out; away_in
         sleep "$LOCK_POLL"
-        wanted="a lent Mac" held="; each of $hosts is busy or cannot run $(echo $remaining) now, and $kept_out" waited_for="$((SECONDS - look_began))"
+        why="$kept_out"; [ "$off" = yes ] || why="this shell holds no microphone grant"
+        wanted="a lent Mac" held="; each of $hosts is busy or cannot run $(echo $remaining) now, and $why" waited_for="$((SECONDS - look_began))"
       else
         away_out; ticket_in
       fi
@@ -1363,6 +1490,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     if [ "$here" = yes ]; then
       wants=""
       for candidate in $remaining; do
+        case "$mic_here:$candidate" in no:topo_ui | no:topo_ui:mic) continue ;; esac
         case " $wants " in *" ${candidate%%:*} "*) ;; *) wants="$wants${wants:+ }${candidate%%:*}" ;; esac
       done
       [ -z "$wants" ] || ticket_in
@@ -1428,11 +1556,11 @@ fi
 # green run the gate cannot see.
 post() {
   local try said="$3${where:+ logs $where}"
-  # GitHub keeps 140 characters. A path too long for them keeps its end, which is the commit.
-  if [ "${#said}" -gt 140 ]; then
-    said="logs $where"
-    [ "${#said}" -le 140 ] || said="logs ...${where: -132}"
-  fi
+  # GitHub keeps 140 characters. Over them, the logs are named by their Mac alone, after what
+  # ran, and a description too long even so (a Mac with a long name) is cut at its end, so what
+  # ran is always kept.
+  [ "${#said}" -le 140 ] || [ -z "${where-}" ] || said="$3 logs on $host"
+  [ "${#said}" -le 140 ] || said="${said:0:137}..."
   for try in 1 2 3; do
     if gh api --silent -X POST "repos/$repo_slug/statuses/$sha" \
          -f context="$1" -f state="$2" -f description="$said" >/dev/null; then
@@ -1443,12 +1571,13 @@ post() {
   done
   die "could not post $1 to $short; run again with --no-push once GitHub answers."
 }
-# The logs as a description names them: the commit's directory and not the run's inside it,
-# which under the default root would take the description past the 140 characters.
-# Carried results name no logs: no run here made any, and the green head's statuses, which
-# they name, keep their own.
+# The logs as a description names them: the Mac the run began on, which holds them whichever
+# Mac ran the suites, and the commit's directory and not the run's inside it, which under the
+# default root would take the description past the 140 characters. Carried results name no
+# logs: no run here made any, and the green head's statuses, which they name, keep their own.
 where="~${commit_logs#"$HOME"}"
 [ "$where" != "~$commit_logs" ] || where="$commit_logs"
+where="$host:$where"
 [ -z "${carried-}" ] || where=""
 for suite in ${chosen[@]+"${chosen[@]}"}; do
   if [ -n "${carried-}" ]; then
@@ -1456,12 +1585,20 @@ for suite in ${chosen[@]+"${chosen[@]}"}; do
     if [ "$suite" = topo_ui ] && [ "$lane" = full ]; then
       post local/real_ear success "Parakeet heard the fixture, carried from $carried"
     fi
+    if [ "$suite" = topo_ui ] && [ "$mic" = yes ]; then
+      post local/mic success "the microphone part passed, carried from $carried"
+    fi
     continue
   fi
   # Red by any line that says so, as `red` above is read: never the last word of several.
   # topo_ui that ran as its two parts is one status: a success when each part is.
-  parts="$suite"
-  [ "$suite" != topo_ui ] || grep -q "^topo_ui=" <<<"$results" || parts="topo_ui:quiet topo_ui:mic"
+  # Without its microphone part, topo_ui is the quiet part's result alone, and says so.
+  parts="$suite" alone=""
+  if [ "$suite" = topo_ui ] && [ "$mic" = no ]; then
+    parts="topo_ui:quiet" alone=" quiet part,"
+  elif [ "$suite" = topo_ui ]; then
+    grep -q "^topo_ui=" <<<"$results" || parts="topo_ui:quiet topo_ui:mic"
+  fi
   state=success said=passed where_ran=""
   for part in $parts; do
     if grep -q "^$part=failure$" <<<"$results" || ! grep -q "^$part=success$" <<<"$results"; then state=failure said=failed; fi
@@ -1470,9 +1607,15 @@ for suite in ${chosen[@]+"${chosen[@]}"}; do
     unit=" min"; [ -z "$where_ran" ] || unit=""
     where_ran="$where_ran${where_ran:+ + }$(sed -n "s/^$part=//p" <<<"$took")$unit on ${on:-$host}"
   done
-  post "local/$suite" "$state" "$suite $said, $lane lane, $where_ran;"
+  post "local/$suite" "$state" "$suite $said, $lane lane,$alone $where_ran;"
+  # Both name the Mac the microphone part ran on: here, or the lent Mac it was sent.
+  mic_on="$(sed -n "s/^topo_ui:mic=//p" <<<"$ran_on")"
   if [ "$suite" = topo_ui ] && [ "$lane" = full ] && [ "$state" = success ]; then
-    post local/real_ear success "Parakeet heard the fixture on $host;"
+    post local/real_ear success "Parakeet heard the fixture on ${mic_on:-$host};"
+  fi
+  # The microphone part's own word, so `test` can tell a topo_ui that ran it from one that did not.
+  if [ "$suite" = topo_ui ] && [ "$mic" = yes ] && [ "$state" = success ]; then
+    post local/mic success "the microphone part passed on ${mic_on:-$host};"
   fi
 done
 

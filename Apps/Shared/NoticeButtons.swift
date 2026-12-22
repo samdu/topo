@@ -137,6 +137,11 @@ struct NoticeButtons: Sendable, Equatable {
     func identifier(_ button: Button) -> String { notice + "." + button.id }
 
     /// The button an action's identifier names on this notice, or nil.
+    /// A notice's buttons are held out of every build: a press on the watch reaches nothing yet
+    /// (#967), so a button there is an answer silently lost. `topo notify` refuses `--action` and
+    /// `--unlock` while this is true.
+    static let held = true
+
     func button(identifier: String) -> Button? {
         guard let dot = identifier.lastIndex(of: "."), identifier[..<dot] == notice else { return nil }
         let id = identifier[identifier.index(after: dot)...]

@@ -394,6 +394,7 @@ enum LookDocument {
         r.object("well") { well(&value.well, $0) }
         r.object("glyph") { glyph(&value.glyph, $0) }
         r.object("openJewel") { jewel(&value.openJewel, $0) }
+        r.screens("jumpScreens", &value.jumpScreens)
         r.saturation("dimmedSaturation", &value.dimmedSaturation)
         r.alpha("dimmedOpacity", &value.dimmedOpacity)
     }
@@ -441,6 +442,7 @@ enum LookDocument {
         r.symbol("camera", &value.camera)
         r.symbol("screen", &value.screen)
         r.symbol("keyboard", &value.keyboard)
+        r.symbol("jump", &value.jump)
         r.retired("keyboardDown")
         r.symbol("speaking", &value.speaking)
         r.symbol("muted", &value.muted)
@@ -605,6 +607,16 @@ enum LookDocument {
         /// floor of its own besides (`Look.Composer.Well.pressable`).
         func compactShare(_ key: String, _ value: inout CGFloat) {
             if let number = amount(key, in: 0.5...1, "a share of the resting height between 0.5 and 1") {
+                took(key)
+                value = CGFloat(number)
+            }
+        }
+
+        /// How far above the transcript's end the way back to it is offered, in screens of the
+        /// transcript's height: from a quarter, so it is never offered over the last few lines, to
+        /// twenty.
+        func screens(_ key: String, _ value: inout CGFloat) {
+            if let number = amount(key, in: 0.25...20, "a number of screens between 0.25 and 20") {
                 took(key)
                 value = CGFloat(number)
             }
@@ -1144,10 +1156,19 @@ extension View {
     /// with this device's override worn over it (`Tuning`): the pin a drag left and the placement
     /// chosen in the settings sheet, and a debug build's sliders.
     func wearing(_ memory: Memory, tuning: Tuning) -> some View {
+        environment(\.look, Look.worn(memory, tuning: tuning))
+    }
+}
+
+extension Look {
+    /// What the views are drawn with (`wearing`): the vault's look, in a debug build the launch's
+    /// in its place where one was given, with this device's override worn over it (`Tuning`). A
+    /// widget preview's canvas is laid out by it too, so the chat draws the preview at 1:1.
+    @MainActor static func worn(_ memory: Memory, tuning: Tuning = .shared) -> Look {
         #if DEBUG
-        environment(\.look, tuning.worn(over: DebugRun.look ?? memory.look))
+        tuning.worn(over: DebugRun.look ?? memory.look)
         #else
-        environment(\.look, tuning.worn(over: memory.look))
+        tuning.worn(over: memory.look)
         #endif
     }
 }

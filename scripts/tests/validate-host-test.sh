@@ -174,11 +174,34 @@ chmod +x "$checkout/scripts/mac-suite.sh"
 export CHECKS="$work/checks"; : > "$CHECKS"
 run status
 case "$out" in $held_for"unlocked, its lid open; and its --check refuses: 7 GB available under the cache, and a suite wants 10") ok "status: what the Mac's own --check refuses is said" ;; *) fail "status, --check refuses: $out" ;; esac
-is "status: the check is asked once, in the checkout, for the suites a lent Mac takes" "$(cat "$CHECKS")" "$(cd "$checkout" && pwd -P) --check --cache $hostcache topo_unit others topo_ui:quiet"
+is "status: the check is asked in the checkout, for the suites a lent Mac takes, then for the microphone part" "$(cat "$CHECKS")" "$(cd "$checkout" && pwd -P) --check --cache $hostcache topo_unit others topo_ui:quiet
+$(cd "$checkout" && pwd -P) --check --cache $hostcache topo_ui:mic"
+# The microphone part's answer: 3 is a Mac not prepared, its lacks said; 0 one prepared.
+cat > "$checkout/scripts/mac-suite.sh" <<'CHECK'
+#!/bin/sh
+case "$*" in
+  *topo_ui:mic) echo "error: no tmux session topo-mic is running for t: the microphone part runs in one its person starts (docs/simulator.md, *A lent Mac's microphone*)." >&2; echo "error: 7 GB available under the cache, and a suite wants 10." >&2; exit 3 ;;
+esac
+exit 0
+CHECK
+run status
+case "$out" in $held_for"unlocked, its lid open; not prepared for topo_ui's microphone part: no tmux session topo-mic is running for t: the microphone part runs in one its person starts") ok "status: a Mac not prepared for the microphone part says what it lacks" ;; *) fail "status, unprepared: $out" ;; esac
+printf '#!/bin/sh
+exit 0
+' > "$checkout/scripts/mac-suite.sh"
+run status
+case "$out" in $held_for"unlocked, its lid open; prepared for topo_ui's microphone part") ok "status: a prepared Mac says so" ;; *) fail "status, prepared: $out" ;; esac
+cat > "$checkout/scripts/mac-suite.sh" <<'CHECK'
+#!/bin/sh
+echo "$(pwd -P) $*" >> "$CHECKS"
+echo "error: 7 GB available under the cache, and a suite wants 10." >&2
+echo "error: this Mac's lid is closed." >&2
+exit 1
+CHECK
 # A login profile that moves to the home does not move the check out of the checkout.
 echo 'cd "$HOME"' > "$FAKE_HOSTS/laptop/.bash_profile"
 : > "$CHECKS"; run status
-is "status: a profile that changes directory: the check still runs in the checkout" "$(cut -d' ' -f1 "$CHECKS")" "$(cd "$checkout" && pwd -P)"
+is "status: a profile that changes directory: each check still runs in the checkout" "$(cut -d' ' -f1 "$CHECKS" | sort -u)" "$(cd "$checkout" && pwd -P)"
 rm -f "$FAKE_HOSTS/laptop/.bash_profile"
 # A check that cannot run is said as that, not as a Mac with nothing refused.
 printf '#!/bin/sh\necho "scripts/mac-suite.sh: line 1: jq: command not found" >&2\nexit 127\n' > "$checkout/scripts/mac-suite.sh"

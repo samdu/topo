@@ -7,15 +7,16 @@ public enum SurfaceOwed: Codable, Equatable, Sendable {
     /// which replaces whatever the record holds.
     case whole
     /// Parts of the slot, laid on the record's document as it is when the save is made: these
-    /// toggles' states and these images, each as this device's copy holds it now. A toggle's tap,
-    /// or `topo widget image`, changes only what it changed, so a write another device made
-    /// meanwhile keeps the rest.
-    case parts(toggles: Set<String>, images: Set<String>)
+    /// toggles' states, these images, and with `poll` the document's poll, each as this device's
+    /// copy holds it now. A toggle's tap, `topo widget image` or `topo widget poll` changes only
+    /// what it changed, so a write another device made meanwhile keeps the rest.
+    case parts(toggles: Set<String>, images: Set<String>, poll: Bool = false)
     /// The slot is cleared.
     case clear
 
     public static func toggle(_ control: String) -> SurfaceOwed { .parts(toggles: [control], images: []) }
     public static func image(_ name: String) -> SurfaceOwed { .parts(toggles: [], images: [name]) }
+    public static let poll = SurfaceOwed.parts(toggles: [], images: [], poll: true)
 
     /// What is owed once `next` is owed over this: a whole slot or a clear stands for everything
     /// before it, and parts gather. Parts over a clear not yet sent are the slot as a whole, since
@@ -24,8 +25,44 @@ public enum SurfaceOwed: Codable, Equatable, Sendable {
         switch (self, next) {
         case (_, .whole), (_, .clear): return next
         case (.whole, .parts), (.clear, .parts): return .whole
-        case (.parts(let toggles, let images), .parts(let moreToggles, let moreImages)):
-            return .parts(toggles: toggles.union(moreToggles), images: images.union(moreImages))
+        case (.parts(let toggles, let images, let poll), .parts(let moreToggles, let moreImages, let morePoll)):
+            return .parts(toggles: toggles.union(moreToggles), images: images.union(moreImages), poll: poll || morePoll)
+        }
+    }
+
+    // Written by hand in the shape Swift's own coding gave it, `{"parts": {"toggles": […],
+    // "images": […]}}`, with `poll` written only when it is owed, so what an earlier build kept
+    // (the phone's defaults, the hub's `_owed.json`) reads as parts with no poll, and what this
+    // build keeps with no poll reads back in an earlier one.
+    private enum Case: String, CodingKey { case whole, parts, clear }
+    private enum Part: String, CodingKey { case toggles, images, poll }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Case.self)
+        guard container.allKeys.count == 1, let key = container.allKeys.first else {
+            throw DecodingError.dataCorrupted(.init(codingPath: container.codingPath, debugDescription: "not one case"))
+        }
+        switch key {
+        case .whole: self = .whole
+        case .clear: self = .clear
+        case .parts:
+            let parts = try container.nestedContainer(keyedBy: Part.self, forKey: .parts)
+            self = .parts(toggles: try parts.decode(Set<String>.self, forKey: .toggles),
+                          images: try parts.decode(Set<String>.self, forKey: .images),
+                          poll: try parts.decodeIfPresent(Bool.self, forKey: .poll) ?? false)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: Case.self)
+        switch self {
+        case .whole: _ = container.nestedContainer(keyedBy: Part.self, forKey: .whole)
+        case .clear: _ = container.nestedContainer(keyedBy: Part.self, forKey: .clear)
+        case .parts(let toggles, let images, let poll):
+            var parts = container.nestedContainer(keyedBy: Part.self, forKey: .parts)
+            try parts.encode(toggles, forKey: .toggles)
+            try parts.encode(images, forKey: .images)
+            if poll { try parts.encode(true, forKey: .poll) }
         }
     }
 }

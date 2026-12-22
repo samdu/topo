@@ -24,6 +24,233 @@ final class WidgetDocumentTests: XCTestCase {
         return stack.children
     }
 
+    // MARK: A poll
+
+    private func poll(_ field: String) -> WidgetDocument.Reading {
+        WidgetDocument.read(#"{"version": 1, "poll": \#(field), "families": {"systemSmall": {"kind": "divider"}}}"#)
+    }
+
+    /// A poll is an https URL with a host, on one line, at most 512 characters and with no user
+    /// or password, and an interval of 5 to 1440 minutes, 15 if not given; it is kept and read back.
+    func testAPollIsReadAndKept() {
+        let reading = poll(#"{"url": "https://example.com/news.json", "every": 30}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(reading.document.poll, WidgetPoll(url: "https://example.com/news.json", every: 30))
+        XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document.poll, reading.document.poll, "the kept copy keeps it")
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n"}"#).document.poll?.every, 15)
+    }
+
+    /// A URL a poll may not have polls nothing, said why, and the rest of the document stands.
+    func testARefusedPollURLPollsNothingAndCostsNothingElse() {
+        let long = "https://example.com/" + String(repeating: "a", count: 500)
+        let cases: [(String, String)] = [
+            (#""http://example.com/n""#, "poll.url is http, and a poll is https alone, and the slot polls nothing"),
+            (#""https://user:pass@example.com/n""#, "poll.url carries a user or a password, and a poll carries no secret, and the slot polls nothing"),
+            (#""https://example.com/a b""#, "poll.url is not one line with no spaces, and the slot polls nothing"),
+            (#""https:///n""#, "poll.url names no host, and the slot polls nothing"),
+            ("\"\(long)\"", "poll.url is 520 characters, over the 512 a poll's URL may be, and the slot polls nothing"),
+            ("7", "poll.url is missing or not a string, and the slot polls nothing"),
+        ]
+        for (url, note) in cases {
+            let reading = poll(#"{"url": \#(url)}"#)
+            XCTAssertTrue(reading.readable, url)
+            XCTAssertNil(reading.document.poll, url)
+            XCTAssertEqual(reading.notes, [note])
+            XCTAssertNotNil(reading.document.families[.systemSmall], "the document did not stand")
+        }
+        XCTAssertEqual(poll(#""https://example.com/n""#).notes, [#"poll is not a poll: {"url": "https://…", "every": minutes}, and the slot polls nothing"#])
+    }
+
+    /// An interval outside its range is its bound, and one that is not a whole number the default.
+    func testAPollsIntervalIsBounded() {
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 1}"#).document.poll?.every, 5)
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 1}"#).notes, ["poll.every is 1 minutes, outside 5 to 1440, and is 5"])
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 9999}"#).document.poll?.every, 1440)
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": "often"}"#).document.poll?.every, 15)
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 2.5}"#).notes, ["poll.every is not a whole number of minutes, and is 15"])
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "secret": "x"}"#).notes, ["poll.secret is not a field of a poll"])
+    }
+
+    /// A document a poll fetched is read as the mind's, with nothing a tap or the slot's own
+    /// timeline is judged by: its controls, images, tap, until, relevant, steps and a poll of its
+    /// own are refused with a note, and the rest stands.
+    func testAPolledDocumentHasNoControlsTapUntilOrPoll() throws {
+        let text = #"""
+        {"version": 1, "revision": 4, "tap": {"kind": "open"}, "until": "2099-01-01T00:00:00Z", "relevant": [{"place": "home"}],
+         "poll": {"url": "https://example.com/n"}, "relevance": 0.5,
+         "timeline": [{"at": "2099-01-01T00:00:00Z", "set": {"t": {"text": "later"}}}],
+         "families": {"systemSmall": {"kind": "vstack", "children": [
+           {"kind": "text", "text": "kept"},
+           {"kind": "button", "id": "go", "label": "Go", "action": {"kind": "open"}},
+           {"kind": "image", "name": "sky"}]}}}
+        """#
+        let reading = WidgetDocument.read(text, polled: true)
+        XCTAssertTrue(reading.readable)
+        let document = reading.document
+        XCTAssertNil(document.tap)
+        XCTAssertNil(document.until)
+        XCTAssertEqual(document.relevant, [])
+        XCTAssertNil(document.poll)
+        XCTAssertEqual(document.steps, [])
+        XCTAssertEqual(document.revision, 0)
+        XCTAssertEqual(document.relevance, 0.5)
+        XCTAssertEqual(document.controls, [:])
+        XCTAssertEqual(try children(tree(reading)).count, 1)
+        XCTAssertEqual(reading.notes, [
+            "tap is the slot's own, kept from the document set on it, and was not read",
+            "until is the slot's own, kept from the document set on it, and was not read",
+            "relevant is the slot's own, kept from the document set on it, and was not read",
+            "poll is the slot's own, kept from the document set on it, and was not read",
+            "timeline is not read in a polled document, which draws no steps of its own",
+            "revision is the app's to write, and was not read",
+            "families.systemSmall.children[1].kind is button, and a polled document draws no control, since a tap is judged against the slot's set document, so it was dropped",
+            "families.systemSmall.children[2].kind is image, and a polled document has no images of its own, so it was dropped",
+        ])
+        XCTAssertFalse(WidgetDocument.read(String(repeating: " ", count: WidgetDocument.byteLimit) + text, polled: true).readable,
+                       "a polled document past the budget was read")
+    }
+
+    // MARK: The archive
+
+    /// A row of nine gauges, the heaviest node short of a chart, as many rows as are asked for,
+    /// beside a bar whose `mark` gives the timeline `WidgetArchive.entryLimit` entries (or not).
+    private func gauges(rows: Int, mark: Bool, image: Bool = false) -> String {
+        let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
+        let row = #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#
+        var children = Array(repeating: row, count: rows)
+        if mark { children.append(#"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#) }
+        if image { children.append(#"{"kind": "image", "name": "photo"}"#) }
+        return #"{"kind": "vstack", "children": [\#(children.joined(separator: ", "))]}"#
+    }
+
+    private func count(_ tree: WidgetNode, _ kind: String) -> Int {
+        var count = 0
+        tree.walk { if $0.kind == kind { count += 1 } }
+        return count
+    }
+
+    /// 54 gauges beside a running mark fit the 16 KB and the 64 nodes, and on the simulator archive
+    /// at about 7.5 MB over 31 entries (242 KB an entry), past chronod's ceiling at the rate the
+    /// phone archives. The reader cuts the gauges past the family's budget, each with a note that
+    /// names the condition, and keeps the rest and the mark; the kept copy reads back whole, and an
+    /// earlier build's copy read from the store is cut the same way.
+    func testATimelinePastTheArchiveBudgetIsCut() throws {
+        let reading = read(gauges(rows: 6, mark: true), family: "systemLarge")
+        let kept = try tree(reading, .systemLarge)
+        let gauges = count(kept, "gauge")
+        XCTAssertGreaterThan(gauges, 0)
+        XCTAssertLessThan(gauges, 54)
+        XCTAssertEqual(count(kept, "progress"), 1, "the mark is kept")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+        XCTAssertGreaterThan(WidgetArchive.estimate(kept), WidgetArchive.budget - WidgetArchive.phoneFactor * WidgetArchive.entryLimit * WidgetArchive.cost(.gauge(.init(value: 0))),
+                             "cut at the budget, not short of it")
+        XCTAssertEqual(reading.notes.count, 54 - gauges, "one note a gauge cut: \(reading.notes)")
+        let note = try XCTUnwrap(reading.notes.first)
+        XCTAssertTrue(note.hasPrefix("families.systemLarge.children["), note)
+        XCTAssertTrue(note.contains("is cut: with it this family's timeline would archive at about "), note)
+        XCTAssertTrue(note.contains("(32 entries, for its mark or minutes, drawn in light and dark), past the 9.0 MB a widget is held to"), note)
+        XCTAssertTrue(note.contains("WidgetKit draws a widget past 10.0 MB as a blank box; fewer gauges, chart points or words fit, or no mark and no minutes"), note)
+        XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).notes, [], "the kept copy is within the budget")
+        let stored = WidgetDocument.read(#"{"version": 1, "revision": 3, "families": {"systemLarge": \#(self.gauges(rows: 6, mark: true))}}"#, from: .store)
+        XCTAssertEqual(stored.document.families[.systemLarge], kept, "a copy an earlier build kept is cut as the mind's is")
+    }
+
+    /// The same gauges with no mark are one entry, which the archive holds many times over.
+    func testOneEntryHoldsWhatATimelineCannot() throws {
+        let reading = read(gauges(rows: 6, mark: false), family: "systemLarge")
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(count(try tree(reading, .systemLarge), "gauge"), 54)
+    }
+
+    /// A tree that draws an image keeps `WidgetArchive.imageBudget` of the archive for it, so the
+    /// gauges a timeline holds beside one are fewer; a tree beside it in another family is counted
+    /// on its own.
+    func testAnImageKeepsItsShareOfTheArchive() throws {
+        let without = try tree(read(gauges(rows: 3, mark: true), family: "systemLarge"), .systemLarge)
+        XCTAssertEqual(count(without, "gauge"), 27, "27 gauges fit a timeline with no image")
+        let text = #"{"version": 1, "families": {"systemLarge": \#(gauges(rows: 3, mark: true, image: true)), "systemMedium": \#(gauges(rows: 3, mark: true))}}"#
+        let reading = WidgetDocument.read(text)
+        let large = try tree(reading, .systemLarge)
+        XCTAssertLessThan(count(large, "gauge"), 27)
+        XCTAssertEqual(count(large, "image"), 1)
+        XCTAssertTrue(reading.notes.allSatisfy { $0.contains("drawn in light and dark with 3.0 MB kept for its images)") }, "\(reading.notes)")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(large), WidgetArchive.budget)
+        XCTAssertEqual(count(try tree(reading, .systemMedium), "gauge"), 27)
+    }
+
+    /// A mark and then two charts of 500 points and 54 gauges, 11 KB as the mind writes it: on the
+    /// simulator's own WidgetKit it archived at 9,787,928 bytes over 31 entries, 7% under chronod's
+    /// ceiling there and past it at the rate the phone archives. The second chart and the gauges
+    /// past the budget are cut, and the mark, read first, is kept with its 32 entries. (Cut in the
+    /// order read, a mark read after the budget is spent is cut too, and the tree is one entry.)
+    func testChartsAndGaugesBesideAMarkAreCutToTheBudget() throws {
+        func line(_ seed: Int) -> String {
+            "[" + (0..<100).map { "[\($0),\(($0 * 37 + seed * 11) % 100)]" }.joined(separator: ",") + "]"
+        }
+        let band = "[" + (0..<100).map { "[\($0),\($0 % 40),\(40 + ($0 * 13) % 60)]" }.joined(separator: ",") + "]"
+        let chart = #"{"kind": "chart", "series": [\#((0..<4).map { #"{"points": \#(line($0))}"# }.joined(separator: ", "))], "band": {"points": \#(band)}}"#
+        let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
+        let rows = Array(repeating: #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#, count: 6)
+        let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
+        let text = #"{"version": 1, "families": {"systemLarge": {"kind": "vstack", "children": [\#(([mark, chart, chart] + rows).joined(separator: ", "))]}}}"#
+        XCTAssertLessThanOrEqual(text.utf8.count, WidgetDocument.byteLimit)
+        let reading = WidgetDocument.read(text)
+        let kept = try tree(reading, .systemLarge)
+        XCTAssertEqual(count(kept, "chart"), 1)
+        XCTAssertLessThan(count(kept, "gauge"), 54)
+        XCTAssertEqual(count(kept, "progress"), 1, "the mark is kept")
+        XCTAssertEqual(WidgetArchive.entries(kept), WidgetArchive.entryLimit)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("families.systemLarge.children[2] is cut: ") }, "\(reading.notes)")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+    }
+
+    /// A chart cut for the archive takes its advice with it: of two stretched charts beside a
+    /// mark, the one kept is advised on and the one cut is not, so `set` says nothing of a chart
+    /// it does not draw.
+    func testAChartCutForTheArchiveTakesItsAdviceWithIt() throws {
+        let line = "[" + (0..<100).map { "[\($0),\(($0 * 37) % 100)]" }.joined(separator: ",") + "]"
+        let chart = #"{"kind": "chart", "series": [\#(Array(repeating: #"{"points": \#(line)}"#, count: 4).joined(separator: ", "))], "x": {"min": -10}}"#
+        let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
+        let reading = read(#"{"kind": "vstack", "children": [\#([mark, chart, chart, chart].joined(separator: ", "))]}"#, family: "systemLarge")
+        let kept = try tree(reading, .systemLarge)
+        XCTAssertLessThan(count(kept, "chart"), 3, "nothing was cut: \(reading.notes)")
+        XCTAssertGreaterThan(count(kept, "chart"), 0)
+        XCTAssertEqual(reading.advice.count, count(kept, "chart"), "\(reading.advice)")
+        for (index, advice) in reading.advice.enumerated() {
+            XCTAssertTrue(advice.hasPrefix("families.systemLarge.children[\(index + 1)].x runs -10.0 to 99.0 for x.min"), advice)
+        }
+    }
+
+    /// A text counted in `minutes` makes the entries as a mark does, here as a button's label
+    /// written as one node rather than a list: the gauges beside it are cut as they are beside a
+    /// mark, so what `set` says is what every device's read of the kept copy draws.
+    func testMinutesInALabelOfOneNodeCountAsATimeline() throws {
+        let gauge = #"{"kind": "gauge", "value": 0.4, "label": "kWh"}"#
+        let rows = Array(repeating: #"{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 9).joined(separator: ", "))]}"#, count: 6)
+        let bus = #"{"kind": "button", "id": "bus", "label": {"kind": "text", "date": "2026-12-18T12:00:00Z", "dateStyle": "minutes"}, "action": {"kind": "open"}}"#
+        let reading = read(#"{"kind": "vstack", "children": [\#((rows + [bus]).joined(separator: ", "))]}"#, family: "systemLarge")
+        let kept = try tree(reading, .systemLarge)
+        XCTAssertLessThan(count(kept, "gauge"), 54)
+        XCTAssertTrue(reading.notes.allSatisfy { $0.contains("(32 entries, for its mark or minutes,") }, "\(reading.notes)")
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(kept), WidgetArchive.budget)
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families[.systemLarge], kept, "the kept copy draws what set said")
+    }
+
+    /// An image cut for the archive is not one of the document's four, so it takes no other
+    /// family's image down with it.
+    func testAnImageCutForTheArchiveLeavesTheOthersTheirImages() throws {
+        let gauge = #"{"kind": "gauge", "value": 0.4}"#
+        let mark = #"{"kind": "progress", "value": 0.3, "mark": {"from": "2026-12-18T06:00:00Z", "to": "2026-12-18T12:00:00Z"}}"#
+        let images = ["a", "b", "c", "d"].map { #"{"kind": "image", "name": "\#($0)"}"# }
+        let large = #"{"kind": "vstack", "children": [{"kind": "hstack", "children": [\#(Array(repeating: gauge, count: 20).joined(separator: ", "))]}, {"kind": "text", "text": "\#(String(repeating: "w", count: 160))"}, \#(mark), \#(images.joined(separator: ", "))]}"#
+        let reading = WidgetDocument.read(#"{"version": 1, "families": {"systemLarge": \#(large), "systemSmall": {"kind": "image", "name": "logo"}}}"#)
+        XCTAssertEqual(count(try tree(reading, .systemLarge), "image"), 0, "\(reading.notes)")
+        XCTAssertEqual(try tree(reading, .systemSmall), .image(.init(name: "logo")))
+        XCTAssertFalse(reading.notes.contains { $0.contains("past the 4 images") }, "\(reading.notes)")
+    }
+
     // MARK: A clear background
 
     /// `clear` is a tint, drawing the wallpaper through the widget's background (#282).
@@ -129,6 +356,48 @@ final class WidgetDocumentTests: XCTestCase {
         XCTAssertTrue(highNotes.first?.contains("x.max is 12.0, below a point at 18.0") == true, "\(highNotes)")
     }
 
+    /// An x axis that runs past the series' own x leaves the lines short of the plot's sides, so
+    /// the reader advises what stretched it and the series' range, and refuses nothing: the chart
+    /// is kept as written. A chart whose band, markers and range keep within its lines has no
+    /// advice, nor has y, whose room above and below is for marker words and the band.
+    func testAnXAxisStretchedPastTheLinesIsAdvisedOn() throws {
+        let line = #""series": [{"points": [[3, 10], [12, 18], [24, 11]]}]"#
+        let cases: [(String, String)] = [
+            (#"\#(line), "band": {"points": [[0, 8, 12], [27, 9, 14]]}"#, ".x runs 0.0 to 27.0 for the band, past the series' 3.0 to 24.0, "),
+            (#"\#(line), "markers": [{"x": 0, "y": 10}, {"x": 27, "y": 11}]"#, ".x runs 0.0 to 27.0 for a marker, past"),
+            (#"\#(line), "x": {"min": 0, "max": 27}"#, ".x runs 0.0 to 27.0 for x.min and x.max, past"),
+            (#"\#(line), "x": {"min": 0}"#, ".x runs 0.0 to 24.0 for x.min, past"),
+            (#"\#(line), "x": {"min": 3, "max": 30}"#, ".x runs 3.0 to 30.0 for x.max, past"),
+            (#"\#(line), "markers": [{"x": 24, "y": 11}], "x": {"max": 30}"#, ".x runs 3.0 to 30.0 for x.max, past"),
+            (#"\#(line), "band": {"points": [[0, 8, 12], [24, 9, 14]]}, "markers": [{"x": 26, "y": 10}], "x": {"max": 30}"#,
+             ".x runs 0.0 to 30.0 for the band and a marker and x.max, past"),
+        ]
+        for (fields, why) in cases {
+            let reading = read(#"{"kind": "chart", \#(fields)}"#)
+            XCTAssertEqual(reading.notes, [], fields)
+            XCTAssertEqual(reading.advice.count, 1, "\(fields): \(reading.advice)")
+            XCTAssertTrue(reading.advice.first?.contains(why) == true, "\(fields): \(reading.advice)")
+            XCTAssertTrue(reading.advice.first?.hasSuffix("so the lines stop short of the plot's sides; with the band, the markers and x's min and max within 3.0 to 24.0 they reach them") == true,
+                          "\(fields): \(reading.advice)")
+            guard case .chart(let chart) = try tree(reading) else { return XCTFail("not a chart: \(fields)") }
+            XCTAssertEqual(chart.series.first?.points.map(\.x), [3, 12, 24], fields)
+            XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).advice, [], "a kept copy is advised on: \(fields)")
+        }
+        let quiet = [
+            line,
+            #"\#(line), "band": {"points": [[3, 8, 12], [24, 9, 14]]}, "markers": [{"x": 3, "y": 30}, {"x": 24, "y": 0}], "x": {"min": 3, "max": 24}, "y": {"min": -10, "max": 50}"#,
+            // Two series that between them cover the band.
+            #""series": [{"points": [[0, 52], [6, 50], [12, 66]]}, {"points": [[12, 66], [18, 64], [24, 54]]}], "band": {"points": [[0, 45, 55], [24, 48, 60]]}"#,
+            #""band": {"points": [[0, 8, 12], [27, 9, 14]]}"#,
+            // A series narrower than the least span is drawn on a range of 1 whatever is beside it.
+            #""series": [{"points": [[5, 1], [5.0000001, 2]]}], "markers": [{"x": 10, "y": 1}]"#,
+        ]
+        for fields in quiet {
+            let reading = read(#"{"kind": "chart", \#(fields)}"#)
+            XCTAssertEqual(reading.advice, [], fields)
+        }
+    }
+
     /// A flat line has no range of its own, and neither axis is ever empty or too narrow to scale:
     /// one narrower than `chartLeastSpan` is widened about its middle.
     func testAFlatLineHasARange() throws {
@@ -156,7 +425,7 @@ final class WidgetDocumentTests: XCTestCase {
             (#"\#(Self.line), "markers": [{"x": 6}]"#, "markers[0] has an x or a y that is not a number"),
             (#"\#(Self.line), "x": {"labels": [{"at": 30, "text": "30"}]}"#, "x.labels[0] is not"),
             (#"\#(Self.line), "x": {"min": 4, "max": 4}"#, "x.max is not above min"),
-            (#"\#(Self.line), "y": "auto""#, "y is not an object of min, max and labels"),
+            (#"\#(Self.line), "y": "auto""#, "y is not an object of min, max, labels and ticks"),
             (#"\#(Self.line), "grid": true"#, "grid is not a field"),
         ]
         for (fields, why) in cases {
@@ -193,6 +462,32 @@ final class WidgetDocumentTests: XCTestCase {
             XCTAssertTrue(moreNotes.contains { $0.contains(why) }, "\(why): \(moreNotes)")
         }
         XCTAssertEqual(moreNotes.count, 3 + WidgetDocument.markLimit, "a note for each cut label's text: \(moreNotes)")
+    }
+
+    /// An axis's ticks: true is the design's length, a number its own within 1 to 12 points,
+    /// false none; anything else is noted and draws none, the axis standing. Kept as read.
+    func testAnAxissTicksAreReadAndKept() throws {
+        func ticks(_ value: String) throws -> (Double?, [String]) {
+            let reading = read(#"{"kind": "chart", "series": [{"points": [[0, 0], [10, 10]]}], "x": {"labels": [{"at": 5, "text": "5"}], "ticks": \#(value)}}"#)
+            guard case .chart(let chart) = try tree(reading) else { XCTFail("not a chart"); return (nil, []) }
+            XCTAssertEqual(chart.x.labels.count, 1, value)
+            let again = WidgetDocument.read(reading.document.text, from: .store)
+            XCTAssertEqual(again.document.families, reading.document.families, value)
+            return (chart.x.ticks, reading.notes)
+        }
+        XCTAssertEqual(try ticks("true").0, WidgetDocument.tickLength)
+        XCTAssertEqual(try ticks("6").0, 6)
+        XCTAssertEqual(try ticks("12").0, 12)
+        XCTAssertEqual(try ticks("1").0, 1)
+        let off = try ticks("false")
+        XCTAssertNil(off.0)
+        XCTAssertEqual(off.1, [])
+        for bad in ["0", "13", "-4", #""short""#, "[4]"] {
+            let (length, notes) = try ticks(bad)
+            XCTAssertNil(length, bad)
+            XCTAssertEqual(notes.count, 1, "\(bad): \(notes)")
+            XCTAssertTrue(notes.first?.contains("ticks is not true, false or a length from 1 to 12 points") ?? false, "\(notes)")
+        }
     }
 
     /// A chart with nothing to draw is dropped, and its neighbours stand.
@@ -243,6 +538,119 @@ final class WidgetDocumentTests: XCTestCase {
         let again = WidgetDocument.read(reading.document.text, from: .store)
         XCTAssertEqual(again.notes, [])
         XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    // MARK: A clock (#1041)
+
+    private func clock(_ reading: WidgetDocument.Reading) throws -> WidgetNode.Text.Clock? {
+        guard case .text(let text) = try tree(reading) else { XCTFail("not a text"); return nil }
+        return text.clock
+    }
+
+    /// A clock names a zone and a format, and is kept as it was read.
+    func testAClockIsReadAndKept() throws {
+        let reading = read(#"{"kind": "text", "text": "London", "clock": "Europe/London", "format": "h:mm a"}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(try clock(reading), .init(zone: TimeZone(identifier: "Europe/London")!, format: .hours12))
+        XCTAssertEqual(try text(reading).text, "London")
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+        XCTAssertEqual(try clock(read(#"{"kind": "text", "clock": "UTC"}"#))?.format, .hours24, "HH:mm is the default")
+        // Names the system makes a zone of but does not list are zones too.
+        for zone in ["Asia/Kolkata", "Etc/UTC", "GMT"] {
+            let named = read(#"{"kind": "text", "clock": "\#(zone)"}"#)
+            XCTAssertEqual(named.notes, [], zone)
+            XCTAssertNotNil(try clock(named), zone)
+        }
+    }
+
+    /// A zone this system does not know is refused with the zone named, and the text keeps its
+    /// words; a bad format, a format with no clock and a date beside a clock each cost themselves.
+    func testABadClockCostsItselfAndNamesTheZone() throws {
+        for zone in [#""Europe/Lodnon""#, #""PST""#, #""""#, "4"] {
+            let reading = read(#"{"kind": "text", "text": "London", "clock": \#(zone), "format": "HH:mm"}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(zone): \(reading.notes)")
+            XCTAssertTrue(reading.notes.first?.contains("clock is") ?? false, "\(reading.notes)")
+            XCTAssertTrue(reading.notes.first?.contains("not a time zone this system knows") ?? false, "\(reading.notes)")
+            if zone.hasPrefix("\"") { XCTAssertTrue(reading.notes.first?.contains(zone) ?? false, "the note does not name \(zone): \(reading.notes)") }
+            XCTAssertNil(try clock(reading))
+            XCTAssertEqual(try text(reading).text, "London")
+        }
+        for format in [#""HH:mm:ss""#, #""h:mm:ss a""#, #""hh:mm""#, "24"] {
+            let reading = read(#"{"kind": "text", "clock": "Europe/London", "format": \#(format)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(format): \(reading.notes)")
+            XCTAssertTrue(reading.notes.first?.contains("format is not one of HH:mm, H:mm, h:mm a, h:mm") ?? false, "\(reading.notes)")
+            XCTAssertEqual(try clock(reading)?.format, .hours24, format)
+        }
+        let alone = read(#"{"kind": "text", "text": "x", "format": "HH:mm"}"#)
+        XCTAssertEqual(alone.notes.count, 1, "\(alone.notes)")
+        XCTAssertTrue(alone.notes.first?.contains("format is a clock's") ?? false, "\(alone.notes)")
+        let both = read(#"{"kind": "text", "clock": "UTC", "date": "2026-12-14T20:07:00Z", "dateStyle": "time"}"#)
+        XCTAssertEqual(both.notes.count, 2, "\(both.notes)")
+        XCTAssertTrue(both.notes.contains { $0.contains("date is not read: this text was given a clock") }, "\(both.notes)")
+        XCTAssertTrue(both.notes.contains { $0.contains("dateStyle is not read") }, "\(both.notes)")
+        let long = read(#"{"kind": "text", "clock": "\#(String(repeating: "x", count: 200))\nnext"}"#)
+        XCTAssertEqual(long.notes.count, 1, "\(long.notes)")
+        XCTAssertFalse(long.notes[0].contains("\n"), "a zone's name split a note")
+        XCTAssertFalse(long.notes[0].contains(String(repeating: "x", count: 65)), "a zone's name past 64 characters was not cut")
+        XCTAssertNil(try text(both).date)
+        XCTAssertNotNil(try clock(both))
+        // A clock whose zone is not one still sets its date aside: the words are drawn alone.
+        let lost = read(#"{"kind": "text", "text": "London", "clock": "Europe/Lodnon", "date": "2027-01-01T00:00:00Z", "dateStyle": "time"}"#)
+        XCTAssertEqual(lost.notes.count, 3, "\(lost.notes)")
+        XCTAssertNil(try text(lost).date, "a bad clock's date is drawn beside its words")
+        XCTAssertNil(try clock(lost))
+        XCTAssertEqual(try text(lost).text, "London")
+        XCTAssertTrue(lost.notes.contains { $0.contains("date is not read: this text was given a clock") }, "\(lost.notes)")
+        XCTAssertTrue(lost.notes.contains { $0.contains("dateStyle is not read: this text was given a clock") }, "\(lost.notes)")
+        XCTAssertFalse(lost.notes.contains { $0.contains("this text is a clock") }, "a note says a bad clock is one: \(lost.notes)")
+    }
+
+    /// What a clock draws: the time in its zone, to the minute, across both of a zone's changes of
+    /// clock and in each format, never with seconds. With the zone dropped for the host's or
+    /// UTC, the London, Chicago and Melbourne rows fail; with HH drawn as H, 07:05 does.
+    func testAClockDrawsItsZonesTimeAcrossItsChanges() throws {
+        typealias Clock = WidgetNode.Text.Clock
+        let posix = Locale(identifier: "en_US_POSIX")
+        let moments = ISO8601DateFormatter()
+        let rows: [(String, Clock.Format, String, String)] = [
+            ("Europe/London", .hours24, "2027-03-28T00:59:00Z", "00:59"),
+            ("Europe/London", .hours24, "2027-03-28T01:00:00Z", "02:00"),
+            ("Europe/London", .hours24, "2027-10-31T00:59:00Z", "01:59"),
+            ("Europe/London", .hours24, "2027-10-31T01:00:00Z", "01:00"),
+            ("Europe/London", .hours24, "2027-06-01T06:05:30Z", "07:05"),
+            ("Europe/London", .hours24Short, "2027-06-01T06:05:30Z", "7:05"),
+            ("America/Chicago", .hours12, "2027-03-14T07:59:00Z", "1:59 AM"),
+            ("America/Chicago", .hours12, "2027-03-14T08:00:00Z", "3:00 AM"),
+            ("America/Chicago", .hours12Bare, "2027-06-01T18:30:00Z", "1:30"),
+            ("America/Chicago", .hours24, "2027-06-01T18:30:00Z", "13:30"),
+            ("Australia/Melbourne", .hours24, "2027-04-03T15:59:00Z", "02:59"),
+            ("Australia/Melbourne", .hours24, "2027-04-03T16:00:00Z", "02:00"),
+            ("UTC", .hours24, "2027-01-01T00:00:59Z", "00:00"),
+            ("Europe/London", .hours24, "2027-01-04T00:15:00Z", "00:15"),
+            ("Europe/London", .hours24Short, "2027-01-04T00:15:00Z", "0:15"),
+            ("Europe/London", .hours24Short, "2027-01-04T15:05:00Z", "15:05"),
+            ("Europe/London", .hours12, "2027-01-04T00:15:00Z", "12:15 AM"),
+            ("Europe/London", .hours12, "2027-01-04T12:15:00Z", "12:15 PM"),
+            ("Europe/London", .hours12Bare, "2027-01-04T00:15:00Z", "12:15"),
+            ("America/Chicago", .hours12, "2027-06-01T22:30:00Z", "5:30 PM"),
+        ]
+        for (zone, format, moment, expected) in rows {
+            let clock = Clock(zone: try XCTUnwrap(Clock.zone(zone)), format: format)
+            let drawn = clock.style(locale: posix).format(try XCTUnwrap(moments.date(from: moment)))
+            XCTAssertEqual(drawn, expected, "\(zone) \(format.rawValue) at \(moment)")
+            XCTAssertLessThanOrEqual(drawn.count, clock.widest(locale: posix).map(\.count).max() ?? 0, "\(drawn) is longer than the room it is given")
+            XCTAssertEqual(Set(clock.widest(locale: posix)).count, clock.widest(locale: posix).count, "\(format): a sample drawn twice")
+        }
+        // A day period is framed by both its readings: in British English "pm" draws wider than "am".
+        let british = Clock(zone: try XCTUnwrap(Clock.zone("Europe/London")), format: .hours12).widest(locale: Locale(identifier: "en_GB"))
+        XCTAssertEqual(british.count, 2, "\(british)")
+        XCTAssertTrue(british.contains { $0.contains("am") } && british.contains { $0.contains("pm") }, "\(british)")
+        for format in Clock.Format.allCases {
+            let drawn = Clock(zone: TimeZone(identifier: "UTC")!, format: format).style(locale: posix).format(Date(timeIntervalSince1970: 1_800_000_045))
+            XCTAssertEqual(drawn.filter { $0 == ":" }.count, 1, "\(format.rawValue) draws seconds: \(drawn)")
+        }
     }
 
     func testShapesAreReadAndKept() throws {
@@ -757,4 +1165,462 @@ final class WidgetDocumentTests: XCTestCase {
        ]}
      ]}}}
     """#
+}
+
+// MARK: The timeline
+
+/// A document's `timeline`: steps that set named fields of nodes by id from a moment on, each
+/// field judged by the node's own reader, a bad step costing itself alone.
+extension WidgetDocumentTests {
+    private static let noon = "2030-06-15T12:00:00Z"
+
+    private func at(_ minutes: Int) -> String {
+        WidgetReader.dates.string(from: WidgetReader.dates.date(from: Self.noon)! + TimeInterval(minutes * 60))
+    }
+
+    private func moment(_ minutes: Int) -> Date { WidgetReader.dates.date(from: Self.noon)! + TimeInterval(minutes * 60) }
+
+    private func document(_ families: String, _ timeline: String, until: String? = nil) -> WidgetDocument.Reading {
+        let end = until.map { #", "until": "\#($0)""# } ?? ""
+        return WidgetDocument.read(#"{"version": 1, "families": \#(families), "timeline": \#(timeline)\#(end)}"#)
+    }
+
+    /// Each settable field a step sets out of its range is read as the tree's own would be: a
+    /// gauge's value held to its bounds, words cut to the family's length, a symbol the system
+    /// lacks drawn as the tree's fallback, each with a note under the step's path; a colour refused
+    /// outright is the reader's default, no colour, as it is in the tree.
+    func testAStepIsJudgedByTheNodesOwnReader() throws {
+        let long = String(repeating: "w", count: 300)
+        let reading = document(#"""
+        {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "gauge", "id": "g", "value": 5, "min": 0, "max": 10},
+          {"kind": "text", "id": "t", "text": "before", "colour": "primary"},
+          {"kind": "glyph", "id": "s", "symbol": "sun.max"}]}}
+        """#, #"[{"at": "\#(at(0))", "set": {"g": {"value": 50}, "t": {"text": "\#(long)", "colour": "nope"}, "s": {"symbol": "not-a-symbol-at-all"}}}]"#)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.g.value ") }, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.t.text ") }, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.t.colour ") }, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.s.symbol ") }, "\(reading.notes)")
+        XCTAssertEqual(reading.notes.count, 4, "\(reading.notes)")
+        let before = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(-1))))
+        let after = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(0))))
+        guard case .gauge(let gauge) = after[0], case .text(let text) = after[1], case .glyph(let glyph) = after[2],
+              case .text(let was) = before[1] else { return XCTFail("\(after)") }
+        XCTAssertEqual(gauge.value, 10)
+        XCTAssertEqual(text.text.count, WidgetDocument.textLimit)
+        XCTAssertNil(text.colour, "a refused colour was drawn")
+        XCTAssertEqual(was.text, "before")
+        XCTAssertEqual(was.colour, .token(.primary))
+        XCTAssertEqual(glyph.symbol, "questionmark")
+    }
+
+    /// A step that is wrong in any way costs that step, or that field, and nothing else: the
+    /// tree as written, and the good step beside them, stand.
+    func testABadStepCostsItselfAlone() throws {
+        let reading = document(#"""
+        {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "text", "id": "t", "text": "base"},
+          {"kind": "button", "id": "b", "label": "Go", "action": {"kind": "open"}}]}}
+        """#, #"""
+        [{"at": "yesterday", "set": {"t": {"text": "bad at"}}},
+         {"at": "\#(at(0))", "set": {"t": {"text": "good", "date": "\#(at(60))"}, "nobody": {"text": "x"}, "b": {"text": "x"}, "Bad Id": {}}},
+         {"at": "\#(at(2))", "set": {"t": {"text": "too soon"}}},
+         {"at": "\#(at(10))", "set": "not an object"},
+         {"at": "\#(at(20))", "set": {"t": {"text": "late"}}, "relevance": 1},
+         {"at": "\#(at(120))", "set": {"t": {"text": "past until"}}}]
+        """#, until: at(90))
+        let notes = reading.notes
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].at ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.t.date is not a field a step sets on a text") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.nobody names no text") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.b names a control") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.Bad Id is not a node id") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[2].at is 120 seconds after timeline[1]") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[3].set is not an object") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[4].relevance is not a field of a step") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[5].at is at or past until") }, "\(notes)")
+        XCTAssertEqual(reading.document.steps.map(\.at), [moment(0), moment(20)])
+        func words(_ minutes: Int) throws -> String {
+            let kids = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(minutes))))
+            guard case .text(let text) = kids[0] else { XCTFail("\(kids)"); return "" }
+            XCTAssertNil(text.date, "a step set a date")
+            return text.text
+        }
+        XCTAssertEqual(try words(-1), "base")
+        XCTAssertEqual(try words(0), "good")
+        XCTAssertEqual(try words(5), "good")
+        XCTAssertEqual(try words(20), "late")
+        XCTAssertEqual(reading.document.controls["b"]?.action, .open)
+    }
+
+    /// The steps and the ids are written into the kept copy, which reads back to the same document
+    /// with no notes, as a toggle's tap and an image re-encode it.
+    func testStepsAndIdsReadBackFromTheKeptCopy() throws {
+        let reading = document(#"""
+        {"default": {"kind": "vstack", "children": [
+          {"kind": "gauge", "id": "g", "value": 5, "min": 0, "max": 10, "label": "kWh"},
+          {"kind": "progress", "id": "p", "value": 0.2},
+          {"kind": "shape", "id": "sh", "colour": "highlight", "width": 10}]},
+         "accessoryRectangular": {"kind": "text", "id": "t", "text": "now"}}
+        """#, #"""
+        [{"at": "\#(at(0))", "set": {"g": {"value": 50, "label": "MWh"}, "t": {"text": "later", "colour": "#FF000080"}}},
+         {"at": "\#(at(30))", "set": {"p": {"value": 0.9, "colour": "signal"}, "sh": {"width": 40, "height": 2}}}]
+        """#)
+        XCTAssertEqual(reading.notes.filter { $0.hasPrefix("timeline") }.count, 1, "the gauge's value: \(reading.notes)")
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, reading.notes.filter { $0.hasPrefix("timeline") }, "the kept copy is judged again as the mind's was")
+        var expected = reading.document
+        expected.revision = kept.document.revision
+        XCTAssertEqual(kept.document, expected)
+        for family in [WidgetFamilyName.default, .accessoryRectangular, .systemSmall] {
+            for minutes in [-1, 0, 29, 30, 600] {
+                XCTAssertEqual(kept.document.tree(for: family, at: moment(minutes)), reading.document.tree(for: family, at: moment(minutes)),
+                               "\(family.rawValue) at \(minutes)")
+            }
+        }
+    }
+
+    /// An id names a node of one kind across families, once in each; a step naming it changes
+    /// every family's. An id on a stack, an image or a control's label, one used twice in a family,
+    /// or one another family gives a control or a node of another kind, is not kept.
+    func testIdsNameOneKindInEveryFamily() throws {
+        let reading = document(#"""
+        {"systemSmall": {"kind": "vstack", "id": "stack", "children": [
+           {"kind": "text", "id": "t", "text": "small"},
+           {"kind": "text", "id": "t", "text": "twice"},
+           {"kind": "button", "id": "b", "label": [{"kind": "text", "id": "inlabel", "text": "Go"}], "action": {"kind": "open"}}]},
+         "systemMedium": {"kind": "vstack", "children": [
+           {"kind": "text", "id": "t", "text": "medium"},
+           {"kind": "gauge", "id": "b", "value": 0.5},
+           {"kind": "glyph", "id": "t2", "symbol": "sun.max"}]},
+         "systemLarge": {"kind": "gauge", "id": "t2", "value": 0.5}}
+        """#, #"[{"at": "\#(at(0))", "set": {"t": {"text": "stepped"}}}]"#)
+        let notes = reading.notes
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemSmall.id names a vstack") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemSmall.children[1].id is t, which another node or control in this family has") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemSmall.children[2].label[0].id is on a control's label") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemMedium.children[1].id is b, which another family uses for a control") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("families.systemLarge.id is t2, which another family uses for a glyph") }, "\(notes)")
+        for family in [WidgetFamilyName.systemSmall, .systemMedium] {
+            let kids = try children(XCTUnwrap(reading.document.tree(for: family, at: moment(0))))
+            guard case .text(let text) = kids[0] else { return XCTFail("\(kids)") }
+            XCTAssertEqual(text.text, "stepped", family.rawValue)
+            if family == .systemSmall, case .text(let second) = kids[1] { XCTAssertEqual(second.text, "twice", "a node whose id was not kept was stepped") }
+        }
+    }
+
+    /// A tree a step names is counted at the entries its steps make, not at one, and the node a
+    /// step names at its heaviest: a text whose step's words do not fit beside 31 gauges is cut
+    /// with a note naming its steps, where the same tree with light steps keeps it, and with no
+    /// steps at all keeps every gauge at one entry.
+    func testStepsCountTheirEntriesAtTheHeaviestStep() throws {
+        let filler = String(repeating: "f", count: WidgetDocument.textLimit)
+        let gauge = #"{"kind": "gauge", "value": 0.4}"#
+        let body = #"{"kind": "vstack", "children": [\#(Array(repeating: gauge, count: 31).joined(separator: ", ")), {"kind": "text", "text": "\#(filler)"}, {"kind": "text", "id": "t", "text": "x"}]}"#
+        // The room the gauges and the filler leave fits the target's light words and not its heavy ones.
+        let room = WidgetArchive.room(entries: WidgetArchive.entryLimit, images: false)
+        let left = room - WidgetArchive.stack - 31 * WidgetArchive.cost(.gauge(.init(value: 0))) - WidgetArchive.cost(.text(.init(text: filler)))
+        XCTAssertGreaterThanOrEqual(left, WidgetArchive.cost(.text(.init(text: "x"))))
+        XCTAssertLessThan(left, WidgetArchive.cost(.text(.init(text: filler))))
+        func steps(_ words: (Int) -> String) -> String {
+            "[" + (0..<31).map { #"{"at": "\#(at($0 * 5))", "set": {"t": {"text": "\#(words($0))"}}}"# }.joined(separator: ", ") + "]"
+        }
+        let heavy = document(#"{"systemLarge": \#(body)}"#, steps { $0 == 7 ? filler : "y\($0)" })
+        let heavyKids = try children(tree(heavy, .systemLarge))
+        XCTAssertEqual(heavyKids.count, 32, "\(heavy.notes)")
+        XCTAssertTrue(heavy.notes.contains { $0.hasPrefix("families.systemLarge.children[32] is cut") && $0.contains("32 entries, for its steps,") }, "\(heavy.notes)")
+        XCTAssertEqual(heavy.document.steps, [], "a cut node kept its steps")
+        let light = document(#"{"systemLarge": \#(body)}"#, steps { "y\($0)" })
+        XCTAssertEqual(light.notes, [])
+        XCTAssertEqual(try children(tree(light, .systemLarge)).count, 33)
+        XCTAssertEqual(light.document.steps.count, 31)
+    }
+    /// A step's fields are judged in each family against that family's node, on the mind's read
+    /// and on every read of the kept copy alike: one gauge's bounds do not hold another's value,
+    /// a range the step makes wrong falls back to 0 to 1 in both reads, and what a step's field
+    /// does to a field it did not set (a range reset, a value put past a new max) is said.
+    func testAStepIsJudgedInEachFamilyOnEveryRead() throws {
+        let reading = document(#"""
+        {"default": {"kind": "gauge", "id": "g", "min": 0, "max": 10, "value": 5},
+         "systemMedium": {"kind": "gauge", "id": "g", "min": 0, "max": 100, "value": 5},
+         "systemLarge": {"kind": "gauge", "id": "h", "min": -10, "max": 10, "value": 0},
+         "accessoryCircular": {"kind": "gauge", "id": "k", "min": 0, "max": 10, "value": 5}}
+        """#, #"[{"at": "\#(at(0))", "set": {"g": {"value": 50}, "h": {"max": -20}, "k": {"min": 20}}}]"#)
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        for document in [reading.document, kept.document] {
+            func gauge(_ family: WidgetFamilyName) -> WidgetNode.Gauge? {
+                if case .gauge(let gauge)? = document.tree(for: family, at: moment(0)) { gauge } else { nil }
+            }
+            XCTAssertEqual(gauge(.systemSmall)?.value, 10, "the default's bounds")
+            XCTAssertEqual(gauge(.systemMedium)?.value, 50, "the medium gauge took another family's bounds")
+            XCTAssertEqual(gauge(.systemLarge).map { [$0.min, $0.max, $0.value] }, [0, 1, 0])
+            XCTAssertEqual(gauge(.accessoryCircular).map { [$0.min, $0.max, $0.value] }, [0, 1, 1])
+        }
+        let notes = reading.notes.filter { $0.hasPrefix("timeline") }
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.g.value ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.h.max ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.k.max ") }, "a range a step's min put wrong was not said: \(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.k.value ") }, "a value a step's range moved was not said: \(notes)")
+    }
+
+    /// A step is read over the node as kept, so a field the reader clamped there stays clamped
+    /// under the step, and the kept copy, which holds the clamped node, draws the same.
+    func testAStepIsReadOverTheNodeAsKept() throws {
+        let reading = document(#"{"systemSmall": {"kind": "gauge", "id": "g", "min": 0, "max": 10, "value": 50}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"g": {"max": 100}}}]"#)
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, [])
+        for document in [reading.document, kept.document] {
+            guard case .gauge(let gauge)? = document.tree(for: .systemSmall, at: moment(0)) else { return XCTFail("not a gauge") }
+            XCTAssertEqual([gauge.min, gauge.max, gauge.value], [0, 100, 10])
+        }
+        // The other kinds a step sets, each over a field the reader refused or held to its range.
+        let others = document(#"""
+        {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "text", "id": "t", "text": "\#(String(repeating: "a", count: 500))", "colour": "nope"},
+          {"kind": "progress", "id": "p", "value": 5, "colour": "nope"},
+          {"kind": "shape", "id": "s", "form": "rectangle", "width": 5000, "height": -3}]}}
+        """#, #"[{"at": "\#(at(0))", "set": {"t": {"colour": "signal"}, "p": {"colour": "signal"}, "s": {"colour": "signal"}}}]"#)
+        let back = WidgetDocument.read(others.document.text, from: .store)
+        XCTAssertEqual(back.notes, [])
+        for minute in [-1, 0] {
+            XCTAssertEqual(back.document.tree(for: .systemSmall, at: moment(minute)), others.document.tree(for: .systemSmall, at: moment(minute)), "at \(minute)")
+        }
+    }
+
+    /// A step that sets nothing (an id no node carries, or a field the named node's kind does not
+    /// take) holds no place in the spacing or the limit, so the good step beside it stands.
+    func testAStepThatSetsNothingTakesNoOtherStepsPlace() throws {
+        let tree = #"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#
+        let close = document(tree, #"[{"at": "\#(at(0))", "set": {"nobody": {"text": "x"}}}, {"at": "\#(at(1))", "set": {"t": {"width": 4}}}, {"at": "\#(at(2))", "set": {"t": {"text": "good"}}}]"#)
+        XCTAssertTrue(close.notes.contains { $0.hasPrefix("timeline[0].set.nobody names no text") }, "\(close.notes)")
+        XCTAssertTrue(close.notes.contains { $0.hasPrefix("timeline[1].set.t.width is not a field a step sets on a text") }, "\(close.notes)")
+        XCTAssertFalse(close.notes.contains { $0.hasPrefix("timeline[2]") }, "\(close.notes)")
+        XCTAssertEqual(close.document.steps.map(\.at), [moment(2)])
+        let idle = (0..<WidgetDocument.stepLimit).map { #"{"at": "\#(at($0 * 10))", "set": {"nobody": {"text": "x"}}}"# }
+        let many = document(tree, "[" + (idle + [#"{"at": "\#(at(WidgetDocument.stepLimit * 10))", "set": {"t": {"text": "good"}}}"#]).joined(separator: ", ") + "]")
+        XCTAssertEqual(many.document.steps.map(\.at), [moment(WidgetDocument.stepLimit * 10)])
+        XCTAssertFalse(many.notes.contains { $0.contains("steps a timeline holds") }, "\(many.notes)")
+        // A node the reader drops whatever the steps, under a kind it does not know or past the
+        // depth, is no step's target either.
+        var deep = #"{"kind": "text", "id": "d", "text": "deep"}"#
+        for _ in 0..<WidgetDocument.depthLimit { deep = #"{"kind": "vstack", "children": [\#(deep)]}"# }
+        let dropped = document(#"{"systemSmall": {"kind": "vstack", "children": [{"kind": "text", "id": "t", "text": "base"}, {"kind": "nope", "children": [{"kind": "text", "id": "u", "text": "x"}]}, \#(deep)]}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"u": {"text": "x"}}}, {"at": "\#(at(1))", "set": {"d": {"text": "x"}}}, {"at": "\#(at(2))", "set": {"t": {"text": "good"}}}]"#)
+        XCTAssertEqual(dropped.document.steps.map(\.at), [moment(2)], "\(dropped.notes)")
+        for reading in [close, many, dropped] {
+            XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document, reading.document)
+        }
+    }
+
+    /// A chart's markers move at each step, drawn where the step puts them on the mind's read and
+    /// on the kept copy's, with nothing said.
+    func testAChartStepMovesItsMarker() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[6, 9], [12, 16], [18, 14]]}], "markers": [{"x": 6, "y": 9, "text": "now"}]}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"c": {"markers": [{"x": 12, "y": 16, "text": "now"}]}}}, {"at": "\#(at(10))", "set": {"c": {"markers": [{"x": 18, "y": 14, "text": "now"}]}}}]"#)
+        XCTAssertEqual(reading.notes, [])
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, [])
+        for document in [reading.document, kept.document] {
+            func marker(_ minute: Int) -> [Double]? {
+                guard case .chart(let chart)? = document.tree(for: .systemSmall, at: moment(minute)) else { return nil }
+                return chart.markers.first.map { [$0.at.x, $0.at.y] }
+            }
+            XCTAssertEqual(marker(-1), [6, 9])
+            XCTAssertEqual(marker(0), [12, 16])
+            XCTAssertEqual(marker(10), [18, 14])
+        }
+    }
+
+    /// An axis end the document did not write is the points' own under each step, wider or
+    /// narrower than the tree's, and one it wrote holds; nothing is said of an end not written,
+    /// and the kept copy draws the same at every moment.
+    func testAChartAxisNotWrittenFitsEachStepsPoints() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[6, 9], [24, 14]]}], "y": {"min": 0, "max": 30}}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"c": {"series": [{"points": [[0, 5], [30, 20]]}]}}}, {"at": "\#(at(10))", "set": {"c": {"series": [{"points": [[10, 10], [12, 11]]}]}}}]"#)
+        XCTAssertEqual(reading.notes, [])
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, [])
+        for (minute, x) in [(-1, [6.0, 24]), (0, [0, 30]), (10, [10, 12])] {
+            for document in [reading.document, kept.document] {
+                guard case .chart(let chart)? = document.tree(for: .systemSmall, at: moment(minute)) else { return XCTFail("not a chart") }
+                XCTAssertEqual([chart.x.min, chart.x.max], x, "x at \(minute)")
+                XCTAssertEqual([chart.y.min, chart.y.max], [0, 30], "y at \(minute)")
+            }
+        }
+    }
+
+    /// A step that leaves a chart with nothing to draw is not read for it, with a note, and the
+    /// step after it lays its fields over the tree's, not over the bad step's.
+    func testAChartStepWithNothingToDrawCostsItselfAlone() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[6, 9], [12, 16]]}]}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"c": {"series": [{"points": [[1, 1]]}]}}}, {"at": "\#(at(10))", "set": {"c": {"markers": [{"x": 12, "y": 16}]}}}]"#)
+        let said = reading.notes.filter { $0.hasPrefix("timeline[0].set.c ") }
+        XCTAssertEqual(said, ["timeline[0].set.c leaves families.systemSmall's chart with nothing to draw, so the step's fields for it there were not read"], "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[0].set.c.series[0].points ") }, "\(reading.notes)")
+        XCTAssertEqual(reading.document.steps.map(\.at), [moment(10)])
+        for document in [reading.document, WidgetDocument.read(reading.document.text, from: .store).document] {
+            guard case .chart(let chart)? = document.tree(for: .systemSmall, at: moment(10)) else { return XCTFail("not a chart") }
+            XCTAssertEqual(chart.series.first?.points.count, 2)
+            XCTAssertEqual(chart.markers.count, 1)
+        }
+    }
+
+    /// What is advised of a chart as written is advised once, under the tree, and not again under
+    /// a step that does not change it; a step that brings its own is advised of it.
+    func testAChartsAdviceIsSaidOnceAndAStepsOwnUnderIt() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[6, 9], [12, 16]]}], "x": {"min": 0}}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"c": {"markers": [{"x": 6, "y": 9}]}}}, {"at": "\#(at(10))", "set": {"c": {"x": {"min": 6, "max": 30}}}}]"#)
+        let runs = reading.advice.filter { $0.contains(".x runs ") }
+        XCTAssertEqual(runs.filter { $0.hasPrefix("families.systemSmall.x runs ") }.count, 1, "\(runs)")
+        XCTAssertFalse(runs.contains { $0.hasPrefix("timeline[0]") }, "\(runs)")
+        XCTAssertEqual(runs.filter { $0.hasPrefix("timeline[1].set.c.x runs ") }.count, 1, "\(runs)")
+    }
+
+    /// A chart step's bad fields are refused as the tree's are, each under the step's own path and
+    /// again under a later step that sets them again, and the kept copy draws what was taken.
+    func testAChartStepsBadFieldsAreSaidUnderEachStep() throws {
+        // Nine markers, the first with an x that is not a number.
+        let nine = #"[{"x": "a", "y": 1}, "# + (1..<9).map { #"{"x": \#($0), "y": 1}"# }.joined(separator: ", ") + "]"
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[0, 0], [10, 10]]}]}}"#, #"""
+        [{"at": "\#(at(0))", "set": {"c": {"series": [{"points": [[0, 0], [5], [1e10, 1], [10, 10]]}], "band": {"points": [[0, 5, 1], [2, 1, 3], [10, 1, 3]]}, "markers": \#(nine)}}},
+         {"at": "\#(at(10))", "set": {"c": {"markers": \#(nine)}}}]
+        """#)
+        let notes = reading.notes
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.c.series[0].points ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.c.band.points ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.c.markers has 9") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.c.markers has 9") }, "a later step's own refusal went unsaid: \(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.c.markers[0] has an x or a y") }, "a later step's own nested refusal went unsaid: \(notes)")
+        // The kept copy keeps each step's fields as written and judges them again, saying the same.
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(kept.notes, notes.filter { $0.hasPrefix("timeline") })
+        for minute in [0, 10] {
+            XCTAssertEqual(kept.document.tree(for: .systemSmall, at: moment(minute)), reading.document.tree(for: .systemSmall, at: moment(minute)), "at \(minute)")
+        }
+        guard case .chart(let chart)? = reading.document.tree(for: .systemSmall, at: moment(0)) else { return XCTFail("not a chart") }
+        XCTAssertEqual(chart.series.first?.points.count, 2)
+        XCTAssertEqual(chart.band?.spans.count, 2)
+        XCTAssertEqual(chart.markers.count, WidgetDocument.markLimit - 1)
+    }
+
+    /// A chart a step fills with points is charged at that step: the room that holds the chart as
+    /// written cuts it when a step's series would not fit, and the steps go with it.
+    func testAChartIsChargedAtItsHeaviestStep() throws {
+        let gauge = #"{"kind": "gauge", "value": 0.4}"#
+        let body = #"{"kind": "vstack", "children": [\#(Array(repeating: gauge, count: 25).joined(separator: ", ")), {"kind": "chart", "id": "c", "series": [{"points": [[0, 0], [99, 5]]}]}]}"#
+        let line = (0..<WidgetDocument.pointLimit).map { WidgetNode.Chart.Point(x: Double($0), y: Double($0 % 7)) }
+        let heavyChart = WidgetNode.Chart(series: Array(repeating: .init(points: line), count: WidgetDocument.seriesLimit))
+        let lightChart = WidgetNode.Chart(series: [.init(points: [.init(x: 0, y: 0), .init(x: 99, y: 5)])], markers: [.init(at: .init(x: 1, y: 1))])
+        let left = WidgetArchive.room(entries: WidgetArchive.entryLimit, images: false) - WidgetArchive.stack - 25 * WidgetArchive.cost(.gauge(.init(value: 0)))
+        XCTAssertGreaterThanOrEqual(left, WidgetArchive.cost(.chart(lightChart)))
+        XCTAssertLessThan(left, WidgetArchive.cost(.chart(heavyChart)))
+        let series = "[" + Array(repeating: #"{"points": [\#(line.map { "[\(Int($0.x)), \(Int($0.y))]" }.joined(separator: ", "))]}"#, count: WidgetDocument.seriesLimit).joined(separator: ", ") + "]"
+        func steps(heavy: Bool) -> String {
+            "[" + (0..<31).map { index in
+                let fields = heavy && index == 7 ? #"{"series": \#(series)}"# : #"{"markers": [{"x": 1, "y": 1}]}"#
+                return #"{"at": "\#(at(index * 5))", "set": {"c": \#(fields)}}"#
+            }.joined(separator: ", ") + "]"
+        }
+        let heavy = document(#"{"systemLarge": \#(body)}"#, steps(heavy: true))
+        XCTAssertEqual(try children(tree(heavy, .systemLarge)).count, 25, "\(heavy.notes)")
+        XCTAssertTrue(heavy.notes.contains { $0.hasPrefix("families.systemLarge.children[25] is cut") && $0.contains("32 entries, for its steps,") }, "\(heavy.notes)")
+        XCTAssertEqual(heavy.document.steps, [], "a cut chart kept its steps")
+        let light = document(#"{"systemLarge": \#(body)}"#, steps(heavy: false))
+        XCTAssertEqual(light.notes, [])
+        XCTAssertEqual(try children(tree(light, .systemLarge)).count, 26)
+        XCTAssertEqual(light.document.steps.count, 31)
+    }
+
+    /// An axis end is kept as the document wrote it: a range widened about a flat line is widened
+    /// again from what was written, so a step's points draw against the written end alone and
+    /// nothing is said of an end nobody wrote; an end written past a point is the points' own.
+    func testAnAxisEndIsKeptAsWritten() throws {
+        let flat = document(#"{"systemSmall": {"kind": "chart", "id": "rain", "series": [{"points": [[6, 0], [12, 0], [18, 0]]}], "y": {"min": 0}}}"#,
+                            #"[{"at": "\#(at(0))", "set": {"rain": {"series": [{"points": [[6, 0], [12, 3], [18, 1]]}]}}}, {"at": "\#(at(10))", "set": {"rain": {"series": [{"points": [[6, 0], [12, 0.3], [18, 0.1]]}]}}}]"#)
+        XCTAssertEqual(flat.notes, [])
+        let kept = WidgetDocument.read(flat.document.text, from: .store)
+        XCTAssertEqual(kept.notes, [])
+        for (minute, y) in [(-1, [-0.5, 0.5]), (0, [0, 3]), (10, [0, 0.3])] {
+            for document in [flat.document, kept.document] {
+                guard case .chart(let chart)? = document.tree(for: .systemSmall, at: moment(minute)) else { return XCTFail("not a chart") }
+                XCTAssertEqual(chart.y.min, y[0], accuracy: 1e-9, "y.min at \(minute)")
+                XCTAssertEqual(chart.y.max, y[1], accuracy: 1e-9, "y.max at \(minute)")
+            }
+        }
+        let past = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[0, 5], [10, 9]]}], "y": {"min": 8}}}"#,
+                            #"[{"at": "\#(at(0))", "set": {"c": {"series": [{"points": [[0, 3], [10, 9]]}]}}}]"#)
+        XCTAssertEqual(past.notes.filter { $0.hasPrefix("families.systemSmall.y.min ") }.count, 1, "\(past.notes)")
+        XCTAssertEqual(past.notes.filter { $0.hasPrefix("timeline") }, [], "a step was told of an end nobody wrote")
+        XCTAssertEqual(WidgetDocument.read(past.document.text, from: .store).notes, [])
+    }
+
+    /// A step that leaves its chart nothing to draw teaches the steps after it nothing: a later
+    /// step's own consequence is said under that step.
+    func testAStepNotReadHearsNothingForTheStepsAfter() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[0, 0], [10, 10]]}], "y": {"labels": [{"at": 10, "text": "10"}]}}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"c": {"series": [{"points": [[1, 1]]}]}}}, {"at": "\#(at(10))", "set": {"c": {"series": [{"points": [[0, 0], [10, 5]]}]}}}]"#)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[1].set.c.y.labels[0] ") }, "\(reading.notes)")
+        XCTAssertFalse(reading.notes.contains { $0.hasPrefix("timeline[0].set.c.y.labels[0] ") }, "\(reading.notes)")
+    }
+
+    /// Advice a step brought is not said again under a later step that brought nothing new.
+    func testAStepsAdviceIsNotSaidAgainUnderTheStepsAfter() throws {
+        let reading = document(#"{"systemSmall": {"kind": "chart", "id": "c", "series": [{"points": [[6, 9], [12, 16]]}]}}"#, #"""
+        [{"at": "\#(at(0))", "set": {"c": {"markers": [{"x": 0, "y": 9}]}}},
+         {"at": "\#(at(10))", "set": {"c": {"y": {"labels": [{"at": 10, "text": "10"}]}}}},
+         {"at": "\#(at(20))", "set": {"c": {"y": {"labels": [{"at": 12, "text": "12"}]}}}}]
+        """#)
+        let runs = reading.advice.filter { $0.contains(".x runs ") }
+        XCTAssertEqual(runs.count, 1, "\(runs)")
+        XCTAssertTrue(runs.first?.hasPrefix("timeline[0].set.c.x runs ") ?? false, "\(runs)")
+    }
+
+    /// Steps add up: what an earlier step set stands under a later one that sets other fields.
+    func testStepsAddUp() throws {
+        let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"t": {"colour": "signal"}}}, {"at": "\#(at(10))", "set": {"t": {"text": "later"}}}]"#)
+        XCTAssertEqual(reading.notes, [])
+        guard case .text(let text)? = reading.document.tree(for: .systemSmall, at: moment(10)) else { return XCTFail("not a text") }
+        XCTAssertEqual(text.text, "later")
+        XCTAssertEqual(text.colour, .token(.signal))
+    }
+
+    /// A field a later step sets again, refused as an earlier step's was, is said under the later
+    /// step too; a later step that does not set it is not told of it again.
+    func testEachStepIsToldOfItsOwnRefusedFields() throws {
+        let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"t": {"colour": "nope"}}}, {"at": "\#(at(10))", "set": {"t": {"colour": "nope"}}}, {"at": "\#(at(20))", "set": {"t": {"text": "later"}}}]"#)
+        let notes = reading.notes.filter { $0.hasPrefix("timeline") }
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[0].set.t.colour ") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.t.colour ") }, "\(notes)")
+        XCTAssertFalse(notes.contains { $0.hasPrefix("timeline[2]") }, "\(notes)")
+    }
+
+    /// A step's words past the lock screen's length, on a default drawn there, are said as the
+    /// tree's own words are; and a step's words past the text limit, cut on the mind's read, read
+    /// back from the kept copy to the same trees.
+    func testAStepsLongWordsAreSaidAndKeptAsRead() throws {
+        let long = String(repeating: "a", count: 100), over = String(repeating: "b", count: 500)
+        let reading = document(#"{"default": {"kind": "text", "id": "t", "text": "short"}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"t": {"text": "\#(long)"}}}, {"at": "\#(at(10))", "set": {"t": {"text": "\#(over)"}}}]"#)
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("families.default has a text of \(WidgetDocument.textLimit) characters") }, "\(reading.notes)")
+        let kept = WidgetDocument.read(reading.document.text, from: .store)
+        for family in [WidgetFamilyName.systemSmall, .accessoryRectangular] {
+            for minute in [0, 10] {
+                XCTAssertEqual(kept.document.tree(for: family, at: moment(minute)), reading.document.tree(for: family, at: moment(minute)), "\(family) at \(minute)")
+            }
+        }
+    }
+
+    /// `until` is kept to the second, so a step inside the second it loses is dropped on the
+    /// mind's read, as every read of the kept copy would drop it.
+    func testAStepIsJudgedAgainstUntilToTheSecond() throws {
+        let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#,
+                               #"[{"at": "\#(at(0))", "set": {"t": {"text": "kept"}}}, {"at": "2030-06-15T12:10:00.300Z", "set": {"t": {"text": "lost"}}}]"#,
+                               until: "2030-06-15T12:10:00.600Z")
+        XCTAssertEqual(reading.document.steps.count, 1, "\(reading.notes)")
+        XCTAssertTrue(reading.notes.contains { $0.hasPrefix("timeline[1]") }, "\(reading.notes)")
+        XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document.steps, reading.document.steps)
+    }
 }

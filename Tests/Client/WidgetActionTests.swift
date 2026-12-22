@@ -495,7 +495,7 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(plain.entries.count, 1)
     }
 
-    /// A long window is made six hours ahead, then the provider is asked again.
+    /// A long window is made as far as the horizon, then the provider is asked again.
     func testALongMarkIsMadeAsFarAsTheHorizon() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let dates = WidgetReader.dates
@@ -508,7 +508,7 @@ final class WidgetActionTests: XCTestCase {
     }
 
     /// A long window under a later `until` is asked again at the horizon, not at `until`, so the
-    /// caret keeps moving past six hours; the `until` entry stands.
+    /// caret keeps moving past it; the `until` entry stands.
     func testALongMarkUnderALaterUntilIsAskedAgainAtTheHorizon() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let dates = WidgetReader.dates
@@ -579,8 +579,15 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(alone.entries.last?.date, last)
         XCTAssertEqual(alone.policy, .after(last))
 
+        // A caret and minutes together are cut to `entryLimit`, the entry now and the one at `until`
+        // kept, and asked again at the last moment kept.
         let both = try timeline(#"{"until": "\#(dates.string(from: now + 86_400))", "families": {"systemSmall": {"kind": "vstack", "children": [\#(far), \#(mark)]}}}"#, now: now)
-        XCTAssertEqual(both.policy, .after(last))
+        XCTAssertEqual(both.entries.count, SurfaceProvider.entryLimit)
+        XCTAssertEqual(both.entries.first?.date, now)
+        XCTAssertEqual(both.entries.last?.date, now + 86_400, "the until entry was cut")
+        let lastMoment = both.entries[both.entries.count - 2].date
+        XCTAssertLessThan(lastMoment, last)
+        XCTAssertEqual(both.policy, .after(lastMoment))
         XCTAssertEqual(both.entries.map(\.date), both.entries.map(\.date).sorted())
         XCTAssertEqual(Set(both.entries.map(\.date)).count, both.entries.count, "two entries at one moment")
 
@@ -591,11 +598,11 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertEqual(onAMinute.entries.map { $0.date.timeIntervalSince(now).rounded() }, [0, 30, 90])
     }
 
-    /// Six departures whose minutes fit in the entries (about 80 of 120) have every one of their
+    /// Four departures whose minutes fit in the entries (about 16 of 30) have every one of their
     /// minutes, each number right until the next entry; a date too far off to count takes no entries from them.
     func testEveryTimeThatFitsIsRightUntilTheNextEntry() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let times = [180, 421, 602, 845, 1110, 1390].map { now + TimeInterval($0) }
+        let times = [100, 161, 222, 283].map { now + TimeInterval($0) }
         let far = #"{"kind": "text", "date": "1000000-01-01T00:00:17Z", "dateStyle": "minutes"}"#
         let texts = (times.map { minutes($0) } + [far]).joined(separator: ", ")
         let made = try timeline(#"{"families": {"systemSmall": {"kind": "vstack", "children": [\#(texts)]}}}"#, now: now)
@@ -612,11 +619,37 @@ final class WidgetActionTests: XCTestCase {
         }
     }
 
+    /// The issue's large dashboard (#1015): two bars with running marks, two bus times counted in
+    /// `minutes` and the house weather chart, 85 entries uncut, which the phone refused. Its
+    /// timeline keeps to `entryLimit`, with every minute of both buses, and is asked again at the
+    /// last entry kept, so the caret goes on. The reader takes it whole: its estimated archive
+    /// (2.4 MB measured on the simulator at 32 entries) is within the budget with room for images.
+    func testALargeDashboardsTimelineFitsChronodsArchive() throws {
+        let reading = WidgetDocument.read(Self.dashboard)
+        XCTAssertEqual(reading.notes, [])
+        let large = try XCTUnwrap(reading.document.families[.systemLarge])
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(large) + WidgetArchive.imageBudget, WidgetArchive.budget)
+        try store.write(reading.document, slot: "dash")
+        let now = try XCTUnwrap(WidgetReader.dates.date(from: "2026-12-18T06:50:30Z"))
+        let timeline = SurfaceProvider.timeline(slot: "dash", family: .systemLarge, now: now, store: store)
+        XCTAssertEqual(timeline.entries.count, SurfaceProvider.entryLimit)
+        XCTAssertEqual(timeline.entries.first?.date, now)
+        XCTAssertEqual(timeline.entries.map(\.date), timeline.entries.map(\.date).sorted())
+        XCTAssertEqual(timeline.policy, .after(try XCTUnwrap(timeline.entries.last).date))
+        guard case .drawn(let node, _, _, _) = try XCTUnwrap(timeline.entries.first).surface else { return XCTFail("not drawn") }
+        let minutes = SurfaceProvider.minuteMoments(.drawn(node: node, context: WidgetContext(slot: "dash", revision: 1, family: .systemLarge),
+                                                           tint: nil, tap: nil), after: now, before: .distantFuture)
+        XCTAssertFalse(minutes.isEmpty)
+        XCTAssertTrue(Set(minutes).isSubset(of: Set(timeline.entries.map(\.date))), "a bus's minute was cut")
+    }
+
+    static let dashboard = ##"{"version":1,"tint":"#0B1B2E","relevant":[{"place":"home"}],"families":{"systemLarge":{"kind":"vstack","spacing":10,"alignment":"leading","children":[{"kind":"vstack","spacing":2,"alignment":"leading","children":[{"kind":"hstack","children":[{"kind":"text","text":"Session","style":"caption","colour":"#E4F1F5"},{"kind":"spacer"},{"kind":"text","text":"no window open","style":"caption","colour":"#8DB0BE"}]},{"kind":"progress","value":0,"thickness":4,"track":"#FFFFFF22","colour":"#00A4BB"}]},{"kind":"vstack","spacing":2,"alignment":"leading","children":[{"kind":"hstack","children":[{"kind":"text","text":"Weekly \u00b7 all models","style":"caption","colour":"#E4F1F5"},{"kind":"spacer"},{"kind":"text","text":"20% \u00b7 resets in 5d 1h","style":"caption","colour":"#8DB0BE"}]},{"kind":"progress","value":0.2,"thickness":4,"track":"#FFFFFF22","colour":"#00A4BB","mark":{"from":"2026-12-16T08:00:00Z","to":"2026-12-23T08:00:00Z"}}]},{"kind":"vstack","spacing":2,"alignment":"leading","children":[{"kind":"hstack","children":[{"kind":"text","text":"Weekly \u00b7 Fable","style":"caption","colour":"#E4F1F5"},{"kind":"spacer"},{"kind":"text","text":"13%","style":"caption","colour":"#8DB0BE"}]},{"kind":"progress","value":0.13,"thickness":4,"track":"#FFFFFF22","colour":"#00A4BB","mark":{"from":"2026-12-16T08:00:00Z","to":"2026-12-23T08:00:00Z"}}]},{"kind":"hstack","alignment":"top","spacing":16,"children":[{"kind":"vstack","spacing":4,"alignment":"leading","children":[{"kind":"text","text":"DOWNTOWN","style":"caption2","weight":"semibold","colour":"#8DB0BE"},{"kind":"hstack","spacing":8,"alignment":"center","children":[{"kind":"zstack","children":[{"kind":"shape","shape":"capsule","colour":"#86a7ff","width":40,"height":20},{"kind":"text","text":"38","style":"caption","weight":"bold","colour":"#0b0e0b"}]},{"kind":"text","text":"","date":"2026-12-18T07:01:49Z","dateStyle":"minutes","past":"gone","style":"title3","weight":"bold","colour":"#E4F1F5"},{"kind":"text","text":", 44, 59","style":"callout","colour":"#8DB0BE"}]},{"kind":"hstack","spacing":8,"alignment":"center","children":[{"kind":"zstack","children":[{"kind":"shape","shape":"capsule","colour":"#ff7265","width":40,"height":20},{"kind":"text","text":"38R","style":"caption","weight":"bold","colour":"#0b0e0b"}]},{"kind":"text","text":"none soon","style":"callout","colour":"#8DB0BE"}]}]},{"kind":"vstack","spacing":4,"alignment":"leading","children":[{"kind":"text","text":"WEST","style":"caption2","weight":"semibold","colour":"#8DB0BE"},{"kind":"hstack","spacing":8,"alignment":"center","children":[{"kind":"zstack","children":[{"kind":"shape","shape":"capsule","colour":"#86a7ff","width":40,"height":20},{"kind":"text","text":"38","style":"caption","weight":"bold","colour":"#0b0e0b"}]},{"kind":"text","text":"","date":"2026-12-18T06:58:49Z","dateStyle":"minutes","past":"gone","style":"title3","weight":"bold","colour":"#E4F1F5"},{"kind":"text","text":", 19, 38","style":"callout","colour":"#8DB0BE"}]}]}]},{"kind":"text","text":"FEELS 44\u00b0 \u00b7 7\u00b0C  \u00b7  HIGH 55\u00b0 AT 15:00  \u00b7  LOW 40\u00b0","style":"caption2","weight":"semibold","colour":"#8DB0BE"},{"kind":"chart","band":{"points":[[6,35.2,47.3],[7,35.3,46.1],[8,37.5,45.9],[9,39.2,46.8],[10,41.7,47.8],[11,43.2,49.4],[12,43.8,52.2],[13,44.8,52.7],[14,45.0,53.6],[15,44.5,54.0],[16,45.5,52.9],[17,43.7,49.1],[18,42.2,47.8],[19,40.7,48.4],[20,39.7,49.0],[21,39.8,47.3],[22,39.3,47.6],[23,38.8,46.7]],"colour":"#AAB0AB57"},"series":[{"points":[[6,35.9],[7,35.8],[8,39.8],[9,44.0],[10,46.5],[11,49.7],[12,52.1],[13,53.3],[14,54.0],[15,56.7],[16,56.9],[17,52.2],[18,49.5],[19,45.5],[20,44.6],[21,45.1],[22,43.8],[23,42.4]],"colour":"#86a7ffCC","width":1},{"points":[[6,41.9],[7,44.2],[8,43.6],[9,45.0],[10,46.9],[11,47.9],[12,49.5],[13,53.2],[14,54.2],[15,55.3],[16,54.3],[17,50.2],[18,49.3],[19,46.3],[20,44.7],[21,44.0],[22,43.7],[22.816666666666666,43.9]],"colour":"#00b042","width":1.75},{"points":[[22.816666666666666,43.9],[23,44.0]],"colour":"#00b042","width":1.75,"dashed":true},{"points":[[7.316666666666666,33.7],[16.866666666666667,33.7]],"colour":"#8DB0BE","width":1.5}],"markers":[{"x":15,"y":55.3,"text":"55\u00b0","side":"above","colour":"#ff7265"},{"x":6,"y":41.9,"text":"42\u00b0","side":"below","colour":"#00d5b3"},{"x":22.816666666666666,"y":43.9,"text":"44\u00b0","side":"above","colour":"#00b042"}],"x":{"min":6,"max":24,"labels":[{"at":6,"text":"06"},{"at":12,"text":"12"},{"at":18,"text":"18"},{"at":24,"text":"24"}]},"y":{"min":32,"max":60}},{"kind":"hstack","spacing":6,"children":[{"kind":"button","id":"treat","label":[{"kind":"text","text":"Treat","style":"caption2"}],"action":{"kind":"request","method":"POST","url":"http://home.example.ts.net:8900/shortcut/treat?device=phone"}},{"kind":"button","id":"pause","label":[{"kind":"text","text":"Pause","style":"caption2"}],"action":{"kind":"request","method":"POST","url":"http://home.example.ts.net:8900/shortcut/play_pause?device=phone"}},{"kind":"button","id":"stretch","label":[{"kind":"text","text":"Stretch","style":"caption2"}],"action":{"kind":"run","topo":["timer","20s","Stretch","--again","same"]}},{"kind":"button","id":"normalise","label":[{"kind":"text","text":"Normalise","style":"caption2"}],"action":{"kind":"turn","say":"run the volume normaliser (the Home Assistant script)"}},{"kind":"button","id":"podcasts","label":[{"kind":"text","text":"Podcasts","style":"caption2"}],"action":{"kind":"url","url":"shortcuts://run-shortcut?name=Play%20Podcasts"}}]},{"kind":"hstack","children":[{"kind":"spacer"},{"kind":"link","id":"refresh","label":[{"kind":"text","text":"Updated","date":"2026-12-18T06:50:19Z","dateStyle":"relative","style":"caption2","colour":"#8DB0BE"},{"kind":"glyph","symbol":"arrow.clockwise","colour":"#8DB0BE","size":10}],"action":{"kind":"turn","say":"refresh the dashboard"}}]}]}}}"##
+
     /// More times than have entries of their own: an entry at each minute of the soonest three
     /// still ahead, a later one taking its place among them as each is gone.
     func testManyTimesKeepToTheSoonestsMinutes() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let times = (0..<20).map { 1_810 + $0 * 61 }
+        let times = (0..<20).map { 70 + $0 * 61 }
         let many = times.map { minutes(now + TimeInterval($0)) }.joined(separator: ", ")
         let made = try timeline(#"{"families": {"systemSmall": {"kind": "vstack", "children": [\#(many)]}}}"#, now: now)
         // Told second by second, not by the provider's own steps.
@@ -626,6 +659,73 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(expected.last), times[5], "no time is gone within the entries")
         XCTAssertEqual(made.entries.dropFirst().map { Int($0.date.timeIntervalSince(now).rounded()) }, Array(expected))
         XCTAssertEqual(made.policy, .after(try XCTUnwrap(made.entries.last).date))
+    }
+
+    /// The words of the one text a timeline's entry draws, in whatever stack holds it.
+    private func words(_ entry: SurfaceEntry) -> String {
+        guard case .drawn(let node, _, _, _) = entry.surface else { return "not drawn" }
+        var found: [String] = []
+        node.walk { if case .text(let text) = $0, text.id == "t" { found.append(text.text) } }
+        return found.joined(separator: "|")
+    }
+
+    /// Every entry draws the step that holds at its own moment, a caret's and `until`'s included:
+    /// the step already come at now, each later step from its own entry, which the timeline makes
+    /// beside the caret's, and the default past `until`.
+    func testEveryEntryDrawsTheStepAtItsMoment() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let dates = WidgetReader.dates
+        func at(_ minutes: Double) -> String { dates.string(from: now + minutes * 60) }
+        let text = #"""
+        {"until": "\#(at(50))", "families": {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "text", "id": "t", "text": "base"},
+          {"kind": "progress", "value": 0.4, "mark": {"from": "\#(at(-60))", "to": "\#(at(120))"}}]}},
+         "timeline": [{"at": "\#(at(-10))", "set": {"t": {"text": "a"}}},
+                      {"at": "\#(at(12))", "set": {"t": {"text": "b"}}},
+                      {"at": "\#(at(31))", "set": {"t": {"text": "c"}}},
+                      {"at": "\#(at(49.5))", "set": {"t": {"text": "d"}}}]}
+        """#
+        try store.write(WidgetDocument.read(text).document, slot: "demo")
+        let timeline = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: now, store: store)
+        let minutes = timeline.entries.map { $0.date.timeIntervalSince(now) / 60 }
+        XCTAssertEqual(minutes, [0, 5, 10, 12, 15, 20, 25, 30, 31, 35, 40, 45, 49.5, 50])
+        for entry in timeline.entries.dropLast() {
+            let at = entry.date.timeIntervalSince(now) / 60
+            let expected = at >= 49.5 ? "d" : at >= 31 ? "c" : at >= 12 ? "b" : "a"
+            XCTAssertEqual(words(entry), expected, "at \(at) minutes")
+            guard case .drawn(_, let context, _, _) = entry.surface else { return XCTFail("not drawn") }
+            XCTAssertEqual(context.now, entry.date)
+        }
+        XCTAssertFalse(["base", "a", "b", "c", "d"].contains(words(try XCTUnwrap(timeline.entries.last))), "the slot's tree was drawn past until")
+    }
+
+    /// Steps past what one timeline holds are cut from the latest, the provider asked again at the
+    /// last kept, and the timeline then made draws each later step at its own moment.
+    func testStepsPastTheTimelineAreDrawnAfterAReload() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let steps = (1...40).map { #"{"at": "\#(WidgetReader.dates.string(from: now + Double($0) * 1800))", "set": {"t": {"text": "s\#($0)"}}}"# }
+        let text = #"{"families": {"systemSmall": {"kind": "text", "id": "t", "text": "base"}}, "timeline": [\#(steps.joined(separator: ", "))]}"#
+        let made = try timeline(text, now: now)
+        XCTAssertEqual(made.entries.count, SurfaceProvider.entryLimit)
+        let last = try XCTUnwrap(made.entries.last)
+        XCTAssertEqual(made.policy, .after(last.date))
+        XCTAssertEqual(made.entries.map(words), ["base"] + (1...31).map { "s\($0)" })
+        let again = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: last.date, store: store)
+        XCTAssertEqual(again.entries.map(words), (31...40).map { "s\($0)" })
+        XCTAssertEqual(again.policy, .never, "nothing moves after the last step")
+    }
+
+    /// A toggle's tap writes its slot's document again, and the steps and their ids stand in it.
+    func testAToggleTapKeepsTheTimeline() async throws {
+        let home = CountingTool("home")
+        let text = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "toggle", "id": "go", "label": "Go", "action": {"kind": "run", "topo": ["home", "set", "LAMP", "power"]}}, {"kind": "text", "id": "t", "text": "base"}]}}, "timeline": [{"at": "2030-06-15T12:00:00Z", "set": {"t": {"text": "later"}}}]}"#
+        let reading = WidgetDocument.read(text)
+        XCTAssertEqual(reading.notes, [])
+        let revision = try store.write(reading.document, slot: "demo")
+        await actions([home]).run(slot: "demo", control: "go", revision: revision, turningOn: true)
+        let kept = try XCTUnwrap(store.read(slot: "demo")?.document)
+        XCTAssertEqual(kept.controls["go"]?.on, true)
+        XCTAssertEqual(kept.steps, reading.document.steps)
     }
 
     /// A control's runs land in the order its taps were handled, whichever call is quicker, and a

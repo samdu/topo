@@ -2,6 +2,8 @@
 
 This plan is for #967: a notification on the phone, shown on the watch too, with up to four buttons and a longer body. Its buttons act directly. A button records an answer for whoever asked, sends a `request`, or runs one `topo` call. The phone's mind and the hub's can both send one, and whoever asked learns the answer without the person opening anything.
 
+Every build refuses a notice's buttons (`topo notify --action` and `--unlock`) while `NoticeButtons.held` is true, which it is until a press on the watch reaches the phone.
+
 **The proposal in one line:**
 
 - Every notice uses one category, `topo.notice`.
