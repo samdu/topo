@@ -20,7 +20,7 @@ enum WidgetFit {
                        images: (String) -> Data?) -> [String]? {
         let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
         var lines: [String] = []
-        for (family, size, _) in WidgetPreview.families(on: phone.screen) where offered.contains(family) {
+        for (family, size, _) in WidgetPreview.families(on: phone) where offered.contains(family) {
             guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: now, images: images),
                   case .drawn = surface else { continue }
             let recorder = WidgetFitRecorder()

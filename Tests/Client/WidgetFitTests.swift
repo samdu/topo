@@ -81,6 +81,47 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertEqual(WidgetPreview.families(on: CGSize(width: 300, height: 600)).first?.size, CGSize(width: 148, height: 148))
     }
 
+    /// A family WidgetKit has drawn on this phone is laid out at its own size there, the smallest
+    /// where it has more than one, whatever Apple's table says; one it has not, at the table's,
+    /// said to be an estimate where the table does not list the phone. Mutants: the kept sizes not
+    /// read; the largest taken.
+    func testAFamilyDrawnHereIsLaidOutAtItsOwnSize() throws {
+        let unlisted = WidgetPreview.Phone(screen: CGSize(width: 700, height: 1000), typeSize: .large)
+        let phone = unlisted.drawing([.systemSmall: [CGSize(width: 150, height: 150), CGSize(width: 170, height: 170)]])
+        let made = try document(#"{"families": {"default": {"kind": "vstack", "children": [\#(Self.bar(125))]}}}"#)
+        let lines = try XCTUnwrap(WidgetFit.advice(made, slot: "fit", at: now, on: phone, images: { _ in nil }))
+        XCTAssertEqual(said(lines, .systemSmall),
+                       ["layout: systemSmall: the tree needs 118×125 pt and has 118×118 pt inside the widget's margins; it runs into the margins the system keeps clear"])
+        XCTAssertEqual(try XCTUnwrap(WidgetFit.advice(made, slot: "fit", at: now, on: unlisted, images: { _ in nil })).filter { $0.contains("systemSmall") }, [])
+        let tiles = WidgetPreview.tiles(made, slot: "fit", at: now, on: phone, appearance: .light, images: { _ in nil }).tiles
+        let small = try XCTUnwrap(tiles.first { $0.surface == "systemSmall" }), medium = try XCTUnwrap(tiles.first { $0.surface == "systemMedium" })
+        XCTAssertEqual(small.size, CGSize(width: 150, height: 150))
+        XCTAssertTrue(small.notes.contains("the size this phone draws it at, the smallest; also 170×170 pt"), "\(small.notes)")
+        XCTAssertFalse(small.approximate.contains { $0.contains("an estimate") }, "\(small.approximate)")
+        XCTAssertEqual(medium.size, CGSize(width: 364, height: 170))
+        XCTAssertTrue(medium.approximate.contains { $0.contains("an estimate until a Topo widget of this size is placed") }, "\(medium.approximate)")
+    }
+
+    /// What the extension keeps of the sizes WidgetKit draws at: each placed widget's, once, and
+    /// none of the gallery's; one another phone or setting left behind goes. Mutants: the gallery's
+    /// kept; a size kept again at every timeline; an old one never dropped.
+    func testTheSizesWidgetKitDrawsAtAreKept() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sizes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = SurfaceStore(folder: folder)
+        let small = CGSize(width: 158, height: 158), large = CGSize(width: 170, height: 170), day: TimeInterval = 24 * 60 * 60
+        XCTAssertEqual(store.drawnSizes(), [:])
+        SurfaceProvider.keepSize(small, family: .systemSmall, inGallery: true, store: store, now: now)
+        SurfaceProvider.keepSize(CGSize(width: 700, height: 340), family: .systemExtraLarge, inGallery: false, store: store, now: now)
+        XCTAssertEqual(store.drawnSizes(), [:])
+        SurfaceProvider.keepSize(large, family: .systemSmall, inGallery: false, store: store, now: now)
+        SurfaceProvider.keepSize(small, family: .systemSmall, inGallery: false, store: store, now: now)
+        XCTAssertEqual(store.drawnSizes(), [.systemSmall: [small, large]])
+        XCTAssertFalse(try store.keepSize(small, family: .systemSmall, now: now.addingTimeInterval(60)), "a size already kept was written again")
+        SurfaceProvider.keepSize(large, family: .systemSmall, inGallery: false, store: store, now: now.addingTimeInterval(15 * day))
+        XCTAssertEqual(store.drawnSizes(), [.systemSmall: [large]], "a size not drawn for two weeks was kept")
+    }
+
     /// A widget's words are laid out at the phone's text size. Mutant: the frame's text size left
     /// to the default.
     func testWordsAreLaidOutAtThePhonesTextSize() throws {

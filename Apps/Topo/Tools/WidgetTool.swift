@@ -156,7 +156,7 @@ struct WidgetTool: Tool {
         return WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
                                layout: .check { document, slot in
                                    await MainActor.run {
-                                       WidgetFit.advice(document, slot: slot, at: now(), on: phone(),
+                                       WidgetFit.advice(document, slot: slot, at: now(), on: phone().drawing(store.drawnSizes()),
                                                         images: { store.imageData(slot: slot, name: $0) })
                                    }
                                },
@@ -215,7 +215,7 @@ struct WidgetTool: Tool {
         let drawn = await MainActor.run { () -> (pictures: [(surface: String, png: Data, line: String)], blank: [String], unfilled: [WidgetFamilyName]) in
             let appearance = named ?? appearance()
             let canvas = canvas()
-            let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone(), appearance: appearance,
+            let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone().drawing(store.drawnSizes()), appearance: appearance,
                                                         images: images)
             var pictures: [(surface: String, png: Data, line: String)] = []
             var blank: [String] = []

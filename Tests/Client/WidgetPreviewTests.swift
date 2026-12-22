@@ -166,6 +166,19 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertTrue(reply.text.contains("advice: layout: systemSmall: the tree needs 116×120 pt and has 116×116 pt"), reply.text)
     }
 
+    /// `preview` and `set` read the sizes the extension kept. Mutants: either call made without them.
+    func testThePhonesOwnSizesAreReadFromTheStore() async throws {
+        let store = store()
+        try store.keepSize(CGSize(width: 150, height: 150), family: .systemSmall, now: Date())
+        let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 125}]}}}"#
+        let line = "advice: layout: systemSmall: the tree needs 118×125 pt and has 118×118 pt"
+        let preview = await run(tool(store), ["preview", "fit", tall])
+        XCTAssertTrue(preview.text.contains("150×150 pt") && preview.text.contains("the size this phone draws it at"), preview.text)
+        XCTAssertTrue(preview.text.contains(line), preview.text)
+        let set = await run(tool(store), ["set", "fit", tall])
+        XCTAssertTrue(set.text.contains(line), set.text)
+    }
+
     func testMissingImagesAreTheDrawnTrees() throws {
         let now = Date()
         var document = WidgetDocument.read(#"""
