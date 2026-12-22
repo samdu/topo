@@ -189,6 +189,10 @@ public actor NativeBrain: Brain {
     /// and its input's echo. For the hub's pass marks; nothing of the turn.
     private var stages: (@Sendable (Stage) -> Void)?
 
+    /// For the suites: run on the asking task once a turn's result is read, before it is recorded.
+    private var resultRead: (@Sendable () -> Void)?
+    func onResultRead(_ run: (@Sendable () -> Void)?) { resultRead = run }
+
     /// Where a turn asked of the brain stands with the process (`stages(to:)`).
     public enum Stage: Sendable, Equatable {
         /// The input is written to Claude Code's stdin.
@@ -870,20 +874,25 @@ public actor NativeBrain: Brain {
         try? FileManager.default.removeItem(at: residentFile)
     }
 
+    /// The turn's result, recorded, then the cancel looked at: the result is read once, so a turn
+    /// stopped as it came is told from the record, and no retry listens for a result already read.
     private func finish(_ id: String, _ result: MindEvent.Result, words: MindWords, signedOut: Bool, epoch: Int,
                         model: String, usage: (context: Int, output: Int)?) throws -> Reply {
-        try current(epoch)
+        resultRead?()
+        guard epoch == self.epoch else { throw CancellationError() }
         guard ledger.pending?.input == id else { throw NativeBrainError.failed("the record moved while the turn ran") }
         if signedOut {
             // Not counted: once signed in, the turn and what it carried are told again.
             ledger.pending = nil
             try? save()
+            try Task.checkCancellation()
             throw NativeBrainError.notSignedIn(result.text ?? "Claude Code's login failed")
         }
         if result.isError {
             ledger.pending?.state = .unresolved
             ledger.pending?.session = result.session ?? ledger.pending?.session
             try? save()
+            try Task.checkCancellation()
             throw NativeBrainError.unresolved("Claude Code ended the turn with an error (\(result.subtype))")
         }
         let text = words.text.isEmpty ? result.text ?? "" : words.text
@@ -891,6 +900,7 @@ public actor NativeBrain: Brain {
         ledger.pending?.text = text
         ledger.pending?.session = result.session ?? ledger.pending?.session
         try save()
+        try Task.checkCancellation()
         return Reply(text: text, model: model, context: usage?.context ?? 0, outputTokens: usage?.output ?? 0)
     }
 
