@@ -141,7 +141,8 @@ enum PreviewTurns {
 
     /// One reply holding each kind of block a reply can: words before and after a break as a
     /// turn with a tool call in the middle of it lands, a link, a table, and an image.
-    static let blocks: [Turn] = make([
+    /// This device writes it, so its image is read through the guest as its own reply's is.
+    static let blocks: [Turn] = make(writer: DeviceIdentity.current, [
         (.person, "How big are the look files?"),
         (.assistant, """
         Let me look at the folder.
@@ -160,11 +161,11 @@ enum PreviewTurns {
         """),
     ])
 
-    private static func make(_ lines: [(TurnRole, String)]) -> [Turn] {
+    private static func make(writer: DeviceID = hub, _ lines: [(TurnRole, String)]) -> [Turn] {
         var turns: [Turn] = []
         var previous: TurnRef?
         for (index, (role, text)) in lines.enumerated() {
-            let ref = TurnRef(device: role == .person ? phone : hub, sequence: Int64(index + 1))
+            let ref = TurnRef(device: role == .person ? phone : writer, sequence: Int64(index + 1))
             let at = Date(timeIntervalSinceNow: Double(index - lines.count) * 90)
             turns.append(Turn(ref: ref, parents: previous.map { [$0] } ?? [], role: role, text: text, at: at))
             previous = ref
