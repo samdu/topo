@@ -45,7 +45,7 @@ extension ControlRequest {
         let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
         configuration.timeoutIntervalForRequest = seconds
         configuration.timeoutIntervalForResource = seconds
-        let session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: URLFetch.NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         return await withTaskGroup(of: Answer?.self) { group in
             group.addTask {
@@ -65,14 +65,6 @@ extension ControlRequest {
             let first = await group.next() ?? nil
             group.cancelAll()
             return first ?? Answer(status: ToolReply.timedOut)
-        }
-    }
-
-    /// A 3xx is the answer: the redirect is declined, and the response it came in is returned.
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest) async -> URLRequest? {
-            nil
         }
     }
 }

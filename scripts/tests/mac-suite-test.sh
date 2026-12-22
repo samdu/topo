@@ -17,8 +17,10 @@
 # nothing, passes a Mac that has what the suites named need, and names each thing one lacks:
 # the pinned Xcode (selected, or found under the search root and run through DEVELOPER_DIR,
 # which every build is then run under), a simulator of a pinned runtime, the tools the guest's framework is built
-# with when the one there is not current, room on the disk, an open lid, and, for `topo_ui`,
-# being buddybox; `scripts` runs each script's test and prepares, builds and boots nothing,
+# with when the one there is not current, room on the disk, an open lid, for `topo_ui` whole,
+# being buddybox, and for `topo_ui:mic` the preparation its person makes (SwitchAudioSource,
+# BlackHole among the inputs, the topo-mic tmux session holding the grant), any lack of which
+# exits 3 whatever else is lacking; `scripts` runs each script's test and prepares, builds and boots nothing,
 # and is asked by --check for jq, node, a python3 that runs and an open lid alone; the device
 # build's directory is built over for the pins it was built from and made afresh for any
 # other, and so is the package state every build and test of the project resolves into,
@@ -167,6 +169,13 @@ fake "$work/bin/df" 'echo "Filesystem 1G-blocks Used Available Capacity Mounted"
 fake "$work/bin/fdesetup" 'echo "FileVault is ${FAKE_VAULT:-Off}."'
 fake "$work/bin/ioreg" 'echo "    \"IOConsoleUsers\" = ({\"kCGSSessionOnConsoleKey\"=${FAKE_OTHER_CONSOLE:-No},\"kCGSSessionUserNameKey\"=\"another\"${FAKE_OTHER_UNLOCKED:-,\"CGSSessionScreenIsLocked\"=Yes}},{\"kCGSSessionOnConsoleKey\"=${FAKE_AWAY:-Yes},\"kCGSSessionUserNameKey\"=\"$(id -un)\"${FAKE_LOCKED:+,\"CGSSessionScreenIsLocked\"=Yes}})"; echo "    \"AppleClamshellState\" = ${FAKE_LID:-No}"; for _ in $(seq 400); do printf "%0100d\n" 0 || exit 141; done'
 fake "$work/bin/brew" 'echo "${FAKE_BREW:-/nonexistent}"'
+# The unified log, as tccd's prompt for the Simulator's microphone reads in it (FAKE_TCC_PROMPT).
+fake "$work/bin/log" '[ -z "${FAKE_TCC_PROMPT-}" ] || echo "2026-12-21 12:59:50.703 Df tccd[884:1] [com.apple.TCC:access] AUTHREQ_PROMPTING: msgID=1.2, service=kTCCServiceMicrophone, subject=Sub:{com.apple.CoreSimulator.SimulatorTrampoline}"'
+# What a lent Mac's person prepares for the microphone part: SwitchAudioSource listing BlackHole
+# among the inputs (FAKE_NO_SWITCH: not installed; FAKE_NO_BLACKHOLE: not listed), and the tmux
+# session topo-mic (FAKE_NO_SESSION: none), whose shell holds the grant FAKE_GRANT (3).
+fake "$work/bin/SwitchAudioSource" '[ -z "${FAKE_NO_SWITCH-}" ] || exit 127; [ -n "${FAKE_NO_BLACKHOLE-}" ] || echo "BlackHole 2ch"; echo "MacBook Pro Microphone"'
+fake "$work/bin/tmux" 'case "$1 $2 $3" in "has-session -t =topo-mic") [ -z "${FAKE_NO_SESSION-}" ] ;; "run-shell -t =topo-mic") case "$4" in "osascript -l JavaScript -e '"'"'"*authorizationStatusForMediaType*) echo "${FAKE_GRANT:-3}" ;; *) exit 1 ;; esac ;; *) exit 1 ;; esac'
 fake "$work/bin/xcrun" '
 case "$1 $2" in
   "simctl list") [ -z "${FAKE_NO_RUNTIMES-}" ] || { echo "{\"devices\":{}}"; exit 0; }; stale=""; for pid in ${FAKE_LEFT_PIDS-}; do stale="$stale{\"name\":\"topo-validate-unit-$pid\",\"udid\":\"LEFT-$pid\",\"deviceTypeIdentifier\":\"type.iPhone\"},"; done; echo "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-3\":[$stale{\"name\":\"iPhone 1\",\"deviceTypeIdentifier\":\"type.iPhone\"}],\"com.apple.CoreSimulator.SimRuntime.watchOS-27-3\":[{\"name\":\"Apple Watch 1\",\"deviceTypeIdentifier\":\"type.Watch\"}]}}" ;;
@@ -487,6 +496,15 @@ case "$(ui_tests)" in *" -only-testing:TopoUITests/MicrophonePressTests -skip-te
 is "the microphone part: both flags" "$(grep '^ui flags' "$CALLS")" "ui flags: quiet= input=1 reset=1 models="
 is "the microphone part: the target and the class are required of its results" "$(calls "ci-require-tests.sh xcresult $RESULTS_DIR/Topo-ui-mic.xcresult TopoUITests\$"):$(calls "ci-require-tests.sh named $RESULTS_DIR/Topo-ui-mic.xcresult TopoUITests/MicrophonePressTests\$")" "1:1"
 is "the microphone part: nothing is required out" "$(calls 'ci-require-tests.sh absent')" 0
+# A red microphone part, macOS having asked whether the Simulator may use the microphone: said,
+# naming who answers it; with no such prompt, or a green part, the log is not read for it.
+UI_TEST=1 FAKE_TCC_PROMPT=1 suite mic-prompt topo_ui:mic
+is "a red microphone part over a Simulator prompt: a failure" "$status:$(results)" "1:topo_ui:mic=failure "
+grep -q "error: macOS asked on this Mac's screen whether the Simulator (com.apple.CoreSimulator.SimulatorTrampoline) may use the microphone" "$work/mic-prompt.log" && ok "a red microphone part over a Simulator prompt: said" || fail "a red microphone part over a Simulator prompt: $(grep error: "$work/mic-prompt.log")"
+UI_TEST=1 suite mic-red topo_ui:mic
+grep -q "may use the microphone" "$work/mic-red.log" && fail "a red microphone part, no prompt: a prompt named" || ok "a red microphone part, no prompt: none named"
+FAKE_TCC_PROMPT=1 suite mic-green topo_ui:mic
+is "a green microphone part: the log is not read" "$status:$(calls 'log show')" "0:0"
 REQUIRE_RED=named suite mic-absent topo_ui:mic
 is "the microphone part without its class in its results: a failure" "$status:$(results)" "1:topo_ui:mic=failure "
 LANE=full suite mic-full topo_ui:mic
@@ -1073,10 +1091,36 @@ FAKE_VAULT=On check unlocked topo_unit
 exits "check, encrypted and unlocked, another session locked: exits 0" 0
 check ui topo_ui
 exits "check, topo_ui: exits 1" 1
-names "check, topo_ui: named" "topo_ui runs on buddybox alone"
+names "check, topo_ui: named" "topo_ui runs whole on buddybox alone"
+# The microphone part, on a Mac its person has prepared: passed, asked of the session's grant
+# from inside it; and each lack of that preparation named, exiting 3.
 check ui-mic topo_ui:mic
-exits "check, the microphone part: exits 1" 1
-names "check, the microphone part: named" "topo_ui:mic runs on buddybox alone"
+is "check, the microphone part, prepared: exits 0" "$status:$said" "0:this Mac can run topo_ui:mic."
+is "check, the microphone part: the grant asked inside topo-mic" "$(grep -c '^tmux run-shell -t =topo-mic' "$CALLS")" 1
+FAKE_NO_SWITCH=1 check ui-mic-switch topo_ui:mic
+exits "check, the microphone part, no SwitchAudioSource: exits 3" 3
+names "check, the microphone part, no SwitchAudioSource: named" "SwitchAudioSource is not installed"
+FAKE_NO_BLACKHOLE=1 check ui-mic-blackhole topo_ui:mic
+exits "check, the microphone part, no BlackHole: exits 3" 3
+names "check, the microphone part, no BlackHole: named" "BlackHole 2ch is not among this Mac's audio inputs"
+FAKE_NO_SESSION=1 check ui-mic-session topo_ui:mic
+exits "check, the microphone part, no topo-mic session: exits 3" 3
+names "check, the microphone part, no topo-mic session: named" "no tmux session topo-mic is running"
+FAKE_GRANT=0 check ui-mic-grant topo_ui:mic
+exits "check, the microphone part, the session without the grant: exits 3" 3
+names "check, the microphone part, the session without the grant: named" "holds no microphone grant (auth=0)"
+# Unprepared and short of something else too: still the preparation's answer.
+FAKE_NO_SESSION=1 FAKE_FREE=1 check ui-mic-both topo_ui:mic
+exits "check, the microphone part, unprepared and short of disk: exits 3" 3
+# Prepared, but short of what any part wants: 1, asked again later.
+FAKE_FREE=1 check ui-mic-disk topo_ui:mic
+exits "check, the microphone part, prepared and short of disk: exits 1" 1
+FAKE_LOCKED=1 FAKE_VAULT=On check ui-mic-locked topo_ui:mic
+exits "check, the microphone part, encrypted and locked: exits 1" 1
+names "check, the microphone part, encrypted and locked: named" "is locked"
+# Nothing else asks for the preparation.
+FAKE_NO_SESSION=1 FAKE_NO_SWITCH=1 check ui-quiet-unprepared topo_ui:quiet
+is "check, the quiet part, an unprepared Mac: exits 0" "$status:$said" "0:this Mac can run topo_ui:quiet."
 # The quiet part is asked what topo_unit is, the unlocked session too.
 check ui-quiet topo_ui:quiet
 is "check, the quiet part: exits 0" "$status:$said" "0:this Mac can run topo_ui:quiet."

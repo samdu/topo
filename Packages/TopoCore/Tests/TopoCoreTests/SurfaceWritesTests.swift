@@ -73,7 +73,7 @@ private final class Device {
         case .whole:
             guard let copy = copies[slot] else { return .clear }
             return .save(document: Self.text(copy), images: copy.images, revision: copy.revision)
-        case .parts(let toggles, let images):
+        case .parts(let toggles, let images, _):
             guard case .live(let surface, _) = read, var base = Self.copy(surface.document, revision: surface.revision) else {
                 return .settled
             }
@@ -700,6 +700,23 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
         #expect(SurfaceWrites.decode(data) == ["a": .whole])
         let owed: [String: SurfaceOwed] = ["a": desk, "b": .clear]
         #expect(SurfaceWrites.decode(SurfaceWrites.encode(owed)) == owed)
+    }
+
+    /// A poll owed gathers with the other parts and is the slot as a whole over a clear, as they
+    /// are. What an earlier build kept, parts with no `poll` and the cases with none, reads as it
+    /// was, and parts with no poll are kept in that shape, so an earlier build reads them back.
+    @Test func aPollOwedGathersAndAnEarlierBuildsPartsStillRead() throws {
+        #expect(SurfaceOwed.toggle("desk").then(.poll) == .parts(toggles: ["desk"], images: [], poll: true))
+        #expect(SurfaceOwed.poll.then(.image("sky")) == .parts(toggles: [], images: ["sky"], poll: true))
+        #expect(SurfaceOwed.clear.then(.poll) == .whole)
+        #expect(SurfaceOwed.poll.then(.whole) == .whole)
+        let earlier = Data(#"{"a": {"parts": {"toggles": ["desk"], "images": ["sky"]}}, "b": {"whole": {}}, "c": {"clear": {}}}"#.utf8)
+        #expect(SurfaceWrites.decode(earlier) == ["a": .parts(toggles: ["desk"], images: ["sky"]), "b": .whole, "c": .clear])
+        let kept = try #require(SurfaceWrites.encode(["a": .toggle("desk"), "p": .poll]))
+        let object = try #require(try JSONSerialization.jsonObject(with: kept) as? [String: [String: [String: Any]]])
+        #expect(Set(object["a"]?["parts"]?.keys.map { $0 } ?? []) == ["toggles", "images"])
+        #expect(object["p"]?["parts"]?["poll"] as? Bool == true)
+        #expect(SurfaceWrites.decode(kept) == ["a": .toggle("desk"), "p": .poll])
     }
 }
 

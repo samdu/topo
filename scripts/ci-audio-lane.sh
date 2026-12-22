@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The microphone test's input-capable lane: BlackHole (a virtual loopback device; test tooling,
 # never bundled) as the default input and output, and the test fixture playing into it until
-# `stop`, which is what the simulator's microphone hears. It installs a driver and changes the
-# Mac's default audio devices: buddybox's, for the `topo_ui` suite (scripts/mac-suite.sh) and
-# for `scripts/simulator-run.sh --talk`, each of which stops it after its run.
+# `stop`, which is what the simulator's microphone hears. It installs the driver where it is
+# missing and changes the Mac's default audio devices: buddybox's, or a lent laptop's that has
+# them already, for `topo_ui`'s microphone part (scripts/mac-suite.sh), and buddybox's for
+# `scripts/simulator-run.sh --talk`, each of which stops it after its run.
 #
 #   scripts/ci-audio-lane.sh start [fixture]  # install, pin, and start the supervised feeder
 #                                             # (default Tests/Fixtures/purple-elephants.wav);
@@ -173,7 +174,11 @@ start() {
     printf '%s\n' "$owner_started" > "$ownerstartedfile"
   fi
   : > "$log"
-  brew install --quiet blackhole-2ch switchaudio-osx
+  # Installed only where either is missing, so a Mac that has both (a lent laptop, prepared by
+  # its person) is never sent to Homebrew, whose install updates and upgrades as it goes.
+  if ! command -v SwitchAudioSource >/dev/null || ! SwitchAudioSource -a -t input | grep -x "$device" >/dev/null; then
+    brew install --quiet blackhole-2ch switchaudio-osx
+  fi
   swiftc -O "$root/scripts/ci-audio-feeder.swift" -o "$feeder"
   swiftc -O "$root/scripts/ci-audio-meter.swift" -o "$meter"
   { own_default input; own_default output; } > "$previous"
@@ -256,6 +261,21 @@ check() {
 
 # The lane the pid files name: the supervisor first, so it restarts nothing, then the feeder;
 # then the Mac's own defaults start saved.
+# restore input|output <device> — the device start saved as the Mac's default for that direction,
+# or, where it has gone since (headphones taken away mid-run), the first other device the Mac
+# lists, so a laptop is never left playing into BlackHole. Each direction on its own: one that
+# cannot be put back does not keep the other on BlackHole.
+restore() {
+  local other
+  SwitchAudioSource -t "$1" -s "$2" 2>/dev/null && return 0
+  other="$(SwitchAudioSource -a -t "$1" 2>/dev/null | grep -vxF -- "$device" | head -n 1 || true)"
+  if [ -n "$other" ] && SwitchAudioSource -t "$1" -s "$other"; then
+    echo "::warning::audio lane: the $1 start saved, \"$2\", is no longer listed; the default $1 is \"$other\""
+  else
+    echo "::warning::audio lane: the $1 start saved, \"$2\", is no longer listed and no other is; $device remains the default $1"
+  fi
+}
+
 release() {
   # A supervisor pid that now belongs to something else is not this lane's to kill.
   supervisor_running || rm -f "$pidfile"
@@ -272,8 +292,8 @@ release() {
     { read -r input; read -r output; } < "$previous"
     # A Mac with no input of its own had no default before; with BlackHole installed it stays
     # the only input and so the default, which no switch can undo.
-    if [ -n "$input" ]; then SwitchAudioSource -t input -s "$input"; else echo "the Mac has no default input of its own; BlackHole remains the only input"; fi
-    if [ -n "$output" ]; then SwitchAudioSource -t output -s "$output"; else echo "no default output to restore"; fi
+    if [ -n "$input" ]; then restore input "$input"; else echo "the Mac has no default input of its own; BlackHole remains the only input"; fi
+    if [ -n "$output" ]; then restore output "$output"; else echo "no default output to restore"; fi
     rm -f "$previous"
   fi
 }
