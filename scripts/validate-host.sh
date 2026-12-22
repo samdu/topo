@@ -28,14 +28,15 @@
 # each is held, whether each is unlocked with its lid open now, which a hold does not keep so,
 # a crash reporter running while held or not running while not, and what else that Mac's own
 # `scripts/mac-suite.sh --check` refuses of the suites it takes (its disk, say), which stops
-# every run from sending it a suite. `on` again starts the hours
+# every run from sending it a suite, and whether its person has prepared it for `topo_ui`'s
+# microphone part (docs/simulator.md, *A lent Mac's microphone*). `on` again starts the hours
 # afresh. One `on` or `off` runs at a time on this Mac.
 #
 # `here off` keeps this Mac out of validation: it writes here.off in the cache, and while that
 # stands scripts/validate-and-push.sh runs no suite and no hold on this Mac. Every suite goes to a
 # lent Mac and a run waits for one rather than come back here; a run with suites to run and no
-# Mac lent, or that needs `topo_ui`, whose microphone part runs here alone, is refused before it
-# waits. A run or a hold from a worktree whose branch does not have this yet runs its own copy of
+# Mac lent is refused before it waits, and `topo_ui`'s microphone part goes to a lent Mac its
+# person has prepared for it, or the run ends before anything runs. A run or a hold from a worktree whose branch does not have this yet runs its own copy of
 # validate-and-push.sh, which does not read the file. It is for
 # a buddybox wanted for other work, with the laptops lent. `here on` takes the file away, and
 # `status` says so while it stands. A run reads it at each look, so a run waiting already goes by it.
@@ -175,7 +176,7 @@ case "$what" in
     # user where the Mac has a way in), less the lid and the session said above: the disk, the
     # toolchain, a runtime. A check that cannot run is said as that. A Mac no run has reached has
     # no checkout, and one running a suite is not asked.
-    refuses=""
+    refuses="" mic=""
     if [ -n "$running" ]; then
       refuses="; running a validation'"'"'s suite now"
     elif [ -d "$cache/checkout" ]; then
@@ -190,15 +191,24 @@ case "$what" in
       else
         refuses="${refuses:+; and its --check refuses: $refuses}"
       fi
+      # And whether its person has prepared it for topo_ui'"'"'s microphone part, which its --check
+      # answers with 3 when not: said only when the check answers either way, so a checkout
+      # whose copy of the script predates the question says nothing of it.
+      code=0
+      said="$(as_suite /bin/bash -lc "cd \"$cache/checkout\" && exec scripts/mac-suite.sh --check --cache \"$cache\" topo_ui:mic" 2>&1 >/dev/null)" || code=$?
+      case "$code" in
+        0) mic="; prepared for topo_ui'"'"'s microphone part" ;;
+        3) mic="; not prepared for topo_ui'"'"'s microphone part: $(sed -n "s/^error: //p" <<< "$said" | grep -e "microphone part" -e "microphone grant" -e "topo-mic" | sed "s/ (docs\/.*//; s/\.$//" | paste -sd ";" - | sed "s/;/; /g" || true)" ;;
+      esac
     fi
     if held; then
       ! crash_loaded || state="${state:+$state; and }its crash reporter is running, so a crash there can put up a dialog (\`on\` again stops it)"
       left=$((ends - $(date +%s)))
       state="${state:+but }${state:-unlocked, its lid open}"
-      echo "held awake for $((left / 3600)) h $((left % 3600 / 60)) min more, $(cat "$cache/slots.count" 2>/dev/null || echo 1) at once; $state$refuses"
+      echo "held awake for $((left / 3600)) h $((left % 3600 / 60)) min more, $(cat "$cache/slots.count" 2>/dev/null || echo 1) at once; $state$refuses$mic"
     else
       crash_loaded || state="${state:+$state; and }its crash reporter is not running, which \`off\` starts again"
-      echo "not held awake${state:+, and }$state$refuses"
+      echo "not held awake${state:+, and }$state$refuses$mic"
     fi
     ;;
 esac
