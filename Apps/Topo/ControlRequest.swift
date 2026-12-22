@@ -180,11 +180,11 @@ struct ControlSecrets: Sendable {
 /// pending prompt shows. A host asked for while the app is away waits for the next foreground.
 /// What the last ask found is kept, and a kept refusal is checked again (`recheck`), since the
 /// person can allow it in Settings and nothing tells the app: at each foreground once a hub is
-/// known, and behind each nudge to a hub or step asked of one. The system answers an operation from the choice it recorded
-/// and raises no prompt for it, so the check is silent; it raises the prompt only when the system
-/// holds no choice any more (Reset Location & Privacy), as any first operation does. A check
-/// that lands on the hub's local network makes it allowed, as does a control's ask that lands on
-/// a local address.
+/// known, and behind each nudge to a hub or step asked of one. The system answers an operation
+/// from the choice it recorded and raises no prompt for it, so the check is silent; it raises the
+/// prompt only when the system holds no choice any more (Reset Location & Privacy), as any first
+/// operation does. A check that lands on the hub over Wi-Fi or Ethernet makes it allowed, as does
+/// a control's ask that lands on a local address.
 @MainActor
 final class LocalNetworkAccess {
     static let shared = LocalNetworkAccess()
