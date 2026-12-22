@@ -121,6 +121,7 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertFalse(try store.keepSize(small, family: .systemSmall, now: now.addingTimeInterval(60)), "a size already kept was written again")
         SurfaceProvider.keepSize(large, family: .systemSmall, inGallery: false, store: store, now: now.addingTimeInterval(15 * day))
         XCTAssertEqual(store.drawnSizes(now: now.addingTimeInterval(15 * day), placed: []), [.systemSmall: [large]], "a size not drawn for two weeks was kept")
+        XCTAssertFalse(try String(contentsOf: store.sizesURL, encoding: .utf8).contains("158"), "a write left a size not drawn for two weeks in the file")
         // With nothing of the family written since, it lapses all the same, unless a widget of the
         // family is still placed: WidgetKit may ask no more for one that nothing changes.
         let later = now.addingTimeInterval(30 * day)
