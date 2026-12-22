@@ -28,7 +28,7 @@ Topo is a public repository (`samdu/topo`, GPL-3.0) built by agent sessions unde
 
 **Decided.** A contributed Mac runs throwaway macOS VMs as self-hosted runners, in the shape of the `vm-linux` pool: a fresh VM per job, a single-use just-in-time runner, the VM deleted afterwards, its network reaching the internet and nothing of the host's. What it gives is early feedback on an outside PR. The validation that decides a merge stays on the house Macs, and nothing that needs Sam's secrets (the Claude Code setup token a signed-in run uses, the Codex login, the signing and App Store Connect keys, the 1Password token) leaves the house.
 
-**What it could run.** What needs no secret (`docs/testing.md`): `scripts`, which runs against fakes; `topo_unit` and `others`, which build unsigned; and `topo_ui`'s quiet part, against the in-memory store. Not `topo_ui`'s microphone part or `real_ear`, which need buddybox's audio lane, and not a signed-in simulator run (`docs/simulator.md`). Its results are posted under contexts of their own that `test` does not read, so they can never stand in for the house's.
+**What it could run.** What needs no secret (`docs/testing.md`): `scripts`, which runs against fakes; `topo_unit` and `others`, which build unsigned; and `topo_ui`'s quiet part, against the in-memory store. Not `topo_ui`'s microphone part or `real_ear`, which need the audio lane of buddybox or of a house laptop prepared for it, and not a signed-in simulator run (`docs/simulator.md`). Its results are posted under contexts of their own that `test` does not read, so they can never stand in for the house's.
 
 **Open.**
 
