@@ -1,4 +1,5 @@
 import SwiftUI
+import TopoTools
 import WidgetKit
 
 /// The layout check `topo widget set` and `preview` make on the phone (docs/widgets.md, *The
@@ -13,49 +14,85 @@ enum WidgetFit {
     /// Room short by less than this is the layout's rounding, not a cut.
     static let tolerance: CGFloat = 0.5
 
-    /// What does not fit when `document` is drawn as slot `slot` at `now` on `phone`, at its sizes
-    /// and its text size, its images read by `images`, as lines for `advice:`; nil when a family
-    /// could not be drawn, so nothing is said of a layout that was not made.
+    /// The least height a chart's plot is drawn at with nothing said. A line under two lines of
+    /// words on the smallest Lock Screen has 12.7 points and still shows its shape; a chart the
+    /// rows round it have squeezed out has 1.
+    static let leastPlot: CGFloat = 12
+
+    /// One thing that does not fit: what it is of, so it is said once however many moments have it,
+    /// and its words.
+    struct Fault: Equatable {
+        var key: String
+        var words: String
+    }
+
+    /// What does not fit when `document` is drawn as slot `slot` on `phone`, at its sizes and its
+    /// text size, at `now` and at each later step that changes a family's tree, its images read by
+    /// `images`, as lines for `advice:`; nil when a family could not be drawn, so nothing is said
+    /// of a layout that was not made. A fault is said at the first moment that has it, with the
+    /// step's time when that is not `now`. A layout holds the main thread some milliseconds, and a
+    /// document of 48 steps has hundreds, so the main actor is given up before each after the first.
     static func advice(_ document: WidgetDocument, slot: String, at now: Date, on phone: WidgetPreview.Phone,
-                       images: (String) -> Data?) -> [String]? {
+                       images: (String) -> Data?) async -> [String]? {
         let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
-        var lines: [String] = []
+        var lines: [String] = [], drawn = false
         for (family, size, _) in WidgetPreview.families(on: phone.screen) where offered.contains(family) {
-            guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: now, images: images),
-                  case .drawn = surface else { continue }
-            let recorder = WidgetFitRecorder()
-            let content = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }
-                .environment(\.widgetFit, recorder)
-            let renderer = ImageRenderer(content: WidgetPreview.frame(content, surface: surface, family: family, size: size,
-                                                                      appearance: .light, typeSize: phone.typeSize))
-            guard renderer.cgImage != nil else { return nil }
-            lines += said(recorder, family: family)
+            var found: [String] = [], said: Set<String> = [], last: WidgetNode?
+            for moment in [now] + document.stages(for: family, after: now).map(\.at) {
+                guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: moment, images: images),
+                      case .drawn(let node, _, _, _) = surface, node != last else { continue }
+                last = node
+                if drawn { await Task.yield() }
+                drawn = true
+                let recorder = WidgetFitRecorder()
+                let content = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }
+                    .environment(\.widgetFit, recorder)
+                let renderer = ImageRenderer(content: WidgetPreview.frame(content, surface: surface, family: family, size: size,
+                                                                          appearance: .light, typeSize: phone.typeSize))
+                guard renderer.cgImage != nil else { return nil }
+                for fault in faults(recorder, family: family, charts: node.charts) where said.insert(fault.key).inserted {
+                    // A tree said to be cut off is not said again for running into its margins.
+                    if fault.key == "tree cut" { said.insert("tree") }
+                    found.append((moment == now ? "" : "from \(ToolDates.write(moment)), ") + fault.words)
+                }
+            }
+            lines += capped(found, family: family)
         }
         return lines
     }
 
-    /// What `recorder` was told of `family`, at most `linesPerFamily` lines and a count of the rest.
-    static func said(_ recorder: WidgetFitRecorder, family: WidgetFamilyName) -> [String] {
-        var found: [String] = []
+    /// `found` as `family`'s lines, at most `linesPerFamily` and a count of the rest.
+    static func capped(_ found: [String], family: WidgetFamilyName) -> [String] {
+        let kept = found.count > linesPerFamily ? Array(found.prefix(linesPerFamily)) + ["and \(found.count - linesPerFamily) more"] : found
+        return kept.map { "layout: \(family.rawValue): \($0)" }
+    }
+
+    /// What `recorder` was told of `family` that does not fit, the tree first and then its nodes in
+    /// the tree's order; `charts` is how many charts the tree holds, one the layout never reached
+    /// having no room.
+    static func faults(_ recorder: WidgetFitRecorder, family: WidgetFamilyName, charts: Int) -> [Fault] {
+        var found: [Fault] = []
         if let (wants, room) = recorder.tree, wants.width > room.width + tolerance || wants.height > room.height + tolerance {
             // The tree is centred in its room, so it runs half its excess past each side: into the
             // system's margins, which are drawn, and past them the widget's edge, which cuts it.
-            let margin = WidgetPreview.margin(family)
-            let past = max(wants.width - room.width, wants.height - room.height) / 2
-            found.append("the tree needs \(points(wants)) and has \(points(room)) inside the widget's margins; "
-                + (past > margin + tolerance ? "what is past the widget's edge is cut off" : "it runs into the margins the system keeps clear"))
+            let cut = max(wants.width - room.width, wants.height - room.height) / 2 > WidgetPreview.margin(family) + tolerance
+            found.append(Fault(key: cut ? "tree cut" : "tree", words: "the tree needs \(points(wants)) and has \(points(room)) inside the widget's margins; "
+                + (cut ? "what is past the widget's edge is cut off" : "it runs into the margins the system keeps clear")))
         }
         // Layout reaches the nodes in its own order; they are said in the tree's.
         for text in recorder.texts.sorted(by: { order($0.path, $1.path) }) where text.needs > text.has + tolerance {
-            found.append("the text\(quoted(text.words)) (\(place(text.id, text.path))) is cut short: its words need \(Int(text.needs.rounded(.up))) pt of height and it has \(Int(text.has.rounded(.down)))")
+            found.append(Fault(key: "text \(text.path)", words: "the text\(quoted(text.words)) (\(place(text.id, text.path))) is cut short: its words need \(Int(text.needs.rounded(.up))) pt of height and it has \(Int(text.has.rounded(.down)))"))
         }
         for image in recorder.images.sorted(by: { order($0.path, $1.path) }) where image.has.width < 1 || image.has.height < 1 {
-            found.append("the image \(image.name) (at \(image.path)) is left no room")
+            found.append(Fault(key: "image \(image.path)", words: "the image \(image.name) (at \(image.path)) is left no room"))
         }
-        if found.count > linesPerFamily {
-            found = Array(found.prefix(linesPerFamily)) + ["and \(found.count - linesPerFamily) more"]
+        for chart in recorder.charts.sorted(by: { order($0.path, $1.path) }) where chart.has.height < leastPlot - tolerance {
+            found.append(Fault(key: "chart \(chart.path)", words: "the chart (\(place(chart.id, chart.path))) is squeezed: its lines have \(Int(max(0, chart.has.height).rounded(.down))) pt of height and need \(Int(leastPlot)) to be read"))
         }
-        return found.map { "layout: \(family.rawValue): \($0)" }
+        if recorder.charts.count < charts {
+            found.append(Fault(key: "chart undrawn", words: "\(charts - recorder.charts.count == 1 ? "a chart is" : "\(charts - recorder.charts.count) charts are") left no room"))
+        }
+        return found
     }
 
     /// Whether the node at `a` comes before the one at `b` in the tree: their places' indexes
@@ -78,5 +115,14 @@ enum WidgetFit {
         guard !words.isEmpty else { return "" }
         let shown = words.count > 24 ? String(words.prefix(24)).trimmingCharacters(in: .whitespaces) + "…" : words
         return " \"\(shown)\""
+    }
+}
+
+private extension WidgetNode {
+    /// How many charts the tree holds.
+    var charts: Int {
+        var count = 0
+        walk { if case .chart = $0 { count += 1 } }
+        return count
     }
 }

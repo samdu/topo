@@ -94,7 +94,7 @@ struct WidgetNodeView: View {
         case .shape(let shape): shapeView(shape)
         // Not a picture's priority: a row that holds one would take the room first, and the chart
         // would be drawn flat.
-        case .chart(let chart): WidgetChartView(chart: chart)
+        case .chart(let chart): WidgetChartView(chart: chart, path: path)
         case .topo(let pose):
             // Pictures take the room the words and the controls leave.
             Group {
@@ -442,6 +442,10 @@ struct WidgetNodeView: View {
 /// `ChartMarks` at the positions the chart's own scale gives their numbers.
 struct WidgetChartView: View {
     let chart: WidgetNode.Chart
+    /// Where the chart is in its tree (`WidgetNodeView.path`).
+    var path = "0"
+    /// The layout check's recorder, which only the check sets.
+    @Environment(\.widgetFit) private var fit
 
     /// A marker's dot covers this many square points, which is how Swift Charts sizes one.
     nonisolated static let markerArea: CGFloat = 36
@@ -495,7 +499,7 @@ struct WidgetChartView: View {
                     ZStack { ForEach(Array(chart.y.labels.enumerated()), id: \.offset) { label($0.element) } }
                         .padding(.trailing, ticks.y).hidden()
                 }
-                plot
+                if let fit { WidgetFitChart(recorder: fit, path: path, id: chart.id) { plot } } else { plot }
             }
             if let first = chart.x.labels.first { label(first).hidden() }
         }
@@ -838,7 +842,7 @@ extension EnvironmentValues {
 }
 
 /// What the layout check is told as a tree is laid out at its family's size: each text's room
-/// against the height its words need, each image's room, and the tree's own size against the
+/// against the height its words need, each image's room, each chart's plot's, and the tree's own size against the
 /// room inside the family's margins. Layout runs more than once a render, so each is kept by
 /// its place, the last pass's.
 /// SwiftUI lays a tree out on the main thread, but `Layout`'s calls are not isolated to it, so
@@ -846,11 +850,13 @@ extension EnvironmentValues {
 final class WidgetFitRecorder: @unchecked Sendable {
     struct Text: Equatable { var path: String; var id: String?; var words: String; var needs: CGFloat; var has: CGFloat }
     struct Image: Equatable { var path: String; var name: String; var has: CGSize }
+    struct Chart: Equatable { var path: String; var id: String?; var has: CGSize }
     private let lock = NSLock()
-    private var told: (texts: [Text], images: [Image], tree: (wants: CGSize, room: CGSize)?) = ([], [], nil)
+    private var told: (texts: [Text], images: [Image], charts: [Chart], tree: (wants: CGSize, room: CGSize)?) = ([], [], [], nil)
 
     var texts: [Text] { lock.withLock { told.texts } }
     var images: [Image] { lock.withLock { told.images } }
+    var charts: [Chart] { lock.withLock { told.charts } }
     /// The tree's size where it is offered `room`, and the room.
     var tree: (wants: CGSize, room: CGSize)? { lock.withLock { told.tree } }
 
@@ -862,6 +868,11 @@ final class WidgetFitRecorder: @unchecked Sendable {
     func image(_ each: Image) {
         lock.withLock {
             if let at = told.images.firstIndex(where: { $0.path == each.path }) { told.images[at] = each } else { told.images.append(each) }
+        }
+    }
+    func chart(_ each: Chart) {
+        lock.withLock {
+            if let at = told.charts.firstIndex(where: { $0.path == each.path }) { told.charts[at] = each } else { told.charts.append(each) }
         }
     }
     func tree(wants: CGSize, room: CGSize) { lock.withLock { told.tree = (wants, room) } }
@@ -902,6 +913,23 @@ struct WidgetFitBox: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
         recorder.image(.init(path: path, name: name, has: bounds.size))
+    }
+}
+
+/// Lays out a chart's plot, inside its labels, as if it stood alone and tells the recorder the room
+/// it was given.
+struct WidgetFitChart: Layout {
+    let recorder: WidgetFitRecorder
+    let path: String
+    let id: String?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(proposal)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        recorder.chart(.init(path: path, id: id, has: bounds.size))
     }
 }
 

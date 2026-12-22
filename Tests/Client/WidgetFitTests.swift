@@ -1,4 +1,5 @@
 import SwiftUI
+import TopoTools
 import XCTest
 @testable import Topo
 
@@ -15,9 +16,15 @@ final class WidgetFitTests: XCTestCase {
         return reading.document
     }
 
-    private func advice(_ json: String, screen: CGSize = WidgetPreview.reference, typeSize: DynamicTypeSize = .large) throws -> [String] {
-        try XCTUnwrap(WidgetFit.advice(try document(json), slot: "fit", at: now, on: WidgetPreview.Phone(screen: screen, typeSize: typeSize),
-                                       images: { $0 == "photo" ? WidgetSnapshotTests.photo : nil }))
+    private func advice(_ json: String, screen: CGSize = WidgetPreview.reference, typeSize: DynamicTypeSize = .large) async throws -> [String] {
+        let lines = await WidgetFit.advice(try document(json), slot: "fit", at: now, on: WidgetPreview.Phone(screen: screen, typeSize: typeSize),
+                                       images: { $0 == "photo" ? WidgetSnapshotTests.photo : nil })
+        return try XCTUnwrap(lines)
+    }
+
+    /// `XCTAssertEqual` of values already awaited, which its autoclosures cannot hold.
+    private func same(_ lines: [String]?, _ expected: [String], _ message: String = "", line: UInt = #line) {
+        XCTAssertEqual(lines, expected, message, line: line)
     }
 
     private func said(_ lines: [String], _ family: WidgetFamilyName) -> [String] {
@@ -32,8 +39,8 @@ final class WidgetFitTests: XCTestCase {
     private static func bar(_ height: Int) -> String { #"{"kind": "shape", "shape": "rectangle", "height": \#(height)}"# }
 
     /// Mutant: the root's probe telling the recorder nothing.
-    func testATreeTallerThanItsFamilyIsSaid() throws {
-        let lines = try advice(#"{"families": {"default": {"kind": "vstack", "children": [\#(Self.bar(200))]}}}"#)
+    func testATreeTallerThanItsFamilyIsSaid() async throws {
+        let lines = try await advice(#"{"families": {"default": {"kind": "vstack", "children": [\#(Self.bar(200))]}}}"#)
         // A small widget has 138 points inside its margins, a large one 350.
         let small = said(lines, .systemSmall)
         XCTAssertEqual(small.count, 1, lines.joined(separator: "\n"))
@@ -44,8 +51,8 @@ final class WidgetFitTests: XCTestCase {
     }
 
     /// Mutant: the text's probe telling the recorder nothing.
-    func testATextCutShortIsSaid() throws {
-        let lines = try advice(Self.small("""
+    func testATextCutShortIsSaid() async throws {
+        let lines = try await advice(Self.small("""
             {"kind": "text", "text": "Short", "lines": 1},
             {"kind": "text", "id": "headline", "text": "A sentence far too long to sit on one line of a small widget", "lines": 1},
             {"kind": "text", "text": "Supercalifragilisticexpialidocious", "style": "title", "lines": 1}
@@ -56,24 +63,24 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertTrue(small.last?.contains(#"the text "Supercalifragilisticexpi…" (at 0.2) is cut short"#) == true, small.joined(separator: "\n"))
         XCTAssertEqual(lines.count, small.count, "a family the document does not fill was laid out")
         // A clock that fits is not said; a text with no words of its own is named by its place.
-        XCTAssertEqual(try advice(Self.small(#"{"kind": "text", "text": "London", "clock": "Europe/London", "format": "h:mm a", "lines": 1}"#)), [])
+        same(try await advice(Self.small(#"{"kind": "text", "text": "London", "clock": "Europe/London", "format": "h:mm a", "lines": 1}"#)), [])
         let recorder = WidgetFitRecorder()
         recorder.text(.init(path: "0.1", id: nil, words: "", needs: 40, has: 20))
-        XCTAssertEqual(WidgetFit.said(recorder, family: .systemSmall),
-                       ["layout: systemSmall: the text (at 0.1) is cut short: its words need 40 pt of height and it has 20"])
+        XCTAssertEqual(WidgetFit.faults(recorder, family: .systemSmall, charts: 0).map(\.words),
+                       ["the text (at 0.1) is cut short: its words need 40 pt of height and it has 20"])
     }
 
     /// Mutant: the image's probe telling the recorder nothing.
-    func testAnImageLeftNoRoomIsSaid() throws {
-        let lines = try advice(Self.small(Self.bar(138) + #", {"kind": "image", "name": "photo"}"#, spacing: 0))
+    func testAnImageLeftNoRoomIsSaid() async throws {
+        let lines = try await advice(Self.small(Self.bar(138) + #", {"kind": "image", "name": "photo"}"#, spacing: 0))
         XCTAssertEqual(lines, ["layout: systemSmall: the image photo (at 0.1) is left no room"])
     }
 
     /// Mutant: every phone laid out at the reference phone's sizes.
-    func testAPhoneIsLaidOutAtItsOwnSizes() throws {
+    func testAPhoneIsLaidOutAtItsOwnSizes() async throws {
         let fits = Self.small(Self.bar(120))
-        XCTAssertEqual(try advice(fits), [], "120 points were said not to fit the 138 inside a 170-point widget")
-        let smaller = try advice(fits, screen: CGSize(width: 375, height: 667))
+        same(try await advice(fits), [], "120 points were said not to fit the 138 inside a 170-point widget")
+        let smaller = try await advice(fits, screen: CGSize(width: 375, height: 667))
         XCTAssertEqual(smaller.count, 1, smaller.joined(separator: "\n"))
         XCTAssertTrue(smaller.first?.contains("and has 116×116 pt") == true, smaller.joined(separator: "\n"))
         // A screen the table does not list, turned, takes the row of the widest it lists no wider.
@@ -83,10 +90,10 @@ final class WidgetFitTests: XCTestCase {
 
     /// A widget's words are laid out at the phone's text size. Mutant: the frame's text size left
     /// to the default.
-    func testWordsAreLaidOutAtThePhonesTextSize() throws {
+    func testWordsAreLaidOutAtThePhonesTextSize() async throws {
         let words = Self.small(#"{"kind": "text", "text": "Good morning", "lines": 1}"#)
-        XCTAssertEqual(try advice(words), [])
-        let large = try advice(words, typeSize: .accessibility3)
+        same(try await advice(words), [])
+        let large = try await advice(words, typeSize: .accessibility3)
         XCTAssertEqual(large.count, 1, large.joined(separator: "\n"))
         XCTAssertTrue(large.first?.contains(#"the text "Good morning" (at 0.0) is cut short"#) == true, large.joined(separator: "\n"))
     }
@@ -110,34 +117,109 @@ final class WidgetFitTests: XCTestCase {
     }
 
     /// Past four lines a family says how many more there are.
-    func testAFamilySaysAtMostFourLines() throws {
+    func testAFamilySaysAtMostFourLines() async throws {
         let long = #"{"kind": "text", "text": "A sentence far too long to sit on one line", "lines": 1}"#
-        let lines = try advice(Self.small(Array(repeating: long, count: 6).joined(separator: ", "), spacing: 0))
+        let lines = try await advice(Self.small(Array(repeating: long, count: 6).joined(separator: ", "), spacing: 0))
         XCTAssertEqual(lines.count, WidgetFit.linesPerFamily + 1, lines.joined(separator: "\n"))
         XCTAssertEqual(lines.last, "layout: systemSmall: and 2 more")
     }
 
     /// A tree a little past its room runs into the system's margins, which are drawn; one past the
     /// margins is cut off at the widget's edge. Mutant: every tree past its room said to be cut off.
-    func testATreeIntoTheMarginsIsNotCutOff() throws {
+    func testATreeIntoTheMarginsIsNotCutOff() async throws {
         // 150 points of a small widget's 138 run 6 into each 16-point margin.
-        let lines = try advice(Self.small(Self.bar(150)))
+        let lines = try await advice(Self.small(Self.bar(150)))
         XCTAssertEqual(lines, ["layout: systemSmall: the tree needs 138×150 pt and has 138×138 pt inside the widget's margins; it runs into the margins the system keeps clear"])
     }
 
     /// `topo widget example`, the document the mind starts from, fits every family it fills on
-    /// the largest phone and on the smallest, so the check says nothing of it.
-    func testTheExampleFits() throws {
-        XCTAssertEqual(try advice(WidgetSlotEdits.example), [])
-        XCTAssertEqual(try advice(WidgetSlotEdits.example, screen: CGSize(width: 375, height: 667)), [])
+    /// every phone, as written and from each of its steps, so the check says nothing of it. Each
+    /// moment is the check's own `now`, so the pin does not lean on the check reaching the steps.
+    func testTheExampleFits() async throws {
+        let example = try document(WidgetSlotEdits.example)
+        for moment in ["2030-06-15T09:00:00Z", "2030-06-15T13:00:00Z", "2030-06-15T19:00:00Z"] {
+            let date = try Self.date(moment)
+            for row in WidgetPreview.sizes {
+                let phone = WidgetPreview.Phone(screen: row.screen, typeSize: .large)
+                same(await WidgetFit.advice(example, slot: "fit", at: date, on: phone, images: { _ in WidgetSnapshotTests.photo }), [],
+                               "\(row.screen) at \(moment)")
+            }
+            // A family that draws nothing is said nothing of either, so each is held to be drawn.
+            for family in [WidgetFamilyName.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular] {
+                guard case .drawn? = SurfaceProvider.surface(document: example, slot: "fit", family: family, at: date, images: { _ in nil }) else {
+                    XCTFail("\(family.rawValue) draws nothing at \(moment)")
+                    continue
+                }
+            }
+        }
+    }
+
+    private static func date(_ iso: String) throws -> Date { try XCTUnwrap(ISO8601DateFormatter().date(from: iso)) }
+
+    /// A small widget whose text `t` is `text` and becomes each of `steps`' words at its time.
+    private static func stepped(_ text: String, _ steps: [(at: String, text: String)]) -> String {
+        let changes = steps.map { #"{"at": "\#($0.at)", "set": {"t": {"text": "\#($0.text)"}}}"# }.joined(separator: ", ")
+        return #"{"families": {"systemSmall": {"kind": "text", "id": "t", "text": "\#(text)", "lines": 1}}, "timeline": [\#(changes)]}"#
+    }
+
+    private static let long = "A sentence far too long to sit on one line"
+
+    /// A step's words are laid out as they will be drawn, and what does not fit is said with the
+    /// step's time. A step already past is not. Mutant: the steps not laid out.
+    func testAStepThatDoesNotFitIsSaidWithItsTime() async throws {
+        let made = try document(Self.stepped("Short", [("2030-06-15T12:00:00Z", "Still short"), ("2030-06-15T18:00:00Z", Self.long)]))
+        XCTAssertEqual(made.steps.count, 2)
+        let at = try Self.date("2030-06-15T18:00:00Z")
+        let lines = await WidgetFit.advice(made, slot: "fit", at: now, on: .reference, images: { _ in nil }) ?? []
+        XCTAssertEqual(lines.count, 1, lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.first?.hasPrefix(#"layout: systemSmall: from \#(ToolDates.write(at)), the text "A sentence far too long…" (id t, at 0) is cut short"#) == true,
+                      lines.joined(separator: "\n"))
+        let after = await WidgetFit.advice(made, slot: "fit", at: at.addingTimeInterval(60), on: .reference, images: { _ in nil }) ?? []
+        XCTAssertEqual(after.count, 1)
+        XCTAssertFalse(after.first?.contains("from ") == true, "a step already past was given a time: \(after)")
+    }
+
+    /// A node that does not fit now and from its steps too is said once, as it is now. Mutant:
+    /// every moment's faults said.
+    func testAFaultIsSaidOnceForAllItsMoments() async throws {
+        let lines = try await advice(Self.stepped(Self.long, [("2030-06-15T12:00:00Z", Self.long + " at noon"), ("2030-06-15T18:00:00Z", Self.long + " at six")]))
+        XCTAssertEqual(lines.count, 1, lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.first?.hasPrefix(#"layout: systemSmall: the text "A sentence"#) == true, lines.joined(separator: "\n"))
+    }
+
+    /// Many steps' layouts leave the main actor to others between them. Mutant: no yield.
+    func testTheCheckGivesUpTheMainActorBetweenLayouts() async throws {
+        let made = try document(Self.stepped("Short", [("2030-06-15T12:00:00Z", "Noon"), ("2030-06-15T18:00:00Z", "Six")]))
+        var order: [String] = []
+        let other = Task { order.append("another's work") }
+        _ = await WidgetFit.advice(made, slot: "fit", at: now, on: .reference, images: { _ in nil })
+        order.append("the check done")
+        await other.value
+        XCTAssertEqual(order, ["another's work", "the check done"])
+    }
+
+    private static let chart = #"{"kind": "chart", "id": "temp", "series": [{"points": [[0, 1], [1, 4], [2, 2]]}]}"#
+
+    /// A chart whose lines are left less than `leastPlot` to be drawn in is said, one with it is
+    /// not, and one left nothing at all is said too. Mutants: no least height; the chart's probe
+    /// telling the recorder nothing; a chart never laid out not counted.
+    func testAChartWithTooLittleRoomIsSaid() async throws {
+        let least = Int(WidgetFit.leastPlot)
+        same(try await advice(Self.small(Self.bar(138 - least) + ", " + Self.chart, spacing: 0)), [])
+        same(try await advice(Self.small(Self.bar(138 - least + 6) + ", " + Self.chart, spacing: 0)),
+                       ["layout: systemSmall: the chart (id temp, at 0.1) is squeezed: its lines have \(least - 6) pt of height and need \(least) to be read"])
+        // Swift Charts never takes less than a point.
+        same(try await advice(Self.small(Self.bar(137) + ", " + Self.chart, spacing: 0)),
+             ["layout: systemSmall: the chart (id temp, at 0.1) is squeezed: its lines have 1 pt of height and need \(least) to be read"])
+        XCTAssertEqual(WidgetFit.faults(WidgetFitRecorder(), family: .systemSmall, charts: 1).map(\.words), ["a chart is left no room"])
     }
 
     /// A Home Screen button is laid out as the capsule a widget draws, 34 points tall, and not as
     /// its words alone, about 20. Mutant: the button naming no style.
-    func testAButtonIsLaidOutAsItsCapsule() throws {
+    func testAButtonIsLaidOutAsItsCapsule() async throws {
         let button = #"{"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}], "action": {"kind": "turn"}}"#
-        XCTAssertEqual(try advice(Self.small(Self.bar(103) + ", " + button, spacing: 0)), [])
-        let lines = try advice(Self.small(Self.bar(110) + ", " + button, spacing: 0))
+        same(try await advice(Self.small(Self.bar(103) + ", " + button, spacing: 0)), [])
+        let lines = try await advice(Self.small(Self.bar(110) + ", " + button, spacing: 0))
         XCTAssertEqual(lines.count, 1, lines.joined(separator: "\n"))
         XCTAssertTrue(lines.first?.contains("the tree needs 138×145 pt and has 138×138 pt") == true, lines.joined(separator: "\n"))
     }

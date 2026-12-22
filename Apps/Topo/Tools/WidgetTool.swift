@@ -154,11 +154,9 @@ struct WidgetTool: Tool {
     private func edits(_ store: SurfaceStore) -> WidgetSlotEdits {
         let (now, phone) = (now, phone)
         return WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
-                               layout: .check { document, slot in
-                                   await MainActor.run {
-                                       WidgetFit.advice(document, slot: slot, at: now(), on: phone(),
-                                                        images: { store.imageData(slot: slot, name: $0) })
-                                   }
+                               layout: .check { @MainActor document, slot in
+                                   await WidgetFit.advice(document, slot: slot, at: now(), on: phone(),
+                                                          images: { store.imageData(slot: slot, name: $0) })
                                },
                                unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
     }
