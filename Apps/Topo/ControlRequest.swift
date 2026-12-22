@@ -344,7 +344,7 @@ final class LocalNetworkAccess {
             self?.connections.removeAll { $0 === connection }
             answered?(found)
         }
-        let landed: @Sendable (NWPath?) -> Bool = recheck ? checkLanded : { Self.landedLocal($0?.remoteEndpoint) }
+        let checkLanded = recheck ? checkLanded : nil
         connection.stateUpdateHandler = { @Sendable state in
             let ready: Bool, denied: Bool
             switch state {
@@ -356,7 +356,8 @@ final class LocalNetworkAccess {
                 denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
             default: return
             }
-            let local = ready && landed(connection.currentPath)
+            let path = connection.currentPath
+            let local = ready && (checkLanded?(path) ?? Self.landedLocal(path?.remoteEndpoint))
             Task { @MainActor in
                 if ready { finish(local ? .allowed : nil) } else { ask.refused = denied }
             }
