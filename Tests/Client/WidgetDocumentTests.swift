@@ -186,6 +186,19 @@ final class WidgetDocumentTests: XCTestCase {
         let lower = ##"{"kind": "shape", "colour": "#ff0000", "width": 8, "height": 8}"##
         XCTAssertEqual(reading("\(red), \(faint)").advice, [], "two opacities")
         XCTAssertEqual(reading("\(red), \(lower)").advice, [], "one colour in two cases")
+        // One colour however it is spelt: with its full opacity said, or with no #.
+        func shape(_ colour: String) -> String { #"{"kind": "shape", "colour": \#(colour), "width": 8, "height": 8}"# }
+        XCTAssertEqual(reading("\(red), \(shape(##""#FF0000FF""##))").advice, [], "one opaque colour in six digits and in eight")
+        XCTAssertEqual(reading("\(red), \(shape(#""FF0000""#))").advice, [], "one colour with no #")
+        XCTAssertEqual(reading("\(shape(##""#FF000040""##)), \(shape(##""#00FF0040""##))").advice.count, 1, "two colours at one opacity")
+        XCTAssertEqual(reading("\(shape(##""#FF000000""##)), \(shape(##""#00FF0000""##))").advice, [], "two colours drawn at no opacity")
+        // A light/dark pair counts in each appearance: alike in one and apart in the other is advised on.
+        let day = reading("\(shape(##"["#FF0000", "#FF0000"]"##)), \(shape(##"["#FF0000", "#00FF00"]"##))").advice
+        XCTAssertEqual(day.count, 1, "two colours in dark appearance alone")
+        XCTAssertTrue(day.first?.contains("draws #00FF00, #FF0000 in") == true, "\(day)")
+        XCTAssertEqual(reading("\(shape(##"["#0000FF", "#FF0000"]"##)), \(shape(##"["#00FF00", "#FF0000"]"##))").advice.count, 1, "two colours in light appearance alone")
+        // One pair's light half is never held against another's dark half: they are not drawn together.
+        XCTAssertEqual(reading("\(shape(##"["#FF0000", "#00FF00"]"##)), \(shape(##"["#FF0000FF", "#00ff00"]"##))").advice, [], "one pair, spelt twice")
     }
 
     // MARK: A poll

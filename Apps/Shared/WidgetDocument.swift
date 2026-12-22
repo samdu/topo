@@ -1313,12 +1313,16 @@ extension WidgetMarks {
     /// The colours that are not neutral in the tree that share an opacity with another, by the group
     /// they are drawn in: a tinted Home Screen draws a group in one colour and tells its views apart
     /// by opacity alone, so only those read the same. A colour left to its default is the default's
-    /// (the highlight for a gauge, a bar, a shape and a line); a hex is compared in capitals, and a
-    /// light/dark pair by its light half.
+    /// (the highlight for a gauge, a bar, a shape and a line). A hex is compared as the channels it
+    /// is drawn in, however it is spelt, and in each appearance apart, so a light/dark pair counts by
+    /// both halves; one drawn at no opacity is not drawn, and is left out.
     /// Every tree in `trees` counts together, so a colour one moment draws and another moment's
     /// colour are compared too.
     static func colourGroups(_ trees: [WidgetNode]) -> (accented: Set<String>, rest: Set<String>) {
-        var accented: [String: Set<String>] = [:], rest: [String: Set<String>] = [:]
+        /// What is drawn alike but for its colour: one appearance, one opacity.
+        struct Look: Hashable { var dark: Bool, opacity: Int }
+        func byte(_ channel: Double) -> Int { Int((channel * 255).rounded()) }
+        var accented: [Look: Set<String>] = [:], rest: [Look: Set<String>] = [:]
         for tree in trees { tree.walkMarked { node, marks in
             let highlight = WidgetColour.token(.highlight)
             var colours: [WidgetColour] = []
@@ -1334,20 +1338,25 @@ extension WidgetMarks {
             default: break
             }
             for colour in colours {
-                let (name, opacity): (String, String)
-                switch colour {
-                case .token(let token):
-                    if neutral.contains(token) { continue }
-                    (name, opacity) = (token.rawValue, "FF")
-                case .hex(let light, _):
-                    let hex = light.uppercased()
-                    (name, opacity) = (hex, hex.count == 9 ? String(hex.suffix(2)) : "FF")
+                for dark in [false, true] {
+                    let (name, opacity): (String, Int)
+                    switch colour {
+                    case .token(let token):
+                        if neutral.contains(token) { continue }
+                        (name, opacity) = (token.rawValue, 255)
+                    case .hex(let light, let night):
+                        guard let drawn = Theme.Channels(dark ? night : light), byte(drawn.alpha) > 0 else { continue }
+                        opacity = byte(drawn.alpha)
+                        name = String(format: "#%02X%02X%02X", byte(drawn.red), byte(drawn.green), byte(drawn.blue))
+                            + (opacity == 255 ? "" : String(format: "%02X", opacity))
+                    }
+                    let look = Look(dark: dark, opacity: opacity)
+                    if marks.accent { accented[look, default: []].insert(name) } else { rest[look, default: []].insert(name) }
                 }
-                if marks.accent { accented[opacity, default: []].insert(name) } else { rest[opacity, default: []].insert(name) }
             }
         } }
-        func alike(_ byOpacity: [String: Set<String>]) -> Set<String> {
-            byOpacity.values.filter { $0.count > 1 }.reduce(into: []) { $0.formUnion($1) }
+        func alike(_ byLook: [Look: Set<String>]) -> Set<String> {
+            byLook.values.filter { $0.count > 1 }.reduce(into: []) { $0.formUnion($1) }
         }
         return (alike(accented), alike(rest))
     }
