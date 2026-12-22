@@ -446,14 +446,14 @@ struct WidgetSlotEdits: Sendable {
           ]
         },
         "systemSmall": {
-          "kind": "vstack", "spacing": 6, "children": [
+          "kind": "vstack", "spacing": 5, "children": [
             {"kind": "button", "id": "treat", "label": [{"kind": "glyph", "symbol": "pawprint"}, {"kind": "text", "text": "Treat"}],
              "action": {"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on",
                         "headers": {"Authorization": "${secret:ha-token}", "Content-Type": "application/json"},
                         "body": "{\"entity_id\": \"script.give_daphne_a_treat\"}"}},
             {"kind": "button", "id": "tea", "label": [{"kind": "glyph", "symbol": "timer"}, {"kind": "text", "text": "Tea"}],
              "action": {"kind": "run", "topo": ["timer", "3m", "Tea"]}},
-            {"kind": "button", "id": "podcasts", "label": [{"kind": "glyph", "symbol": "headphones"}, {"kind": "text", "text": "Podcasts"}],
+            {"kind": "button", "id": "podcasts", "label": [{"kind": "glyph", "symbol": "headphones"}, {"kind": "text", "text": "Play"}],
              "action": {"kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"}}
           ]
         },
