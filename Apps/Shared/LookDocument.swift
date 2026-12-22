@@ -1156,10 +1156,19 @@ extension View {
     /// with this device's override worn over it (`Tuning`): the pin a drag left and the placement
     /// chosen in the settings sheet, and a debug build's sliders.
     func wearing(_ memory: Memory, tuning: Tuning) -> some View {
+        environment(\.look, Look.worn(memory, tuning: tuning))
+    }
+}
+
+extension Look {
+    /// What the views are drawn with (`wearing`): the vault's look, in a debug build the launch's
+    /// in its place where one was given, with this device's override worn over it (`Tuning`). A
+    /// widget preview's canvas is laid out by it too, so the chat draws the preview at 1:1.
+    @MainActor static func worn(_ memory: Memory, tuning: Tuning = .shared) -> Look {
         #if DEBUG
-        environment(\.look, tuning.worn(over: DebugRun.look ?? memory.look))
+        tuning.worn(over: DebugRun.look ?? memory.look)
         #else
-        environment(\.look, tuning.worn(over: memory.look))
+        tuning.worn(over: memory.look)
         #endif
     }
 }

@@ -362,6 +362,8 @@ public actor PrimaryLease {
     /// lease has been abandoned since the mark was taken.
     public func acquire(since mark: Int? = nil) async throws -> LeaseOutcome {
         let began = mark ?? generation
+        // Called: an `abandon()` from here on is one this call finds.
+        Perf.mark("lease.acquire.called")
         await enter()
         defer { leave() }
         for _ in 0..<3 {

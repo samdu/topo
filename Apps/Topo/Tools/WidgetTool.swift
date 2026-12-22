@@ -23,11 +23,24 @@ struct WidgetTool: Tool {
     var placed: @Sendable () async -> [(family: String, slot: String?)] = { await WidgetTool.currentConfigurations() }
     /// Asks for local network access to a request's host (`LocalNetworkAccess.ask`).
     var askLocal: @MainActor @Sendable (URL) -> Void = { LocalNetworkAccess.shared.ask(for: $0) }
+    var now: @Sendable () -> Date = { Date() }
+    /// The appearance a preview draws in when the call names none: the phone's own.
+    var appearance: @MainActor @Sendable () -> PreviewSheet.Appearance = { .current }
+    /// What a preview's pictures are drawn into: the chat's column on this phone, as the look the
+    /// chat wears lays it out (`PreviewSheet.Canvas.phone(look: .worn(memory))`). It has no
+    /// default, so a registration that leaves it out does not build, rather than drawing to the
+    /// compiled look.
+    var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas
+    /// Awaited by a preview once its pictures are drawn and encoded, before the login is judged
+    /// and the files written: a test ends the login there.
+    var rendered: @MainActor @Sendable () async -> Void = {}
 
     static let guestHome = "/home/topo"
     static let imageBytes = WidgetSlotEdits.imageBytes
     static let imagePixels = WidgetSlotEdits.imagePixels
     static let example = WidgetSlotEdits.example
+    /// The preview's last line: a picture the mind only Reads is one the person never sees.
+    static let showThem = "show: the person sees a picture only when your reply carries it as ![caption](path), one for each that matters; one you only Read is not shown"
 
     let name = "widget"
     let summary = "the person's home-screen and lock-screen widgets: design one, wire its controls, see what was tapped"
@@ -45,11 +58,23 @@ struct WidgetTool: Tool {
         topo widget image SLOT NAME PATH         copy a PNG, JPEG or HEIC from under \(Self.guestHome) into the slot, for an
                                                  image node named NAME: at most \(Self.imageBytes / 1024) KB, \(Self.imagePixels) px on its long side,
                                                  \(WidgetDocument.imageLimit) a slot
+        topo widget preview SLOT JSON [--appearance light|dark]
+                                                 draw the document as set would keep it, one PNG per family it fills,
+                                                 into \(PreviewFiles.guestHome)/\(PreviewFiles.folder), and print each path with its caption and
+                                                 what set would say; nothing is set, written to the slot or reloaded
         topo widget clear [SLOT]                 remove a slot, or every slot; a placed widget showing it draws the default
         topo widget taps [SLOT]                  the last \(SurfaceStore.tapsKept) controls tapped: time, slot, control, revision, kind, status
         topo widget example                      a document with every node kind: the quickest way to the shape
 
         \(WidgetSlotEdits.guide)
+
+        Previews: write the document, preview it, Read the PNGs to check the layout, and show the person the
+        ones that matter in your reply as ![caption](path); change the document and preview again, then set it
+        when they say so. Each picture is drawn at its true size where the chat's column allows, in the phone's
+        appearance unless --appearance names one, and its caption names the surface, its size, its appearance
+        and what is approximate (the system's corners, margins and lock-screen tint; times as at this moment).
+        An image node draws the slot's image of that name, or the missing-picture glyph until topo widget image
+        puts one there. The pictures go after \(Int(PreviewFiles.lasts / 86400)) days and at sign-out; keep nothing of your own in that folder.
         """
     }
 
@@ -72,6 +97,13 @@ struct WidgetTool: Tool {
             case .poll(let slot, let poll)?: return await self.poll(slot, poll, store)
             case nil: return .usage("topo: widget \(arguments[0]) takes \(arguments[0] == "set" ? "SLOT JSON [--poll URL [--every MINUTES]]" : "SLOT URL [--every MINUTES], or SLOT off")\n\n\(usage)\n")
             }
+        case ("preview", 3):
+            return await preview(arguments[1], arguments[2], appearance: nil, store)
+        case ("preview", 5) where arguments[3] == "--appearance":
+            guard let named = PreviewSheet.Appearance(rawValue: arguments[4]) else {
+                return .usage("topo: --appearance takes light or dark\n")
+            }
+            return await preview(arguments[1], arguments[2], appearance: named, store)
         case ("image", 4):
             return await image(slot: arguments[1], name: arguments[2], path: arguments[3], store)
         case ("clear", 1), ("clear", 2):
@@ -79,7 +111,7 @@ struct WidgetTool: Tool {
         case ("taps", 1), ("taps", 2):
             return taps(arguments.count == 2 ? arguments[1] : nil, store)
         default:
-            return .usage("topo: widget takes nothing, set, poll, image, clear, taps or example\n\n\(usage)\n")
+            return .usage("topo: widget takes nothing, set, poll, preview, image, clear, taps or example\n\n\(usage)\n")
         }
     }
 
@@ -143,6 +175,86 @@ struct WidgetTool: Tool {
             await MainActor.run { askLocal(url) }
         }
         return reply
+    }
+
+    // MARK: Previewing
+
+    /// Draws `text` as `set` would keep it for `slot`, one picture a family it fills, into the
+    /// guest's home, and answers each picture's path with its caption and what `set` would say.
+    /// It writes no slot, record or file of the app group's, owes nothing, reloads nothing and
+    /// asks for no local network access: its only writes are the pictures, made under the login
+    /// its call carries (`ToolCall.context`), judged after the last await, before the first is
+    /// written.
+    private func preview(_ slot: String, _ text: String, appearance named: PreviewSheet.Appearance?, _ store: SurfaceStore) async -> ToolReply {
+        guard let login = ToolCall.context as? LoginLife.Epoch else {
+            return .failed("topo: this call carries no login; nothing was drawn\n")
+        }
+        let judged: WidgetSlotEdits.Judged
+        switch await edits(store).judge(slot, text, judge: { await judge.judge($0) }) {
+        case .answered(let reply): return reply
+        case .judged(let done): judged = done
+        }
+        let document = judged.document, now = now()
+        let judging = judged.notes.map { "refused: \($0)" } + judged.unchecked + judged.unlocks
+        if let until = document.until, until <= now {
+            let lines = ["topo: until has passed, so the slot would draw the default; nothing was drawn"] + judging
+            return .refused(lines.joined(separator: "\n") + "\n")
+        }
+        let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
+        let missing = WidgetPreview.missingImages(document, at: now, images: images)
+        let drawn = await MainActor.run { () -> (pictures: [(surface: String, png: Data, line: String)], blank: [String], unfilled: [WidgetFamilyName]) in
+            let appearance = named ?? appearance()
+            let canvas = canvas()
+            let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, appearance: appearance, images: images)
+            var pictures: [(surface: String, png: Data, line: String)] = []
+            var blank: [String] = []
+            for tile in tiles {
+                switch PreviewSheet.draw(tile, on: canvas) {
+                case .success(let png):
+                    pictures.append((tile.surface, png, PreviewSheet.layout(tile, on: canvas).caption.joined(separator: " | ")))
+                case .failure(.blank):
+                    blank.append("blank: \(tile.surface): preview drew nothing")
+                case .failure(.unrendered):
+                    blank.append("blank: \(tile.surface): the picture could not be drawn")
+                }
+            }
+            return (pictures, blank, unfilled)
+        }
+        await rendered()
+        let home = home()
+        enum Written { case paths([String]), ended, givenUp, failed(String) }
+        let written: Written = await MainActor.run {
+            // The login judged with nothing awaited between it and the first write, and a call
+            // the tool service gave up on writes nothing.
+            guard login.isCurrent else { return .ended }
+            guard !Task.isCancelled else { return .givenUp }
+            PreviewFiles.sweep(under: home)
+            do {
+                return .paths(try PreviewFiles.write(drawn.pictures.map { ($0.surface, $0.png) }, slot: slot, at: now, under: home))
+            } catch let failure as ToolFailure {
+                return .failed(failure.text)
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+        }
+        let paths: [String]
+        switch written {
+        case .paths(let made): paths = made
+        case .ended: return .failed("topo: the login this call came from has ended; nothing was drawn\n")
+        case .givenUp: return PhoneTool.late
+        case .failed(let why): return .failed("topo: the pictures could not be written: \(why)\n")
+        }
+        var lines = ["preview: \(slot): nothing was set; topo widget set \(slot) with the same document puts it live"]
+        lines += zip(paths, drawn.pictures).map { "\($0) | \($1.line)" }
+        if !drawn.unfilled.isEmpty {
+            lines.append("not filled: " + drawn.unfilled.map(\.rawValue).joined(separator: ", ") + " (no tree of their own and no default)")
+        }
+        lines += drawn.blank
+        lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }
+        lines += judging
+        lines.append(WidgetTool.showThem)
+        let said = lines.joined(separator: "\n") + "\n"
+        return judged.notes.isEmpty && drawn.blank.isEmpty ? .ok(said) : .refused(said)
     }
 
     private func clear(_ slot: String?, _ store: SurfaceStore) async -> ToolReply {
