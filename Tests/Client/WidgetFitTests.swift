@@ -55,6 +55,12 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertTrue(small.first?.contains(#"the text "A sentence far too long…" (id headline, at 0.1) is cut short"#) == true, small.joined(separator: "\n"))
         XCTAssertTrue(small.last?.contains(#"the text "Supercalifragilisticexpi…" (at 0.2) is cut short"#) == true, small.joined(separator: "\n"))
         XCTAssertEqual(lines.count, small.count, "a family the document does not fill was laid out")
+        // A clock that fits is not said; a text with no words of its own is named by its place.
+        XCTAssertEqual(try advice(Self.small(#"{"kind": "text", "text": "London", "clock": "Europe/London", "format": "h:mm a", "lines": 1}"#)), [])
+        let recorder = WidgetFitRecorder()
+        recorder.text(.init(path: "0.1", id: nil, words: "", needs: 40, has: 20))
+        XCTAssertEqual(WidgetFit.said(recorder, family: .systemSmall),
+                       ["layout: systemSmall: the text (at 0.1) is cut short: its words need 40 pt of height and it has 20"])
     }
 
     /// Mutant: the image's probe telling the recorder nothing.
@@ -143,6 +149,7 @@ final class WidgetFitTests: XCTestCase {
           {"kind": "hstack", "alignment": "firstTextBaseline", "children": [
             {"kind": "text", "text": "Big", "style": "largeTitle"}, {"kind": "text", "text": "small words that wrap a while", "style": "caption2"}]},
           {"kind": "image", "name": "photo"},
+          {"kind": "text", "text": "London", "clock": "Europe/London", "format": "HH:mm"},
           {"kind": "text", "text": "A sentence far too long to sit on one line of a widget", "lines": 1}]}}}
         """#)
         var documents = try WidgetPreview.referenceFamilies.map { try WidgetSnapshotTests.fixture($0.family) }
@@ -155,7 +162,9 @@ final class WidgetFitTests: XCTestCase {
                 let probed = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }.environment(\.widgetFit, recorder)
                 let plain = try pixels(WidgetPreview.frame(SurfacePresentation(surface: surface), surface: surface, family: family, size: size, appearance: .light, typeSize: .large))
                 let measured = try pixels(WidgetPreview.frame(probed, surface: surface, family: family, size: size, appearance: .light, typeSize: .large))
-                XCTAssertTrue(plain == measured, "\(family.rawValue): the probes moved a pixel")
+                // The clock draws the time now, so a minute turning between the two is drawn again.
+                let again = { try self.pixels(WidgetPreview.frame(SurfacePresentation(surface: surface), surface: surface, family: family, size: size, appearance: .light, typeSize: .large)) }
+                XCTAssertTrue(try plain == measured || again() == measured, "\(family.rawValue): the probes moved a pixel")
                 XCTAssertNotNil(recorder.tree, "\(family.rawValue): the probes were not laid out")
             }
         }

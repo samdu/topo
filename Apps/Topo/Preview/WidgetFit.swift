@@ -47,7 +47,7 @@ enum WidgetFit {
         }
         // Layout reaches the nodes in its own order; they are said in the tree's.
         for text in recorder.texts.sorted(by: { order($0.path, $1.path) }) where text.needs > text.has + tolerance {
-            found.append("the text \(quoted(text.words)) (\(place(text.id, text.path))) is cut short: its words need \(Int(text.needs.rounded(.up))) pt of height and it has \(Int(text.has.rounded(.down)))")
+            found.append("the text\(quoted(text.words)) (\(place(text.id, text.path))) is cut short: its words need \(Int(text.needs.rounded(.up))) pt of height and it has \(Int(text.has.rounded(.down)))")
         }
         for image in recorder.images.sorted(by: { order($0.path, $1.path) }) where image.has.width < 1 || image.has.height < 1 {
             found.append("the image \(image.name) (at \(image.path)) is left no room")
@@ -74,7 +74,9 @@ enum WidgetFit {
 
     /// A text's words as said: the first 24 characters, quoted.
     static func quoted(_ words: String) -> String {
+        // A clock or a date may have no words of its own: its place names it.
+        guard !words.isEmpty else { return "" }
         let shown = words.count > 24 ? String(words.prefix(24)).trimmingCharacters(in: .whitespaces) + "…" : words
-        return "\"\(shown)\""
+        return " \"\(shown)\""
     }
 }

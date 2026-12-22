@@ -377,7 +377,8 @@ final class PhoneSurfacesTests: XCTestCase {
 
         let edits = WidgetSlotEdits(store: hub,
                                     expect: { slots, owed in try await MainActor.run { for slot in slots { try writes.expect(owed, slot: slot) } } },
-                                    changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } })
+                                    changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
+                                    layout: .skipped)
         let reply = await edits.poll("news", .init(url: "https://example.com/n", every: "30"))
         XCTAssertEqual(reply.text, "poll: news, https://example.com/n every 30 min\n")
         await writes.flush()
