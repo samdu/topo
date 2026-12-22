@@ -24,6 +24,92 @@ final class WidgetDocumentTests: XCTestCase {
         return stack.children
     }
 
+    // MARK: A poll
+
+    private func poll(_ field: String) -> WidgetDocument.Reading {
+        WidgetDocument.read(#"{"version": 1, "poll": \#(field), "families": {"systemSmall": {"kind": "divider"}}}"#)
+    }
+
+    /// A poll is an https URL with a host, on one line, at most 512 characters and with no user
+    /// or password, and an interval of 5 to 1440 minutes, 15 if not given; it is kept and read back.
+    func testAPollIsReadAndKept() {
+        let reading = poll(#"{"url": "https://example.com/news.json", "every": 30}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(reading.document.poll, WidgetPoll(url: "https://example.com/news.json", every: 30))
+        XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document.poll, reading.document.poll, "the kept copy keeps it")
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n"}"#).document.poll?.every, 15)
+    }
+
+    /// A URL a poll may not have polls nothing, said why, and the rest of the document stands.
+    func testARefusedPollURLPollsNothingAndCostsNothingElse() {
+        let long = "https://example.com/" + String(repeating: "a", count: 500)
+        let cases: [(String, String)] = [
+            (#""http://example.com/n""#, "poll.url is http, and a poll is https alone, and the slot polls nothing"),
+            (#""https://user:pass@example.com/n""#, "poll.url carries a user or a password, and a poll carries no secret, and the slot polls nothing"),
+            (#""https://example.com/a b""#, "poll.url is not one line with no spaces, and the slot polls nothing"),
+            (#""https:///n""#, "poll.url names no host, and the slot polls nothing"),
+            ("\"\(long)\"", "poll.url is 520 characters, over the 512 a poll's URL may be, and the slot polls nothing"),
+            ("7", "poll.url is missing or not a string, and the slot polls nothing"),
+        ]
+        for (url, note) in cases {
+            let reading = poll(#"{"url": \#(url)}"#)
+            XCTAssertTrue(reading.readable, url)
+            XCTAssertNil(reading.document.poll, url)
+            XCTAssertEqual(reading.notes, [note])
+            XCTAssertNotNil(reading.document.families[.systemSmall], "the document did not stand")
+        }
+        XCTAssertEqual(poll(#""https://example.com/n""#).notes, [#"poll is not a poll: {"url": "https://…", "every": minutes}, and the slot polls nothing"#])
+    }
+
+    /// An interval outside its range is its bound, and one that is not a whole number the default.
+    func testAPollsIntervalIsBounded() {
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 1}"#).document.poll?.every, 5)
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 1}"#).notes, ["poll.every is 1 minutes, outside 5 to 1440, and is 5"])
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 9999}"#).document.poll?.every, 1440)
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": "often"}"#).document.poll?.every, 15)
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "every": 2.5}"#).notes, ["poll.every is not a whole number of minutes, and is 15"])
+        XCTAssertEqual(poll(#"{"url": "https://example.com/n", "secret": "x"}"#).notes, ["poll.secret is not a field of a poll"])
+    }
+
+    /// A document a poll fetched is read as the mind's, with nothing a tap or the slot's own
+    /// timeline is judged by: its controls, images, tap, until, relevant, steps and a poll of its
+    /// own are refused with a note, and the rest stands.
+    func testAPolledDocumentHasNoControlsTapUntilOrPoll() throws {
+        let text = #"""
+        {"version": 1, "revision": 4, "tap": {"kind": "open"}, "until": "2099-01-01T00:00:00Z", "relevant": [{"place": "home"}],
+         "poll": {"url": "https://example.com/n"}, "relevance": 0.5,
+         "timeline": [{"at": "2099-01-01T00:00:00Z", "set": {"t": {"text": "later"}}}],
+         "families": {"systemSmall": {"kind": "vstack", "children": [
+           {"kind": "text", "text": "kept"},
+           {"kind": "button", "id": "go", "label": "Go", "action": {"kind": "open"}},
+           {"kind": "image", "name": "sky"}]}}}
+        """#
+        let reading = WidgetDocument.read(text, polled: true)
+        XCTAssertTrue(reading.readable)
+        let document = reading.document
+        XCTAssertNil(document.tap)
+        XCTAssertNil(document.until)
+        XCTAssertEqual(document.relevant, [])
+        XCTAssertNil(document.poll)
+        XCTAssertEqual(document.steps, [])
+        XCTAssertEqual(document.revision, 0)
+        XCTAssertEqual(document.relevance, 0.5)
+        XCTAssertEqual(document.controls, [:])
+        XCTAssertEqual(try children(tree(reading)).count, 1)
+        XCTAssertEqual(reading.notes, [
+            "tap is the slot's own, kept from the document set on it, and was not read",
+            "until is the slot's own, kept from the document set on it, and was not read",
+            "relevant is the slot's own, kept from the document set on it, and was not read",
+            "poll is the slot's own, kept from the document set on it, and was not read",
+            "timeline is not read in a polled document, which draws no steps of its own",
+            "revision is the app's to write, and was not read",
+            "families.systemSmall.children[1].kind is button, and a polled document draws no control, since a tap is judged against the slot's set document, so it was dropped",
+            "families.systemSmall.children[2].kind is image, and a polled document has no images of its own, so it was dropped",
+        ])
+        XCTAssertFalse(WidgetDocument.read(String(repeating: " ", count: WidgetDocument.byteLimit) + text, polled: true).readable,
+                       "a polled document past the budget was read")
+    }
+
     // MARK: The archive
 
     /// A row of nine gauges, the heaviest node short of a chart, as many rows as are asked for,
@@ -452,6 +538,119 @@ final class WidgetDocumentTests: XCTestCase {
         let again = WidgetDocument.read(reading.document.text, from: .store)
         XCTAssertEqual(again.notes, [])
         XCTAssertEqual(again.document.families, reading.document.families)
+    }
+
+    // MARK: A clock (#1041)
+
+    private func clock(_ reading: WidgetDocument.Reading) throws -> WidgetNode.Text.Clock? {
+        guard case .text(let text) = try tree(reading) else { XCTFail("not a text"); return nil }
+        return text.clock
+    }
+
+    /// A clock names a zone and a format, and is kept as it was read.
+    func testAClockIsReadAndKept() throws {
+        let reading = read(#"{"kind": "text", "text": "London", "clock": "Europe/London", "format": "h:mm a"}"#)
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(try clock(reading), .init(zone: TimeZone(identifier: "Europe/London")!, format: .hours12))
+        XCTAssertEqual(try text(reading).text, "London")
+        let again = WidgetDocument.read(reading.document.text, from: .store)
+        XCTAssertEqual(again.notes, [])
+        XCTAssertEqual(again.document.families, reading.document.families)
+        XCTAssertEqual(try clock(read(#"{"kind": "text", "clock": "UTC"}"#))?.format, .hours24, "HH:mm is the default")
+        // Names the system makes a zone of but does not list are zones too.
+        for zone in ["Asia/Kolkata", "Etc/UTC", "GMT"] {
+            let named = read(#"{"kind": "text", "clock": "\#(zone)"}"#)
+            XCTAssertEqual(named.notes, [], zone)
+            XCTAssertNotNil(try clock(named), zone)
+        }
+    }
+
+    /// A zone this system does not know is refused with the zone named, and the text keeps its
+    /// words; a bad format, a format with no clock and a date beside a clock each cost themselves.
+    func testABadClockCostsItselfAndNamesTheZone() throws {
+        for zone in [#""Europe/Lodnon""#, #""PST""#, #""""#, "4"] {
+            let reading = read(#"{"kind": "text", "text": "London", "clock": \#(zone), "format": "HH:mm"}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(zone): \(reading.notes)")
+            XCTAssertTrue(reading.notes.first?.contains("clock is") ?? false, "\(reading.notes)")
+            XCTAssertTrue(reading.notes.first?.contains("not a time zone this system knows") ?? false, "\(reading.notes)")
+            if zone.hasPrefix("\"") { XCTAssertTrue(reading.notes.first?.contains(zone) ?? false, "the note does not name \(zone): \(reading.notes)") }
+            XCTAssertNil(try clock(reading))
+            XCTAssertEqual(try text(reading).text, "London")
+        }
+        for format in [#""HH:mm:ss""#, #""h:mm:ss a""#, #""hh:mm""#, "24"] {
+            let reading = read(#"{"kind": "text", "clock": "Europe/London", "format": \#(format)}"#)
+            XCTAssertEqual(reading.notes.count, 1, "\(format): \(reading.notes)")
+            XCTAssertTrue(reading.notes.first?.contains("format is not one of HH:mm, H:mm, h:mm a, h:mm") ?? false, "\(reading.notes)")
+            XCTAssertEqual(try clock(reading)?.format, .hours24, format)
+        }
+        let alone = read(#"{"kind": "text", "text": "x", "format": "HH:mm"}"#)
+        XCTAssertEqual(alone.notes.count, 1, "\(alone.notes)")
+        XCTAssertTrue(alone.notes.first?.contains("format is a clock's") ?? false, "\(alone.notes)")
+        let both = read(#"{"kind": "text", "clock": "UTC", "date": "2026-12-14T20:07:00Z", "dateStyle": "time"}"#)
+        XCTAssertEqual(both.notes.count, 2, "\(both.notes)")
+        XCTAssertTrue(both.notes.contains { $0.contains("date is not read: this text was given a clock") }, "\(both.notes)")
+        XCTAssertTrue(both.notes.contains { $0.contains("dateStyle is not read") }, "\(both.notes)")
+        let long = read(#"{"kind": "text", "clock": "\#(String(repeating: "x", count: 200))\nnext"}"#)
+        XCTAssertEqual(long.notes.count, 1, "\(long.notes)")
+        XCTAssertFalse(long.notes[0].contains("\n"), "a zone's name split a note")
+        XCTAssertFalse(long.notes[0].contains(String(repeating: "x", count: 65)), "a zone's name past 64 characters was not cut")
+        XCTAssertNil(try text(both).date)
+        XCTAssertNotNil(try clock(both))
+        // A clock whose zone is not one still sets its date aside: the words are drawn alone.
+        let lost = read(#"{"kind": "text", "text": "London", "clock": "Europe/Lodnon", "date": "2027-01-01T00:00:00Z", "dateStyle": "time"}"#)
+        XCTAssertEqual(lost.notes.count, 3, "\(lost.notes)")
+        XCTAssertNil(try text(lost).date, "a bad clock's date is drawn beside its words")
+        XCTAssertNil(try clock(lost))
+        XCTAssertEqual(try text(lost).text, "London")
+        XCTAssertTrue(lost.notes.contains { $0.contains("date is not read: this text was given a clock") }, "\(lost.notes)")
+        XCTAssertTrue(lost.notes.contains { $0.contains("dateStyle is not read: this text was given a clock") }, "\(lost.notes)")
+        XCTAssertFalse(lost.notes.contains { $0.contains("this text is a clock") }, "a note says a bad clock is one: \(lost.notes)")
+    }
+
+    /// What a clock draws: the time in its zone, to the minute, across both of a zone's changes of
+    /// clock and in each format, never with seconds. With the zone dropped for the host's or
+    /// UTC, the London, Chicago and Melbourne rows fail; with HH drawn as H, 07:05 does.
+    func testAClockDrawsItsZonesTimeAcrossItsChanges() throws {
+        typealias Clock = WidgetNode.Text.Clock
+        let posix = Locale(identifier: "en_US_POSIX")
+        let moments = ISO8601DateFormatter()
+        let rows: [(String, Clock.Format, String, String)] = [
+            ("Europe/London", .hours24, "2027-03-28T00:59:00Z", "00:59"),
+            ("Europe/London", .hours24, "2027-03-28T01:00:00Z", "02:00"),
+            ("Europe/London", .hours24, "2027-10-31T00:59:00Z", "01:59"),
+            ("Europe/London", .hours24, "2027-10-31T01:00:00Z", "01:00"),
+            ("Europe/London", .hours24, "2027-06-01T06:05:30Z", "07:05"),
+            ("Europe/London", .hours24Short, "2027-06-01T06:05:30Z", "7:05"),
+            ("America/Chicago", .hours12, "2027-03-14T07:59:00Z", "1:59 AM"),
+            ("America/Chicago", .hours12, "2027-03-14T08:00:00Z", "3:00 AM"),
+            ("America/Chicago", .hours12Bare, "2027-06-01T18:30:00Z", "1:30"),
+            ("America/Chicago", .hours24, "2027-06-01T18:30:00Z", "13:30"),
+            ("Australia/Melbourne", .hours24, "2027-04-03T15:59:00Z", "02:59"),
+            ("Australia/Melbourne", .hours24, "2027-04-03T16:00:00Z", "02:00"),
+            ("UTC", .hours24, "2027-01-01T00:00:59Z", "00:00"),
+            ("Europe/London", .hours24, "2027-01-04T00:15:00Z", "00:15"),
+            ("Europe/London", .hours24Short, "2027-01-04T00:15:00Z", "0:15"),
+            ("Europe/London", .hours24Short, "2027-01-04T15:05:00Z", "15:05"),
+            ("Europe/London", .hours12, "2027-01-04T00:15:00Z", "12:15 AM"),
+            ("Europe/London", .hours12, "2027-01-04T12:15:00Z", "12:15 PM"),
+            ("Europe/London", .hours12Bare, "2027-01-04T00:15:00Z", "12:15"),
+            ("America/Chicago", .hours12, "2027-06-01T22:30:00Z", "5:30 PM"),
+        ]
+        for (zone, format, moment, expected) in rows {
+            let clock = Clock(zone: try XCTUnwrap(Clock.zone(zone)), format: format)
+            let drawn = clock.style(locale: posix).format(try XCTUnwrap(moments.date(from: moment)))
+            XCTAssertEqual(drawn, expected, "\(zone) \(format.rawValue) at \(moment)")
+            XCTAssertLessThanOrEqual(drawn.count, clock.widest(locale: posix).map(\.count).max() ?? 0, "\(drawn) is longer than the room it is given")
+            XCTAssertEqual(Set(clock.widest(locale: posix)).count, clock.widest(locale: posix).count, "\(format): a sample drawn twice")
+        }
+        // A day period is framed by both its readings: in British English "pm" draws wider than "am".
+        let british = Clock(zone: try XCTUnwrap(Clock.zone("Europe/London")), format: .hours12).widest(locale: Locale(identifier: "en_GB"))
+        XCTAssertEqual(british.count, 2, "\(british)")
+        XCTAssertTrue(british.contains { $0.contains("am") } && british.contains { $0.contains("pm") }, "\(british)")
+        for format in Clock.Format.allCases {
+            let drawn = Clock(zone: TimeZone(identifier: "UTC")!, format: format).style(locale: posix).format(Date(timeIntervalSince1970: 1_800_000_045))
+            XCTAssertEqual(drawn.filter { $0 == ":" }.count, 1, "\(format.rawValue) draws seconds: \(drawn)")
+        }
     }
 
     func testShapesAreReadAndKept() throws {

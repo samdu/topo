@@ -28,7 +28,10 @@ import TopoIdentity
 /// - `_taps.jsonl`, the last actions taken: time, slot, control, revision, kind and status, and
 ///   never an argument or a word a tool said;
 /// - `_notice-taps.jsonl`, the last presses of a notice's buttons and its dismissals: time, notice,
-///   button, kind and status, and never a title or a body (`NoticeTaps`).
+///   button, kind and status, and never a title or a body (`NoticeTaps`);
+/// - `_polls.json`, each polled slot's last fetch: its URL, when it was tried, how it ended, and
+///   the document it last fetched whole with the reader's notes and when and from where it came
+///   (`SlotPoll`). The phone's alone: the extension fetches, and the hub and the watch keep none.
 ///
 /// Every write is one atomic replace under an `NSFileCoordinator` write, and every read is under a
 /// coordinated read, so the extension never reads half a document. The files are
@@ -71,6 +74,7 @@ struct SurfaceStore: Sendable {
     var noticeTapsURL: URL { folder.appendingPathComponent("_notice-taps.jsonl") }
     var revisionsURL: URL { folder.appendingPathComponent("_revisions.json") }
     var outcomesURL: URL { folder.appendingPathComponent("_outcomes.json") }
+    var pollsURL: URL { folder.appendingPathComponent("_polls.json") }
 
     // MARK: Coordination
 
@@ -126,7 +130,7 @@ struct SurfaceStore: Sendable {
         guard WidgetDocument.isSlot(slot) else { throw CocoaError(.fileWriteInvalidFileName) }
         var kept = document
         kept.revision = try nextRevision(slot: slot, above: read(slot: slot)?.document.revision ?? 0)
-        try coordinatedWrite(url(slot: slot)) { _ in Data(kept.text.utf8) }
+        try changingSlot(slot) { _ in Data(kept.text.utf8) }
         return kept.revision
     }
 
@@ -134,7 +138,7 @@ struct SurfaceStore: Sendable {
     /// this copy at the record's revision (`keep(record:)`).
     func keep(_ document: WidgetDocument, slot: String) throws {
         guard WidgetDocument.isSlot(slot) else { throw CocoaError(.fileWriteInvalidFileName) }
-        try coordinatedWrite(url(slot: slot)) { _ in Data(document.text.utf8) }
+        try changingSlot(slot) { _ in Data(document.text.utf8) }
     }
 
     /// The slot's images made exactly `images`: each written, and any other taken away.
@@ -217,13 +221,172 @@ struct SurfaceStore: Sendable {
 
     func notesURL(slot: String) -> URL { folder.appendingPathComponent("\(slot).notes") }
 
-    /// Takes a slot away, its images and its notes with it.
+    /// Takes a slot away, its images, its notes and what its poll fetched with it.
+    /// What the poll fetched goes first, so a removal stopped part-way never leaves it for a later
+    /// slot of the same name to draw, and again with the document under one write, so a try
+    /// marked between the two keeps nothing either.
     func remove(slot: String) throws {
-        try coordinatedWrite(url(slot: slot)) { _ in nil }
+        try forgetPoll(slot: slot)
+        try changingSlot(slot) { _ in nil }
         try coordinatedWrite(notesURL(slot: slot)) { _ in nil }
         if FileManager.default.fileExists(atPath: images(slot: slot).path) {
             try FileManager.default.removeItem(at: images(slot: slot))
         }
+    }
+
+    // MARK: Polls
+
+    /// A polled slot's last fetch, as `_polls.json` keeps it, with the document it last fetched
+    /// whole: one file, so the document and the URL and the try it came from are written together.
+    struct PollRecord: Codable, Equatable, Sendable {
+        /// The URL last tried.
+        var url: String
+        /// When it was last tried, marked before the request is made.
+        var attempted: Date
+        /// How the last try ended: `ok`, or why it failed in a few fixed words (`URLFetch.Failure`'s,
+        /// or the reader's); nil while it has not ended, or never did.
+        var result: String?
+        /// The document last fetched whole, as the app kept it, what the reader said of it, and
+        /// when and from which URL it was fetched.
+        var good: Date?
+        var goodURL: String?
+        var document: String?
+        var notes: [String]?
+        /// The slot's poll changed since the last try was marked: what that try fetches is not
+        /// kept, and the next ask fetches again.
+        var overtaken: Bool?
+
+        static let ok = "ok"
+    }
+
+    func polls() -> [String: PollRecord] {
+        guard let data = coordinatedRead(pollsURL) else { return [:] }
+        return (try? JSONDecoder().decode([String: PollRecord].self, from: data)) ?? [:]
+    }
+
+    /// `change` is handed the records and changes them, under one coordinated write of
+    /// `_polls.json`; a file that cannot be read is begun afresh, since it holds no counter, only
+    /// what the next fetch says again.
+    private func changingPolls(_ change: (inout [String: PollRecord]) throws -> Void) throws {
+        try coordinatedWrite(pollsURL) { data in
+            var records = data.flatMap { try? JSONDecoder().decode([String: PollRecord].self, from: $0) } ?? [:]
+            try change(&records)
+            return records.isEmpty ? nil : try JSONEncoder().encode(records)
+        }
+    }
+
+    /// The slot's document changed by `change` (handed what is kept, answering what to keep, nil
+    /// to take it away) inside the write of `_polls.json`, for every write that may change its
+    /// poll (a toggle's flip, `setting`, changes none), so no try of the slot's poll is marked
+    /// or kept between the two: a slot taken away, or written where none was, keeps no poll
+    /// record, and a slot whose poll changed has its last try overtaken. `_polls.json` is always
+    /// taken before a slot's document, never inside its write.
+    private func changingSlot(_ slot: String, _ change: (Data?) throws -> Data?) throws {
+        func poll(_ data: Data) -> WidgetPoll? { WidgetDocument.read(String(decoding: data, as: UTF8.self), from: .store).document.poll }
+        try changingPolls { records in
+            var (was, now): (Data?, Data?) = (nil, nil)
+            try coordinatedWrite(url(slot: slot)) { data in
+                was = data
+                now = try change(data)
+                return now
+            }
+            guard records[slot] != nil else { return }
+            if let was, let now {
+                if poll(was) != poll(now) { records[slot]?.overtaken = true }
+            } else {
+                records[slot] = nil
+            }
+        }
+    }
+
+    /// Marks a try of `url` for `slot` at `now`, before it is made, when the slot still polls `url`
+    /// and one is due: none was made of this URL, the poll changed since the last, or the last was
+    /// `every` minutes ago or more. Answers whether it marked
+    /// one, so of two asks inside the interval one fetches and a try that never ended (the
+    /// extension stopped mid-fetch) is not made again at every ask.
+    func markPoll(slot: String, url: String, every: Int, at now: Date) throws -> Bool {
+        var marked = false
+        try changingPolls { records in
+            guard read(slot: slot)?.document.poll?.url == url else { return }
+            var record = records[slot] ?? PollRecord(url: url, attempted: .distantPast)
+            let due = record.url != url || record.overtaken == true
+                || now >= record.attempted.addingTimeInterval(TimeInterval(every * 60)) || now < record.attempted
+            guard due else { return }
+            record.url = url
+            record.attempted = now
+            record.result = nil
+            record.overtaken = nil
+            records[slot] = record
+            marked = true
+        }
+        return marked
+    }
+
+    /// The try of `url` marked at `attempted` ended with `result`, when it is still the slot's last.
+    func endPoll(slot: String, url: String, attempted: Date, result: String) throws {
+        try changingPolls { records in
+            guard var record = records[slot], record.url == url, record.attempted == attempted else { return }
+            record.result = result
+            records[slot] = record
+        }
+    }
+
+    /// Keeps `document`, fetched from `url` by the try marked at `attempted`, as the slot's
+    /// polled document, with `notes`, in the same write as its URL and time: only while that try
+    /// is still the slot's last, no change of the poll overtook it, and the slot still polls `url`,
+    /// all checked under the write, so a fetch a clear, a sign-out or another poll overtook keeps nothing, and a slow fetch landing
+    /// after the poll moved away and back is not kept as the newer try's. Answers whether it was kept.
+    func keepPolled(_ document: WidgetDocument, notes: [String], slot: String, url: String, attempted: Date) throws -> Bool {
+        var kept = false
+        try changingPolls { records in
+            guard var record = records[slot], record.url == url, record.attempted == attempted,
+                  record.overtaken != true,
+                  read(slot: slot)?.document.poll?.url == url else { return }
+            record.result = PollRecord.ok
+            record.good = attempted
+            record.goodURL = url
+            record.document = document.text
+            record.notes = notes
+            records[slot] = record
+            kept = true
+        }
+        return kept
+    }
+
+    /// The document the slot's poll of `url` last fetched, and when: nil when none was kept from
+    /// that URL.
+    func polled(slot: String, url: String) -> (document: WidgetDocument, fetched: Date)? {
+        guard let record = polls()[slot], record.goodURL == url, let fetched = record.good, let text = record.document else { return nil }
+        let reading = WidgetDocument.read(text, from: .store, polled: true)
+        return reading.readable ? (reading.document, fetched) : nil
+    }
+
+    /// What the reader said of the slot's polled document.
+    func polledNotes(slot: String) -> [String] { polls()[slot]?.notes ?? [] }
+
+    /// The slot's poll record, and the document it kept, taken away.
+    func forgetPoll(slot: String) throws {
+        guard FileManager.default.fileExists(atPath: pollsURL.path) else { return }
+        try changingPolls { $0[slot] = nil }
+    }
+
+    /// The slot's poll set to `poll`, or taken away with nil, on its document as it is, at its
+    /// revision, under one coordinated write: what changed is where its drawing comes from, not
+    /// its design, so a tap drawn at that revision still lands. Answers false when the slot holds
+    /// no document this reader takes.
+    func setPoll(_ poll: WidgetPoll?, slot: String) throws -> Bool {
+        guard WidgetDocument.isSlot(slot) else { return false }
+        var set = false
+        try changingSlot(slot) { data in
+            guard let data else { return nil }
+            let reading = WidgetDocument.read(String(decoding: data, as: UTF8.self), from: .store)
+            guard reading.readable else { return data }
+            var document = reading.document
+            document.poll = poll
+            set = true
+            return Data(document.text.utf8)
+        }
+        return set
     }
 
     /// Everything, the default and the pending taps included: what a sign-out leaves.
@@ -231,7 +394,7 @@ struct SurfaceStore: Sendable {
     /// counter file that cannot be read is left as it is, and writes go on failing closed.
     func removeEverything() throws {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        for name in names where name != revisionsURL.lastPathComponent {
+        for name in names where name != revisionsURL.lastPathComponent && name != pollsURL.lastPathComponent {
             var error: NSError?
             var thrown: Error?
             NSFileCoordinator().coordinate(writingItemAt: folder.appendingPathComponent(name), options: .forDeleting, error: &error) { url in
@@ -240,6 +403,10 @@ struct SurfaceStore: Sendable {
             if let error { throw error }
             if let thrown { throw thrown }
         }
+        // `_polls.json` goes after every slot, whether or not it was there when the folder was
+        // listed: a try marked while its slot was still there may have made it since, and with
+        // every slot gone no try is marked or kept again.
+        if FileManager.default.fileExists(atPath: pollsURL.path) { try coordinatedWrite(pollsURL) { _ in nil } }
         guard names.contains(revisionsURL.lastPathComponent) else { return }
         try coordinatedWrite(revisionsURL) { data in
             guard let data, let revisions = try? JSONDecoder().decode([String: Int].self, from: data) else { return data }
