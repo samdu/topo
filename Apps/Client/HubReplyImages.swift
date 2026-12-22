@@ -172,10 +172,11 @@ final class HubReplyImages {
     /// Whether a reply made at `at` is past the time its pictures stand.
     func pastRetention(_ at: Date) -> Bool { now().timeIntervalSince(at) > Self.retention }
 
-    /// A login has ended: nothing taken under it is kept.
+    /// A login has ended: nothing taken under it is kept, as fetched or as decoded to draw.
     func forget() {
         kinds = [:]
         pictures.removeAllObjects()
         firstAsked = [:]
+        ReplyImage.forgetDecoded()
     }
 }

@@ -60,9 +60,12 @@
 # counts it, purgeable space included), a lid that is open and, for `topo_unit` on a Mac
 # whose disk is encrypted, this user's session on the screen and unlocked; of `scripts` alone
 # it asks jq, node, a python3 that runs and the lid. It makes, builds and boots nothing. validate-and-push.sh asks it of a Mac other than buddybox before it runs
-# a suite there, and `topo_ui` and `topo_ui:mic` are refused on any Mac they are asked of this way: the
-# audio lane installs a driver and takes the Mac's default input and output. `topo_ui:quiet`
-# is asked what `topo_unit` is.
+# a suite there. `topo_ui` whole is refused on any Mac it is asked of this way, which is sent its
+# parts instead. `topo_ui:quiet` is asked what `topo_unit` is, and `topo_ui:mic` that too and what
+# the Mac's person prepares for it (mic_prepared): BlackHole among its inputs and SwitchAudioSource,
+# since the audio lane installs nothing there, and the tmux session MIC_SESSION holding the
+# microphone grant. A lack of that preparation exits 3, which a run takes as that Mac's answer
+# for the rest of it; any other lack exits 1.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -95,6 +98,13 @@ SUITES=(topo_unit topo_ui others scripts)
 # The class the audio lane exists for, and the order everything asked for runs in: the parts of
 # `topo_ui` are suites by their own names.
 MIC_CLASS="TopoUITests/MicrophonePressTests"
+# What a lent Mac's person prepares for that class (mic_prepared): the loopback device the audio
+# lane pins, and the tmux session holding the microphone grant that scripts/validate-and-push.sh
+# starts the part in there. The grant is AVCaptureDevice's authorization status for audio, which
+# asking never prompts for or changes: 3 is authorized.
+MIC_DEVICE="BlackHole 2ch"
+MIC_SESSION="topo-mic"
+MIC_GRANT_JS='ObjC.import("Foundation"); $.NSBundle.bundleWithPath("/System/Library/Frameworks/AVFoundation.framework").load; ObjC.unwrap($.NSClassFromString("AVCaptureDevice").authorizationStatusForMediaType("soun"))'
 ORDER=(topo_unit topo_ui:quiet topo_ui topo_ui:mic others scripts)
 # What --check asks of the disk for each suite, as Finder counts it: a runtime's simulators, a
 # DerivedData, the package state and the pinned downloads are most of a suite's peak. Measured
@@ -220,12 +230,33 @@ has_simulator() {
     '[.devices[$rt] // [] | .[] | select(.name | startswith($p))] | length > 0' >/dev/null 2>&1
 }
 
+# mic_prepared — whether this Mac has what its person prepares for the microphone part, which a
+# run asks nothing to install on a lent Mac: BlackHole among its audio inputs and SwitchAudioSource,
+# so the audio lane installs nothing and restarts no coreaudiod, and the tmux session MIC_SESSION,
+# started from Terminal in the desktop session, holding the microphone grant (3), asked from inside
+# that session, since a shell started over ssh never holds it.
+mic_prepared() {
+  local ready=0 inputs grant
+  if ! inputs="$(SwitchAudioSource -a -t input 2>/dev/null)"; then
+    err "SwitchAudioSource is not installed or lists no inputs, and the microphone part installs nothing on a lent Mac: its person runs \`brew install switchaudio-osx\` (docs/simulator.md, *A lent Mac's microphone*)."; ready=1
+  elif ! grep -x "$MIC_DEVICE" <<<"$inputs" >/dev/null; then
+    err "$MIC_DEVICE is not among this Mac's audio inputs, and the microphone part installs nothing on a lent Mac: its person runs \`brew install blackhole-2ch\` (docs/simulator.md, *A lent Mac's microphone*)."; ready=1
+  fi
+  if ! tmux has-session -t "=$MIC_SESSION" 2>/dev/null; then
+    err "no tmux session $MIC_SESSION is running for $(id -un): the microphone part runs in one its person starts from Terminal in this Mac's desktop session, which holds the microphone grant (docs/simulator.md, *A lent Mac's microphone*)."; ready=1
+  else
+    grant="$(tmux run-shell -t "=$MIC_SESSION" "osascript -l JavaScript -e '$MIC_GRANT_JS'" 2>/dev/null || true)"
+    [ "$grant" = 3 ] || { err "the tmux session $MIC_SESSION holds no microphone grant (auth=${grant:-unread}): it was started over ssh, or from a Terminal not granted the microphone; its person starts it again from Terminal in the desktop session (docs/simulator.md, *A lent Mac's microphone*)."; ready=1; }
+  fi
+  return "$ready"
+}
+
 # Whether anything asked for builds or boots: `scripts` alone does neither.
 builds=no
 for suite in "${asked[@]}"; do [ "$suite" = scripts ] || builds=yes; done
 
 if [ "$check" = yes ]; then
-  lacks=0
+  lacks=0 unprepared=0
   command -v jq >/dev/null || { err "jq is not installed."; lacks=1; }
   # What the scripts' tests run under beside bash: review-prompt's runs a workflow step's
   # script under node, and the janitor's is python, which on a Mac with no developer tools is
@@ -257,7 +288,8 @@ if [ "$check" = yes ] && [ "$builds" = yes ]; then
   for suite in "${asked[@]}"; do
     case "$suite" in
       others) has_simulator "$WATCHOS_SIMULATOR_RUNTIME" "Apple Watch" || { err "no Apple Watch simulator of $WATCHOS_SIMULATOR_RUNTIME on this Mac."; lacks=1; } ;;
-      topo_ui | topo_ui:mic) err "$suite runs on buddybox alone (topo_ui:quiet runs on any Mac): its audio lane installs a driver and takes the Mac's default input and output."; lacks=1 ;;
+      topo_ui) err "topo_ui runs whole on buddybox alone: a lent Mac is sent its parts, topo_ui:quiet and topo_ui:mic."; lacks=1 ;;
+      topo_ui:mic) mic_prepared || { lacks=1; unprepared=1; } ;;
     esac
   done
   stamp="Packages/TopoUserland/Frameworks/TopoIsh.xcframework/.inputs"
@@ -301,7 +333,7 @@ if [ "$check" = yes ]; then
   # locked, and the app asks that of files in the simulator's home, under TopoTests and under
   # the UI tests alike.
   case " ${asked[*]} " in
-    *" topo_unit "* | *" topo_ui:quiet "*)
+    *" topo_unit "* | *" topo_ui:quiet "* | *" topo_ui:mic "*)
       # The session of the user the suite runs as, by name: open when it is the one on the
       # screen and not locked. Another user's, or the login window's, is not this one's.
       sessions="$(ioreg -n Root -d1 2>/dev/null | tr '}' '\n' || true)"
@@ -313,11 +345,14 @@ if [ "$check" = yes ]; then
         *) open=no ;;
       esac
       if [ "$open" = no ]; then
-        case "$vault" in *"FileVault is On"*) err "this Mac's disk is encrypted and the session of $(id -un) is locked, or is not the one on the screen: no file can be given complete protection until it is unlocked, and topo_unit and topo_ui:quiet ask for that."; lacks=1 ;; esac
+        case "$vault" in *"FileVault is On"*) err "this Mac's disk is encrypted and the session of $(id -un) is locked, or is not the one on the screen: no file can be given complete protection until it is unlocked, and topo_unit and topo_ui's parts ask for that."; lacks=1 ;; esac
       fi
       ;;
   esac
   [ "$lacks" = 0 ] && echo "this Mac can run ${asked[*]}."
+  # 3 is a lack only the Mac's person mends, preparing it for the microphone part, which a run
+  # does not ask of that Mac again; 1 is any other, asked again later.
+  [ "$unprepared" = 0 ] || exit 3
   exit "$lacks"
 fi
 
@@ -765,6 +800,17 @@ quiet_models() {
   [ "$status" = 1 ] || echo "No ear or voice model in the app's data container."
   return "$status"
 }
+# simulator_mic_prompted <since> — whether macOS asked on this Mac's screen, since then, whether
+# the Simulator may use the microphone, and says so when it did. Nobody answers that on a lent
+# Mac, and the simulator's audio waits on the answer until the app's audio call times out, so
+# every press test reads as a crash; a Mac whose person allowed it once is never asked again.
+simulator_mic_prompted() {
+  local said
+  said="$(bounded 120 log show --style compact --start "$1" --predicate 'process == "tccd" AND eventMessage CONTAINS "AUTHREQ_PROMPTING" AND eventMessage CONTAINS "kTCCServiceMicrophone" AND eventMessage CONTAINS "SimulatorTrampoline"' 2>/dev/null || true)"
+  grep -q "AUTHREQ_PROMPTING" <<<"$said" || return 1
+  err "macOS asked on this Mac's screen whether the Simulator (com.apple.CoreSimulator.SimulatorTrampoline) may use the microphone, and the press tests waited on the answer: this Mac's person allows it, once (docs/simulator.md, *A lent Mac's microphone*)."
+}
+
 # suite_topo_ui <whole|quiet|mic>
 suite_topo_ui() {
   local part="$1" status=0 udid models="" lane_status name=Topo-ui
@@ -863,12 +909,15 @@ suite_topo_ui() {
     local runner=(TEST_RUNNER_TOPO_QUIET_LANE=1)
     [ "$part" = quiet ] || runner=(TEST_RUNNER_TOPO_UITEST_AUDIO_INPUT=1 TEST_RUNNER_TOPO_UITEST_PRIVACY_RESET=1)
     [ -z "$models" ] || runner+=("TEST_RUNNER_TOPO_UITEST_EAR_MODELS=$models")
+    local tests_began
+    tests_began="$(date '+%Y-%m-%d %H:%M:%S')"
     run "$RESULTS/$name.log" bounded 3600 env ${runner[@]+"${runner[@]}"} xcodebuild test-without-building \
       -project Topo.xcodeproj -scheme Topo "${PACKAGES[@]}" \
       -destination "platform=iOS Simulator,id=$udid" \
       "${NO_DIAGNOSE[@]}" \
       "${select[@]}" \
       -resultBundlePath "$RESULTS/$name.xcresult" || ui_status=1
+    [ "$part" = quiet ] || [ "$ui_status" = 0 ] || simulator_mic_prompted "$tests_began" || true
     if [ "$part" = quiet ]; then
       say "No ear or voice model fetched (the app's data container)"
       quiet_models "$udid" || ui_status=1

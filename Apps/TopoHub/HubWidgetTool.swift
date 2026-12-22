@@ -60,6 +60,11 @@ struct HubWidgetTool: Tool {
                                                  what the reader said of it here, and whether its record is behind
         topo widget set SLOT JSON                write a slot's document, replacing what it held (status 6 with the notes
                                                  when part of it was refused and the rest kept, 2 when none of it could be read)
+        topo widget set SLOT JSON --poll URL [--every MINUTES]
+                                                 the same, the slot drawing what URL answers, fetched by the phone
+        topo widget poll SLOT URL [--every MINUTES]
+                                                 the slot draws what URL answers, its document kept for tap and until
+        topo widget poll SLOT off                the slot draws its own document again
         topo widget image SLOT NAME PATH         copy a PNG, JPEG or HEIC at the full path PATH on this Mac into the slot,
                                                  for an image node named NAME: at most \(WidgetSlotEdits.imageBytes / 1024) KB, \(WidgetSlotEdits.imagePixels) px on its long side,
                                                  \(WidgetDocument.imageLimit) a slot
@@ -75,6 +80,7 @@ struct HubWidgetTool: Tool {
         the phone. A slot is the person's whichever device wrote it, so this Mac writes over what the
         phone wrote and the phone over what this Mac wrote, the later write standing; a toggle tapped on
         the phone keeps its state in the slot. Taps are the phone's: topo --device iphone widget taps.
+        A poll is fetched by the phone, which keeps how each fetch went: topo --device iphone widget.
 
         \(WidgetSlotEdits.guide)
         """
@@ -88,14 +94,23 @@ struct HubWidgetTool: Tool {
             let whole = await follow()
             let listing = await list()
             return whole ? .ok(listing) : .failed("topo: \(Self.unread), so this is this Mac's copy as last read:\n" + listing)
-        case ("set", 3):
+        case ("set", _), ("poll", _):
+            guard let call = WidgetSlotEdits.Call(arguments) else {
+                return .usage("topo: widget \(arguments[0]) takes \(arguments[0] == "set" ? "SLOT JSON [--poll URL [--every MINUTES]]" : "SLOT URL [--every MINUTES], or SLOT off")\n\n\(usage)\n")
+            }
             let whole = await follow()
             guard !Task.isCancelled else { return PhoneTool.late }
-            // A new slot is judged against the limit, over the person's slots: not over a copy the
-            // records could not be read into.
-            if !whole, !store.slots().contains(arguments[1]) { return .failed("topo: \(Self.unread), so the limit cannot be judged; nothing was written\n") }
-            let reply = await edits.set(arguments[1], arguments[2]) { Self.judge($0) }
-            return await sent(reply, slots: [arguments[1]])
+            switch call {
+            case .set(let slot, let text, let poll):
+                // A new slot is judged against the limit, over the person's slots: not over a copy
+                // the records could not be read into.
+                if !whole, !store.slots().contains(slot) { return .failed("topo: \(Self.unread), so the limit cannot be judged; nothing was written\n") }
+                let reply = await edits.set(slot, text, poll: poll) { Self.judge($0) }
+                return await sent(reply, slots: [slot])
+            case .poll(let slot, let poll):
+                let reply = await edits.poll(slot, poll)
+                return await sent(reply, slots: [slot])
+            }
         case ("image", 4):
             await follow()
             guard !Task.isCancelled else { return PhoneTool.late }
@@ -118,7 +133,7 @@ struct HubWidgetTool: Tool {
             let reply = await edits.clear(slot)
             return await sent(reply, slots: slots)
         default:
-            return .usage("topo: widget takes nothing, set, preview, image, clear or example\n\n\(usage)\n")
+            return .usage("topo: widget takes nothing, set, preview, poll, image, clear or example\n\n\(usage)\n")
         }
     }
 

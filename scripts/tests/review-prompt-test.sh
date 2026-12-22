@@ -30,7 +30,10 @@
 #   - otherwise the newest verdict is quoted verbatim inside its fence, and the change since is
 #     exactly the two fix commits, each with its patch: never the base's advances, the merge that
 #     brought one into the branch, the merge ref, or the reviewed commit;
-#   - text in the verdict cannot close its fence, and both bounds truncate with a marker;
+#   - a change since over the bound is not shown: the re-review carries the PR's whole diff as a first
+#     review does, with the previous verdict, asks for each earlier finding's state, and leaves out
+#     the rule that scopes it to the fix; one at the bound is shown whole;
+#   - text in the verdict cannot close its fence, and the verdict's bound truncates with a marker;
 #   - a re-review, from round 2, is scoped to the fix: a finding in code the change since does not
 #     touch does not block, and the prompt no longer asks for a whole-PR reread; a round-1 review
 #     carries no such rule;
@@ -174,7 +177,7 @@ import sys
 t = open(sys.argv[1]).read()
 if "\n----- THE CHANGE -----\n" not in t: sys.exit(0)
 t = t.split("\n----- THE CHANGE -----\n", 1)[1]
-for end in ("\n----- PREVIOUS REVIEW AND THE CHANGE SINCE -----", "\n----- REVIEW ROUND "):
+for end in ("\n----- PREVIOUS REVIEW AND THE CHANGE SINCE -----", "\n----- PREVIOUS REVIEW -----", "\n----- REVIEW ROUND "):
     t = t.split(end)[0]
 sys.stdout.write(t)' "$work/$1.out"
 }
@@ -245,11 +248,11 @@ scoped_is() {
   elif [ "$want" = yes ] && [ -n "$missing" ]; then
     fail "$name: the fix-round scoping rule is missing:$missing"
   elif [ "$want" = no ] && [ -n "$present" ]; then
-    fail "$name: carries the fix-round scoping rule in round 1:$present"
+    fail "$name: carries the fix-round scoping rule:$present"
   elif [ "$want" = yes ]; then
     ok "$name: scoped to the fix, every clause of the rule"
   else
-    ok "$name: no fix-round scoping in round 1"
+    ok "$name: no fix-round scoping"
   fi
 }
 
@@ -704,14 +707,104 @@ else
   fail "hostile: the verdict's own text closed the fence"
 fi
 
-run bounded "$work/rereview.json" REVIEW_DIFF_LIMIT=200 REVIEW_VERDICT_LIMIT=60
+run bounded "$work/rereview.json" REVIEW_VERDICT_LIMIT=60
 if [ "$(cat "$work/bounded.status")" = 0 ] \
-  && section bounded "CHANGE SINCE" | grep -q "^\[\.\.\. truncated: 200 of [0-9]* bytes shown" \
   && section bounded "PREVIOUS VERDICT" | grep -q "^\[\.\.\. truncated: 60 of [0-9]* bytes shown" \
-  && [ "$(section bounded "CHANGE SINCE" | sed '$d' | wc -c | tr -d ' ')" -le 201 ]; then
-  ok "bounded: the verdict and the change since are cut at their bounds with a marker"
+  && [ "$(section bounded "PREVIOUS VERDICT" | sed '$d' | wc -c | tr -d ' ')" -le 61 ]; then
+  ok "bounded: the verdict is cut at its bound with a marker"
 else
-  fail "bounded: not truncated as bounded (status $(cat "$work/bounded.status"))"
+  fail "bounded: the verdict is not truncated as bounded (status $(cat "$work/bounded.status"))"
+fi
+
+# --- a change since over the bound ------------------------------------------------------------
+
+# The shape that reaches it: the PR merged another PR's branch, which then landed on the base as one
+# squashed commit. The other PR's commits are the branch's own, and none of their change is in the
+# PR's diff.
+git_ -C "$dev" checkout -q -b other main
+for i in 1 2 3; do
+  seq -f "the other PR, commit $i, line %g" 40 >> "$dev/other.txt"
+  git_ -C "$dev" add -A && git_ -C "$dev" commit -qm "The other PR, commit $i"
+done
+git_ -C "$dev" checkout -q -b stacked "$head"
+git_ -C "$dev" merge -q --no-ff -m "Merge the other PR into the PR" other
+git_ -C "$dev" checkout -q main
+git_ -C "$dev" merge -q --squash other >/dev/null && git_ -C "$dev" commit -qm "The other PR (#8)"
+git_ -C "$dev" push -q origin main
+stacked_base="$(git -C "$dev" rev-parse HEAD)"
+git_ -C "$dev" checkout -q stacked
+git_ -C "$dev" merge -q --no-ff -m "Merge the base, the other PR landed" main
+git_ -C "$dev" push -q origin stacked:refs/pull/9/head
+stacked_head="$(git -C "$dev" rev-parse HEAD)"
+whole="$(git -C "$dev" diff --no-renames --no-color "$stacked_base" "$stacked_head" | wc -c | tr -d ' ')"
+
+# over_limit <case> <pages> <round or empty> — the whole-diff re-review: it opens as a first review
+# does, and carries the diff, the previous verdict and the instructions for both, and no commit since.
+over_limit() {
+  local name="$1" round="$3" diff flat commit since=""
+  run "$name" "$2" HEAD_SHA="$stacked_head" BASE_SHA="$stacked_base" REVIEW_DIFF_LIMIT="$whole"
+  diff="$(section "$name" DIFF)"
+  flat="$(tr '\n' ' ' < "$work/$name.out" | tr -s ' ')"
+  if [ "$(cat "$work/$name.status")" != 0 ]; then
+    fail "$name: exited $(cat "$work/$name.status"): $(cat "$work/$name.err")"
+  elif [ "$(grep -c '^diff --git' <<<"$diff")" != 2 ] || ! grep -qx -- "+feature, fixed" <<<"$diff" \
+    || ! grep -qx -- "+the second fix" <<<"$diff" || grep -q "did not fit" "$work/$name.out"; then
+    fail "$name: does not carry the PR's whole diff: $(head -c 600 <<<"$diff")"
+  else
+    ok "$name: carries the PR's whole diff"
+  fi
+  if cmp -s "$expected_first" <(before_round "$name"); then
+    ok "$name: opens with the instructions and the description, unchanged"
+  else
+    fail "$name: does not open as a first review does"
+  fi
+  # No commit since, by its SHA (short or whole) or its subject, and none of the other PR's text.
+  while read -r commit; do
+    ! grep -qF -- "$(git -C "$dev" rev-parse --short "$commit")" <<<"$(sed "s/$stacked_head//g" "$work/$name.out")" || since="$since $commit"
+    ! grep -qF -- "$(git -C "$dev" log -1 --format=%s "$commit")" "$work/$name.out" || since="$since $commit"
+  done < <(git -C "$dev" rev-list "$stacked_head" --not "$reviewed" "$stacked_base")
+  if [ -n "$since" ] || grep -q "the other PR, commit\|BEGIN CHANGE SINCE\|The PR's own commits since" "$work/$name.out"; then
+    fail "$name: carries the commits since, whole or cut:$since"
+  else
+    ok "$name: carries none of the commits since"
+  fi
+  if [ "$(section "$name" "PREVIOUS VERDICT")" = "$body" ] \
+    && grep -qF -- "First, verify each finding of the previous verdict against the PR's change and the checkout." <<<"$flat" \
+    && grep -qF -- "whether it is closed (the code no longer has the defect), still open (cite why, with \`path:line\`), or moot (the code it was about is gone" <<<"$flat" \
+    && grep -qF -- "one short line per earlier finding" <<<"$flat" \
+    && grep -qF -- "one still open blocks by the ordinary rule" <<<"$flat" \
+    && grep -qF -- "\`git diff $reviewed $stacked_head -- <path>\` answers it" <<<"$flat"; then
+    ok "$name: carries the previous verdict, asks for each earlier finding's state, and says how to see the change since"
+  else
+    fail "$name: the previous verdict or the instruction to verify its findings is missing"
+  fi
+  if grep -qF -- "Every file in that list is part of what you review." <<<"$flat" \
+    && grep -qF -- "Then review the PR's whole change as a first review does. \`complete\` means you read that change whole" <<<"$flat" \
+    && ! grep -qF -- "you read the change since whole" <<<"$flat"; then
+    ok "$name: the whole change is its to review, and complete means that change read whole"
+  else
+    fail "$name: complete, or what it reviews, is not the whole change"
+  fi
+  scoped_is "$name" no
+  round_is "$name" "$round"
+  if grep -q "over $whole, so it carries the PR's whole diff" "$work/$name.err"; then
+    ok "$name: says on stderr why"
+  else
+    fail "$name: stderr does not say why: $(cat "$work/$name.err")"
+  fi
+}
+over_limit over-second "$work/second.json" ""
+over_limit over-third "$work/rereview.json" 3
+
+# At the bound to the byte the change since is shown whole; one byte under it, it is not.
+since_bytes="$(wc -c < "$expected_since" | tr -d ' ')"
+run at-limit "$work/second.json" REVIEW_DIFF_LIMIT="$since_bytes"
+run past-limit "$work/second.json" REVIEW_DIFF_LIMIT="$((since_bytes - 1))"
+if diff -q "$expected_since" <(section at-limit "CHANGE SINCE") >/dev/null \
+  && ! grep -q "BEGIN CHANGE SINCE" "$work/past-limit.out" && grep -q "BEGIN DIFF" "$work/past-limit.out"; then
+  ok "at-limit: a change since at the bound is shown whole, and one a byte over gives way to the whole diff"
+else
+  fail "at-limit: the bound is not where the whole diff takes over"
 fi
 
 if [ "$failures" -gt 0 ]; then

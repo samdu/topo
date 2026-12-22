@@ -348,15 +348,21 @@ final class HubReplyImagesTests: XCTestCase {
     }
 
     func testALoginsEndKeepsNothing() async throws {
-        try await save(Self.png(4), path: "a.png")
+        let png = Self.png(4)
+        try await save(png, path: "a.png")
         let holding = HoldingDatabase(db)
         let images = images(over: holding)
         _ = await images.writer(of: origin(mac).ref)
         XCTAssertEqual(images.known(origin(mac).ref), .mac)
         _ = await images.fetch(nonce: nonce, path: "a.png")
         XCTAssertNotNil(images.kept(nonce: nonce, path: "a.png"))
+        guard case .picture = await ReplyImage.fromWriter("a.png", origin: origin(mac), hub: images)?.drawn else {
+            return XCTFail("the picture was not drawn")
+        }
+        XCTAssertTrue(ReplyImage.keepsDecoded(png))
         await SigningOut.now(login)
         XCTAssertNil(images.kept(nonce: nonce, path: "a.png"), "a picture outlived the login")
+        XCTAssertFalse(ReplyImage.keepsDecoded(png), "a decoded picture outlived the login")
         XCTAssertNil(images.known(origin(mac).ref), "a writer's kind outlived the login")
         // A fetch under way when the login ends keeps nothing when it lands.
         login.began()

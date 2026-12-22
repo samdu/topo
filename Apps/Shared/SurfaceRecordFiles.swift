@@ -16,8 +16,8 @@ extension SurfaceStore {
     ///   nothing while one cannot be read (`later`); with no document here, the record is cleared,
     ///   since it mirrors the copy; and nothing where the record holds them already.
     /// - Parts are laid on the record's document as it is: each toggle named takes the state this
-    ///   copy holds, and each image named this copy's file, the rest of the record kept, so a
-    ///   write another device made meanwhile stands. Parts with nothing to go on (no record, a
+    ///   copy holds, each image named this copy's file, and a poll this copy's poll (or none), the
+    ///   rest of the record kept, so a write another device made meanwhile stands. Parts with nothing to go on (no record, a
     ///   tombstone, a record's document this reader cannot take, a toggle that is no longer there,
     ///   or nothing that would change) write nothing; a copy here that cannot be read just now
     ///   leaves them owed (`later`).
@@ -31,7 +31,7 @@ extension SurfaceStore {
             // Already on the record, as a pass gone round again finds its own save.
             if case .live(let surface, _) = read, surface.document == reading.document.text, surface.images == images { return .settled }
             return .save(document: reading.document.text, images: images, revision: reading.document.revision)
-        case .parts(let toggles, let images):
+        case .parts(let toggles, let images, let poll):
             guard case .live(let surface, _) = read else {
                 if case .unreadable = read { return .later }
                 return .settled
@@ -41,17 +41,18 @@ extension SurfaceStore {
             var document = base.document
             // A copy that is there and cannot be read just now is not a copy with no toggles: the
             // parts wait for it, owed, rather than being settled with nothing laid on.
-            let mine: [String: WidgetControl]
+            let mine: WidgetDocument?
             if FileManager.default.fileExists(atPath: url(slot: slot).path) {
                 guard let reading = self.read(slot: slot), reading.readable else { return .later }
-                mine = reading.document.controls
+                mine = reading.document
             } else {
-                mine = [:]
+                mine = nil
             }
             for toggle in toggles.sorted() {
-                guard let own = mine[toggle], own.kind == .toggle, document.controls[toggle]?.kind == .toggle else { continue }
+                guard let own = mine?.controls[toggle], own.kind == .toggle, document.controls[toggle]?.kind == .toggle else { continue }
                 document.families = document.families.mapValues { $0.settingOn(own.on, ofControl: toggle) }
             }
+            if poll, let mine { document.poll = mine.poll }
             var pictures = surface.images
             for name in images.sorted() where FileManager.default.fileExists(atPath: image(slot: slot, name: name).path) {
                 guard let png = imageData(slot: slot, name: name) else { return .later }

@@ -332,6 +332,43 @@ final class Recorded<Value: Sendable>: @unchecked Sendable {
         await brain.shutdown()
     }
 
+    /// The cancel lands once the input is written and before the reply is listened for: the hook
+    /// runs on the asking task, there and nowhere else.
+    /// Mutant: the input recorded as sent only after the cancel is looked at, which sends it twice.
+    @Test func aTurnCancelledAsItsWriteReturnsIsNotSentAgain() async throws {
+        let rig = try Rig()
+        let brain = rig.brain()
+        let person = turn("mac", 1, .person, "one")
+        await brain.stages(to: { if case .written = $0 { withUnsafeCurrentTask { $0?.cancel() } } })
+        let asking = Task { try await brain.answer(request(person)) }
+        await #expect(throws: CancellationError.self) { _ = try await asking.value }
+        await brain.stages(to: nil)
+        let reply = try await brain.answer(request(person))
+        #expect(reply.text == "echo: one")
+        #expect(rig.inputs == ["one"])
+        #expect(rig.launches.count == 1)
+        await brain.shutdown()
+    }
+
+    /// Mutant: the cancel looked at before the result is recorded, which loses the reply and
+    /// leaves a retry listening to a process with nothing more to say.
+    @Test func aTurnCancelledAsItsResultIsReadKeepsItsReply() async throws {
+        let rig = try Rig()
+        let brain = rig.brain()
+        let person = turn("mac", 1, .person, "one")
+        await brain.onResultRead { withUnsafeCurrentTask { $0?.cancel() } }
+        let asking = Task { try await brain.answer(request(person)) }
+        await #expect(throws: CancellationError.self) { _ = try await asking.value }
+        await brain.onResultRead(nil)
+        // Required before the retry, which without the record would wait out the silence bound.
+        let owed = try #require(await brain.owed())
+        #expect(owed.text == "echo: one")
+        let reply = try await brain.answer(request(person))
+        #expect(reply.text == "echo: one")
+        #expect(rig.inputs == ["one"])
+        await brain.shutdown()
+    }
+
     @Test func anErrorResultIsUnresolvedAndTheNextTurnMovesPastIt() async throws {
         let rig = try Rig()
         let brain = rig.brain()
