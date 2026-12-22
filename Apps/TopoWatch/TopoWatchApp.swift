@@ -27,6 +27,8 @@ struct TopoWatchApp: App {
         }
         .onChange(of: phase) { _, phase in
             if phase == .active { Task { await cues.drain() } }
+            // A refresh that came due while the app was in front was ignored, and asked for no other.
+            if phase == .background { WatchSurfaceSync.shared.scheduleRefresh() }
         }
         // A notice's long look, its buttons set from its own payload (`NoticeController`).
         WKNotificationScene(controller: NoticeController.self, category: NoticeButtons.category)

@@ -420,10 +420,12 @@ final class SurfaceFetches {
     /// The `Surface` subscription's push.
     func pushed() async { await fetch() }
 
-    /// The background refresh the system granted: one fetch, and the next asked for.
+    /// The background refresh the system granted: the next asked for, then one fetch. The next is
+    /// asked for first, since the few seconds the system gives may end with the fetch still out,
+    /// and nothing else would ask until the app is next opened.
     func refreshed() async {
-        await fetch()
         scheduleRefresh()
+        await fetch()
     }
 
     func scheduleRefresh() {
