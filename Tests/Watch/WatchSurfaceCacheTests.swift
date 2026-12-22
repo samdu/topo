@@ -13,12 +13,15 @@ actor Zone: ZoneDatabase, ForwardingDatabase {
     private var feedFails = false
     private var garbled: Set<String> = []
     private var fetchFails = false
+    private var onFetch: (@MainActor @Sendable () -> Void)?
     /// The tokens the feed was asked from, in order.
     private(set) var asked: [Data?] = []
 
     init(_ wrapped: InMemoryRecordDatabase) { self.wrapped = wrapped }
 
     func omit(_ slots: Set<String>) { omitted = slots }
+    /// `body` is run at each read by name, before it answers.
+    func whenFetching(_ body: @escaping @MainActor @Sendable () -> Void) { onFetch = body }
     func fail(feed: Bool, fetch: Bool) { feedFails = feed; fetchFails = fetch }
     /// The next feed read hands these slots' records without their images, as a read whose
     /// assets did not load does.
@@ -27,6 +30,7 @@ actor Zone: ZoneDatabase, ForwardingDatabase {
     private static let offline = RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet))
 
     func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+        await onFetch?()
         if fetchFails { throw Self.offline }
         return try await base.fetch(ids)
     }
@@ -265,8 +269,7 @@ final class WatchSurfaceCacheTests: XCTestCase {
         XCTAssertEqual(reloads, 1)
     }
 
-    /// The complication picker lists the slots and asks again only when told, so it is told when
-    /// a slot arrives or goes, once the copy holds the change, and not when a slot it lists is
+    /// The complication picker lists the slots, so it is told when a slot arrives or goes, once the copy holds the change, and not when a slot it lists is
     /// written anew.
     func testThePickerIsToldWhenTheSlotsChange() async throws {
         try await phoneSets("weather", Self.document("rain"), revision: 1)
@@ -287,7 +290,7 @@ final class WatchSurfaceCacheTests: XCTestCase {
     }
 
     /// A slot the copy already holds that the picker was never told of (kept by a build that told
-    /// it nothing) is told of at the next fetch, though that fetch brings nothing new.
+    /// it nothing) is told of at the next fetch that reads the feed, though it brings nothing new.
     func testASlotKeptBeforeThePickerWasToldIsToldOf() async throws {
         try await phoneSets("greeting", Self.document("Good morning"), revision: 1)
         await cache.fetch()
@@ -296,6 +299,27 @@ final class WatchSurfaceCacheTests: XCTestCase {
         await cache.fetch()
         XCTAssertEqual(reloads, 1, "the second fetch was to bring nothing new")
         XCTAssertEqual(listings, [["greeting"]])
+    }
+
+    /// The names last told go before the copy changes and come back once the picker was told: a
+    /// process that ends between the two leaves none, so the next fetch tells whatever the slots
+    /// are by then, the ones told before included.
+    func testNoNamesAreKeptAsToldWhileTheCopyChanges() async throws {
+        try await phoneSets("weather", Self.document("rain"), revision: 1)
+        await cache.fetch()
+        XCTAssertEqual(defaults.stringArray(forKey: WatchSurfaceCache.listedKey), ["weather"])
+        try await phoneSets("greeting", Self.document("Good morning"), revision: 1)
+        try await phoneSets("lamp", Self.document("on"), revision: 1)
+        await zone.garble(["lamp"])
+        var midway: (slots: [String], told: [String]?)?
+        await zone.whenFetching { [unowned self] in
+            midway = (store.slots(), defaults.stringArray(forKey: WatchSurfaceCache.listedKey))
+        }
+        await cache.fetch()
+        XCTAssertEqual(midway?.slots, ["greeting", "weather"], "the read by name was to come after the copy changed")
+        XCTAssertNotNil(midway)
+        XCTAssertNil(midway?.told, "a process ended here would leave the picker's old names as told")
+        XCTAssertEqual(defaults.stringArray(forKey: WatchSurfaceCache.listedKey), ["greeting", "lamp", "weather"])
     }
 
     func testMissingDropsTheCache() async throws {

@@ -37,8 +37,9 @@ final class SurfaceCache {
     /// from the start in another environment that lists no slot still confirms their removal by
     /// name, while one in the environment named here is over its own slots.
     static let switchedKey = "topo.surfaces.switched"
-    /// The slots `relisted` was last called for, so a slot kept by a build or a process that
-    /// never called it is still told of at the next fetch.
+    /// The slots `relisted` was last called for, taken away while a fetch may change the copy: a
+    /// fetch the process did not live to end, or a slot kept by a build that never called it,
+    /// leaves the next fetch that reads the feed to call it.
     static let listedKey = "topo.surfaces.listed"
     /// An earlier build's list of the slots the phone followed from a hub, removed at a sign-out.
     static let followedKey = "topo.surfaces.followed"
@@ -72,15 +73,16 @@ final class SurfaceCache {
     /// What a change in the cache sets going: the timelines reloaded and, on a watch below
     /// watchOS 11, the relevance donated again.
     let changed: @MainActor () -> Void
-    /// Called at a fetch's end when the copy's slot names are not the ones it was last called
-    /// for. The watch's complication picker lists the slots and is asked for them again only when
-    /// told (`WatchSurfaces`); nil on the phone, whose picker asks each time it is opened.
+    /// Called at the end of a fetch that read the feed, when the copy's slot names are not the
+    /// ones it was last called for: the watch invalidates its complication picker's list there
+    /// (`WatchSurfaces`). Nil on the phone, where that call does nothing. It has no default, so
+    /// no caller leaves it out unsaid.
     let relisted: (@MainActor () -> Void)?
 
     init(records: SurfaceRecords, store: SurfaceStore, defaults: UserDefaults = .standard,
          environment: CloudEnvironment? = CloudEnvironment.current, writer: Writer? = nil,
          changed: @escaping @MainActor () -> Void = SurfaceCache.reloadWidgets,
-         relisted: (@MainActor () -> Void)? = nil) {
+         relisted: (@MainActor () -> Void)?) {
         self.records = records
         self.store = store
         self.defaults = defaults
@@ -208,6 +210,8 @@ final class SurfaceCache {
             }
         }
 
+        let told = defaults.stringArray(forKey: Self.listedKey)
+        if relisted != nil { defaults.removeObject(forKey: Self.listedKey) }
         for surface in changes.saved {
             if take(surface, before) == .waits { waiting.insert(surface.slot) }
         }
@@ -301,15 +305,16 @@ final class SurfaceCache {
             + (unconfirmed ? "; the token kept back" : ""))
         if !unconfirmed { keep(token: changes.token) }
         if moved { changed() }
-        relist()
+        relist(from: told)
         return true
     }
 
-    private func relist() {
+    /// Calls `relisted` when the copy's slots are not `listed`, and keeps them as the ones it was
+    /// called for once it has been.
+    private func relist(from listed: [String]?) {
         guard let relisted else { return }
         let slots = store.slots()
-        guard defaults.stringArray(forKey: Self.listedKey) != slots else { return }
-        relisted()
+        if listed != slots { relisted() }
         defaults.set(slots, forKey: Self.listedKey)
     }
 

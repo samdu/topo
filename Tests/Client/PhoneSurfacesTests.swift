@@ -103,7 +103,7 @@ final class PhoneSurfacesTests: XCTestCase {
     private func cache(_ writer: SurfaceCache.Writer? = nil) -> SurfaceCache {
         let writer = writer ?? PhoneSurfaces.writer(me: "phone-1", sync: sync, login: login, signedIn: { [unowned self] in signedIn })
         return SurfaceCache(records: SurfaceRecords(database: database), store: store, defaults: defaults,
-                            environment: .development, writer: writer, changed: { [unowned self] in reloads += 1 })
+                            environment: .development, writer: writer, changed: { [unowned self] in reloads += 1 }, relisted: nil)
     }
 
     /// Another device's save of the slot, over a fresh read, at the record's next revision.
@@ -244,7 +244,7 @@ final class PhoneSurfacesTests: XCTestCase {
         await sync.flush()
         XCTAssertEqual(sync.pending, [])
         let stale = SurfaceCache(records: records, store: store, defaults: defaults, environment: .development, writer: writer,
-                                 changed: {})
+                                 changed: {}, relisted: nil)
         await stale.fetch()
         XCTAssertTrue(says("agenda", "the phone's"), "a read older than the phone's own save was kept")
         XCTAssertEqual(defaults.stringArray(forKey: SurfaceCache.recheckKey), ["agenda"], "not asked for again")
@@ -440,7 +440,7 @@ final class PhoneSurfacesTests: XCTestCase {
     private func cache(over zone: ReadingZone) -> SurfaceCache {
         let writer = PhoneSurfaces.writer(me: "phone-1", sync: sync, login: login, signedIn: { [unowned self] in signedIn })
         return SurfaceCache(records: SurfaceRecords(database: zone), store: store, defaults: defaults,
-                            environment: .development, writer: writer, changed: { [unowned self] in reloads += 1 })
+                            environment: .development, writer: writer, changed: { [unowned self] in reloads += 1 }, relisted: nil)
     }
 
     /// The four slots the hub wrote, followed into the phone's copy.

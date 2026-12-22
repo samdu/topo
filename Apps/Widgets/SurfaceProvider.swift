@@ -47,9 +47,9 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     }
 
     #if os(watchOS)
-    /// A watch face has no configuration sheet, so each slot the watch holds is offered as a
-    /// widget of its own, the app's default first. The system keeps the answer until the watch
-    /// app invalidates it, which it does when its slots change (`SurfaceCache.relisted`).
+    /// watchOS 11 and older have no interface to configure a complication, so each slot the watch
+    /// holds is offered as a widget of its own, the app's default first. The watch app invalidates
+    /// the answer when its slots change (`SurfaceCache.relisted`).
     func recommendations() -> [AppIntentRecommendation<SurfaceConfiguration>] {
         let slots = SurfaceStore.shared()?.slots() ?? []
         return [AppIntentRecommendation(intent: SurfaceConfiguration(), description: "Topo")]
