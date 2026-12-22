@@ -309,7 +309,8 @@ final class WatchSurfaceCacheTests: XCTestCase {
         await cache.fetch()
         XCTAssertEqual(defaults.stringArray(forKey: WatchSurfaceCache.listedKey), ["weather"])
         try await phoneSets("greeting", Self.document("Good morning"), revision: 1)
-        try await phoneSets("lamp", Self.document("on"), revision: 1)
+        // Unreadable in the feed for want of its image, so it is read by name after the rest is taken.
+        try await phoneSets("lamp", Self.document("on"), revision: 1, images: ["bulb": Data([1])])
         await zone.garble(["lamp"])
         var midway: (slots: [String], told: [String]?)?
         await zone.whenFetching { [unowned self] in
