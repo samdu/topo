@@ -126,6 +126,16 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertEqual(try advice(WidgetSlotEdits.example, screen: CGSize(width: 375, height: 667)), [])
     }
 
+    /// A Home Screen button is laid out as the capsule a widget draws, 34 points tall, and not as
+    /// its words alone, about 20. Mutant: the button naming no style.
+    func testAButtonIsLaidOutAsItsCapsule() throws {
+        let button = #"{"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}], "action": {"kind": "turn"}}"#
+        XCTAssertEqual(try advice(Self.small(Self.bar(103) + ", " + button, spacing: 0)), [])
+        let lines = try advice(Self.small(Self.bar(110) + ", " + button, spacing: 0))
+        XCTAssertEqual(lines.count, 1, lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.first?.contains("the tree needs 138×144 pt and has 138×138 pt") == true, lines.joined(separator: "\n"))
+    }
+
     /// Mutant: the text's probe sized by its words with no line limit, as the hidden copy is.
     func testTheProbesMoveNoPixel() throws {
         let baseline = try document(#"""

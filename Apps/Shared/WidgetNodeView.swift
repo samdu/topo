@@ -379,16 +379,19 @@ struct WidgetNodeView: View {
                 Button(intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
+                .modifier(WidgetButtonLook(family: context.family))
             case (_, _) where control.unlock:
                 // A run, a request or a URL whose tap asks for the phone to be unlocked first.
                 Button(intent: WidgetUnlockedRunIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
+                .modifier(WidgetButtonLook(family: context.family))
             case (_, _):
                 // A run, a request or a URL: the app runs it, or opens the URL with Topo in front.
                 Button(intent: WidgetRunIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
+                .modifier(WidgetButtonLook(family: context.family))
             }
         }
 #endif
@@ -707,6 +710,24 @@ enum ChartMarks {
         }
     }
 }
+
+#if os(iOS)
+/// A Home Screen widget's button: the system's bordered capsule, asked for by name. A button that
+/// names no style is WidgetKit's capsule on a widget and bare words where a preview or the layout
+/// check draws it, 14 points shorter. A Lock Screen button keeps the system's own look.
+private struct WidgetButtonLook: ViewModifier {
+    let family: WidgetFamilyName
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if family.isAccessory {
+            content
+        } else {
+            content.buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }
+    }
+}
+#endif
 
 /// A toggle drawn in shapes: the system's switch is UIKit's, which draws on a widget and nowhere
 /// a test can render it. The state drawn is the document's `on`; the tap is the intent's.
