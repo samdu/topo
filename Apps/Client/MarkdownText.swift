@@ -461,6 +461,12 @@ struct ReplyImage: View {
         return image
     }
 
+    /// Lets go of every decoded picture: a login has ended (`HubReplyImages.forget`).
+    static func forgetDecoded() { cache.removeAllObjects() }
+
+    /// Whether the picture decoded from `data` is kept: for the suites.
+    static func keepsDecoded(_ data: Data) -> Bool { cache.object(forKey: data as NSData) != nil }
+
     /// The picture in `data`, upright and no larger than `pixels` on its long side, or nil for
     /// bytes that are no image.
     static func decode(_ data: Data) -> CGImage? {
