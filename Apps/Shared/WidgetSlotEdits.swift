@@ -506,7 +506,8 @@ struct WidgetSlotEdits: Sendable {
     \(Int(WidgetDocument.stepSpacing / 60)) minutes apart and before "until", a step that sets nothing on the tree as written taking no place. From its "at" a step sets fields of each node whose "id" it names, read as that node's own
     over the node as read, a field refused or clamped there drawn so; each step's fields add to those of the steps before it, the latest at or before a moment holding. A node's "id" is [a-z0-9-], one per family, the same id in another family
     being the same node there. A step sets a text's text and colour; a glyph's symbol and colour; a gauge's value, min, max, label and
-    colour; a progress's value and colour; a shape's colour, width and height. Nothing else: not a date or a mark, an image or a control.
+    colour; a progress's value and colour; a shape's colour, width and height; a chart's series, band, markers, x and y, a step's x or y
+    replacing that axis whole and an end the document did not write, or wrote past a point, fitting the step's points. Nothing else: not a date or a mark, an image or a control.
     One timeline holds \(WidgetArchive.entryLimit) entries with the caret's and minutes' moments, the earliest kept; a step past them is drawn once WidgetKit
     reloads the widget (about 40 to 70 times a day), and set says how far the first timeline reaches on an advice: line.
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
@@ -564,7 +565,7 @@ struct WidgetSlotEdits: Sendable {
                "action": {"kind": "run", "topo": ["home", "set", "ACCESSORY-ID", "power"]}},
               {"kind": "link", "id": "open", "label": [{"kind": "text", "text": "Open"}], "action": {"kind": "open"}}
             ]},
-            {"kind": "chart",
+            {"kind": "chart", "id": "temp",
              "series": [{"points": [[6, 12], [12, 19], [18, 16], [24, 11]], "colour": "primary"},
                         {"points": [[6, 10], [12, 16], [18, 15], [24, 12]], "colour": "secondary", "width": 1, "dashed": true}],
              "band": {"points": [[6, 9, 14], [12, 14, 21], [18, 12, 19], [24, 8, 13]]},
@@ -596,8 +597,8 @@ struct WidgetSlotEdits: Sendable {
         ]}
       },
       "timeline": [
-        {"at": "2030-06-15T12:00:00Z", "set": {"greeting": {"text": "Good afternoon"}}},
-        {"at": "2030-06-15T18:00:00Z", "set": {"greeting": {"text": "Good evening", "colour": "secondary"}}}
+        {"at": "2030-06-15T12:00:00Z", "set": {"greeting": {"text": "Good afternoon"}, "temp": {"markers": [{"x": 18, "y": 16, "text": "16°", "colour": "signal"}]}}},
+        {"at": "2030-06-15T18:00:00Z", "set": {"greeting": {"text": "Good evening", "colour": "secondary"}, "temp": {"markers": [{"x": 24, "y": 11, "text": "11°", "colour": "signal"}]}}}
       ]
     }
     """#
