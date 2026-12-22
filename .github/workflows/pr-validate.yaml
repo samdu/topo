@@ -928,7 +928,7 @@ jobs:
         run: |
           set -euo pipefail
           scripts/review-prompt.sh > "$RUNNER_TEMP/prompt.txt"
-          if grep -q '^----- PREVIOUS REVIEW AND THE CHANGE SINCE -----$' "$RUNNER_TEMP/prompt.txt"; then
+          if grep -qE '^----- PREVIOUS REVIEW( AND THE CHANGE SINCE)? -----$' "$RUNNER_TEMP/prompt.txt"; then
             echo "The prompt carries the previous-review section."
           else
             echo "The prompt carries no previous-review section: a first review."

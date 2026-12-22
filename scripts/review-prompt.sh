@@ -11,8 +11,9 @@
 # with its added and removed lines and its diff's size. A first review carries the diff too, whole
 # files in that order while they fit in REVIEW_DIFF_LIMIT, the rest named as left out and never cut,
 # so a file is in the prompt whole or read by path. A re-review carries the list alone, beside its
-# change since, unless the change since is over REVIEW_DIFF_LIMIT (below). A head or a base that cannot be fetched, or no merge base, exits 1 with an
-# `::error::`, since a review without the change is a review that cannot finish.
+# change since, unless the change since is over REVIEW_DIFF_LIMIT (below). A head or a base that
+# cannot be fetched, or no merge base, exits 1 with an `::error::`, since a review without the change
+# is a review that cannot finish.
 #
 # The previous verdict is the newest issue comment on the PR posted by `github-actions[bot]` whose
 # body begins with the codex marker (`<!-- agent-review: codex -->`), read through `gh api`. Its
@@ -51,8 +52,8 @@
 # codex marker, so it is never the previous verdict and never counts toward the round.
 #
 # REVIEW_DIFF_LIMIT is 200 KB. The previous verdict is bounded at REVIEW_VERDICT_LIMIT bytes (32 KB)
-# and truncated with a marker rather than failing: it is on the PR anyway. The verdict is fenced as data under a delimiter carrying a random tag, so text
-# inside it cannot close the fence. Progress goes to stderr; stdout is the prompt alone.
+# and truncated with a marker rather than failing: it is on the PR anyway. The verdict is fenced as
+# data under a delimiter carrying a random tag, so text inside it cannot close the fence. Progress goes to stderr; stdout is the prompt alone.
 set -euo pipefail
 
 : "${PROMPT:?PROMPT is the review instructions}"
