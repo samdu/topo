@@ -401,8 +401,8 @@ struct SurfaceStore: Sendable {
         var seen: Date
     }
 
-    /// A size not asked for in this long before a family's newest is another phone's (a restored
-    /// backup) or another setting's, and goes.
+    /// A size not asked for in this long is another phone's (a restored backup) or another
+    /// setting's, and is used no more; a write of its family's takes it away.
     static let sizeKept: TimeInterval = 14 * 24 * 60 * 60
     /// A size already kept is written again, for its time, no more often than this.
     static let sizeSeenEvery: TimeInterval = 24 * 60 * 60
@@ -428,11 +428,15 @@ struct SurfaceStore: Sendable {
     }
 
     /// The sizes each family is drawn at on this phone, the smallest first; a family WidgetKit has
-    /// never asked for has none.
-    func drawnSizes() -> [WidgetFamilyName: [CGSize]] {
+    /// not asked for within `sizeKept` has none. WidgetKit may not ask again for a widget nothing
+    /// changes, so a family in `placed` keeps the sizes asked for within `sizeKept` of its newest.
+    func drawnSizes(now: Date, placed: Set<WidgetFamilyName>) -> [WidgetFamilyName: [CGSize]] {
         var found: [WidgetFamilyName: [CGSize]] = [:]
-        for (name, sizes) in sizes() {
-            guard let family = WidgetFamilyName(rawValue: name), !sizes.isEmpty else { continue }
+        for (name, all) in sizes() {
+            guard let family = WidgetFamilyName(rawValue: name), let newest = all.map(\.seen).max() else { continue }
+            let from = placed.contains(family) ? newest : now
+            let sizes = all.filter { abs(from.timeIntervalSince($0.seen)) < Self.sizeKept }
+            guard !sizes.isEmpty else { continue }
             found[family] = sizes.map { CGSize(width: $0.width, height: $0.height) }
                 .sorted { ($0.width * $0.height, $0.width) < ($1.width * $1.height, $1.width) }
         }

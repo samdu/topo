@@ -104,25 +104,31 @@ final class WidgetFitTests: XCTestCase {
 
     /// What the extension keeps of the sizes WidgetKit draws at: each placed widget's, once, and
     /// none of the gallery's; one another phone or setting left behind goes. Mutants: the gallery's
-    /// kept; a size kept again at every timeline; an old one never dropped.
+    /// kept; a size kept again at every timeline; an old one never dropped by a write, or used past
+    /// two weeks by a read; a placed widget's lapsing.
     func testTheSizesWidgetKitDrawsAtAreKept() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sizes-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = SurfaceStore(folder: folder)
         let small = CGSize(width: 158, height: 158), large = CGSize(width: 170, height: 170), day: TimeInterval = 24 * 60 * 60
-        XCTAssertEqual(store.drawnSizes(), [:])
+        XCTAssertEqual(store.drawnSizes(now: now, placed: []), [:])
         SurfaceProvider.keepSize(small, family: .systemSmall, inGallery: true, store: store, now: now)
         SurfaceProvider.keepSize(CGSize(width: 700, height: 340), family: .systemExtraLarge, inGallery: false, store: store, now: now)
-        XCTAssertEqual(store.drawnSizes(), [:])
+        XCTAssertEqual(store.drawnSizes(now: now, placed: []), [:])
         SurfaceProvider.keepSize(large, family: .systemSmall, inGallery: false, store: store, now: now)
         SurfaceProvider.keepSize(small, family: .systemSmall, inGallery: false, store: store, now: now)
-        XCTAssertEqual(store.drawnSizes(), [.systemSmall: [small, large]])
+        XCTAssertEqual(store.drawnSizes(now: now, placed: []), [.systemSmall: [small, large]])
         XCTAssertFalse(try store.keepSize(small, family: .systemSmall, now: now.addingTimeInterval(60)), "a size already kept was written again")
         SurfaceProvider.keepSize(large, family: .systemSmall, inGallery: false, store: store, now: now.addingTimeInterval(15 * day))
-        XCTAssertEqual(store.drawnSizes(), [.systemSmall: [large]], "a size not drawn for two weeks was kept")
+        XCTAssertEqual(store.drawnSizes(now: now.addingTimeInterval(15 * day), placed: []), [.systemSmall: [large]], "a size not drawn for two weeks was kept")
+        // With nothing of the family written since, it lapses all the same, unless a widget of the
+        // family is still placed: WidgetKit may ask no more for one that nothing changes.
+        let later = now.addingTimeInterval(30 * day)
+        XCTAssertEqual(store.drawnSizes(now: later, placed: [.systemMedium]), [:], "a removed widget's size was used past two weeks")
+        XCTAssertEqual(store.drawnSizes(now: later, placed: [.systemSmall]), [.systemSmall: [large]], "a placed widget's size lapsed")
         // They are in the slots' folder, and go with it at a sign-out.
         try store.removeEverything()
-        XCTAssertEqual(store.drawnSizes(), [:], "a sign-out left the sizes")
+        XCTAssertEqual(store.drawnSizes(now: now, placed: []), [:], "a sign-out left the sizes")
     }
 
     /// A widget's words are laid out at the phone's text size. Mutant: the frame's text size left
