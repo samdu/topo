@@ -149,12 +149,19 @@ struct WidgetSlotEdits: Sendable {
 
     /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
     /// control's `run` judged by `judge` (a refused one opens Topo instead): the whole document,
-    /// replacing whatever the slot held, whoever wrote it.
-    func set(_ slot: String, _ text: String, judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
-        let judged: Judged
+    /// replacing whatever the slot held, whoever wrote it. `poll`, `--poll` and `--every`, is the
+    /// document's `poll`, read as the document's would be, over any the document names.
+    func set(_ slot: String, _ text: String, poll: Poll? = nil, judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
+        var judged: Judged
         switch await self.judge(slot, text, judge: judge) {
         case .answered(let reply): return reply
         case .judged(let done): judged = done
+        }
+        if let poll {
+            if judged.document.poll != nil { judged.notes.append("poll is given by --poll, which stands over the document's") }
+            let reader = WidgetReader(source: .mind)
+            judged.document.poll = reader.poll(poll.field)
+            judged.notes += reader.notes
         }
         let (document, notes, unchecked, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.unlocks)
         let advice = judged.advice + judged.layout
@@ -198,6 +205,98 @@ struct WidgetSlotEdits: Sendable {
             return PhoneTool.late
         }
         return nil
+    }
+
+    // MARK: Poll
+
+    /// A poll as `--poll URL [--every MINUTES]` gives it, read by the reader as the document's
+    /// `poll` field is.
+    struct Poll: Equatable, Sendable {
+        var url: String
+        var every: String?
+
+        /// The field it stands for: `every` a number where it is one, so the reader judges it as
+        /// it judges a document's, and the words given otherwise.
+        var field: [String: Any] {
+            var field: [String: Any] = ["url": url]
+            if let every { field["every"] = Int(every).map { $0 as Any } ?? every }
+            return field
+        }
+    }
+
+    /// The calls that name a poll, read the same on every device that writes slots.
+    enum Call: Equatable, Sendable {
+        /// `set SLOT JSON [--poll URL [--every MINUTES]]`
+        case set(slot: String, text: String, poll: Poll?)
+        /// `poll SLOT URL [--every MINUTES]`, or `poll SLOT off` with a nil poll.
+        case poll(slot: String, poll: Poll?)
+
+        /// The call `arguments` make, or nil for one of neither shape. `--every` without a URL
+        /// is neither.
+        init?(_ arguments: [String]) {
+            guard arguments.count >= 3 else { return nil }
+            let slot = arguments[1]
+            var rest = Array(arguments.dropFirst(3))
+            var flags: [String: String] = [:]
+            while rest.count >= 2, ["--poll", "--every"].contains(rest[0]), flags[rest[0]] == nil {
+                flags[rest[0]] = rest[1]
+                rest.removeFirst(2)
+            }
+            guard rest.isEmpty else { return nil }
+            switch arguments[0] {
+            case "set":
+                guard flags["--every"] == nil || flags["--poll"] != nil else { return nil }
+                self = .set(slot: slot, text: arguments[2], poll: flags["--poll"].map { Poll(url: $0, every: flags["--every"]) })
+            case "poll":
+                guard flags["--poll"] == nil else { return nil }
+                if arguments[2] == "off" {
+                    guard flags.isEmpty else { return nil }
+                    self = .poll(slot: slot, poll: nil)
+                } else {
+                    self = .poll(slot: slot, poll: Poll(url: arguments[2], every: flags["--every"]))
+                }
+            default:
+                return nil
+            }
+        }
+    }
+
+    /// Sets the slot's poll to `poll`, or takes it away with nil, laid on the slot's document as it
+    /// is: that poll alone is owed, laid on the slot's record as it is when it is saved, so a write
+    /// another device made meanwhile keeps everything else. The slot keeps its revision, since what
+    /// changed is where its drawing comes from, not its design. The same poll the copy holds is
+    /// owed again too, since the record may hold another device's since. A URL the reader refuses
+    /// writes nothing (status 2); `every` outside its range is the bound, with a note (status 6).
+    func poll(_ slot: String, _ poll: Poll?) async -> ToolReply {
+        if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
+        guard let reading = store.read(slot: slot) else { return .failed("topo: there is no slot \(slot); set it first\n") }
+        guard reading.readable else { return .failed("topo: the slot \(slot) cannot be read just now; nothing was written\n") }
+        var notes: [String] = []
+        var next: WidgetPoll?
+        if let poll {
+            let reader = WidgetReader(source: .mind)
+            next = reader.poll(poll.field)
+            notes = reader.notes
+            guard next != nil else {
+                return .usage("topo: " + notes.joined(separator: "; ") + "; nothing was written\n")
+            }
+        }
+        let said = (next.map { "poll: \(slot), \($0.url) every \($0.every) min" } ?? "poll: \(slot), off") + "\n"
+            + notes.map { "refused: \($0)\n" }.joined()
+        if let refused = await expecting([slot], .poll) { return refused }
+        let set: Bool
+        do {
+            set = try store.setPoll(next, slot: slot)
+        } catch {
+            await unexpect([slot])
+            return .failed("topo: the slot could not be written: \(error.localizedDescription)\n")
+        }
+        guard set else {
+            await unexpect([slot])
+            return .failed("topo: the slot \(slot) went while its poll was written; nothing was written\n")
+        }
+        await changed([slot], .poll)
+        return notes.isEmpty ? .ok(said) : .refused(said)
     }
 
     // MARK: Clear
@@ -332,8 +431,10 @@ struct WidgetSlotEdits: Sendable {
     // MARK: Reading
 
     /// A slot's line as the listing gives it, `behind` saying how its record is behind when it is,
-    /// then what the reader said of it, one note a line.
-    static func lines(slot: String, store: SurfaceStore, behind: String?) -> [String] {
+    /// then what the reader said of it, one note a line, then its poll: the URL and the interval,
+    /// and with `fetches` (the phone, whose widget extension fetches) how the last fetch went and
+    /// what the reader said of the document it kept; without, that the result is the phone's.
+    static func lines(slot: String, store: SurfaceStore, behind: String?, fetches: Bool = false, now: Date = Date()) -> [String] {
         let document = store.read(slot: slot)?.document ?? WidgetDocument()
         let families = WidgetFamilyName.allCases.filter { document.families[$0] != nil }.map(\.rawValue)
         var head = ["slot: \(slot)", "revision \(document.revision)", "families: " + families.joined(separator: ", ")]
@@ -341,7 +442,36 @@ struct WidgetSlotEdits: Sendable {
         let images = store.imageNames(slot: slot)
         if !images.isEmpty { head.append("images: " + images.joined(separator: ", ")) }
         if let behind { head.append("record behind: \(behind)") }
-        return [PhoneTool.line(head)] + store.notes(slot: slot).map { "  " + $0 }
+        var lines = [PhoneTool.line(head)] + store.notes(slot: slot).map { "  " + $0 }
+        if let poll = document.poll {
+            lines.append("  poll: \(poll.url) every \(poll.every) min")
+            if fetches {
+                lines.append("  " + pollState(slot: slot, poll: poll, store: store, now: now))
+                lines += store.polledNotes(slot: slot).map { "  polled: " + $0 }
+            } else {
+                lines.append("  poll result unavailable: phone not reachable; topo --device iphone widget lists it")
+            }
+        }
+        return lines
+    }
+
+    /// How a polled slot's last fetch went, as the phone keeps it: fetched and when, or why the
+    /// last failed and whose drawing stands.
+    static func pollState(slot: String, poll: WidgetPoll, store: SurfaceStore, now: Date) -> String {
+        guard let record = store.polls()[slot] else { return "not fetched yet; drawing the set document" }
+        let drawing = store.polled(slot: slot, url: poll.url).map { "drawing \(ToolDates.write($0.fetched))'s" } ?? "drawing the set document"
+        if record.overtaken == true { return "not fetched since the poll was set; \(drawing)" }
+        guard record.url == poll.url else { return "not fetched yet; \(drawing)" }
+        switch record.result {
+        case .some(SurfaceStore.PollRecord.ok):
+            return "fetched \(ToolDates.write(record.attempted)): ok"
+        case let why?:
+            return "poll failed: \(why), \(drawing); tried \(ToolDates.write(record.attempted))"
+        case nil where now.timeIntervalSince(record.attempted) < TimeInterval(WidgetPoll.deadline.components.seconds) + 2:
+            return "fetching since \(ToolDates.write(record.attempted)); \(drawing)"
+        case nil:
+            return "poll failed: no answer, \(drawing); tried \(ToolDates.write(record.attempted))"
+        }
     }
 
     // MARK: Usage
@@ -369,6 +499,11 @@ struct WidgetSlotEdits: Sendable {
     the whole minutes until it, rounded down, a bare number counting down by itself with no set, then 0, or
     the text's "past" ("gone", say) once it has come. A number a text: three departures are three texts. The watch's Smart
     Stack card cannot count, and draws a time ahead as relative.
+    A text's "clock" is the time now in a zone ("Europe/London", "America/Chicago", "UTC"), kept current by the system
+    with no set, in its "format": HH:mm (the default), H:mm, h:mm a or h:mm, never seconds; its "text" goes before it
+    ("London" draws "London 07:19"). A zone this system does not know is refused with a note naming it, and the text
+    draws its words alone. On a watch on watchOS 10 a clock shows the time of the complication's last reload and does
+    not keep time.
     A chart draws lines: "series": up to \(WidgetDocument.seriesLimit) of {"points": [[x, y], …], "colour", "width" (0.5 to 8), "dashed": true}, with
     "band": {"points": [[x, low, high], …], "colour"} shaded behind them, "markers": up to \(WidgetDocument.markLimit) of
     {"x", "y", "text", "side": "above"|"below", "colour"}, and "x" and "y": {"min", "max", "labels": [{"at", "text"}], "ticks"}.
@@ -379,6 +514,12 @@ struct WidgetSlotEdits: Sendable {
     A marker's words need about 14 points past its dot, so give y a "max" above the highest one's, and a "min" below the lowest one's that is "below". A chart shares the
     room with what is beside it, words included, which may wrap or be cut: give it a row of its own. It has no height of
     its own and takes what the rows above and below it leave, so a column of fixed rows can leave its words too little room to stand apart.
+    A slot polls a URL with --poll URL on set, or topo widget poll SLOT URL: the phone's widget extension
+    fetches the document there (a plain https GET, no secret in the URL), reads it as set does and draws it,
+    asking again every --every minutes (\(WidgetPoll.minutes.lowerBound) to \(WidgetPoll.minutes.upperBound), \(WidgetPoll.everyDefault) if not given), a request iOS grants within its budget.
+    A fetch that fails keeps the last document fetched, or the set one; the listing says why. A polled
+    document has no controls, images, tap, until or relevant: the set document's tap and until stand.
+    A host on the tailnet answers only while Tailscale is up on the phone. topo widget poll SLOT off stops it.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family), \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) of kept PNGs a slot,
     and a family's timeline archive, estimated, \(WidgetArchive.megabytes(WidgetArchive.budget)): WidgetKit draws past \(WidgetArchive.megabytes(WidgetArchive.ceiling)) a blank box. A mark or a
@@ -388,7 +529,8 @@ struct WidgetSlotEdits: Sendable {
     \(Int(WidgetDocument.stepSpacing / 60)) minutes apart and before "until", a step that sets nothing on the tree as written taking no place. From its "at" a step sets fields of each node whose "id" it names, read as that node's own
     over the node as read, a field refused or clamped there drawn so; each step's fields add to those of the steps before it, the latest at or before a moment holding. A node's "id" is [a-z0-9-], one per family, the same id in another family
     being the same node there. A step sets a text's text and colour; a glyph's symbol and colour; a gauge's value, min, max, label and
-    colour; a progress's value and colour; a shape's colour, width and height. Nothing else: not a date or a mark, an image or a control.
+    colour; a progress's value and colour; a shape's colour, width and height; a chart's series, band, markers, x and y, a step's x or y
+    replacing that axis whole and an end the document did not write, or wrote past a point, fitting the step's points. Nothing else: not a date or a mark, an image or a control.
     One timeline holds \(WidgetArchive.entryLimit) entries with the caret's and minutes' moments, the earliest kept; a step past them is drawn once WidgetKit
     reloads the widget (about 40 to 70 times a day), and set says how far the first timeline reaches on an advice: line.
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
@@ -428,7 +570,7 @@ struct WidgetSlotEdits: Sendable {
               {"kind": "image", "name": "photo", "fit": "fill", "corner": 8}
             ]},
             {"kind": "divider"},
-            {"kind": "chart",
+            {"kind": "chart", "id": "temp",
              "series": [{"points": [[6, 12], [12, 19], [18, 16], [24, 11]], "colour": "primary"},
                         {"points": [[6, 10], [12, 16], [18, 15], [24, 12]], "colour": "secondary", "width": 1, "dashed": true}],
              "band": {"points": [[6, 9, 14], [12, 14, 21], [18, 12, 19], [24, 8, 13]]},
@@ -480,8 +622,8 @@ struct WidgetSlotEdits: Sendable {
         ]}
       },
       "timeline": [
-        {"at": "2030-06-15T12:00:00Z", "set": {"greeting": {"text": "Good afternoon"}}},
-        {"at": "2030-06-15T18:00:00Z", "set": {"greeting": {"text": "Good evening", "colour": "secondary"}}}
+        {"at": "2030-06-15T12:00:00Z", "set": {"greeting": {"text": "Good afternoon"}, "temp": {"markers": [{"x": 18, "y": 16, "text": "16°", "colour": "signal"}]}}},
+        {"at": "2030-06-15T18:00:00Z", "set": {"greeting": {"text": "Good evening", "colour": "secondary"}, "temp": {"markers": [{"x": 24, "y": 11, "text": "11°", "colour": "signal"}]}}}
       ]
     }
     """#

@@ -1,6 +1,14 @@
 # The memory on the phone
 
-The Obsidian vault as a folder on the phone: its two homes, the mirror that keeps it in step with the store, `look.json` and `places.json`, and moving between homes. The store itself (`MemoryStore`, `MemoryVault`, `VaultMirror`) is in `Packages/TopoCore` (`docs/cloudkit.md`); the invariants are in CLAUDE.md's *Where the risk lives* (the mirror, the migration, the look as a document).
+The Obsidian vault as a folder on the phone: its two homes, the mirror that keeps it in step with the store, `look.json` and `places.json`, and moving between homes. The store itself (`MemoryStore`, `MemoryVault`, `VaultMirror`) is in `Packages/TopoCore` (`docs/cloudkit.md`).
+
+## Invariants
+
+- The move writes the home only after every file and `.topo/mirror.json` is copied and read back by digest, and empties the source only after that; a picked folder is emptied, never removed.
+- Every read and write of the folder is coordinated, the app's `look.json` and `places.json` through `VaultMirror.contents(at:)`, and a sync after a partial read writes nothing.
+- A revision's parents are the heads the folder last saw, never the store's.
+
+## The folder, the mirror and the move
 
 The memory is an Obsidian vault, and on the phone it is a folder of markdown with two homes, which `Apps/Client/VaultHome.swift` decides. `<Documents>/Vault` is the one every phone has from the first launch: Files shows it under On My iPhone › Topo and any editor that opens documents in place reads and writes it — Files' own, iA Writer, Textastic; not Obsidian, whose iOS app keeps its vaults in its own folder or in iCloud Drive (`UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`, declared in `Apps/Topo/Info.plist` through `project.yml`'s `info:` block, because Xcode generates neither from a build setting; `scripts/check-built-plist.sh` reads both off the product).
 

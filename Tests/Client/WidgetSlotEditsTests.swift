@@ -39,7 +39,7 @@ final class WidgetSlotEditsTests: XCTestCase {
             switch owed {
             case .whole: "whole"
             case .clear: "clear"
-            case .parts(let toggles, let images): "parts " + (toggles.sorted() + images.sorted()).joined(separator: ",")
+            case .parts(let toggles, let images, let poll): "parts " + (toggles.sorted() + images.sorted() + (poll ? ["poll"] : [])).joined(separator: ",")
             }
         }
         return WidgetSlotEdits(store: store, expect: { slots, owed in
@@ -135,6 +135,25 @@ final class WidgetSlotEditsTests: XCTestCase {
         // A slot another device wrote is the person's to rewrite from here.
         let rewrite = await edits(refused).set("hub-0", document) { _ in .ok }
         XCTAssertEqual(rewrite.status, ToolReply.ok, rewrite.text)
+    }
+
+    /// #1041: a clock in a zone this system does not know is refused at the set with the zone
+    /// named, as the phone's tool and the hub's both answer it (they share this set), and the rest
+    /// of the slot is written; a known zone is taken without a word.
+    func testAnUnknownZoneIsRefusedAtTheSetWithTheZoneNamed() async throws {
+        let told = Told()
+        let clocks = #"{"version": 1, "families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "text", "text": "London", "clock": "Europe/Lodnon"}, {"kind": "text", "text": "Chicago", "clock": "America/Chicago", "format": "h:mm a"}]}}}"#
+        let reply = await edits(told).set("clocks", clocks) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+        XCTAssertTrue(reply.text.contains(#"clock is "Europe/Lodnon", not a time zone this system knows"#), reply.text)
+        let kept = try XCTUnwrap(store.read(slot: "clocks")).document
+        guard case .stack(let stack) = try XCTUnwrap(kept.families[.systemSmall]),
+              case .text(let london) = stack.children[0], case .text(let chicago) = stack.children[1] else { return XCTFail("not two texts") }
+        XCTAssertNil(london.clock)
+        XCTAssertEqual(london.text, "London")
+        XCTAssertEqual(chicago.clock, .init(zone: TimeZone(identifier: "America/Chicago")!, format: .hours12))
+        let known = await edits(Told()).set("clocks", clocks.replacingOccurrences(of: "Lodnon", with: "London")) { _ in .ok }
+        XCTAssertEqual(known.status, ToolReply.ok, known.text)
     }
 
     func testARefusedRunOpensTopoInsteadAndAnUncheckedOneIsSaid() async throws {
@@ -281,6 +300,107 @@ final class WidgetSlotEditsTests: XCTestCase {
         let reply = await edits(told).image(slot: "demo", name: "photo") { png }
         XCTAssertEqual(reply.text, "image: demo/photo\n")
         XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts photo demo on disk", "owe parts photo demo on disk"])
+    }
+
+    // MARK: Poll
+
+    /// `set … --poll URL [--every M]` and `poll SLOT URL [--every M]` or `poll SLOT off`, read the
+    /// same on every device; anything else is neither, and the tools answer it with their usage.
+    func testThePollCallsAreReadTheSameEverywhere() {
+        typealias Call = WidgetSlotEdits.Call
+        typealias Poll = WidgetSlotEdits.Poll
+        let url = "https://example.com/n"
+        XCTAssertEqual(Call(["set", "s", "{}"]), .set(slot: "s", text: "{}", poll: nil))
+        XCTAssertEqual(Call(["set", "s", "{}", "--poll", url]), .set(slot: "s", text: "{}", poll: Poll(url: url, every: nil)))
+        XCTAssertEqual(Call(["set", "s", "{}", "--poll", url, "--every", "30"]), .set(slot: "s", text: "{}", poll: Poll(url: url, every: "30")))
+        XCTAssertEqual(Call(["set", "s", "{}", "--every", "30", "--poll", url]), .set(slot: "s", text: "{}", poll: Poll(url: url, every: "30")))
+        XCTAssertEqual(Call(["poll", "s", url]), .poll(slot: "s", poll: Poll(url: url, every: nil)))
+        XCTAssertEqual(Call(["poll", "s", url, "--every", "5"]), .poll(slot: "s", poll: Poll(url: url, every: "5")))
+        XCTAssertEqual(Call(["poll", "s", "off"]), .poll(slot: "s", poll: nil))
+        for neither in [["set", "s"], ["set", "s", "{}", "--every", "30"], ["set", "s", "{}", "--poll"], ["set", "s", "{}", "--poll", url, "--poll", url],
+                        ["set", "s", "{}", "extra"], ["poll", "s"], ["poll", "s", "off", "--every", "5"], ["poll", "s", url, "--poll", url],
+                        ["poll", "s", url, "--every"], ["image", "s", "x"]] {
+            XCTAssertNil(Call(neither), neither.joined(separator: " "))
+        }
+    }
+
+    /// `set --poll` writes the document with its poll, the whole slot owed, over any poll the
+    /// document names, which is said; a URL the reader refuses writes the rest with a note.
+    func testSetWithAPollWritesItIntoTheDocument() async throws {
+        let told = Told()
+        let url = "https://example.com/n"
+        let reply = await edits(told).set("demo", document, poll: .init(url: url, every: "30")) { _ in .ok }
+        XCTAssertEqual(reply.text, "set: demo, revision 1\n")
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: url, every: 30))
+        XCTAssertEqual(told.lines, ["expect whole demo absent", "owe whole demo on disk"])
+
+        let named = #"{"version": 1, "poll": {"url": "https://example.com/other"}, "families": {"systemSmall": {"kind": "text", "text": "hi"}}}"#
+        let over = await edits(told).set("demo", named, poll: .init(url: url, every: nil)) { _ in .ok }
+        XCTAssertEqual(over.status, ToolReply.refused)
+        XCTAssertEqual(over.text, "set: demo, revision 2\nrefused: poll is given by --poll, which stands over the document's\n")
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: url, every: 15))
+
+        let plain = await edits(told).set("demo", document, poll: .init(url: "http://example.com/n", every: nil)) { _ in .ok }
+        XCTAssertEqual(plain.status, ToolReply.refused)
+        XCTAssertEqual(plain.text, "set: demo, revision 3\nrefused: poll.url is http, and a poll is https alone, and the slot polls nothing\n")
+        XCTAssertNil(store.read(slot: "demo")?.document.poll)
+    }
+
+    /// `poll` lays the poll alone on the slot, at its revision: that poll is owed, before the
+    /// write and after it, never the whole slot. Off takes it away; the same poll again writes
+    /// and owes nothing.
+    func testAPollOwesThePollAloneAndKeepsTheRevision() async throws {
+        let told = Told()
+        _ = await edits(told).set("demo", document) { _ in .ok }
+        let url = "https://example.com/n"
+        let reply = await edits(told).poll("demo", .init(url: url, every: "20"))
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertEqual(reply.text, "poll: demo, https://example.com/n every 20 min\n")
+        XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts poll demo on disk", "owe parts poll demo on disk"])
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: url, every: 20))
+        XCTAssertEqual(store.read(slot: "demo")?.document.revision, 1, "the revision moved, staling every tap drawn")
+
+        // The same poll again is owed again: the record may hold another device's poll since.
+        let again = await edits(told).poll("demo", .init(url: url, every: "20"))
+        XCTAssertEqual(again.text, "poll: demo, https://example.com/n every 20 min\n")
+        XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts poll demo on disk", "owe parts poll demo on disk"])
+        XCTAssertEqual(told.lines.count, 6)
+
+        let off = await edits(told).poll("demo", nil)
+        XCTAssertEqual(off.text, "poll: demo, off\n")
+        XCTAssertNil(store.read(slot: "demo")?.document.poll)
+        XCTAssertEqual(Array(told.lines.suffix(2)), ["expect parts poll demo on disk", "owe parts poll demo on disk"])
+    }
+
+    /// A URL refused writes nothing (status 2); an interval out of range is its bound (status 6);
+    /// a slot with no document has no poll to set.
+    func testAPollsRefusalsAndBounds() async throws {
+        let told = Told()
+        let none = await edits(told).poll("demo", .init(url: "https://example.com/n", every: nil))
+        XCTAssertEqual(none.status, ToolReply.failed)
+        XCTAssertEqual(none.text, "topo: there is no slot demo; set it first\n")
+        _ = await edits(told).set("demo", document) { _ in .ok }
+        let plain = await edits(told).poll("demo", .init(url: "http://example.com/n", every: nil))
+        XCTAssertEqual(plain.status, ToolReply.usage)
+        XCTAssertEqual(plain.text, "topo: poll.url is http, and a poll is https alone, and the slot polls nothing; nothing was written\n")
+        XCTAssertNil(store.read(slot: "demo")?.document.poll)
+        let often = await edits(told).poll("demo", .init(url: "https://example.com/n", every: "1"))
+        XCTAssertEqual(often.status, ToolReply.refused)
+        XCTAssertEqual(often.text, "poll: demo, https://example.com/n every 5 min\nrefused: poll.every is 1 minutes, outside 5 to 1440, and is 5\n")
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll?.every, 5)
+        XCTAssertEqual(told.lines.filter { $0.contains("poll") }.count, 2, "a refused URL owed a write")
+    }
+
+    /// The listing names the poll on every device; the phone's says how its last fetch went, and
+    /// a device that fetches none says the result is the phone's.
+    func testTheListingSaysThePollAndWhoseResultItIs() async throws {
+        let told = Told()
+        _ = await edits(told).set("demo", document, poll: .init(url: "https://example.com/n", every: nil)) { _ in .ok }
+        let hub = WidgetSlotEdits.lines(slot: "demo", store: store, behind: nil)
+        XCTAssertEqual(Array(hub.suffix(2)), ["  poll: https://example.com/n every 15 min",
+                                              "  poll result unavailable: phone not reachable; topo --device iphone widget lists it"])
+        let phone = WidgetSlotEdits.lines(slot: "demo", store: store, behind: nil, fetches: true)
+        XCTAssertEqual(Array(phone.suffix(2)), ["  poll: https://example.com/n every 15 min", "  not fetched yet; drawing the set document"])
     }
 
     /// A picture of noise `side` pixels square, as a JPEG small enough to pass the input's bound,

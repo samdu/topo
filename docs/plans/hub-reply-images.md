@@ -199,7 +199,7 @@ Hours are an engineer's, excluding suite wall time.
     - The mirror keeping no `Attachment` bytes.
     - `ReplyPictures` in TopoMind: the confined read before the append, the shrink, the held upload task, the create-only save, the marks, the hourly sweep.
     - The skill's line.
-    - Docs: `docs/hub.md` (*The mind's reach* gains the picture as a fifth thing that carries past the Mac), `docs/cloudkit.md` (`reply-image/` beside `attachment/`), and CLAUDE.md's *Where the risk lives* for the read and the sweep.
+    - Docs: `docs/hub.md` (*The mind's reach* gains the picture as a fifth thing that carries past the Mac), `docs/cloudkit.md` (`reply-image/` beside `attachment/`); the read and the sweep are held by their tests.
     - Review Focus 1, 2, 4, 5, 6, 7, 8.
 2. **The phone's half** (about 7 h).
     - The reader chosen by the writer, the fetch by ID, the store, the three captions, the asking again.

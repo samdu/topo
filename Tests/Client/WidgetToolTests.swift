@@ -25,6 +25,8 @@ final class WidgetToolTests: XCTestCase {
     private var reloads: [String] = []
     private var scheduled: [@MainActor () -> Void] = []
     private var made = 0
+    /// The hosts the tool asked local network access for.
+    private var askedLocal: [URL] = []
     /// The records the tool's writes reach, in memory.
     private var records: InMemoryRecordDatabase!
     private var sync: SurfaceSync!
@@ -244,6 +246,44 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertEqual(written.notes, [])
         XCTAssertEqual(written.document.families, WidgetDocument.read(WidgetTool.example).document.families)
         XCTAssertEqual(written.document.revision, 1)
+    }
+
+    /// The phone's mind sets a slot's poll both ways, `set --poll` and `poll`, the listing says
+    /// it with how its fetch went, the record carries it, a host that may be on the home network
+    /// asks for local network access as a request's does, and `poll SLOT off` takes it away.
+    func testAPollIsSetBothWaysListedAndSaved() async throws {
+        var tool = try await tool(loaded: true)
+        tool.askLocal = { [unowned self] in askedLocal.append($0) }
+        let text = #"{"families": {"systemSmall": {"kind": "text", "text": "hi"}}}"#
+        let set = await tool.run(["set", "demo", text, "--poll", "https://example.com/news.json", "--every", "30"])
+        XCTAssertEqual(set.status, ToolReply.ok, set.text)
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: "https://example.com/news.json", every: 30))
+        let listed = await tool.run([])
+        XCTAssertTrue(listed.text.contains("  poll: https://example.com/news.json every 30 min\n  not fetched yet; drawing the set document\n"), listed.text)
+        await sync.flush()
+        let current = await records.current(SurfaceRecord.id(slot: "demo"))
+        let saved = try XCTUnwrap(SurfaceRecord(XCTUnwrap(current)))
+        XCTAssertEqual(WidgetDocument.read(saved.document, from: .store).document.poll?.url, "https://example.com/news.json")
+        XCTAssertEqual(askedLocal, [URL(string: "https://example.com/news.json")!], "a host name may be on the home network")
+
+        let poll = await tool.run(["poll", "demo", "https://192.168.1.20/board.json"])
+        XCTAssertEqual(poll.status, ToolReply.ok, poll.text)
+        XCTAssertEqual(poll.text, "poll: demo, https://192.168.1.20/board.json every 15 min\n")
+        XCTAssertEqual(askedLocal.last, URL(string: "https://192.168.1.20/board.json")!)
+        let count = askedLocal.count
+        _ = await tool.run(["poll", "demo", "https://8.8.8.8/board.json"])
+        XCTAssertEqual(askedLocal.count, count, "a public address asked for local network access")
+        await sync.flush()
+        let polled = await records.current(SurfaceRecord.id(slot: "demo"))
+        let again = try XCTUnwrap(SurfaceRecord(XCTUnwrap(polled)))
+        XCTAssertEqual(WidgetDocument.read(again.document, from: .store).document.poll?.url, "https://8.8.8.8/board.json")
+
+        let off = await tool.run(["poll", "demo", "off"])
+        XCTAssertEqual(off.text, "poll: demo, off\n")
+        XCTAssertNil(store.read(slot: "demo")?.document.poll)
+        let usage = await tool.run(["poll", "demo"])
+        XCTAssertEqual(usage.status, ToolReply.usage)
+        XCTAssertTrue(usage.text.hasPrefix("topo: widget poll takes SLOT URL [--every MINUTES], or SLOT off\n"), usage.text)
     }
 
     func testAPartialDocumentIsStatusSixWithWhatWasKeptWritten() async throws {

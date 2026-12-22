@@ -387,6 +387,41 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertLessThanOrEqual(long.labels.maxY, 138.5, "a label is drawn past the chart")
     }
 
+    // MARK: A clock (#1041)
+
+    /// A clock is drawn in its own zone whatever zone the view is drawn in, and not in the view's:
+    /// Tokyo's clock is the same picture drawn under UTC and under Los Angeles, and another
+    /// picture than UTC's clock. Drawn by SwiftUI in the environment's zone, as it does a style
+    /// unless told, both clocks are the view's time, and this fails. The pictures are drawn within
+    /// one minute, and drawn again if a minute turned between them.
+    func testAClockDrawsItsOwnZonesTimeWhateverTheViewsZone() throws {
+        func clock(_ zone: String) throws -> WidgetNode {
+            .text(.init(text: "T", style: .title, clock: .init(zone: try XCTUnwrap(WidgetNode.Text.Clock.zone(zone)))))
+        }
+        func drawn(_ node: WidgetNode, in zone: String) throws -> [UInt8] {
+            let context = WidgetContext(slot: "fixture", revision: 1, family: .systemSmall, images: [:], privateText: false,
+                                        failed: [], now: Date(), standsAlone: false)
+            let view = SurfacePresentation(surface: .drawn(node: node, context: context, tint: nil, tap: nil))
+                .environment(\.timeZone, try XCTUnwrap(TimeZone(identifier: zone)))
+                .padding(16)
+                .frame(width: 170, height: 170)
+            let renderer = ImageRenderer(content: Self.drawn(view, dark: false))
+            renderer.scale = Self.scale
+            return Self.pixels(try XCTUnwrap(renderer.cgImage))
+        }
+        for attempt in 0..<3 {
+            let minute = Int(Date().timeIntervalSince1970 / 60)
+            let tokyoInUTC = try drawn(clock("Asia/Tokyo"), in: "UTC")
+            let tokyoInLA = try drawn(clock("Asia/Tokyo"), in: "America/Los_Angeles")
+            let utc = try drawn(clock("UTC"), in: "UTC")
+            guard Int(Date().timeIntervalSince1970 / 60) == minute else { continue }
+            XCTAssertEqual(Self.changed(tokyoInUTC, tokyoInLA), 0, "Tokyo's clock follows the view's zone")
+            XCTAssertGreaterThan(Self.changed(tokyoInUTC, utc), 0, "Tokyo's clock draws UTC's time")
+            return
+        }
+        XCTFail("a minute turned during every attempt")
+    }
+
     /// The fixtures hold every kind their family takes: all of them on the home screen.
     func testTheHomeScreenFixturesHoldEveryKind() throws {
         let every: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart", "topo",
@@ -845,23 +880,30 @@ final class WidgetSnapshotTests: XCTestCase {
         print("EXAMPLE-LABELS: drawn \(drawn), words at \(words)")
     }
 
-    /// `topo widget example`'s medium widget prints its chart's "19°" clear above its own dot, at
-    /// every phone's size for it. Mutant: the chart's y axis ending at 25, as `squeezed`'s does.
+    /// `topo widget example`'s medium widget prints its chart's marker clear of its own dot, at every
+    /// phone's size for it, as written and after each of its steps. Mutant: the chart's y axis
+    /// ending at 25, as `squeezed`'s does.
     func testTheExamplesMarkerIsClearOfItsDot() throws {
-        let tree = try XCTUnwrap(WidgetDocument.read(WidgetSlotEdits.example).document.tree(for: .systemMedium))
-        guard case .stack(var root) = tree, case .chart(let chart) = root.children.last else { return XCTFail("the chart moved") }
-        func with(_ change: (inout WidgetNode.Chart) -> Void) -> WidgetNode {
-            var changed = chart
-            change(&changed)
-            root.children[root.children.count - 1] = .chart(changed)
-            return .stack(root)
-        }
-        for row in WidgetPreview.sizes {
-            let medium = try XCTUnwrap(WidgetPreview.families(on: row.screen).first { $0.family == .systemMedium }?.size)
-            let words = try added(in: with { _ in }, past: with { $0.markers[0].text = nil }, family: .systemMedium, size: medium)
-            let dot = try added(in: with { $0.markers[0].text = nil }, past: with { $0.markers = [] }, family: .systemMedium, size: medium)
-            XCTAssertFalse(words.isNull || dot.isNull, "\(medium): the marker is not drawn")
-            XCTAssertLessThanOrEqual(words.maxY, dot.minY, "\(medium): 19° at \(words) prints over its dot at \(dot)")
+        let document = WidgetDocument.read(WidgetSlotEdits.example).document
+        let looks = [("2030-06-15T09:00:00Z", "19°"), ("2030-06-15T13:00:00Z", "16°"), ("2030-06-15T19:00:00Z", "11°")]
+        for (moment, text) in looks {
+            let date = try XCTUnwrap(ISO8601DateFormatter().date(from: moment))
+            let tree = try XCTUnwrap(document.tree(for: .systemMedium, at: date))
+            guard case .stack(var root) = tree, case .chart(let chart) = root.children.last else { return XCTFail("the chart moved") }
+            XCTAssertEqual(chart.markers.map(\.text), [text], "at \(moment)")
+            func with(_ change: (inout WidgetNode.Chart) -> Void) -> WidgetNode {
+                var changed = chart
+                change(&changed)
+                root.children[root.children.count - 1] = .chart(changed)
+                return .stack(root)
+            }
+            for row in WidgetPreview.sizes {
+                let medium = try XCTUnwrap(WidgetPreview.families(on: row.screen).first { $0.family == .systemMedium }?.size)
+                let words = try added(in: with { _ in }, past: with { $0.markers[0].text = nil }, family: .systemMedium, size: medium)
+                let dot = try added(in: with { $0.markers[0].text = nil }, past: with { $0.markers = [] }, family: .systemMedium, size: medium)
+                XCTAssertFalse(words.isNull || dot.isNull, "\(medium): \(text) is not drawn")
+                XCTAssertFalse(ChartMarks.overlap(words, dot), "\(medium): \(text) at \(words) prints over its dot at \(dot)")
+            }
         }
     }
 
