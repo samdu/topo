@@ -120,6 +120,9 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertFalse(try store.keepSize(small, family: .systemSmall, now: now.addingTimeInterval(60)), "a size already kept was written again")
         SurfaceProvider.keepSize(large, family: .systemSmall, inGallery: false, store: store, now: now.addingTimeInterval(15 * day))
         XCTAssertEqual(store.drawnSizes(), [.systemSmall: [large]], "a size not drawn for two weeks was kept")
+        // They are in the slots' folder, and go with it at a sign-out.
+        try store.removeEverything()
+        XCTAssertEqual(store.drawnSizes(), [:], "a sign-out left the sizes")
     }
 
     /// A widget's words are laid out at the phone's text size. Mutant: the frame's text size left
