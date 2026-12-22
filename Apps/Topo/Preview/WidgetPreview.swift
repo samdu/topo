@@ -52,11 +52,35 @@ enum WidgetPreview {
         return zip(titles, row.sizes).map { ($0.family, $1, $0.title) }
     }
 
+    /// Each family's size on `phone`: the one WidgetKit draws it at, the smallest where there is more
+    /// than one, so what fits the tile fits them all; the table's for a family no widget is placed in.
+    static func families(on phone: Phone) -> [(family: WidgetFamilyName, size: CGSize, title: String)] {
+        families(on: phone.screen).map { ($0.family, phone.own[$0.family]?.first ?? $0.size, $0.title) }
+    }
+
+    /// What a caption says of `family`'s size where this phone has drawn it: that it is the phone's
+    /// own, and the others it draws the family at.
+    static func ownSize(_ family: WidgetFamilyName, on phone: Phone) -> [String] {
+        guard let own = phone.own[family] else { return [] }
+        let others = own.dropFirst().map { "\(PreviewSheet.points($0.width))×\(PreviewSheet.points($0.height))" }
+        return ["the size this phone draws it at" + (others.isEmpty ? "" : ", the smallest; also \(others.joined(separator: ", ")) pt")]
+    }
+
     /// What a widget is laid out by on this phone: its screen, in points, whose row of the table
     /// gives each family's size, and the text size the person set, which a widget's words follow.
     struct Phone: Equatable, Sendable {
         var screen: CGSize
         var typeSize: DynamicTypeSize
+        /// The sizes WidgetKit draws each family at here, the smallest first, as the extension kept
+        /// them (`SurfaceStore.drawnSizes`): a family it has drawn is laid out at its own.
+        var own: [WidgetFamilyName: [CGSize]] = [:]
+
+        /// This phone with the sizes its widgets are drawn at.
+        func drawing(_ own: [WidgetFamilyName: [CGSize]]) -> Phone {
+            var phone = self
+            phone.own = own
+            return phone
+        }
 
         /// The phone the references are drawn for, at the system's default text size.
         static let reference = Phone(screen: WidgetPreview.reference, typeSize: .large)
@@ -146,7 +170,7 @@ enum WidgetPreview {
         let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
         var tiles: [PreviewSheet.Tile] = []
         var unfilled: [WidgetFamilyName] = []
-        let row = families(on: phone.screen)
+        let row = families(on: phone)
         for (family, size, title) in row where offered.contains(family) {
             guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: now, images: images),
                   case .drawn(let node, _, _, _) = surface else {
@@ -157,8 +181,9 @@ enum WidgetPreview {
             let own = document.families[family] != nil
             tiles.append(PreviewSheet.Tile(
                 surface: family.rawValue, title: title, size: size, appearance: appearance,
-                approximate: approximate(family, node: node) + (listed(phone.screen) ? [] : [unlisted(row)]),
-                notes: [own ? "its own tree" : "the default's tree"],
+                approximate: approximate(family, node: node)
+                    + (phone.own[family] != nil || listed(phone.screen) ? [] : [unlisted(families(on: phone.screen))]),
+                notes: [own ? "its own tree" : "the default's tree"] + ownSize(family, on: phone),
                 view: AnyView(view(drawn, family: family, size: size, appearance: appearance, typeSize: phone.typeSize)),
                 ground: AnyView(frame(Color.clear, surface: drawn, family: family, size: size, appearance: appearance,
                                       typeSize: phone.typeSize))))
@@ -169,7 +194,7 @@ enum WidgetPreview {
     /// What a caption says of a phone Apple's table does not list: whose sizes it is drawn at.
     static func unlisted(_ row: [(family: WidgetFamilyName, size: CGSize, title: String)]) -> String {
         let screen = sizes.first { $0.sizes == row.map(\.size) }?.screen ?? .zero
-        return "at a \(Int(screen.width))×\(Int(screen.height)) pt screen's sizes, the nearest smaller in Apple's table, which does not list this phone"
+        return "its size, an estimate until a Topo widget of this size is placed: a \(Int(screen.width))×\(Int(screen.height)) pt screen's sizes, since Apple's table does not list this phone"
     }
 
     /// The names of the images the tiles of `document` draw at `date` that `images` has no

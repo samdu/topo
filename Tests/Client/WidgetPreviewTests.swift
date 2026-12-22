@@ -166,6 +166,28 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertTrue(reply.text.contains("advice: layout: systemSmall: the tree needs 116×120 pt and has 116×116 pt"), reply.text)
     }
 
+    /// `preview` and `set` read the sizes the extension kept. Mutants: either call made without them; the
+    /// placed widgets not asked for.
+    func testThePhonesOwnSizesAreReadFromTheStore() async throws {
+        let store = store()
+        try store.keepSize(CGSize(width: 150, height: 150), family: .systemSmall, now: Date())
+        let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 125}]}}}"#
+        let line = "advice: layout: systemSmall: the tree needs 118×125 pt and has 118×118 pt"
+        let preview = await run(tool(store), ["preview", "fit", tall])
+        XCTAssertTrue(preview.text.contains("150×150 pt") && preview.text.contains("the size this phone draws it at"), preview.text)
+        XCTAssertTrue(preview.text.contains(line), preview.text)
+        let set = await run(tool(store), ["set", "fit", tall])
+        XCTAssertTrue(set.text.contains(line), set.text)
+        // A month on with no other size of the family's written, it lapses, unless one is placed.
+        var later = tool(store)
+        later.now = { Date().addingTimeInterval(30 * 24 * 60 * 60) }
+        let lapsed = await run(later, ["preview", "fit", tall])
+        XCTAssertFalse(lapsed.text.contains("the size this phone draws it at"), lapsed.text)
+        later.placed = { [("systemSmall", nil)] }
+        let placed = await run(later, ["preview", "fit", tall])
+        XCTAssertTrue(placed.text.contains("150×150 pt") && placed.text.contains(line), placed.text)
+    }
+
     func testMissingImagesAreTheDrawnTrees() throws {
         let now = Date()
         var document = WidgetDocument.read(#"""

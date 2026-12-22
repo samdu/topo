@@ -36,7 +36,7 @@ enum WidgetFit {
                        images: (String) -> Data?) async -> [String]? {
         let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
         var lines: [String] = [], drawn = false
-        for (family, size, _) in WidgetPreview.families(on: phone.screen) where offered.contains(family) {
+        for (family, size, _) in WidgetPreview.families(on: phone) where offered.contains(family) {
             var found: [String] = [], said: Set<String> = [], last: WidgetNode?
             for moment in [now] + document.stages(for: family, after: now).map(\.at) {
                 guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: moment, images: images),

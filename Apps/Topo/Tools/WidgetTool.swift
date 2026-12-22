@@ -151,12 +151,20 @@ struct WidgetTool: Tool {
 
     // MARK: Writing
 
+    /// This phone with the sizes WidgetKit draws its widgets at.
+    private func drawing(_ store: SurfaceStore) async -> WidgetPreview.Phone {
+        let families = Set(await placed().compactMap { WidgetFamilyName(rawValue: $0.family) })
+        let own = store.drawnSizes(now: now(), placed: families)
+        return await MainActor.run { phone().drawing(own) }
+    }
+
     private func edits(_ store: SurfaceStore) -> WidgetSlotEdits {
-        let (now, phone) = (now, phone)
+        let now = now
         return WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
                                layout: .check { @MainActor document, slot in
-                                   await WidgetFit.advice(document, slot: slot, at: now(), on: phone(),
-                                                          images: { store.imageData(slot: slot, name: $0) })
+                                   let phone = await drawing(store)
+                                   return await WidgetFit.advice(document, slot: slot, at: now(), on: phone,
+                                                                 images: { store.imageData(slot: slot, name: $0) })
                                },
                                unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
     }
@@ -210,10 +218,11 @@ struct WidgetTool: Tool {
         }
         let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
         let missing = WidgetPreview.missingImages(document, at: now, images: images)
+        let phone = await drawing(store)
         let drawn = await MainActor.run { () -> (pictures: [(surface: String, png: Data, line: String)], blank: [String], unfilled: [WidgetFamilyName]) in
             let appearance = named ?? appearance()
             let canvas = canvas()
-            let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone(), appearance: appearance,
+            let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone, appearance: appearance,
                                                         images: images)
             var pictures: [(surface: String, png: Data, line: String)] = []
             var blank: [String] = []

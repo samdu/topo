@@ -3193,8 +3193,13 @@ extension GuestBridgeTests {
         clock.advance(11)
         await db.stall(true)
         let nonce = harness.willSend("what time is it?")
-        let sending = Task { await harness.retry() }
+        let marks = TurnMarks()
+        let sending = Perf.$observer.withValue(marks.add) { Task { await harness.retry() } }
         try await eventually("answered ahead") { harness.replies[nonce] == "the phone's answer" }
+        // The guest answers once the turn's look at the lease has failed, and the turn calls
+        // `acquire()` only after that. Abandoned before the call, the lease is claimed by it as
+        // new and nothing is contended.
+        try await eventually("the turn asking for the lease") { !marks.tagged("lease.acquire.called").isEmpty }
         await lease.abandon()
         await db.stall(false)
         await sending.value

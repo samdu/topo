@@ -55,7 +55,8 @@
 # The reviewer works in the whole repository: the codex job checks out the
 # merge ref with its full history, and every prompt lists each file the PR
 # changes against its merge base with the base branch, a first review's
-# carrying the diff too, whole files up to 200 KB (scripts/review-prompt.sh).
+# carrying the diff too, whole files up to 200 KB (scripts/review-prompt.sh),
+# and so does a re-review whose change since is over that.
 # What one of its commands prints reaches it cut at 10k tokens unless it asks
 # for more, up to `tool_output_token_limit`, so the prompt tells it to ask,
 # and to read anything larger in parts.
@@ -76,7 +77,10 @@
 # into the branch is not shown as the fix. The re-review verifies
 # each earlier finding as closed, still open or moot in `summary`, then
 # reviews the change since; a finding in code the change since does not touch
-# is reported and does not block. Three verdicts is the cap (five once the PR
+# is reported and does not block. When those patches come to over 200 KB it
+# is given the PR's whole diff instead, as a first review is, verifies the
+# earlier findings and reviews the whole, where any finding can block.
+# Three verdicts is the cap (five once the PR
 # carries `second-chance`), and `review_cap` holds the reviewer from one past
 # it. A head that adds only clean merges of the base to the head of a verdict
 # that passed review_gate carries that verdict (scripts/review-carry.sh, in
@@ -803,8 +807,9 @@ jobs:
       # the diff itself, whole files up to 200 KB), and — when this
       # PR has an earlier Codex verdict naming the head it read — that verdict
       # and the PR's own commits from that head to this run's PR head, with
-      # the instruction to verify each earlier finding and then read the
-      # whole PR again. Anything missing or unusable there is a first review,
+      # the instruction to verify each earlier finding and then review those
+      # commits. Where their patches are over 200 KB the PR's whole diff takes
+      # their place, and is what is reviewed. Anything missing or unusable there is a first review,
       # said in this step's log; a `gh` that cannot read the PR's comments
       # after its retries fails the step, so the job errors and is re-run
       # rather than reviewing under a guessed round.
@@ -926,7 +931,7 @@ jobs:
         run: |
           set -euo pipefail
           scripts/review-prompt.sh > "$RUNNER_TEMP/prompt.txt"
-          if grep -q '^----- PREVIOUS REVIEW AND THE CHANGE SINCE -----$' "$RUNNER_TEMP/prompt.txt"; then
+          if grep -qE '^----- PREVIOUS REVIEW( AND THE CHANGE SINCE)? -----$' "$RUNNER_TEMP/prompt.txt"; then
             echo "The prompt carries the previous-review section."
           else
             echo "The prompt carries no previous-review section: a first review."
