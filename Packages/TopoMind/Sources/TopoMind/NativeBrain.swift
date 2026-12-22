@@ -294,9 +294,11 @@ public actor NativeBrain: Brain {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             throw NativeBrainError.failed(String(describing: error))
         }
+        // The process has the input from here, whatever stops this turn: recorded before the
+        // cancel is looked at, so a retry listens for it rather than send it again.
+        if resident?.process === process { resident?.sent.insert(id) }
         stages?(.written)
         try current(epoch)
-        resident?.sent.insert(id)
         let reply = try await listen(id, begun: false, to: process, epoch: epoch, model: model)
         // The pictures the reply names are read before it is handed back to be appended.
         await configuration.pictures?.take(reply.text, nonce: request.nonce)
