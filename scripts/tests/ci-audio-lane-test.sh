@@ -17,7 +17,8 @@
 # names the missing microphone grant when the meter reports auth=0, and only then; a muted
 # output (osascript is a fake too) is unmuted by start and named by check; and the defaults
 # stop restores are the Mac's own, never BlackHole, even when start finds BlackHole already the
-# default. The --talk
+# default, and a saved device gone by stop gives way to another the Mac lists; start asks brew for nothing on a Mac that has BlackHole among its inputs and
+# SwitchAudioSource, and installs both on one that lacks either. The --talk
 # recipe in docs/simulator.md, run as written against a fake ssh and tmux, exits 1 naming the
 # desktop session when no tmux server is running and never starts one, waits for the run whether
 # its signal comes before or after the wait, exits with --talk's status and the end of its log when
@@ -51,13 +52,11 @@ cleanup() {
 trap cleanup EXIT
 
 printf '#!/bin/sh\nexit 0\n' > "$work/bin/sudo"
-# brew is where a start can be held: while $work/hold exists it says it has arrived and waits,
-# for at most 30 s, for the file to go.
+# brew logs each call, and installs BlackHole where $work/no-blackhole says the Mac lacks it.
 cat > "$work/bin/brew" <<FAKE
 #!/bin/sh
-[ -e "$work/hold" ] || exit 0
-touch "$work/arrived"
-for _ in \$(seq 300); do [ -e "$work/hold" ] || exit 0; sleep 0.1; done
+echo "brew \$*" >> "$work/brew.calls"
+rm -f "$work/no-blackhole"
 FAKE
 # The Mac's two defaults, in $work/input and $work/output, and the devices it lists besides
 # BlackHole, in input.all and output.all.
@@ -68,7 +67,7 @@ cat > "$work/bin/SwitchAudioSource" <<FAKE
 # SwitchAudioSource -c -t <type> | -a -t <type> | -t <type> -s <device>
 case "\$1" in
   -c) cat "$work/\$3" ;;
-  -a) printf 'BlackHole 2ch\n'; cat "$work/\$3.all" ;;
+  -a) [ -e "$work/no-blackhole" ] || printf 'BlackHole 2ch\n'; cat "$work/\$3.all" ;;
   # A device the Mac does not list is refused, as the real one refuses it.
   -t) { [ "\$4" = "BlackHole 2ch" ] || grep -qxF -- "\$4" "$work/\$2.all"; } || { echo "Could not find an audio device named \"\$4\" of type \$2" >&2; exit 1; }
       printf '%s\n' "\$4" > "$work/\$2"; echo "\$2 audio device set to \"\$4\"" ;;
@@ -85,11 +84,17 @@ case "\$2" in
   *) echo "fake osascript: \$2 is not asked by the lane" >&2; exit 1 ;;
 esac
 FAKE
+# swiftc is where a start can be held, as it builds the feeder: while $RUNNER_TEMP/hold exists
+# it says it has arrived and waits, for at most 30 s, for the file to go.
 cat > "$work/bin/swiftc" <<'FAKE'
 #!/bin/sh
 # swiftc -O <source> -o <binary>
 case "$2" in
   *ci-audio-feeder.swift)
+    if [ -e "$RUNNER_TEMP/hold" ]; then
+      touch "$RUNNER_TEMP/arrived"
+      for _ in $(seq 300); do [ -e "$RUNNER_TEMP/hold" ] || break; sleep 0.1; done
+    fi
     cc -x c - -o "$4" <<'C'
 #include <stdio.h>
 #include <time.h>
@@ -128,6 +133,7 @@ hold() {
 # A second start refuses, and the first lane is as it was.
 run start "$work/fixture.wav" > "$work/first.out" 2>&1; status=$?
 hold "start: exits 0" [ "$status" = 0 ]
+hold "start, BlackHole and SwitchAudioSource there: nothing asked of brew" [ ! -e "$work/brew.calls" ]
 record; first_supervisor="$supervisor"; first_feeder="$feeder"
 run start "$work/fixture.wav" > "$work/second.out" 2>&1; status=$?
 hold "second start: exits 3" [ "$status" = 3 ]
@@ -258,7 +264,7 @@ AUDIO_LANE_OWNER=999999 run start "$work/fixture.wav" > "$work/owner-dead.out" 2
 hold "an owner that is not running: start exits 2 (got $status)" [ "$status" = 2 ]
 hold "an owner that is not running: no lane is started" [ ! -s "$state/supervisor.pid" ]
 
-# An owner that ends while its start is held inside start (in brew) is on record by the pid and
+# An owner that ends while its start is held inside start (building the feeder) is on record by the pid and
 # start time it had when start began, so the next start finds it gone and stops its lane. While
 # that start is held, a start naming an owner that is not running exits 2, not 3, and changes
 # nothing.
@@ -439,6 +445,29 @@ TALK_EXIT=3 talk > "$work/talk-second.out" 2>&1; second_status=$?
 wait "$first"; first_status=$?
 hold "talk, overlapping runs: the second exits with its own status (got $second_status)" [ "$second_status" = 3 ]
 hold "talk, overlapping runs: the first exits with its own status (got $first_status)" [ "$first_status" = 0 ]
+
+# A saved output that leaves during the run (headphones taken away): stop puts the input back,
+# and the output on the first other device the Mac lists, saying so, and exits 0.
+printf 'Fake Microphone\n' > "$work/input"; printf 'Fake Headphones\n' > "$work/output"
+printf 'Fake Microphone\n' > "$work/input.all"; printf 'Fake Headphones\nFake Speakers\n' > "$work/output.all"
+run start "$work/fixture.wav" > "$work/departed.out" 2>&1
+record
+printf 'Fake Speakers\n' > "$work/output.all"
+run stop > "$work/departed-stop.out" 2>&1; status=$?
+hold "a saved output gone: stop exits 0 (got $status)" [ "$status" = 0 ]
+hold "a saved output gone: the input is back, the output on the other device" [ "$(cat "$work/input" "$work/output")" = "Fake Microphone
+Fake Speakers" ]
+hold "a saved output gone: said" grep -q 'the output start saved, "Fake Headphones", is no longer listed; the default output is "Fake Speakers"' "$work/departed-stop.out"
+hold "a saved output gone: nothing of the lane is left on record" [ ! -e "$state/previous-defaults" ]
+
+# A Mac without BlackHole among its inputs: start installs both, and the lane holds.
+touch "$work/no-blackhole"
+run start "$work/fixture.wav" > "$work/install.out" 2>&1; status=$?
+hold "start, no BlackHole: exits 0 (got $status)" [ "$status" = 0 ]
+hold "start, no BlackHole: brew installs the driver and SwitchAudioSource" [ "$(cat "$work/brew.calls" 2>/dev/null)" = "brew install --quiet blackhole-2ch switchaudio-osx" ]
+record
+run stop > "$work/install-stop.out" 2>&1
+hold "start, no BlackHole: stop exits 0" [ "$?" = 0 ]
 
 if [ "$failures" -gt 0 ]; then
   for out in "$work"/*.out; do echo "--- $out"; cat "$out"; done

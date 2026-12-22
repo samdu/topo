@@ -21,7 +21,8 @@ import TopoTurn
 ///
 /// **Stopping.** Turning it off cancels the pass under way, abandons the lease and shuts the
 /// process down; sleep does the same but leaves the process, which the Mac suspends with
-/// everything else and which a turn cut off by the sleep is listened to again on at wake. A pass
+/// everything else, unless a turn is in flight in it, when it is ended
+/// (`NativeBrain.cutTurnInFlight`). A pass
 /// that is cancelled writes nothing more: the runner checks before each append, and the abandoned
 /// lease refuses any batch sent after it. A turn that finds Claude Code signed out, a turn given up
 /// on (Claude Code silent on it for `NativeBrain.standardSilence`, or running past
