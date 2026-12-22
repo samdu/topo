@@ -143,7 +143,7 @@ struct TopoApp: App {
         // asked for now, the app being in front since the person just sent the turn
         // (`LocalNetworkAccess.askForHub`), and the nudge goes once it is allowed. The turn waits
         // for none of this: its send was over when the turn was saved. A refusal is kept, and
-        // checked again silently behind each nudge and at each foreground, since the person can
+        // checked again behind each nudge that has the key and at each foreground, since the person can
         // allow it in Settings; until a check lands, the nudge goes to the hub's public endpoint
         // alone, and with none the hub finds the turn by its poll and push.
         let nudgeRecords = AppRecords.database()

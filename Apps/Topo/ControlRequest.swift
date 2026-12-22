@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Security
 import TopoAuth
+import TopoCore
 import TopoTools
 
 /// A control's request made: its secrets resolved from the keychain immediately before, then one
@@ -180,11 +181,11 @@ struct ControlSecrets: Sendable {
 /// pending prompt shows. A host asked for while the app is away waits for the next foreground.
 /// What the last ask found is kept, and a kept refusal is checked again (`recheck`), since the
 /// person can allow it in Settings and nothing tells the app: at each foreground once a hub is
-/// known, and behind each nudge to a hub or step asked of one. The system answers an operation
-/// from the choice it recorded and raises no prompt for it, so the check is silent; it raises the
-/// prompt only when the system holds no choice any more (Reset Location & Privacy), as any first
-/// operation does. A check that lands on the hub over Wi-Fi or Ethernet makes it allowed, as does
-/// a control's ask that lands on a local address.
+/// known, and behind each nudge or step once the hub's key is in hand. The system answers an
+/// operation from the choice it recorded and raises no prompt for it, so the check is silent; it
+/// raises the prompt only when the system holds no choice any more (Reset Location & Privacy), as
+/// any first operation does. A check that lands on the hub over Wi-Fi or Ethernet makes it allowed,
+/// as does a control's ask that lands on a local address.
 @MainActor
 final class LocalNetworkAccess {
     static let shared = LocalNetworkAccess()
@@ -359,6 +360,7 @@ final class LocalNetworkAccess {
             let path = connection.currentPath
             let local = ready && (checkLanded?(path) ?? Self.landedLocal(path?.remoteEndpoint))
             Task { @MainActor in
+                if recheck, ready, !ask.done { Perf.mark("localNetwork.check \(local ? "landed" : "elsewhere")") }
                 if ready { finish(local ? .allowed : nil) } else { ask.refused = denied }
             }
         }
@@ -369,6 +371,7 @@ final class LocalNetworkAccess {
         // recorded.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.askBound)
+            if recheck, !ask.done { Perf.mark("localNetwork.check \(ask.refused ? "refused" : "unanswered")") }
             finish(ask.refused && self?.isActive() == true ? .denied : nil)
         }
         return { finish(nil) }
