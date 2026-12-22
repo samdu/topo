@@ -51,7 +51,7 @@ enum PhoneSurfaces {
 
     private static func fetch() async {
         guard LoginCache.standard.isSignedIn, let store = SurfaceStore.shared() else { return }
-        await SurfaceCache(records: SurfaceRecords(database: AppRecords.database()), store: store, writer: writer()).fetch()
+        await SurfaceCache(records: SurfaceRecords(database: AppRecords.database()), store: store, writer: writer(), relisted: nil).fetch()
     }
 
     /// Asks for the next background refresh. A refusal (the person turned Background App Refresh

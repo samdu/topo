@@ -9,17 +9,23 @@ import WidgetKit
 typealias WatchSurfaceCache = SurfaceCache
 
 /// When the watch fetches (`SurfaceFetches`): while the app is open (its 20 s refresh), on the
-/// `Surface` push, and on a background refresh it asks for 30 minutes on.
+/// `Surface` push, and on a background refresh it asks for 30 minutes on: at launch, as a refresh
+/// begins, and as the app leaves the screen, since watchOS ignores a refresh that comes due while
+/// the app is in front (`TopoWatchApp`).
 typealias WatchSurfaceSync = SurfaceFetches
 
 extension SurfaceFetches {
     static let shared = SurfaceFetches(
         fetch: {
             guard let store = SurfaceStore.shared() else { return }
-            await SurfaceCache(records: SurfaceRecords(database: TopoCloudKit.database()), store: store).fetch()
+            await SurfaceCache(records: SurfaceRecords(database: TopoCloudKit.database()), store: store,
+                               relisted: { WidgetCenter.shared.invalidateConfigurationRecommendations() }).fetch()
         },
         schedule: { date in
-            WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: date, userInfo: nil) { _ in }
+            WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: date, userInfo: nil) { @Sendable error in
+                guard let error else { return }
+                TopoLog(.cloud).notice("surfaces: no background refresh scheduled (\(CloudLog.code(error)))")
+            }
         })
 }
 

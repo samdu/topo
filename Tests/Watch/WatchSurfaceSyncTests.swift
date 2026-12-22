@@ -24,6 +24,15 @@ final class WatchSurfaceSyncTests: XCTestCase {
         XCTAssertEqual(asked, [now + WatchSurfaceSync.refreshInterval], "the next refresh was not asked for 30 minutes on")
     }
 
+    /// The system can stop the app with a refresh's fetch still out, so the next refresh is asked
+    /// for before the fetch begins.
+    func testTheNextRefreshIsAskedForBeforeTheFetch() async {
+        var order: [String] = []
+        let sync = WatchSurfaceSync(fetch: { order.append("fetch") }, schedule: { _ in order.append("ask") })
+        await sync.refreshed()
+        XCTAssertEqual(order, ["ask", "fetch"])
+    }
+
     /// A push landing while a fetch runs is one more fetch after it, never a second at once.
     /// Two fetches asked for while one runs make exactly one more after it: never two at once,
     /// and never none.
