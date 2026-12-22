@@ -428,33 +428,33 @@ struct WidgetSlotEdits: Sendable {
               {"kind": "image", "name": "photo", "fit": "fill", "corner": 8}
             ]},
             {"kind": "divider"},
-            {"kind": "hstack", "spacing": 8, "children": [
-              {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}],
-               "action": {"kind": "turn", "say": "hi from the widget"}},
-              {"kind": "toggle", "id": "lamp", "on": false,
-               "label": [{"kind": "glyph", "symbol": "lightbulb"}, {"kind": "text", "text": "Lamp"}],
-               "action": {"kind": "run", "topo": ["home", "set", "ACCESSORY-ID", "power"]}},
-              {"kind": "link", "id": "open", "label": [{"kind": "text", "text": "Open"}], "action": {"kind": "open"}}
-            ]},
             {"kind": "chart",
              "series": [{"points": [[6, 12], [12, 19], [18, 16], [24, 11]], "colour": "primary"},
                         {"points": [[6, 10], [12, 16], [18, 15], [24, 12]], "colour": "secondary", "width": 1, "dashed": true}],
              "band": {"points": [[6, 9, 14], [12, 14, 21], [18, 12, 19], [24, 8, 13]]},
              "markers": [{"x": 12, "y": 19, "text": "19°", "colour": "signal"}],
              "x": {"labels": [{"at": 6, "text": "06"}, {"at": 12, "text": "12"}, {"at": 18, "text": "18"}, {"at": 24, "text": "24"}], "ticks": true},
-             "y": {"min": 5, "max": 25}}
+             "y": {"min": 5, "max": 30}}
           ]
         },
         "systemSmall": {
           "kind": "vstack", "spacing": 5, "children": [
-            {"kind": "button", "id": "treat", "label": [{"kind": "glyph", "symbol": "pawprint"}, {"kind": "text", "text": "Treat"}],
-             "action": {"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on",
-                        "headers": {"Authorization": "${secret:ha-token}", "Content-Type": "application/json"},
-                        "body": "{\"entity_id\": \"script.give_daphne_a_treat\"}"}},
-            {"kind": "button", "id": "tea", "label": [{"kind": "glyph", "symbol": "timer"}, {"kind": "text", "text": "Tea"}],
-             "action": {"kind": "run", "topo": ["timer", "3m", "Tea"]}},
-            {"kind": "button", "id": "podcasts", "label": [{"kind": "glyph", "symbol": "headphones"}, {"kind": "text", "text": "Play"}],
-             "action": {"kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"}}
+            {"kind": "hstack", "spacing": 8, "children": [
+              {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Hi"}],
+               "action": {"kind": "turn", "say": "hi from the widget"}},
+              {"kind": "button", "id": "podcasts", "label": [{"kind": "glyph", "symbol": "headphones"}],
+               "action": {"kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"}}
+            ]},
+            {"kind": "hstack", "spacing": 8, "children": [
+              {"kind": "button", "id": "treat", "label": [{"kind": "glyph", "symbol": "pawprint"}],
+               "action": {"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on",
+                          "headers": {"Authorization": "${secret:ha-token}", "Content-Type": "application/json"},
+                          "body": "{\"entity_id\": \"script.give_daphne_a_treat\"}"}},
+              {"kind": "link", "id": "open", "label": [{"kind": "text", "text": "Open"}], "action": {"kind": "open"}}
+            ]},
+            {"kind": "toggle", "id": "lamp", "on": false,
+             "label": [{"kind": "glyph", "symbol": "lightbulb"}, {"kind": "text", "text": "Lamp"}],
+             "action": {"kind": "run", "topo": ["home", "set", "ACCESSORY-ID", "power"]}}
           ]
         },
         "accessoryRectangular": {

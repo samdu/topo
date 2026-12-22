@@ -845,6 +845,26 @@ final class WidgetSnapshotTests: XCTestCase {
         print("EXAMPLE-LABELS: drawn \(drawn), words at \(words)")
     }
 
+    /// `topo widget example`'s medium widget prints its chart's "19°" clear above its own dot, at
+    /// every phone's size for it. Mutant: the chart's y axis ending at 25, as `squeezed`'s does.
+    func testTheExamplesMarkerIsClearOfItsDot() throws {
+        let tree = try XCTUnwrap(WidgetDocument.read(WidgetSlotEdits.example).document.tree(for: .systemMedium))
+        guard case .stack(var root) = tree, case .chart(let chart) = root.children.last else { return XCTFail("the chart moved") }
+        func with(_ change: (inout WidgetNode.Chart) -> Void) -> WidgetNode {
+            var changed = chart
+            change(&changed)
+            root.children[root.children.count - 1] = .chart(changed)
+            return .stack(root)
+        }
+        for row in WidgetPreview.sizes {
+            let medium = try XCTUnwrap(WidgetPreview.families(on: row.screen).first { $0.family == .systemMedium }?.size)
+            let words = try added(in: with { _ in }, past: with { $0.markers[0].text = nil }, family: .systemMedium, size: medium)
+            let dot = try added(in: with { $0.markers[0].text = nil }, past: with { $0.markers = [] }, family: .systemMedium, size: medium)
+            XCTAssertFalse(words.isNull || dot.isNull, "\(medium): the marker is not drawn")
+            XCTAssertLessThanOrEqual(words.maxY, dot.minY, "\(medium): 19° at \(words) prints over its dot at \(dot)")
+        }
+    }
+
     /// Where `node` draws ink that `base`, the same tree less something, does not: the box of the
     /// pixels that differ, in points from the widget's padding.
     private func added(in node: WidgetNode, past base: WidgetNode, family: WidgetFamilyName = .systemSmall,
