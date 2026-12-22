@@ -428,8 +428,10 @@ struct SurfaceStore: Sendable {
     }
 
     /// The sizes each family is drawn at on this phone, the smallest first; a family WidgetKit has
-    /// not asked for within `sizeKept` has none. WidgetKit may not ask again for a widget nothing
-    /// changes, so a family in `placed` keeps the sizes asked for within `sizeKept` of its newest.
+    /// not asked for within `sizeKept` has none. A widget whose slot has no refresh is given
+    /// a `.never` timeline (`SurfaceProvider.timeline`), so WidgetKit may not ask again for one that
+    /// nothing changes: a family in `placed` keeps the sizes asked for within `sizeKept` of its
+    /// newest. One out of date among them can only make the tile smaller, the smallest being used.
     func drawnSizes(now: Date, placed: Set<WidgetFamilyName>) -> [WidgetFamilyName: [CGSize]] {
         var found: [WidgetFamilyName: [CGSize]] = [:]
         for (name, all) in sizes() {
