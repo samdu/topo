@@ -39,6 +39,13 @@ final class RemoteCallRunner {
     static let allowed: Set<String> = ["timer", "notify", "reminders", "calendar", "contacts", "location", "maps",
                                        "home", "activity", "widget", "look", "voice", "log", "perf"]
 
+    /// Why a call of an allowed tool is still not one a Mac may ask for, or nil: `widget preview`
+    /// writes its pictures into this phone's guest's home, which a Mac's call does not reach.
+    nonisolated static func refusal(_ argv: [String]) -> String? {
+        guard argv.count >= 2, argv[0] == "widget", argv[1] == "preview" else { return nil }
+        return "topo: widget preview draws into the phone's own guest, so a Mac may not ask for it; nothing was drawn\n"
+    }
+
     private var table: ToolTable?
     private var database: (any RecordDatabase)?
     private var signedIn = false
@@ -105,6 +112,7 @@ final class RemoteCallRunner {
                 guard await self.underLogin, await epoch.isCurrent else {
                     return (Int64(ToolReply.refused), "topo: signed out on that device\n")
                 }
+                if let refusal = Self.refusal(argv) { return (Int64(ToolReply.refused), refusal) }
                 Perf.mark("remote.call \(argv.first ?? "")")
                 let reply = await self.run(argv, table: table, under: epoch)
                 guard await epoch.isCurrent else { return (Int64(ToolReply.refused), "topo: signed out on that device while the call ran\n") }
