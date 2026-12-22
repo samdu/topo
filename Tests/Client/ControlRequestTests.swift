@@ -33,6 +33,8 @@ private final class LoopbackServer: @unchecked Sendable {
 
     /// Every request received, whole, in the order received.
     var requests: [String] { lock.withLock { _requests } }
+    /// How many connections have been made, whether or not anything came on them.
+    var connected: Int { lock.withLock { connections.count } }
     private var _closed = 0
     /// How many connections the client has closed after the server answered.
     var closed: Int { lock.withLock { _closed } }
@@ -234,6 +236,84 @@ final class ControlRequestTests: XCTestCase {
         XCTAssertTrue(LocalNetworkAccess.landedLocal(.hostPort(host: .ipv4(IPv4Address("192.168.1.214")!), port: 8123)))
         XCTAssertFalse(LocalNetworkAccess.landedLocal(.hostPort(host: .ipv4(IPv4Address("93.184.216.34")!), port: 443)))
         XCTAssertFalse(LocalNetworkAccess.landedLocal(nil))
+    }
+
+    /// A `LocalNetworkAccess` over defaults of its own, with a refusal kept, the app in front or
+    /// not. The simulator has no local network privacy (TN3179), so a refusal is only ever the
+    /// kept one here, and a listener on loopback stands for the hub.
+    private func refusedAccess(inFront: Bool = true) throws -> LocalNetworkAccess {
+        let suite = "local-network-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        defaults.set("denied", forKey: "topo.control.localNetwork")
+        let access = LocalNetworkAccess(defaults: defaults)
+        access.isActive = { inFront }
+        XCTAssertEqual(access.state, .denied)
+        return access
+    }
+
+    private func wait(_ seconds: TimeInterval = 10, until met: () -> Bool) async throws -> Bool {
+        let end = ContinuousClock.now + .seconds(seconds)
+        while !met(), .now < end { try await Task.sleep(for: .milliseconds(20)) }
+        return met()
+    }
+
+    /// A refusal the person has since undone in Settings is found out by the next turn's check:
+    /// the turn is answered `denied` at once, and the one after it is allowed the LAN.
+    func testAKeptRefusalIsCheckedAgainBehindATurn() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess()
+        access.landed = { $0 != nil }
+        let first = await access.askForHub(host: "127.0.0.1", port: server.port)
+        XCTAssertEqual(first, .denied)
+        let connected = try await wait { server.connected > 0 }
+        XCTAssertTrue(connected, "the hub was never tried again")
+        let allowed = try await wait { access.state == .allowed }
+        XCTAssertTrue(allowed, "a check that landed left the refusal kept")
+        let second = await access.askForHub(host: "127.0.0.1", port: server.port)
+        XCTAssertEqual(second, .allowed)
+        XCTAssertEqual(server.requests, [], "a check sent something")
+    }
+
+    /// The app coming forward checks a kept refusal at the hub it knows, before any turn.
+    func testAKeptRefusalIsCheckedAgainAtTheForeground() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess()
+        access.landed = { $0 != nil }
+        access.becameActive(hub: ("127.0.0.1", server.port))
+        let allowed = try await wait { access.state == .allowed }
+        XCTAssertTrue(allowed, "coming forward left the refusal kept")
+    }
+
+    /// A turn answered with the app away tries nothing, and a foreground with no hub known neither.
+    func testAKeptRefusalIsNotCheckedInTheBackground() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess(inFront: false)
+        let answer = await access.askForHub(host: "127.0.0.1", port: server.port)
+        access.becameActive()
+        XCTAssertEqual(answer, .denied)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(server.connected, 0)
+        XCTAssertEqual(access.state, .denied)
+    }
+
+    /// A check that does not land leaves the refusal kept, holds up no turn, and is one at a time:
+    /// a port nobody listens on keeps its connection waiting for the ask's whole bound.
+    func testACheckThatDoesNotLandKeepsTheRefusal() async throws {
+        let gone = try await server(.stall)
+        let hub = try await server(.stall)
+        gone.stop()
+        let access = try refusedAccess()
+        access.landed = { $0 != nil }
+        let started = ContinuousClock.now
+        for port in [gone.port, hub.port] {
+            let answer = await access.askForHub(host: "127.0.0.1", port: port)
+            XCTAssertEqual(answer, .denied)
+        }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(10), "a turn waited on the check")
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(hub.connected, 0, "a second check began beside the first")
+        XCTAssertEqual(access.state, .denied)
     }
 
     /// A server sending a byte a second never trips an inactivity timeout: the deadline is from
