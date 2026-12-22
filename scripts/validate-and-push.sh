@@ -641,8 +641,9 @@ command="cd \"$checkout\" && exec env GIT_CONFIG_GLOBAL=/dev/null scripts/mac-su
 # no way in over ssh is: it runs in a window of the tmux session topo-mic, which the Mac'"'"'s
 # person started from Terminal in the desktop session and --check found holding it. The window
 # writes its pid, the suite'"'"'s output and its exit, which are waited for here, the output sent on
-# up the connection as it comes: a connection gone is a write that fails, and the suite is ended
-# then (stop), as one this script started would end with its pipe. The pid gone with no exit is
+# up the connection as it comes, with a line of this script'"'"'s own every MIC_BEAT seconds: a
+# connection gone is a write that fails, whether the suite is saying anything or not, and the
+# suite is ended then (stop), as one this script started would end with its pipe. The pid gone with no exit is
 # a suite that ended without one. new-window starts no server.
 if [ "$suite" = topo_ui:mic ]; then
   window="$results/mic-window.sh"
@@ -657,8 +658,13 @@ if [ "$suite" = topo_ui:mic ]; then
   (
     for _ in $(seq 240); do [ ! -s "$results/mic-window.pid" ] || break; sleep 0.5; done
     [ -s "$results/mic-window.pid" ] || { echo "error: the window in topo-mic never began." >&2; exit 1; }
+    beat=$SECONDS
     while [ ! -s "$results/mic.status" ]; do
       kill -0 "$follow" 2>/dev/null || exit 141
+      if [ $((SECONDS - beat)) -ge "${MIC_BEAT:-30}" ]; then
+        beat=$SECONDS
+        echo "topo_ui:mic: still running in topo-mic" 2>/dev/null || exit 141
+      fi
       kill -0 "$(cat "$results/mic-window.pid")" 2>/dev/null || [ -s "$results/mic.status" ] \
         || { echo "error: the window in topo-mic ended with no exit from the suite." >&2; exit 1; }
       sleep 1
