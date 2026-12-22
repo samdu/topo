@@ -248,11 +248,11 @@ scoped_is() {
   elif [ "$want" = yes ] && [ -n "$missing" ]; then
     fail "$name: the fix-round scoping rule is missing:$missing"
   elif [ "$want" = no ] && [ -n "$present" ]; then
-    fail "$name: carries the fix-round scoping rule in round 1:$present"
+    fail "$name: carries the fix-round scoping rule:$present"
   elif [ "$want" = yes ]; then
     ok "$name: scoped to the fix, every clause of the rule"
   else
-    ok "$name: no fix-round scoping in round 1"
+    ok "$name: no fix-round scoping"
   fi
 }
 
@@ -709,7 +709,8 @@ fi
 
 run bounded "$work/rereview.json" REVIEW_VERDICT_LIMIT=60
 if [ "$(cat "$work/bounded.status")" = 0 ] \
-  && section bounded "PREVIOUS VERDICT" | grep -q "^\[\.\.\. truncated: 60 of [0-9]* bytes shown"; then
+  && section bounded "PREVIOUS VERDICT" | grep -q "^\[\.\.\. truncated: 60 of [0-9]* bytes shown" \
+  && [ "$(section bounded "PREVIOUS VERDICT" | sed '$d' | wc -c | tr -d ' ')" -le 61 ]; then
   ok "bounded: the verdict is cut at its bound with a marker"
 else
   fail "bounded: the verdict is not truncated as bounded (status $(cat "$work/bounded.status"))"
@@ -737,9 +738,10 @@ git_ -C "$dev" push -q origin stacked:refs/pull/9/head
 stacked_head="$(git -C "$dev" rev-parse HEAD)"
 whole="$(git -C "$dev" diff --no-renames --no-color "$stacked_base" "$stacked_head" | wc -c | tr -d ' ')"
 
-# over_limit <case> <pages> <round or empty> — the whole-diff re-review, every part of it.
+# over_limit <case> <pages> <round or empty> — the whole-diff re-review: it opens as a first review
+# does, and carries the diff, the previous verdict and the instructions for both, and no commit since.
 over_limit() {
-  local name="$1" round="$3" diff flat
+  local name="$1" round="$3" diff flat commit since=""
   run "$name" "$2" HEAD_SHA="$stacked_head" BASE_SHA="$stacked_base" REVIEW_DIFF_LIMIT="$whole"
   diff="$(section "$name" DIFF)"
   flat="$(tr '\n' ' ' < "$work/$name.out" | tr -s ' ')"
@@ -748,15 +750,31 @@ over_limit() {
   elif [ "$(grep -c '^diff --git' <<<"$diff")" != 2 ] || ! grep -qx -- "+feature, fixed" <<<"$diff" \
     || ! grep -qx -- "+the second fix" <<<"$diff" || grep -q "did not fit" "$work/$name.out"; then
     fail "$name: does not carry the PR's whole diff: $(head -c 600 <<<"$diff")"
-  elif grep -q "the other PR, commit" "$work/$name.out" || grep -q -- "BEGIN CHANGE SINCE" "$work/$name.out"; then
-    fail "$name: carries the commits since, whole or cut"
   else
-    ok "$name: carries the PR's whole diff and none of the commits since"
+    ok "$name: carries the PR's whole diff"
+  fi
+  if cmp -s "$expected_first" <(before_round "$name"); then
+    ok "$name: opens with the instructions and the description, unchanged"
+  else
+    fail "$name: does not open as a first review does"
+  fi
+  # No commit since, by its SHA (short or whole) or its subject, and none of the other PR's text.
+  while read -r commit; do
+    ! grep -qF -- "$(git -C "$dev" rev-parse --short "$commit")" <<<"$(sed "s/$stacked_head//g" "$work/$name.out")" || since="$since $commit"
+    ! grep -qF -- "$(git -C "$dev" log -1 --format=%s "$commit")" "$work/$name.out" || since="$since $commit"
+  done < <(git -C "$dev" rev-list "$stacked_head" --not "$reviewed" "$stacked_base")
+  if [ -n "$since" ] || grep -q "the other PR, commit\|BEGIN CHANGE SINCE\|The PR's own commits since" "$work/$name.out"; then
+    fail "$name: carries the commits since, whole or cut:$since"
+  else
+    ok "$name: carries none of the commits since"
   fi
   if [ "$(section "$name" "PREVIOUS VERDICT")" = "$body" ] \
     && grep -qF -- "First, verify each finding of the previous verdict against the PR's change and the checkout." <<<"$flat" \
-    && grep -qF -- "one short line per earlier finding" <<<"$flat"; then
-    ok "$name: carries the previous verdict and asks for each earlier finding's state"
+    && grep -qF -- "whether it is closed (the code no longer has the defect), still open (cite why, with \`path:line\`), or moot (the code it was about is gone" <<<"$flat" \
+    && grep -qF -- "one short line per earlier finding" <<<"$flat" \
+    && grep -qF -- "one still open blocks by the ordinary rule" <<<"$flat" \
+    && grep -qF -- "\`git diff $reviewed $stacked_head -- <path>\` answers it" <<<"$flat"; then
+    ok "$name: carries the previous verdict, asks for each earlier finding's state, and says how to see the change since"
   else
     fail "$name: the previous verdict or the instruction to verify its findings is missing"
   fi

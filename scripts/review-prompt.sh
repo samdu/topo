@@ -33,9 +33,10 @@
 #
 # A change since over REVIEW_DIFF_LIMIT bytes is not shown: the re-review carries the PR's whole diff
 # as a first review does, beside the previous verdict, verifies each earlier finding and reviews the
-# whole. A branch that merged another PR's branch, which then landed as one squashed commit, has that
-# PR's commits among its own though the PR's diff holds none of their change, and a change since cut
-# at the limit is a review that cannot finish.
+# whole, and a finding anywhere in it blocks by the ordinary rule. A branch that merged another PR's
+# branch, and then its base once that PR had landed as one squashed commit, has that PR's commits
+# among its own though the PR's diff holds none of their change, and a change since cut at the limit
+# is a review that cannot finish.
 #
 # The round is one more than the codex verdicts already on the PR. From round 3 on the prompt ends
 # with the convergence rule (docs/process.md, *The fix loop*): only a bug a real user would hit
@@ -305,8 +306,11 @@ if [ "$since_size" -gt "$DIFF_LIMIT" ]; then
   cat <<EOF
 
 Since that review the branch has moved from $prev_sha to $HEAD_SHA.
-The commits between the two come to $since_size bytes of patches, too
-many to show, so this review reads the PR's whole change, above.
+The commits between the two, the change since that review, come to
+$since_size bytes of patches, too many to show, so this review reads the
+PR's whole change, listed above. Where a rule below asks whether the
+change since touched some code, \`git diff $prev_sha $HEAD_SHA -- <path>\`
+answers it.
 
 Review in this order.
 
@@ -315,7 +319,8 @@ change and the checkout. For each, say whether it is closed (the code no
 longer has the defect), still open (cite why, with \`path:line\`), or
 moot (the code it was about is gone or no longer does what the finding
 described). Put that list in \`summary\`, one short line per earlier
-finding. A closed finding is not raised again.
+finding. A closed finding is not raised again, and one still open blocks
+by the ordinary rule.
 
 Then review the PR's whole change as a first review does. \`complete\`
 means you read that change whole, not the commits since the previous
