@@ -1,5 +1,6 @@
 import Foundation
 import TopoCore
+import TopoMind
 import TopoTools
 
 /// `topo widget` on the hub: the mind on this Mac writing the person's widgets. The hub keeps a
@@ -21,6 +22,8 @@ struct HubWidgetTool: Tool {
     let writes: SurfaceWrites
     /// The device id the hub saves as: provenance alone.
     let runner: String
+    /// `widget preview`, drawn on the phone (`HubPreviews`); nil where there is no phone to ask.
+    var previews: HubPreviews? = nil
 
     /// The tool over `store`, its writes owed in `_owed.json` beside the slots, before the write
     /// they are owed for, and tried again five minutes after any pass that left something owed.
@@ -66,6 +69,11 @@ struct HubWidgetTool: Tool {
                                                  for an image node named NAME: at most \(WidgetSlotEdits.imageBytes / 1024) KB, \(WidgetSlotEdits.imagePixels) px on its long side,
                                                  \(WidgetDocument.imageLimit) a slot
         topo widget clear [SLOT]                 remove a slot, or every one; a placed widget showing it draws the default
+        topo widget preview SLOT JSON [--appearance light|dark]
+                                                 draw the document as set would keep it, on the phone, one picture a family,
+                                                 into previews/ here: each picture's path and caption, and what set would say.
+                                                 Nothing is set. Read the pictures to check the layout and show the person the
+                                                 ones that matter in your reply as ![caption](path); set it once it looks right
         topo widget example                      a document with every node kind: the quickest way to the shape
 
         Each slot is saved to iCloud and the phone and the watch draw it from there: nothing is asked of
@@ -109,6 +117,9 @@ struct HubWidgetTool: Tool {
             let (slot, name, path) = (arguments[1], arguments[2], arguments[3])
             let reply = await edits.image(slot: slot, name: name) { try Self.png(atMacPath: path) }
             return await sent(reply, slots: [slot])
+        case ("preview", 3), ("preview", 5):
+            guard let previews else { return .failed("topo: this Mac cannot reach a phone to draw on; nothing was drawn\n") }
+            return await previews.preview(Array(arguments.dropFirst()))
         case ("clear", 1), ("clear", 2):
             let whole = await follow()
             guard !Task.isCancelled else { return PhoneTool.late }
@@ -122,7 +133,7 @@ struct HubWidgetTool: Tool {
             let reply = await edits.clear(slot)
             return await sent(reply, slots: slots)
         default:
-            return .usage("topo: widget takes nothing, set, poll, image, clear or example\n\n\(usage)\n")
+            return .usage("topo: widget takes nothing, set, preview, poll, image, clear or example\n\n\(usage)\n")
         }
     }
 
