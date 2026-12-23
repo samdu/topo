@@ -232,9 +232,6 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertTrue(one.text.contains("not filled: systemSmall, systemMedium, systemLarge, accessoryCircular, accessoryInline"), one.text)
     }
 
-    /// Review Focus 2: the images said to be missing are those the tiles draw at the preview's
-    /// moment, a step's node in its id's place, as `SurfaceProvider` draws them. Mutant: the walk
-    /// over `tree(for:)`, the tree before any step.
     /// `scripts/hub-preview-measure.sh` draws a document the reader keeps whole: with a part refused
     /// a preview answers status 6, and the measurement stops at its first. Mutant: a node of a kind
     /// there is not.
@@ -247,6 +244,42 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertNotNil(read.document.families[.default])
     }
 
+    /// A preview is drawn at this phone's sizes, and says what of it does not fit there. Mutants:
+    /// the tiles drawn at the reference phone's sizes; the layout's lines left out of the answer.
+    func testDrawsAtThePhonesSizesAndSaysTheLayout() async throws {
+        var made = tool(store())
+        made.phone = { WidgetPreview.Phone(screen: CGSize(width: 375, height: 667), typeSize: .large) }
+        let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 120}]}}}"#
+        let reply = await run(made, ["preview", "fit", tall])
+        XCTAssertTrue(reply.text.contains("148×148 pt"), reply.text)
+        XCTAssertTrue(reply.text.contains("advice: layout: systemSmall: the tree needs 116×120 pt and has 116×116 pt"), reply.text)
+    }
+
+    /// `preview` and `set` read the sizes the extension kept. Mutants: either call made without them; the
+    /// placed widgets not asked for.
+    func testThePhonesOwnSizesAreReadFromTheStore() async throws {
+        let store = store()
+        try store.keepSize(CGSize(width: 150, height: 150), family: .systemSmall, now: Date())
+        let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 125}]}}}"#
+        let line = "advice: layout: systemSmall: the tree needs 118×125 pt and has 118×118 pt"
+        let preview = await run(tool(store), ["preview", "fit", tall])
+        XCTAssertTrue(preview.text.contains("150×150 pt") && preview.text.contains("the size this phone draws it at"), preview.text)
+        XCTAssertTrue(preview.text.contains(line), preview.text)
+        let set = await run(tool(store), ["set", "fit", tall])
+        XCTAssertTrue(set.text.contains(line), set.text)
+        // A month on with no other size of the family's written, it lapses, unless one is placed.
+        var later = tool(store)
+        later.now = { Date().addingTimeInterval(30 * 24 * 60 * 60) }
+        let lapsed = await run(later, ["preview", "fit", tall])
+        XCTAssertFalse(lapsed.text.contains("the size this phone draws it at"), lapsed.text)
+        later.placed = { [("systemSmall", nil)] }
+        let placed = await run(later, ["preview", "fit", tall])
+        XCTAssertTrue(placed.text.contains("150×150 pt") && placed.text.contains(line), placed.text)
+    }
+
+    /// Review Focus 2: the images said to be missing are those the tiles draw at the preview's
+    /// moment, a step's node in its id's place, as `SurfaceProvider` draws them. Mutant: the walk
+    /// over `tree(for:)`, the tree before any step.
     func testMissingImagesAreTheDrawnTrees() throws {
         let now = Date()
         var document = WidgetDocument.read(#"""
