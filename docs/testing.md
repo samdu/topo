@@ -72,6 +72,10 @@ What needs buddybox, and the way while it is away. "Kept out" is buddybox up and
 | The signed-in simulator | Signed in on buddybox by a person. | The PR check does not use it. |
 | The install page's builds, TestFlight, the hub's release, installs over Wi-Fi | Signing identities and profiles, and the devices' pairing, are buddybox's. | They wait for buddybox (`docs/without-buddybox.md`). |
 
+## Proving a test can fail
+
+**A bug planted to show a test fails is planted by exact text replacement in Python, after checking the text occurs exactly once, never with perl or sed.** Those read the pattern as code (perl takes the `$0` of a Swift closure for its own variable), so the edit can match nothing and leave the source as it was. A run with the bug not applied is a failed run, never a pass.
+
 ## What the UI tests can and cannot see
 
 **`.accessibilityHidden(true)` does not take a view out of the XCUITest tree.** The element stays queryable, so a control that must be absent to a UI test has to leave the layout (an `if` around the view), not be hidden in place.
