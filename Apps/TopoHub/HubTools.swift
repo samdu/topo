@@ -50,7 +50,7 @@ enum HubTools {
     - The row of your steps under each of the person's messages on the phone (what you searched, ran and read before answering) is hidden with `topo --device iphone look set work.shown false` and shown again with `true`, when they ask you to hide or show your steps.
     - `topo calendar` and `topo reminders` read and add to the calendar and the reminders of this Mac's own accounts, with no phone needed; `topo help calendar` and `topo help reminders` say how. The first call of each makes macOS ask the person at this Mac to allow it, and waits for their answer; a refusal says where they can allow it.
     - `topo notes` reads the person's notes in the Notes app on this Mac, and changes none: `topo notes` lists them, `topo notes search TEXT` finds them, `topo notes show ID` prints one as plain text, and `topo help notes` says the rest. The first call makes macOS ask the person at this Mac whether Topo Hub may control Notes; a refusal says where they can allow it.
-    - `topo widget` writes the person's home-screen and lock-screen widgets and watch complications from this Mac, with nothing asked of the phone: `topo help widget` says how, and `topo widget example` shows the shape. A slot is the person's whichever device wrote it: a set here replaces what is there, and `topo widget` lists every slot, the phone's included.
+    - `topo widget` writes the person's home-screen and lock-screen widgets and watch complications from this Mac, with nothing asked of the phone but a preview: `topo help widget` says how, and `topo widget example` shows the shape. `topo widget preview SLOT JSON` has the phone draw the document as `set` would keep it, one picture a family, into `previews/` here: Read them to check the layout and show the person the ones that matter as `![caption](path)` before setting it. A slot is the person's whichever device wrote it: a set here replaces what is there, and `topo widget` lists every slot, the phone's included.
     - `topo notify TITLE [BODY]` shows a notification on every one of the person's devices now. For one at a later time, use the phone's own: `topo --device iphone notify TITLE --in 15m`.
     - `topo secret` reads the person's 1Password vaults that their connected service account reaches, run on this Mac: `topo secret vaults`, `topo secret list [VAULT]`, `topo secret show ITEM VAULT` (what an item holds, no values) and `topo secret get op://VAULT/ITEM/FIELD` (one value). `topo help secret` says the rest. Read a value only when the task needs it, and never repeat one to the person unless they ask for it.
 
@@ -128,25 +128,16 @@ struct DeviceTool: Tool {
             return .failed("topo: no device called \(arguments[0]); topo devices lists them\n")
         }
         let argv = Array(arguments.dropFirst())
-        let after = alertAfter()
         do {
-            let answer = try await RemoteCalls.call(argv, on: target.id, from: hub, in: database, wakeAfter: max(after, 0)) { call in
-                guard after >= 0 else { return }
-                try? await RemoteAlert(hub: hub, title: "Topo", body: "Using \(target.name): \(argv.prefix(3).joined(separator: " "))")
-                    .save(to: database)
-            }
+            let answer = try await DeviceCalls.call(argv, on: target.id, from: hub, in: database, alertAfter: alertAfter(),
+                                                    alert: "Using \(target.name): \(argv.prefix(3).joined(separator: " "))")
             Perf.mark("hub.call.answered \(argv.first ?? "") status=\(answer.status ?? -1) \(answer.evidence ?? "")")
             return ToolReply(status: Int32(answer.status ?? Int64(ToolReply.failed)), text: answer.text ?? "")
-        } catch RemoteCalls.Failure.busy {
-            return .failed("topo: \(target.name) is still on the call before this one; try again in a moment\n")
-        } catch RemoteCalls.Failure.unclaimed {
-            Perf.mark("hub.call.unclaimed \(argv.first ?? "")")
-            return ToolReply(status: ToolReply.unreachable, text:
-                "topo: \(target.name) did not pick the call up within 45 s, so it was cancelled and will not run. It runs at once while Topo is open on the device.\n")
-        } catch RemoteCalls.Failure.unanswered {
-            return ToolReply(status: ToolReply.timedOut, text: "topo: \(target.name) took the call and did not answer; it may or may not have run\n")
         } catch {
-            return .failed("topo: iCloud could not be reached for the call\n")
+            if case RemoteCalls.Failure.unclaimed = error { Perf.mark("hub.call.unclaimed \(argv.first ?? "")") }
+            return DeviceCalls.failed(error, on: target.name,
+                                      unclaimed: ", so it was cancelled and will not run. It runs at once while Topo is open on the device.",
+                                      unanswered: "; it may or may not have run")
         }
     }
 

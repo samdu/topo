@@ -206,18 +206,26 @@ public actor ReplyPictures {
     // MARK: - Letting them go
 
     /// Deletes every reply picture past `retention`, whichever Mac saved it: a record named
-    /// `reply-image/…` and nothing else, judged by its `at`, one delete for each so one the store
-    /// will not let go holds no other back. Lists the zone (`records(ofType:)`), which needs no
-    /// index and carries no file. Returns how many went.
+    /// `reply-image/…` and nothing else (`sweep(prefix:retention:)`). Returns how many went.
     @discardableResult
     public func sweep() async -> Int {
-        guard let listed = try? await zone.records(ofType: TurnAttachment.recordType) else {
+        await sweep(prefix: ReplyImageSources.prefix, retention: Self.retention)
+    }
+
+    /// Deletes every `Attachment` whose name begins `prefix` and whose `at` is past `retention`,
+    /// whichever device saved it, and nothing else: one delete for each, so one the store will not
+    /// let go holds no other back. Lists the zone (`records(ofType:)`), which needs no index and
+    /// carries no file. The reply pictures' (`reply-image/`, a day) and the previews a phone drew
+    /// for a hub (`PreviewImages`, an hour) share it. Returns how many went.
+    @discardableResult
+    public func sweep(prefix: String, retention: TimeInterval) async -> Int {
+        guard !prefix.isEmpty, let listed = try? await zone.records(ofType: TurnAttachment.recordType) else {
             Perf.mark("hub.reply.pictures.sweep unread")
             return 0
         }
-        let cutoff = now().addingTimeInterval(-Self.retention)
+        let cutoff = now().addingTimeInterval(-retention)
         let old = listed.filter { record in
-            record.id.name.hasPrefix(ReplyImageSources.prefix) && (record.date("at").map { $0 < cutoff } ?? false)
+            record.id.name.hasPrefix(prefix) && (record.date("at").map { $0 < cutoff } ?? false)
         }
         var gone = 0
         for record in old {
@@ -226,7 +234,7 @@ public actor ReplyPictures {
                 gone += 1
             } catch {}
         }
-        if !old.isEmpty { Perf.mark("hub.reply.pictures.swept gone=\(gone) of=\(old.count)") }
+        if !old.isEmpty { Perf.mark("hub.pictures.swept \(prefix) gone=\(gone) of=\(old.count)") }
         return gone
     }
 
@@ -235,6 +243,7 @@ public actor ReplyPictures {
                              pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
         while !Task.isCancelled {
             await sweep()
+            await sweep(prefix: PreviewImages.prefix, retention: PreviewImages.retention)
             do { try await pause(interval) } catch { return }
         }
     }
