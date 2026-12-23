@@ -345,6 +345,7 @@
 		65656C23B2597F40CC306216 /* MascotRoamTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09968228612928D31AB9FA84 /* MascotRoamTests.swift */; };
 		669AB84BADAA72DF1DFA4564 /* ActivityKeeperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B6B8A430213F1BC18FBD60 /* ActivityKeeperTests.swift */; };
 		6740826216EF8BDEAE176765 /* UserlandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4449A2BC546425D8D0480134 /* UserlandTests.swift */; };
+		6754AB6E409EFF5A8200FCB7 /* WidgetPrivacyDrawingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A22F4FC4D5F1E1CA0E884 /* WidgetPrivacyDrawingTests.swift */; };
 		676833E808D146C613D6C760 /* TimerTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED32033508A735AE5BA3E703 /* TimerTool.swift */; };
 		676A718B897B3DC0B05DF760 /* SigningOut.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B8C93F154A9636985BC8036 /* SigningOut.swift */; };
 		67E38AABE488CED2DE145C40 /* ScreenWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 996EA9E8F3A45CAAB86EE482 /* ScreenWatch.swift */; };
@@ -828,6 +829,7 @@
 		FB2A7CDECF4A7336695E92D1 /* TopoProxy in Frameworks */ = {isa = PBXBuildFile; productRef = 1E0520175AF5BA83DF7E9611 /* TopoProxy */; };
 		FB33D9C39D7E7024A557760D /* ShareIntake.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40819CF6083939579F503702 /* ShareIntake.swift */; };
 		FBA9410F54F2A098BAF3B9C6 /* VaultMount.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6BCB70D375EC37F314FCB10 /* VaultMount.swift */; };
+		FBB37769E3F5EAA64389AC16 /* WidgetPrivacyDrawingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A22F4FC4D5F1E1CA0E884 /* WidgetPrivacyDrawingTests.swift */; };
 		FBDCC409310C282455DD146A /* FakeNotificationScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72D311E83E3E9C03B7D34717 /* FakeNotificationScheduler.swift */; };
 		FC366EF160A7E7FD763338A7 /* WorkRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9883A87195C9AFEE9540A6F /* WorkRow.swift */; };
 		FC876B9B0F2570C3E7BDD99E /* licence-kokoroane-v3-notice.txt in Resources */ = {isa = PBXBuildFile; fileRef = 982C233854D42AF9103300EB /* licence-kokoroane-v3-notice.txt */; };
@@ -1140,6 +1142,7 @@
 		4AAF67A847EC5EFE19ED4A86 /* InputEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputEngine.swift; sourceTree = "<group>"; };
 		4ABF635B64045B47B8BE4C0C /* accessoryCircular-dark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "accessoryCircular-dark.png"; sourceTree = "<group>"; };
 		4B133E9C3D7F3D58CAFB3A53 /* PhononTTS */ = {isa = PBXFileReference; lastKnownFileType = folder; name = PhononTTS; path = Packages/PhononTTS; sourceTree = SOURCE_ROOT; };
+		4C5A22F4FC4D5F1E1CA0E884 /* WidgetPrivacyDrawingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetPrivacyDrawingTests.swift; sourceTree = "<group>"; };
 		4D36C0C0500B515D33A831A1 /* WidgetSlotEditsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSlotEditsTests.swift; sourceTree = "<group>"; };
 		4E69B0388B87CE831F4A1713 /* ReplyWordsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplyWordsTests.swift; sourceTree = "<group>"; };
 		4EFB3A55ECF2E11770887D4D /* KeeperSoundsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeeperSoundsTests.swift; sourceTree = "<group>"; };
@@ -2278,6 +2281,7 @@
 				D6C4EDDFD07AEF6F17C9FFDB /* WidgetDocumentTests.swift */,
 				87E0A4C1EF2A018B215A29FF /* WidgetFitTests.swift */,
 				8FE172DCE6C8D753C3855CCE /* WidgetPreviewTests.swift */,
+				4C5A22F4FC4D5F1E1CA0E884 /* WidgetPrivacyDrawingTests.swift */,
 				4D36C0C0500B515D33A831A1 /* WidgetSlotEditsTests.swift */,
 				0218040D6E213DF4C1424647 /* WidgetSnapshotTests.swift */,
 				8108B3927AEA30E13C582080 /* WidgetStoreTests.swift */,
@@ -3186,6 +3190,7 @@
 				BC7C3989619DEA2E3C3D185B /* WatchSurfaceCacheTests.swift in Sources */,
 				6EF0576A04E62FEF82FF89AE /* WatchSurfaceSyncTests.swift in Sources */,
 				29CE04221F7F2D4969FBB10B /* WidgetDocumentTests.swift in Sources */,
+				6754AB6E409EFF5A8200FCB7 /* WidgetPrivacyDrawingTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -3755,6 +3760,7 @@
 				F4010B6C30D29D40FE5B6DF3 /* WidgetDocumentTests.swift in Sources */,
 				99D2720E35B1EDB185FF2CE6 /* WidgetFitTests.swift in Sources */,
 				91B830917A7EDB9258522893 /* WidgetPreviewTests.swift in Sources */,
+				FBB37769E3F5EAA64389AC16 /* WidgetPrivacyDrawingTests.swift in Sources */,
 				1A4964CD479A0D33F9A522B3 /* WidgetSlotEditsTests.swift in Sources */,
 				AA7F5D313A7849E42719ECF1 /* WidgetSnapshotTests.swift in Sources */,
 				DD907806586C00822627ED3D /* WidgetStoreTests.swift in Sources */,
