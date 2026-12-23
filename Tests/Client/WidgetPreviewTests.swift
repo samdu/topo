@@ -235,13 +235,15 @@ final class WidgetPreviewTests: XCTestCase {
     /// `scripts/hub-preview-measure.sh` draws a document the reader keeps whole: with a part refused
     /// a preview answers status 6, and the measurement stops at its first. Mutant: a node of a kind
     /// there is not.
-    func testTheMeasuredDocumentIsKeptWhole() throws {
+    func testTheMeasuredDocumentIsKeptWhole() async throws {
         let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("scripts/hub-preview-measure.sh")
         let line = try XCTUnwrap(String(contentsOf: script, encoding: .utf8).split(separator: "\n").first { $0.hasPrefix("doc='") })
-        let read = WidgetDocument.read(String(line.dropFirst(5).dropLast()))
-        XCTAssertEqual(read.notes, [])
-        XCTAssertNotNil(read.document.families[.default])
+        let document = String(line.dropFirst(5).dropLast())
+        XCTAssertEqual(WidgetDocument.read(document).notes, [])
+        let reply = await run(tool(store()), ["preview", "measure", document])
+        XCTAssertEqual(reply.status, 0, reply.text)
+        XCTAssertEqual(pictures.count, SurfacePresentation.families.count, reply.text)
     }
 
     /// A preview is drawn at this phone's sizes, and says what of it does not fit there. Mutants:

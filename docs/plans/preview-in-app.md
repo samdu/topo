@@ -216,6 +216,7 @@ The preview is stateless: the mind holds the document, as it does for `set` toda
 
 - Over 20 previews from the hub while the phone lies locked, it records:
     - the time from the call to the paths printed, median and slowest;
+    - how many were answered with a picture missing, empty or unreadable, which count as failed;
     - how many were never taken;
     - how many were taken and not answered.
 - It checks that a background wake's render matches the foreground's byte for byte.
