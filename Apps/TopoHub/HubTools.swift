@@ -128,25 +128,16 @@ struct DeviceTool: Tool {
             return .failed("topo: no device called \(arguments[0]); topo devices lists them\n")
         }
         let argv = Array(arguments.dropFirst())
-        let after = alertAfter()
         do {
-            let answer = try await RemoteCalls.call(argv, on: target.id, from: hub, in: database, wakeAfter: max(after, 0)) { call in
-                guard after >= 0 else { return }
-                try? await RemoteAlert(hub: hub, title: "Topo", body: "Using \(target.name): \(argv.prefix(3).joined(separator: " "))")
-                    .save(to: database)
-            }
+            let answer = try await DeviceCalls.call(argv, on: target.id, from: hub, in: database, alertAfter: alertAfter(),
+                                                    alert: "Using \(target.name): \(argv.prefix(3).joined(separator: " "))")
             Perf.mark("hub.call.answered \(argv.first ?? "") status=\(answer.status ?? -1) \(answer.evidence ?? "")")
             return ToolReply(status: Int32(answer.status ?? Int64(ToolReply.failed)), text: answer.text ?? "")
-        } catch RemoteCalls.Failure.busy {
-            return .failed("topo: \(target.name) is still on the call before this one; try again in a moment\n")
-        } catch RemoteCalls.Failure.unclaimed {
-            Perf.mark("hub.call.unclaimed \(argv.first ?? "")")
-            return ToolReply(status: ToolReply.unreachable, text:
-                "topo: \(target.name) did not pick the call up within 45 s, so it was cancelled and will not run. It runs at once while Topo is open on the device.\n")
-        } catch RemoteCalls.Failure.unanswered {
-            return ToolReply(status: ToolReply.timedOut, text: "topo: \(target.name) took the call and did not answer; it may or may not have run\n")
         } catch {
-            return .failed("topo: iCloud could not be reached for the call\n")
+            if case RemoteCalls.Failure.unclaimed = error { Perf.mark("hub.call.unclaimed \(argv.first ?? "")") }
+            return DeviceCalls.failed(error, on: target.name,
+                                      unclaimed: ", so it was cancelled and will not run. It runs at once while Topo is open on the device.",
+                                      unanswered: "; it may or may not have run")
         }
     }
 

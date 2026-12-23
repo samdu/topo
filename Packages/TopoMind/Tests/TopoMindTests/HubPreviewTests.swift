@@ -41,6 +41,20 @@ import TopoTools
         "\(PreviewImages.recordID(call: call, n: n).name) | Home Screen, small · 170×170 pt · light"
     }
 
+    /// A call the phone never took, or took and did not answer, is said as that, with its own
+    /// status. Mutant: the two answered alike.
+    @Test func aCallThePhoneDidNotAnswerIsSaid() async throws {
+        let cases: [(RemoteCalls.Failure, Int32, String)] = [
+            (.unclaimed, ToolReply.unreachable, "topo: Phone did not pick the call up within 45 s, so nothing was drawn. It runs at once while Topo is open on the phone.\n"),
+            (.unanswered, ToolReply.timedOut, "topo: Phone took the call and did not answer; any picture it drew is let go within the hour\n"),
+            (.busy, ToolReply.failed, "topo: Phone is still on the call before this one; try again in a moment\n"),
+        ]
+        for (failure, status, text) in cases {
+            let reply = await previews(InMemoryRecordDatabase()) { throw failure }.preview(["demo", "{}"])
+            #expect(reply.status == status && reply.text == text)
+        }
+    }
+
     /// Mutant: the record left in place after the picture is written, or the path printed without
     /// the picture placed.
     @Test func placesThePhonesPicturesAndDeletesThem() async throws {

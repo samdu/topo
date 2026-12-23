@@ -15,9 +15,7 @@ public struct HubPreviews: Sendable {
     public let devices: @Sendable () async -> [Device]
     /// The mind's working directory: the paths printed are from it.
     public let work: URL
-    /// The call to the phone: `RemoteCalls.call`, with the alert `topo --device` sends when the
-    /// phone has not taken it after `alertAfter` seconds, since an app the person swiped away gets
-    /// no silent push (`docs/hub.md`). A suite's stands in.
+    /// The call to the phone (`DeviceCalls.call`). A suite's stands in.
     var call: @Sendable (_ argv: [String], _ phone: DeviceID) async throws -> RemoteCall
 
     public static let folder = "previews"
@@ -33,11 +31,7 @@ public struct HubPreviews: Sendable {
         self.devices = devices
         self.work = work
         self.call = call ?? { argv, phone in
-            let after = alertAfter()
-            return try await RemoteCalls.call(argv, on: phone, from: hub, in: database, wakeAfter: max(after, 0)) { _ in
-                guard after >= 0 else { return }
-                try? await RemoteAlert(hub: hub, title: "Topo", body: "Drawing a widget preview").save(to: database)
-            }
+            try await DeviceCalls.call(argv, on: phone, from: hub, in: database, alertAfter: alertAfter(), alert: "Drawing a widget preview")
         }
     }
 
@@ -51,16 +45,10 @@ public struct HubPreviews: Sendable {
         let answer: RemoteCall
         do {
             answer = try await call(["widget", "preview"] + arguments, phone.id)
-        } catch RemoteCalls.Failure.busy {
-            return .failed("topo: \(phone.name) is still on the call before this one; try again in a moment\n")
-        } catch RemoteCalls.Failure.unclaimed {
-            return ToolReply(status: ToolReply.unreachable, text:
-                "topo: \(phone.name) did not pick the call up within 45 s, so nothing was drawn. It runs at once while Topo is open on the phone.\n")
-        } catch RemoteCalls.Failure.unanswered {
-            return ToolReply(status: ToolReply.timedOut, text:
-                "topo: \(phone.name) took the call and did not answer; any picture it drew is let go within the hour\n")
         } catch {
-            return .failed("topo: iCloud could not be reached for the call\n")
+            return DeviceCalls.failed(error, on: phone.name,
+                                      unclaimed: ", so nothing was drawn. It runs at once while Topo is open on the phone.",
+                                      unanswered: "; any picture it drew is let go within the hour")
         }
         let status = Int32(answer.status ?? Int64(ToolReply.failed))
         var lines = (answer.text ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)

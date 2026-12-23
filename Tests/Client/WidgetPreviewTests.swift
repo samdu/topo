@@ -235,6 +235,18 @@ final class WidgetPreviewTests: XCTestCase {
     /// Review Focus 2: the images said to be missing are those the tiles draw at the preview's
     /// moment, a step's node in its id's place, as `SurfaceProvider` draws them. Mutant: the walk
     /// over `tree(for:)`, the tree before any step.
+    /// `scripts/hub-preview-measure.sh` draws a document the reader keeps whole: with a part refused
+    /// a preview answers status 6, and the measurement stops at its first. Mutant: a node of a kind
+    /// there is not.
+    func testTheMeasuredDocumentIsKeptWhole() throws {
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("scripts/hub-preview-measure.sh")
+        let line = try XCTUnwrap(String(contentsOf: script, encoding: .utf8).split(separator: "\n").first { $0.hasPrefix("doc='") })
+        let read = WidgetDocument.read(String(line.dropFirst(5).dropLast()))
+        XCTAssertEqual(read.notes, [])
+        XCTAssertNotNil(read.document.families[.default])
+    }
+
     func testMissingImagesAreTheDrawnTrees() throws {
         let now = Date()
         var document = WidgetDocument.read(#"""
