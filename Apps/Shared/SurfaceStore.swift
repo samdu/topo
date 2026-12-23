@@ -31,7 +31,9 @@ import TopoIdentity
 ///   button, kind and status, and never a title or a body (`NoticeTaps`);
 /// - `_polls.json`, each polled slot's last fetch: its URL, when it was tried, how it ended, and
 ///   the document it last fetched whole with the reader's notes and when and from where it came
-///   (`SlotPoll`). The phone's alone: the extension fetches, and the hub and the watch keep none.
+///   (`SlotPoll`). The phone's alone: the extension fetches, and the hub and the watch keep none;
+/// - `_sizes.json`, the sizes WidgetKit has asked the phone's extension to draw each family at
+///   (`keepSize`), which `topo widget preview` and the layout check lay a document out at.
 ///
 /// Every write is one atomic replace under an `NSFileCoordinator` write, and every read is under a
 /// coordinated read, so the extension never reads half a document. The files are
@@ -75,6 +77,7 @@ struct SurfaceStore: Sendable {
     var revisionsURL: URL { folder.appendingPathComponent("_revisions.json") }
     var outcomesURL: URL { folder.appendingPathComponent("_outcomes.json") }
     var pollsURL: URL { folder.appendingPathComponent("_polls.json") }
+    var sizesURL: URL { folder.appendingPathComponent("_sizes.json") }
 
     // MARK: Coordination
 
@@ -387,6 +390,59 @@ struct SurfaceStore: Sendable {
             return Data(document.text.utf8)
         }
         return set
+    }
+
+    // MARK: The sizes widgets are drawn at
+
+    /// A size WidgetKit asked for a family at, in points, and when it last did.
+    struct DrawnSize: Codable, Equatable {
+        var width: Double
+        var height: Double
+        var seen: Date
+    }
+
+    /// A size not asked for in this long is another phone's (a restored backup) or another
+    /// setting's, and is used no more; a write of its family's takes it away.
+    static let sizeKept: TimeInterval = 14 * 24 * 60 * 60
+    /// A size already kept is written again, for its time, no more often than this.
+    static let sizeSeenEvery: TimeInterval = 24 * 60 * 60
+
+    /// Keeps `size` as one WidgetKit draws `family` at. A phone may have more than one (a folding
+    /// phone's screens), so each is kept. Answers whether anything was written.
+    @discardableResult
+    func keepSize(_ size: CGSize, family: WidgetFamilyName, now: Date) throws -> Bool {
+        guard size.width > 0, size.height > 0 else { return false }
+        func same(_ each: DrawnSize) -> Bool { each.width == size.width && each.height == size.height }
+        if let kept = sizes()[family.rawValue]?.first(where: same), abs(now.timeIntervalSince(kept.seen)) < Self.sizeSeenEvery { return false }
+        return try coordinatedWrite(sizesURL) { data in
+            // A file that does not read is replaced: each size is told again as its widget is drawn.
+            var all = data.flatMap { try? JSONDecoder().decode([String: [DrawnSize]].self, from: $0) } ?? [:]
+            let others = (all[family.rawValue] ?? []).filter { !same($0) && abs(now.timeIntervalSince($0.seen)) < Self.sizeKept }
+            all[family.rawValue] = others + [DrawnSize(width: size.width, height: size.height, seen: now)]
+            return try JSONEncoder().encode(all)
+        }
+    }
+
+    private func sizes() -> [String: [DrawnSize]] {
+        coordinatedRead(sizesURL).flatMap { try? JSONDecoder().decode([String: [DrawnSize]].self, from: $0) } ?? [:]
+    }
+
+    /// The sizes each family is drawn at on this phone, the smallest first; a family WidgetKit has
+    /// not asked for within `sizeKept` has none. A widget whose slot has no refresh is given
+    /// a `.never` timeline (`SurfaceProvider.timeline`), so WidgetKit may not ask again for one that
+    /// nothing changes: a family in `placed` keeps the sizes asked for within `sizeKept` of its
+    /// newest. One out of date among them can only make the tile smaller, the smallest being used.
+    func drawnSizes(now: Date, placed: Set<WidgetFamilyName>) -> [WidgetFamilyName: [CGSize]] {
+        var found: [WidgetFamilyName: [CGSize]] = [:]
+        for (name, all) in sizes() {
+            guard let family = WidgetFamilyName(rawValue: name), let newest = all.map(\.seen).max() else { continue }
+            let from = placed.contains(family) ? newest : now
+            let sizes = all.filter { abs(from.timeIntervalSince($0.seen)) < Self.sizeKept }
+            guard !sizes.isEmpty else { continue }
+            found[family] = sizes.map { CGSize(width: $0.width, height: $0.height) }
+                .sorted { ($0.width * $0.height, $0.width) < ($1.width * $1.height, $1.width) }
+        }
+        return found
     }
 
     /// Everything, the default and the pending taps included: what a sign-out leaves.

@@ -86,6 +86,9 @@ struct WidgetNodeView: View {
     /// no value, since a ring, a bar, a shape's size or a line is not what the system's own redaction
     /// is promised to take, and in `textMuted`, since a colour can be the value (a red or a green).
     private var hidden: Bool { isPrivate && redactions.contains(.privacy) }
+    /// The layout check's recorder, which only the check sets (`WidgetFitRecorder`): nil in the
+    /// extensions, where every node is drawn with nothing round it.
+    @Environment(\.widgetFit) private var fit
     /// Whose am and pm a clock draws.
     @Environment(\.locale) private var locale
 
@@ -150,14 +153,29 @@ struct WidgetNodeView: View {
         "bottomTrailing": .bottomTrailing,
     ]
 
+    @ViewBuilder
     private func textView(_ text: WidgetNode.Text) -> some View {
+        let drawn = styled(text)
+            .lineLimit(text.lines)
+            .privacySensitive(context.privateText || isPrivate)
+            .accessibilityIdentifier("widget-text-\(path)")
+        if let fit {
+            // The same words with no line limit, hidden, asked how tall they are at the width the
+            // text was given: taller than its room, the text is cut short.
+            WidgetFitText(recorder: fit, path: path, id: text.id, words: text.text) {
+                drawn
+                styled(text).lineLimit(nil).fixedSize(horizontal: false, vertical: true).hidden()
+            }
+        } else {
+            drawn
+        }
+    }
+
+    private func styled(_ text: WidgetNode.Text) -> some View {
         drawn(text)
             .font(.system(Self.styles[text.style] ?? .body, design: Self.designs[text.design] ?? .default)
                 .weight(text.weight.flatMap { Self.weights[$0] } ?? .regular))
             .foregroundStyle(hidden ? Theme.textMuted : text.colour?.color ?? Theme.text)
-            .lineLimit(text.lines)
-            .privacySensitive(context.privateText || isPrivate)
-            .accessibilityIdentifier("widget-text-\(path)")
     }
 
     /// A clock where the system has a text that keeps time by itself: its own words, then the time
@@ -236,14 +254,19 @@ struct WidgetNodeView: View {
     @ViewBuilder
     private func imageView(_ image: WidgetNode.Image) -> some View {
         if let data = context.images[image.name], let picture = UIImage(data: data) {
-            Image(uiImage: picture)
+            let drawn = Image(uiImage: picture)
                 .resizable()
                 .aspectRatio(contentMode: image.fit == .fill ? .fill : .fit)
                 .frame(minWidth: 0, minHeight: 0)
                 .clipShape(RoundedRectangle(cornerRadius: image.corner))
                 .privacySensitive(isPrivate)
                 .modifier(Placeholder(on: hidden))
-                .layoutPriority(-1)
+            if let fit {
+                // The priority is the stack's to read, so it is the probe's, as it is the image's.
+                WidgetFitBox(recorder: fit, path: path, name: image.name) { drawn }.layoutPriority(-1)
+            } else {
+                drawn.layoutPriority(-1)
+            }
         } else {
             // The slot has no image by that name: a mark where it would be, rather than nothing.
             Image(systemName: "photo").foregroundStyle(Theme.textMuted)
@@ -427,16 +450,19 @@ struct WidgetNodeView: View {
                 Button(intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
+                .modifier(WidgetButtonLook(family: context.family))
             case (_, _) where control.unlock:
                 // A run, a request or a URL whose tap asks for the phone to be unlocked first.
                 Button(intent: WidgetUnlockedRunIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
+                .modifier(WidgetButtonLook(family: context.family))
             case (_, _):
                 // A run, a request or a URL: the app runs it, or opens the URL with Topo in front.
                 Button(intent: WidgetRunIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
+                .modifier(WidgetButtonLook(family: context.family))
             }
         }
 #endif
@@ -766,6 +792,24 @@ enum ChartMarks {
     }
 }
 
+#if os(iOS)
+/// A Home Screen widget's button: the system's bordered capsule, asked for by name. A button that
+/// names no style is WidgetKit's capsule on a widget and bare words where a preview or the layout
+/// check draws it, 14 points shorter. A Lock Screen button keeps the system's own look.
+private struct WidgetButtonLook: ViewModifier {
+    let family: WidgetFamilyName
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if family.isAccessory {
+            content
+        } else {
+            content.buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }
+    }
+}
+#endif
+
 /// A toggle drawn in shapes: the system's switch is UIKit's, which draws on a widget and nowhere
 /// a test can render it. The state drawn is the document's `on`; the tap is the intent's.
 struct WidgetSwitch: ToggleStyle {
@@ -833,5 +877,96 @@ struct WidgetMascotView: View {
                        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
     #endif
+}
+// MARK: The layout check's probes
+
+extension EnvironmentValues {
+    /// Set by the layout check alone (`WidgetFit`, the app's); nil wherever a widget is drawn.
+    @Entry var widgetFit: WidgetFitRecorder? = nil
+}
+
+/// What the layout check is told as a tree is laid out at its family's size: each text's room
+/// against the height its words need, each image's room, and the tree's own size against the
+/// room inside the family's margins. Layout runs more than once a render, so each is kept by
+/// its place, the last pass's.
+/// SwiftUI lays a tree out on the main thread, but `Layout`'s calls are not isolated to it, so
+/// what is told is kept under a lock.
+final class WidgetFitRecorder: @unchecked Sendable {
+    struct Text: Equatable { var path: String; var id: String?; var words: String; var needs: CGFloat; var has: CGFloat }
+    struct Image: Equatable { var path: String; var name: String; var has: CGSize }
+    private let lock = NSLock()
+    private var told: (texts: [Text], images: [Image], tree: (wants: CGSize, room: CGSize)?) = ([], [], nil)
+
+    var texts: [Text] { lock.withLock { told.texts } }
+    var images: [Image] { lock.withLock { told.images } }
+    /// The tree's size where it is offered `room`, and the room.
+    var tree: (wants: CGSize, room: CGSize)? { lock.withLock { told.tree } }
+
+    func text(_ each: Text) {
+        lock.withLock {
+            if let at = told.texts.firstIndex(where: { $0.path == each.path }) { told.texts[at] = each } else { told.texts.append(each) }
+        }
+    }
+    func image(_ each: Image) {
+        lock.withLock {
+            if let at = told.images.firstIndex(where: { $0.path == each.path }) { told.images[at] = each } else { told.images.append(each) }
+        }
+    }
+    func tree(wants: CGSize, room: CGSize) { lock.withLock { told.tree = (wants, room) } }
+}
+
+/// Lays out its first view as if it stood alone, and asks its second, hidden, how tall it is at
+/// the first's width: the text as drawn, and its words with no line limit. Its size and the
+/// first's place are the first's, and a layout's guides are its views' (a stack's baselines
+/// included), so the tree is laid out as without it.
+struct WidgetFitText: Layout {
+    let recorder: WidgetFitRecorder
+    let path: String
+    let id: String?
+    let words: String
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(proposal)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        let unbounded = ProposedViewSize(width: bounds.width, height: nil)
+        subviews[1].place(at: bounds.origin, proposal: unbounded)
+        recorder.text(.init(path: path, id: id, words: words, needs: subviews[1].sizeThatFits(unbounded).height, has: bounds.height))
+    }
+}
+
+/// Lays out its one view as if it stood alone and tells the recorder the room it was given.
+struct WidgetFitBox: Layout {
+    let recorder: WidgetFitRecorder
+    let path: String
+    let name: String
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(proposal)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        recorder.image(.init(path: path, name: name, has: bounds.size))
+    }
+}
+
+/// Takes the room it is offered and lays its one view out in it, centred, as a frame does, and
+/// tells the recorder how big the view wants to be there: bigger than the room, what is past it
+/// is cut off by the widget's edge.
+struct WidgetFitRoot: Layout {
+    let recorder: WidgetFitRecorder
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let room = ProposedViewSize(bounds.size)
+        recorder.tree(wants: subviews[0].sizeThatFits(room), room: bounds.size)
+        subviews[0].place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: room)
+    }
 }
 #endif
