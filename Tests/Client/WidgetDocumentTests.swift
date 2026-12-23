@@ -170,10 +170,14 @@ final class WidgetDocumentTests: XCTestCase {
         let red = ##"{"kind": "shape", "colour": "#FF0000", "width": 8, "height": 8}"##
         let green = ##"{"kind": "shape", "colour": "#00FF00", "width": 8, "height": 8}"##
         func reading(_ children: String) -> WidgetDocument.Reading { read(#"{"kind": "hstack", "children": [\#(children)]}"#) }
-        XCTAssertEqual(reading("\(red), \(green)").advice, ["families.systemSmall draws #00FF00, #FF0000 in what it does not mark accent, which a tinted or clear Home Screen and an accented watch face draw as one colour: say the state in words or a glyph, or mark one side \"accent\""])
+        XCTAssertEqual(reading("\(red), \(green)").advice, ["families.systemSmall draws #00FF00, #FF0000, which a tinted or clear Home Screen draws as one colour, marked accent or not: say the state in words or a glyph, or give one side less opacity (#RRGGBBAA)"])
         XCTAssertEqual(reading("\(red), {\"kind\": \"text\", \"text\": \"a\", \"colour\": \"textMuted\"}").advice, [], "one colour beside a neutral one")
         let accentedRed = red.replacingOccurrences(of: "\"width\"", with: "\"accent\": true, \"width\"")
-        XCTAssertEqual(reading("\(accentedRed), \(green)").advice, [], "the two in different groups")
+        XCTAssertEqual(reading("\(accentedRed), \(green)").advice.count, 1, "an iPhone draws marked and unmarked alike")
+        // A watch face draws the two groups in two colours, and each in one.
+        func onAWatch(_ children: String) -> [String] { read(#"{"kind": "hstack", "children": [\#(children)]}"#, family: "accessoryRectangular").advice }
+        XCTAssertEqual(onAWatch("\(accentedRed), \(green)"), [], "the two in different groups")
+        XCTAssertEqual(onAWatch("\(red), \(green)"), ["families.accessoryRectangular draws #00FF00, #FF0000 in what it does not mark accent, which an accented watch face draws as one colour: say the state in words or a glyph, or mark one side \"accent\""])
         // An accent elsewhere does not silence two colours in one group.
         let both = read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "72", "colour": "signal", "accent": true}, {"kind": "hstack", "children": [\#(red), \#(green)]}]}"#)
         XCTAssertEqual(both.advice.count, 1, "\(both.advice)")
@@ -1399,7 +1403,7 @@ extension WidgetDocumentTests {
         let after = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(0))))
         XCTAssertEqual(after.map(\.marks.accent), [true, false], "a step lost its node's accent")
         XCTAssertEqual(reading.advice.count, 1, "\(reading.advice)")
-        XCTAssertTrue(reading.advice.first?.contains("#00FF00, #FF0000 in what it does not mark accent") == true, "\(reading.advice)")
+        XCTAssertTrue(reading.advice.first?.contains("draws #00FF00, #FF0000, highlight, which a tinted") == true, "\(reading.advice)")
     }
 
     /// Each settable field a step sets out of its range is read as the tree's own would be: a

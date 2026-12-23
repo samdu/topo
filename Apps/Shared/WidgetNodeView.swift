@@ -268,8 +268,8 @@ struct WidgetNodeView: View {
             .accessibilityIdentifier("widget-glyph-\(path)")
     }
 
-    /// A picture the document marks as the hero is drawn in the accent in the accented rendering
-    /// mode; an unmarked one keeps the system's default for it.
+    /// A picture the document marks as the hero is drawn as a shape in the accent in the accented
+    /// rendering mode (white on an iPhone, the face's colour on a watch); an unmarked one keeps the system's default for it.
     @ViewBuilder
     static func picture(_ image: Image, accented: Bool) -> some View {
         #if os(watchOS)

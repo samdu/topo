@@ -488,8 +488,9 @@ struct WidgetSlotEdits: Sendable {
     Locked), it is hidden and its labels and layout stay (a stack's mark covers what is in it; a chart is hidden
     whole, its axis labels kept). Marked or not, a lock-screen family may show it to whoever holds the phone.
     On a Home Screen family it hides only where the system draws that family locked; set says so on an advice: line.
-    "accent": true on the same kinds marks the hero: a tinted or clear Home Screen and an accented watch face draw it
-    in the accent and the rest as secondary, by alpha alone, so two colours in one group read the same (set advises).
+    "accent": true on the same kinds marks the hero, for a watch: an accented watch face draws it in a colour of its own and
+    the rest in another. A phone's tinted or clear Home Screen draws marked and unmarked in one colour, so there only
+    size, weight, words and opacity set the hero apart, and two colours that mean different things read the same (set advises).
     Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, chart, topo, spacer, divider, button, toggle, link.
     A zstack lays its children over each other. A glyph is {"kind": "glyph", "symbol": an SF Symbol, "size": 8 to 64, "colour": …};
     a gauge {"kind": "gauge", "value": …, "min": …, "max": …, "label": "°C", "style": "circular"|"circularCapacity"|"linear",

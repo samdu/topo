@@ -840,8 +840,8 @@ struct WidgetControl: Equatable, Sendable {
 
 /// What a document marks a node as, beside what it draws. `private`: a value the system redacts
 /// where it draws the widget under the privacy reason (a locked phone), its label and the layout
-/// standing. `accent`: the widget's hero, which a tinted or clear Home Screen and an accented watch
-/// face draw in the accent while the rest is drawn as secondary. A stack's marks cover everything
+/// standing. `accent`: the widget's hero, which an accented watch face draws in a colour of its own;
+/// a tinted or clear Home Screen draws it and the rest in one. A stack's marks cover everything
 /// under it.
 struct WidgetMarks: Equatable, Sendable {
     var `private` = false
@@ -1343,14 +1343,15 @@ extension WidgetMarks {
     }
 
     /// The colours that are not neutral in the tree that share an opacity with another, by the group
-    /// they are drawn in: a tinted Home Screen draws a group in one colour and tells its views apart
-    /// by opacity alone, so only those read the same. A colour left to its default is the default's
+    /// they are drawn in: an accented watch face draws a group in one colour and tells its views apart
+    /// by opacity alone, so only those read the same. A tinted or clear Home Screen draws both groups
+    /// in one colour, so `asOne` counts every node in the rest, marked or not. A colour left to its default is the default's
     /// (the highlight for a gauge, a bar, a shape and a line). A hex is compared as the channels it
     /// is drawn in, however it is spelt, and in each appearance apart, so a light/dark pair counts by
     /// both halves; one drawn at no opacity is not drawn, and is left out.
     /// Every tree in `trees` counts together, so a colour one moment draws and another moment's
     /// colour are compared too.
-    static func colourGroups(_ trees: [WidgetNode]) -> (accented: Set<String>, rest: Set<String>) {
+    static func colourGroups(_ trees: [WidgetNode], asOne: Bool) -> (accented: Set<String>, rest: Set<String>) {
         /// What is drawn alike but for its colour: one appearance, one opacity.
         struct Look: Hashable { var dark: Bool, opacity: Int }
         func byte(_ channel: Double) -> Int { Int((channel * 255).rounded()) }
@@ -1383,7 +1384,7 @@ extension WidgetMarks {
                             + (opacity == 255 ? "" : String(format: "%02X", opacity))
                     }
                     let look = Look(dark: dark, opacity: opacity)
-                    if marks.accent { accented[look, default: []].insert(name) } else { rest[look, default: []].insert(name) }
+                    if marks.accent, !asOne { accented[look, default: []].insert(name) } else { rest[look, default: []].insert(name) }
                 }
             }
         } }
@@ -1849,17 +1850,20 @@ final class WidgetReader {
             }
         }
         document.steps = keptSteps()
-        // A tinted or clear Home Screen, and an accented watch face, draw each group in one colour,
-        // so two colours in one group that say different things read the same: in the tree as
+        // An accented watch face draws each group in one colour, and a tinted or clear Home Screen
+        // both in one, so two colours there that say different things read the same: in the tree as
         // written, or as any step of the timeline draws it.
         if source == .mind {
             for family in WidgetFamilyName.allCases {
                 guard let tree = document.families[family] else { continue }
                 let moments = document.steps.filter { !($0.nodes[family] ?? [:]).isEmpty }.compactMap { document.tree(for: family, at: $0.at) }
-                let groups = WidgetMarks.colourGroups([tree] + moments)
+                let home = !family.isAccessory
+                let groups = WidgetMarks.colourGroups([tree] + moments, asOne: home)
                 for (accented, colours) in [(true, groups.accented), (false, groups.rest)] where colours.count > 1 {
-                    let group = accented ? "its accented nodes" : "what it does not mark accent"
-                    advice.append("families.\(family.rawValue) draws \(colours.sorted().joined(separator: ", ")) in \(group), which a tinted or clear Home Screen and an accented watch face draw as one colour: say the state in words or a glyph, or mark one side \"accent\"")
+                    let alike = home ? ", which a tinted or clear Home Screen draws as one colour, marked accent or not"
+                        : " in \(accented ? "its accented nodes" : "what it does not mark accent"), which an accented watch face draws as one colour"
+                    let instead = home ? "or give one side less opacity (#RRGGBBAA)" : "or mark one side \"accent\""
+                    advice.append("families.\(family.rawValue) draws \(colours.sorted().joined(separator: ", "))\(alike): say the state in words or a glyph, \(instead)")
                 }
             }
         }
