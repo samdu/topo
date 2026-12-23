@@ -13,9 +13,9 @@ struct SurfaceEntry: TimelineEntry, Sendable {
     /// `WidgetTimeline.scoreHold` where neither is ahead.
     var relevance: TimelineEntryRelevance? {
         guard case .drawn(_, let context, _, _) = surface, let score = context.relevance else { return nil }
-        let end = context.scores.first { $0.at > date }?.at ?? .distantFuture
-        let held = min(end, context.until ?? .distantFuture)
-        return TimelineEntryRelevance(score: Float(score), duration: held == .distantFuture ? WidgetTimeline.scoreHold : held.timeIntervalSince(date))
+        // Every step is before `until`, so the next change is too.
+        let end = context.scores.first { $0.at > date }?.at ?? context.until
+        return TimelineEntryRelevance(score: Float(score), duration: end?.timeIntervalSince(date) ?? WidgetTimeline.scoreHold)
     }
 }
 

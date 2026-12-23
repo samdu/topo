@@ -1232,6 +1232,9 @@ extension WidgetDocumentTests {
         }
         let unscored = document(families, #"[{"at": "\#(at(0))", "relevance": 1}]"#).document
         XCTAssertNil(unscored.relevance(at: moment(-1)))
+        // A step back to the document's own score is a change where an earlier step had moved it.
+        let back = WidgetDocument.read(#"{"version": 1, "relevance": 0.2, "families": \#(families), "timeline": [{"at": "\#(at(-10))", "relevance": 0.9}, {"at": "\#(at(10))", "relevance": 0.2}]}"#).document
+        XCTAssertEqual(back.scores(after: moment(0)), [WidgetScore(at: moment(10), score: 0.2)])
         XCTAssertEqual(unscored.relevance(at: moment(0)), 1)
     }
 
@@ -1241,7 +1244,7 @@ extension WidgetDocumentTests {
         let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#, #"""
         [{"at": "\#(at(0))", "set": {"t": {"text": "zero"}}, "relevance": 1.5}, {"at": "\#(at(10))", "relevance": "high"},
          {"at": "\#(at(20))", "set": "words", "relevance": 0.2}, {"at": "\#(at(30))", "set": {"nobody": {"text": "x"}}, "relevance": 0.3},
-         {"at": "\#(at(32))", "relevance": 0.8}]
+         {"at": "\#(at(32))", "relevance": 0.8}, {"at": "\#(at(40))", "relevance": -0.5}, {"at": "\#(at(50))", "relevance": true}]
         """#)
         let notes = reading.notes
         XCTAssertTrue(notes.contains("timeline[0].relevance is not a number between 0 and 1"), "\(notes)")
@@ -1250,7 +1253,9 @@ extension WidgetDocumentTests {
         XCTAssertTrue(notes.contains("timeline[2].set is not an object of fields by node id, and was not read"), "\(notes)")
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[3].set.nobody names no text") }, "\(notes)")
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[4].at is 120 seconds after timeline[3]") }, "\(notes)")
-        XCTAssertEqual(notes.count, 6, "\(notes)")
+        XCTAssertTrue(notes.contains("timeline[5].relevance is not a number between 0 and 1"), "\(notes)")
+        XCTAssertTrue(notes.contains("timeline[6].relevance is not a number between 0 and 1"), "\(notes)")
+        XCTAssertEqual(notes.count, 10, "\(notes)")
         XCTAssertEqual(reading.document.steps.map(\.at), [0, 20, 30].map(moment))
         XCTAssertEqual(reading.document.steps.map(\.relevance), [nil, 0.2, 0.3])
     }
@@ -1265,6 +1270,12 @@ extension WidgetDocumentTests {
         let families = #"{"systemLarge": {"kind": "vstack", "children": [\#(gauges)]}}"#
         XCTAssertEqual(WidgetDocument.read(#"{"version": 1, "families": \#(families)}"#).notes, [])
         XCTAssertTrue(document(families, "[\(scores)]").notes.contains { $0.contains("32 entries, for its steps") })
+        // Sixteen steps are seventeen entries, which this tree fits, whether they set, score or do both.
+        let named = #"{"systemLarge": {"kind": "vstack", "children": [{"kind": "text", "id": "t", "text": "a"}, \#(gauges)]}}"#
+        for also in ["", #", "relevance": 0.5"#] {
+            let steps = (0..<16).map { #"{"at": "\#(at($0 * 10))", "set": {"t": {"text": "\#($0)"}}\#(also)}"# }.joined(separator: ", ")
+            XCTAssertEqual(document(named, "[\(steps)]").notes, [], "steps with\(also)")
+        }
     }
 
     /// `set` says when a score is past the first timeline, though no family draws anything new.

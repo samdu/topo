@@ -1248,9 +1248,7 @@ extension WidgetDocument {
             object["timeline"] = steps.map { step -> [String: Any] in
                 var written: [String: Any] = ["at": WidgetReader.fractionalDates.string(from: step.at)]
                 if let relevance = step.relevance { written["relevance"] = relevance }
-                if step.relevance == nil || !step.nodes.isEmpty {
-                    written["set"] = (try? JSONSerialization.jsonObject(with: Data(step.set.utf8))) ?? [String: Any]()
-                }
+                written["set"] = (try? JSONSerialization.jsonObject(with: Data(step.set.utf8))) ?? [String: Any]()
                 return written
             }
         }
@@ -1390,7 +1388,7 @@ enum WidgetArchive {
     /// image keeps this much of `budget` for them, whichever images they are.
     static let imageBudget = 3 * 1024 * 1024
     /// The most entries one timeline holds (`SurfaceProvider.timeline`). A tree with a `mark` or a
-    /// text counted in `minutes` is counted at this many; any other at one.
+    /// text counted in `minutes` is counted at this many; any other at one, and one more for each of its steps.
     static let entryLimit = 32
     static let phoneFactor = 2
 
@@ -1785,7 +1783,7 @@ final class WidgetReader {
     // MARK: The timeline
 
     /// The fields a step may set on each node id of the families as written, by the kinds of the
-    /// nodes that carry it, so a step that names none of them takes no other step's place: each
+    /// nodes that carry it, so a step that names none of them and scores nothing takes no other step's place: each
     /// node of a kind a step sets, reached through stacks no deeper than `depthLimit`, as the
     /// reader walks the tree. A control's label is not walked, since no step changes it. A node
     /// counted here may still be refused as it is read (an id another node or control has, past
@@ -1808,7 +1806,7 @@ final class WidgetReader {
     /// rest stand: an `at` with a `set` of fields by id, a `relevance` or both, before `until`, at least
     /// `WidgetDocument.stepSpacing` after the step read before it, and at most
     /// `WidgetDocument.stepLimit` of them. Only a step that scores, or names one of `targets` with a field it
-    /// may set there, is spaced and counted, so a step that sets nothing on the tree as written
+    /// may set there, is spaced and counted, so a step that does neither on the tree as written
     /// costs no other its place.
     /// What each id's fields are worth is judged with the node it names (`stepped`).
     private func steps(_ raw: Any, until: Date?, targets: [String: Set<String>]) -> [PendingStep] {

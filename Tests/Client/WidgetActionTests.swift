@@ -492,18 +492,24 @@ final class WidgetActionTests: XCTestCase {
             }
         }
         XCTAssertEqual(told(try timeline(document(""), now: now)), ["0: 0.4 for 10", "10: 0.9 for 20", "20: 0.9 for 10", "30: 0.1 for 1440"])
+        // A step that only draws keeps the document's own score.
+        XCTAssertEqual(told(try timeline(#"{"relevance": 0.5, "families": {"systemSmall": {"kind": "text", "id": "t", "text": "a"}}, "timeline": [{"at": "\#(at(10))", "set": {"t": {"text": "b"}}}]}"#, now: now)),
+                       ["0: 0.5 for 1440", "10: 0.5 for 1440"])
         // `until`'s entry draws the default, which scores nothing here.
         XCTAssertEqual(told(try timeline(document(#""until": "\#(at(45))", "#), now: now)),
                        ["0: 0.4 for 10", "10: 0.9 for 20", "20: 0.9 for 10", "30: 0.1 for 15", "45: none"])
     }
 
-    /// A polled slot's drawing has no steps, so the set document's score holds, and its steps' do not.
-    func testAPolledDrawingTakesNoStepsScore() {
+    /// A fetched document's drawing has no steps, so the set document's own score holds and its
+    /// steps' do not; until one is fetched the set document is drawn, and its steps score it.
+    func testAPolledDrawingTakesNoStepsScore() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let set = WidgetDocument.read(#"{"relevance": 0.3, "families": {"systemSmall": {"kind": "divider"}}, "timeline": [{"at": "\#(WidgetReader.dates.string(from: now))", "relevance": 1}]}"#).document
         XCTAssertEqual(set.relevance(at: now), 1)
         let polled = WidgetDocument.read(#"{"families": {"systemSmall": {"kind": "divider"}}}"#, from: .mind, polled: true).document
         XCTAssertEqual(SurfaceProvider.drawing(polled, over: set).relevance(at: now), 0.3)
+        let unfetched = try timeline(#"{"poll": {"url": "https://example.com/n"}, "relevance": 0.2, "families": {"systemSmall": {"kind": "divider"}}, "timeline": [{"at": "\#(WidgetReader.dates.string(from: now + 600))", "relevance": 0.9}]}"#, now: now)
+        XCTAssertEqual(unfetched.entries.map { $0.relevance?.score }, [0.2, 0.9])
     }
 
     /// A running mark is an entry every step, each drawing the caret at its own moment, up to the

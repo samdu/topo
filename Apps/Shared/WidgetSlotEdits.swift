@@ -518,7 +518,8 @@ struct WidgetSlotEdits: Sendable {
     fetches the document there (a plain https GET, no secret in the URL), reads it as set does and draws it,
     asking again every --every minutes (\(WidgetPoll.minutes.lowerBound) to \(WidgetPoll.minutes.upperBound), \(WidgetPoll.everyDefault) if not given), a request iOS grants within its budget.
     A fetch that fails keeps the last document fetched, or the set one; the listing says why. A polled
-    document has no controls, images, tap, until, relevant or timeline: the set document's tap and until stand, its steps do not.
+    document has no controls, images, tap, until, relevant or timeline: the set document's tap and until stand, and its steps
+    only where its own tree is drawn (before the first fetch, or for a family the fetched one lacks).
     A host on the tailnet answers only while Tailscale is up on the phone. topo widget poll SLOT off stops it.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family), \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) of kept PNGs a slot,
@@ -526,7 +527,7 @@ struct WidgetSlotEdits: Sendable {
     minutes text has the tree counted at \(WidgetArchive.entryLimit) entries, and each step one more up to \(WidgetArchive.entryLimit), each drawn whole, so gauges (the heaviest node), chart lines and words beside
     one count that many times over, a node a step changes at its heaviest; what passes is cut with a note.
     A document changes itself through the day with "timeline": up to \(WidgetDocument.stepLimit) steps {"at": ISO 8601, "set": {"ID": {fields}}}, at least
-    \(Int(WidgetDocument.stepSpacing / 60)) minutes apart and before "until", a step that sets nothing on the tree as written taking no place. From its "at" a step sets fields of each node whose "id" it names, read as that node's own
+    \(Int(WidgetDocument.stepSpacing / 60)) minutes apart and before "until", a step that neither scores nor sets anything on the tree as written taking no place. From its "at" a step sets fields of each node whose "id" it names, read as that node's own
     over the node as read, a field refused or clamped there drawn so; each step's fields add to those of the steps before it, the latest at or before a moment holding. A node's "id" is [a-z0-9-], one per family, the same id in another family
     being the same node there. A step sets a text's text and colour; a glyph's symbol and colour; a gauge's value, min, max, label and
     colour; a progress's value and colour; a shape's colour, width and height; a chart's series, band, markers, x and y, a step's x or y
