@@ -48,6 +48,8 @@ struct WidgetSlotEdits: Sendable {
     let store: SurfaceStore
     let expect: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async throws -> Void
     let changed: @Sendable (_ slots: [String], _ owed: SurfaceOwed) async -> Void
+    /// How a document's layout is checked as it is judged (docs/widgets.md, *The layout check*).
+    let layout: LayoutCheck
     /// Told the slots `expect` was told of whose write was not made: each owes what it owed before,
     /// so the copy the write would have replaced is never sent.
     var unexpect: @Sendable (_ slots: [String]) async -> Void = { _ in }
@@ -68,6 +70,19 @@ struct WidgetSlotEdits: Sendable {
 
     // MARK: Set
 
+    /// How `judge` checks a document's layout: on the phone, laid out as the extension draws it
+    /// (`WidgetFit`), each line it gives said as `advice:`, and nil said as unchecked; on a Mac,
+    /// which does not draw the phone's widgets, said as unchecked with why; in a test of
+    /// something else, not at all.
+    enum LayoutCheck: Sendable {
+        case check(@Sendable (_ document: WidgetDocument, _ slot: String) async -> [String]?)
+        case unchecked(String)
+        case skipped
+    }
+
+    static let unlaid = "the phone could not lay it out"
+    static let onAMac = "a Mac does not draw the phone's widgets, so it was not laid out; the phone's topo widget set and preview lay a document out at its widget sizes"
+
     /// A document as `set` judged it, before anything is written: the document as it would be kept
     /// (a refused `run` rewritten to open Topo, a sensitive one's `unlock` set), the reader's and
     /// the judge's notes, the runs left unchecked and the controls that ask for unlock.
@@ -77,6 +92,8 @@ struct WidgetSlotEdits: Sendable {
         var unchecked: [String]
         var advice: [String]
         var unlocks: [String]
+        /// What the layout check said: `advice:` lines, or one `unchecked:` line.
+        var layout: [String] = []
     }
 
     enum Judging {
@@ -120,7 +137,14 @@ struct WidgetSlotEdits: Sendable {
             }
             if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
         }
-        return .judged(Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks))
+        let laidOut: [String]
+        switch layout {
+        case .check(let check):
+            laidOut = await check(document, slot).map { $0.map { "advice: \($0)" } } ?? ["unchecked: layout: \(Self.unlaid)"]
+        case .unchecked(let why): laidOut = ["unchecked: layout: \(why)"]
+        case .skipped: laidOut = []
+        }
+        return .judged(Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks, layout: laidOut))
     }
 
     /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
@@ -139,7 +163,8 @@ struct WidgetSlotEdits: Sendable {
             judged.document.poll = reader.poll(poll.field)
             judged.notes += reader.notes
         }
-        let (document, notes, unchecked, advice, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.advice, judged.unlocks)
+        let (document, notes, unchecked, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.unlocks)
+        let advice = judged.advice + judged.layout
         if let refused = await expecting([slot], .whole) { return refused }
         let revision: Int
         do {
@@ -466,6 +491,9 @@ struct WidgetSlotEdits: Sendable {
     "accent": true on the same kinds marks the hero: a tinted or clear Home Screen and an accented watch face draw it
     in the accent and the rest as secondary, by alpha alone, so two colours in one group read the same (set advises).
     Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, shape, chart, topo, spacer, divider, button, toggle, link.
+    A zstack lays its children over each other. A glyph is {"kind": "glyph", "symbol": an SF Symbol, "size": 8 to 64, "colour": …};
+    a gauge {"kind": "gauge", "value": …, "min": …, "max": …, "label": "°C", "style": "circular"|"circularCapacity"|"linear",
+    "colour": …}; a progress {"kind": "progress", "value": 0 to 1, "colour": …}, a bar.
     A progress's "mark": {"from": ISO 8601, "to": ISO 8601} draws a caret over the bar at how far through
     that window it is now, moving by itself every 5 minutes with no set: a usage bar's period, say. Its
     "thickness" (1 to 32 points) and "track" (the colour of the part not filled) style the bar; make the track
@@ -549,51 +577,53 @@ struct WidgetSlotEdits: Sendable {
               {"kind": "image", "name": "photo", "fit": "fill", "corner": 8}
             ]},
             {"kind": "divider"},
-            {"kind": "hstack", "spacing": 8, "children": [
-              {"kind": "shape", "shape": "capsule", "colour": "highlight", "width": 4, "height": 24},
-              {"kind": "zstack", "children": [
-                {"kind": "glyph", "symbol": "circle.fill", "colour": "surface", "size": 24},
-                {"kind": "glyph", "symbol": "sun.max.fill", "colour": "highlight", "size": 18}
-              ]},
-              {"kind": "gauge", "value": 18, "min": 0, "max": 30, "label": "°C", "style": "circularCapacity"},
-              {"kind": "progress", "value": 0.4, "colour": "signal", "thickness": 5, "track": "border",
-               "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
-            ]},
-            {"kind": "hstack", "spacing": 8, "children": [
-              {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}],
-               "action": {"kind": "turn", "say": "hi from the widget"}},
-              {"kind": "toggle", "id": "lamp", "on": false,
-               "label": [{"kind": "glyph", "symbol": "lightbulb"}, {"kind": "text", "text": "Lamp"}],
-               "action": {"kind": "run", "topo": ["home", "set", "ACCESSORY-ID", "power"]}},
-              {"kind": "link", "id": "open", "label": [{"kind": "text", "text": "Open"}], "action": {"kind": "open"}}
-            ]},
             {"kind": "chart", "id": "temp",
              "series": [{"points": [[6, 12], [12, 19], [18, 16], [24, 11]], "colour": "primary"},
                         {"points": [[6, 10], [12, 16], [18, 15], [24, 12]], "colour": "secondary", "width": 1, "dashed": true}],
              "band": {"points": [[6, 9, 14], [12, 14, 21], [18, 12, 19], [24, 8, 13]]},
              "markers": [{"x": 12, "y": 19, "text": "19°", "colour": "signal"}],
              "x": {"labels": [{"at": 6, "text": "06"}, {"at": 12, "text": "12"}, {"at": 18, "text": "18"}, {"at": 24, "text": "24"}], "ticks": true},
-             "y": {"min": 5, "max": 25}}
+             "y": {"min": 5, "max": 30}}
           ]
         },
         "systemSmall": {
-          "kind": "vstack", "spacing": 6, "children": [
-            {"kind": "button", "id": "treat", "label": [{"kind": "glyph", "symbol": "pawprint"}, {"kind": "text", "text": "Treat"}],
-             "action": {"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on",
-                        "headers": {"Authorization": "${secret:ha-token}", "Content-Type": "application/json"},
-                        "body": "{\"entity_id\": \"script.give_daphne_a_treat\"}"}},
-            {"kind": "button", "id": "tea", "label": [{"kind": "glyph", "symbol": "timer"}, {"kind": "text", "text": "Tea"}],
-             "action": {"kind": "run", "topo": ["timer", "3m", "Tea"]}},
-            {"kind": "button", "id": "podcasts", "label": [{"kind": "glyph", "symbol": "headphones"}, {"kind": "text", "text": "Podcasts"}],
-             "action": {"kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"}}
+          "kind": "vstack", "spacing": 5, "children": [
+            {"kind": "hstack", "spacing": 8, "children": [
+              {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Hi"}],
+               "action": {"kind": "turn", "say": "hi from the widget"}},
+              {"kind": "button", "id": "podcasts", "label": [{"kind": "glyph", "symbol": "headphones"}],
+               "action": {"kind": "url", "url": "shortcuts://run-shortcut?name=Play%20Podcasts"}}
+            ]},
+            {"kind": "hstack", "spacing": 8, "children": [
+              {"kind": "button", "id": "treat", "label": [{"kind": "glyph", "symbol": "pawprint"}],
+               "action": {"kind": "request", "method": "POST", "url": "http://homeassistant.local:8123/api/services/script/turn_on",
+                          "headers": {"Authorization": "${secret:ha-token}", "Content-Type": "application/json"},
+                          "body": "{\"entity_id\": \"script.give_daphne_a_treat\"}"}},
+              {"kind": "link", "id": "open", "label": [{"kind": "text", "text": "Open"}], "action": {"kind": "open"}}
+            ]},
+            {"kind": "toggle", "id": "lamp", "on": false,
+             "label": [{"kind": "glyph", "symbol": "lightbulb"}, {"kind": "text", "text": "Lamp"}],
+             "action": {"kind": "run", "topo": ["home", "set", "ACCESSORY-ID", "power"]}}
           ]
         },
         "accessoryRectangular": {
-          "kind": "vstack", "alignment": "leading", "children": [
-            {"kind": "text", "text": "Topo", "style": "headline"},
-            {"kind": "text", "text": "Nothing private here", "style": "caption"}
+          "kind": "hstack", "spacing": 6, "children": [
+            {"kind": "shape", "shape": "capsule", "colour": "highlight", "width": 4, "height": 40},
+            {"kind": "vstack", "alignment": "leading", "spacing": 2, "children": [
+              {"kind": "hstack", "spacing": 4, "children": [
+                {"kind": "zstack", "children": [
+                  {"kind": "glyph", "symbol": "circle.fill", "colour": "surface", "size": 16},
+                  {"kind": "glyph", "symbol": "sun.max.fill", "colour": "highlight", "size": 12}
+                ]},
+                {"kind": "text", "text": "Topo", "style": "headline"}
+              ]},
+              {"kind": "text", "text": "Nothing private here", "style": "caption"},
+              {"kind": "progress", "value": 0.4, "colour": "signal", "thickness": 4, "track": "border",
+               "mark": {"from": "2030-06-15T09:00:00Z", "to": "2030-06-15T14:00:00Z"}}
+            ]}
           ]
         },
+        "accessoryCircular": {"kind": "gauge", "value": 18, "min": 0, "max": 30, "label": "°C", "style": "circularCapacity"},
         "accessoryInline": {"kind": "hstack", "children": [
           {"kind": "glyph", "symbol": "sparkles"}, {"kind": "text", "text": "Topo"}
         ]}

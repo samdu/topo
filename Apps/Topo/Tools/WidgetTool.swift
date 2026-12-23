@@ -31,6 +31,9 @@ struct WidgetTool: Tool {
     /// default, so a registration that leaves it out does not build, rather than drawing to the
     /// compiled look.
     var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas
+    /// This phone's screen and text size, which a preview is drawn at and a document laid out at
+    /// (`WidgetPreview.Phone`).
+    var phone: @MainActor @Sendable () -> WidgetPreview.Phone = { .current }
     /// Awaited by a preview once its pictures are drawn and encoded, before the login is judged
     /// and the files written: a test ends the login there.
     var rendered: @MainActor @Sendable () async -> Void = {}
@@ -148,9 +151,24 @@ struct WidgetTool: Tool {
 
     // MARK: Writing
 
+    /// This phone with the sizes WidgetKit draws its widgets at.
+    private func drawing(_ store: SurfaceStore) async -> WidgetPreview.Phone {
+        let families = Set(await placed().compactMap { WidgetFamilyName(rawValue: $0.family) })
+        let own = store.drawnSizes(now: now(), placed: families)
+        return await MainActor.run { phone().drawing(own) }
+    }
+
     private func edits(_ store: SurfaceStore) -> WidgetSlotEdits {
-        WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
-                        unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
+        let now = now
+        return WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
+                               layout: .check { document, slot in
+                                   let phone = await drawing(store)
+                                   return await MainActor.run {
+                                       WidgetFit.advice(document, slot: slot, at: now(), on: phone,
+                                                        images: { store.imageData(slot: slot, name: $0) })
+                                   }
+                               },
+                               unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
     }
 
     private func set(_ slot: String, _ text: String, poll: WidgetSlotEdits.Poll?, _ store: SurfaceStore) async -> ToolReply {
@@ -202,10 +220,12 @@ struct WidgetTool: Tool {
         }
         let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
         let missing = WidgetPreview.missingImages(document, at: now, images: images)
+        let phone = await drawing(store)
         let drawn = await MainActor.run { () -> (pictures: [(surface: String, png: Data, line: String)], blank: [String], unfilled: [WidgetFamilyName]) in
             let appearance = named ?? appearance()
             let canvas = canvas()
-            let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, appearance: appearance, images: images)
+            let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone, appearance: appearance,
+                                                        images: images)
             var pictures: [(surface: String, png: Data, line: String)] = []
             var blank: [String] = []
             for tile in tiles {
@@ -251,6 +271,7 @@ struct WidgetTool: Tool {
         }
         lines += drawn.blank
         lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }
+        lines += judged.layout
         lines += judging
         lines.append(WidgetTool.showThem)
         let said = lines.joined(separator: "\n") + "\n"

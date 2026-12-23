@@ -24,10 +24,14 @@ enum GuestImages {
     }
 
     /// The reader the chat hands its replies (`EnvironmentValues.replyImages`), at `epoch`
-    /// (`Mounts`), which a row reads again at each change of.
-    static func reader(epoch: Int) -> ReplyImages {
-        ReplyImages(kept: { store.kept($0) }, read: { await store.read($0) }, epoch: epoch)
+    /// (`Mounts`), which a row reads again at each change of. A Mac's reply's pictures come from
+    /// the records its hub saved (`hub`).
+    @MainActor static func reader(epoch: Int) -> ReplyImages {
+        ReplyImages(hub: hub, kept: { store.kept($0) }, read: { await store.read($0) }, epoch: epoch)
     }
+
+    /// The pictures a Mac's replies name, fetched from the records.
+    @MainActor static let hub = HubReplyImages(database: { AppRecords.database() }, me: { DeviceIdentity.current })
 
     /// Counts the changes in what the guest can read, for the chat to watch: a row drawn before
     /// the home or the memory was mounted asks again once it is. `home` is whether the guest's
