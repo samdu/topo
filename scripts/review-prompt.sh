@@ -186,12 +186,21 @@ EOF
   fi
   cat <<EOF
 Read a file's diff you do not have above with
-\`git diff $merge_base $HEAD_SHA -- <path>\`. A command's output reaches
-you cut at 10000 tokens (about 40 KB) unless you ask the command tool for
-more with \`max_output_tokens\`, up to 40000 (about 160 KB): ask for it
-when you print a large diff or file, and read anything larger in parts
-(\`sed -n\` ranges). A cut read is not a read. Open any other file in the
-checkout, or its history, that the change touches or depends on.
+\`git diff $merge_base $HEAD_SHA -- <path>\`. What one call of the \`exec\`
+tool prints, all its commands together, reaches you cut at 10000 tokens
+(about 40 KB), whatever its commands were allowed, unless the first line
+of the call's input asks for more, up to 40000 (about 160 KB):
+
+// @exec: {"max_output_tokens": 40000}
+
+Start every \`exec\` input that prints a file or a diff with that line. A
+command's own \`max_output_tokens\` cuts its output too: leave it out or
+set it to 40000. Print one large file or diff per \`exec\` call, and read
+anything larger than 160 KB in parts (\`sed -n\` ranges). A cut output
+says \`truncated output\` or \`tokens truncated\` and has lost its middle.
+A cut read is not a read: read the part it lost before you set
+\`complete\` to true. Open any other file in the checkout, or its history,
+that the change touches or depends on.
 EOF
 }
 

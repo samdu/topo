@@ -438,8 +438,10 @@ else
 fi
 # Clauses matched across their line breaks: a newline in a `grep -F` pattern is two patterns.
 flat_none="$(tr '\n' ' ' <<<"$change" | tr -s ' ')"
-if grep -qF -- "cut at 10000 tokens (about 40 KB) unless you ask the command tool for more with \`max_output_tokens\`, up to 40000" <<<"$flat_none" \
-  && grep -qF -- "read anything larger in parts" <<<"$flat_none" && grep -qF -- "Every file in that list is part of what you review." <<<"$flat_none"; then
+if grep -qF -- "cut at 10000 tokens (about 40 KB), whatever its commands were allowed, unless the first line of the call's input asks for more, up to 40000" <<<"$flat_none" \
+  && grep -qxF -- '// @exec: {"max_output_tokens": 40000}' <<<"$change" \
+  && grep -qF -- "Print one large file or diff per \`exec\` call, and read anything larger than 160 KB in parts" <<<"$flat_none" \
+  && grep -qF -- "read the part it lost before you set \`complete\` to true" <<<"$flat_none" && grep -qF -- "Every file in that list is part of what you review." <<<"$flat_none"; then
   ok "none: a first review is told every file is its to read, and how to ask for a large output"
 else
   fail "none: the reading rule is missing"
