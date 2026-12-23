@@ -83,6 +83,31 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertFalse(skipped.text.contains("layout"), skipped.text)
     }
 
+    /// What another device answers a layout check with. An answer that is not one never refuses and
+    /// never passes for a layout that fits: the slot is written, and says it is unchecked and why.
+    /// Mutants: an answer that cannot be read taken as nothing found; an older phone's usage said
+    /// as its words.
+    func testAnotherDevicesAnswerIsReadOrSaidUnchecked() async throws {
+        let found = WidgetSlotEdits.LaidOut(advice: ["a"], blank: [.init(family: "systemSmall", line: "b")], empty: ["c"])
+        let json = String(decoding: try JSONEncoder().encode(found), as: UTF8.self)
+        XCTAssertEqual(WidgetSlotEdits.Asked.answered(status: ToolReply.ok, text: json + "\n"), .laidOut(found))
+        let cases: [(Int32, String, String)] = [
+            (ToolReply.ok, String(json.dropLast(4)), "the phone's answer could not be read"),
+            (ToolReply.usage, "topo: widget takes nothing, set\n\nusage\n", "the phone's Topo is older than this Mac's and has no check to ask for"),
+            (ToolReply.refused, "topo: signed out on that device\n", "the phone did not check it: signed out on that device"),
+        ]
+        for (status, text, why) in cases {
+            XCTAssertEqual(WidgetSlotEdits.Asked.answered(status: status, text: text), .unchecked(why))
+            let edits = WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in },
+                                        layout: .ask { _, _ in .answered(status: status, text: text) })
+            let reply = await edits.set("demo", document) { _ in .ok }
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            let line = "unchecked: layout: \(why), \(WidgetSlotEdits.Asked.instead)"
+            XCTAssertTrue(reply.text.contains(line + "\n"), reply.text)
+            XCTAssertTrue(store.notes(slot: "demo").contains(line))
+        }
+    }
+
     /// A document with a tree that draws nothing anywhere is not written: the slot keeps what it
     /// held, nothing is owed for it, and the reader's notes, which say why, are in the answer. One
     /// with a poll is written, whichever way the poll is given, and says it as advice. Mutants: the

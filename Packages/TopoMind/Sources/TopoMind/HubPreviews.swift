@@ -9,6 +9,8 @@ import TopoTools
 /// id, takes it only when the record is named for the call and was saved by the phone the call
 /// went to, places it in the mind's home under `previews/<call>/` with no link followed
 /// (`MindAttachments.place`), and deletes it. Nothing is set: the phone answers as `set` would judge.
+///
+/// The hub's `topo widget set` asks the same phone for its layout check alone (`check`).
 public struct HubPreviews: Sendable {
     public let hub: DeviceID
     public let database: any ZoneDatabase
@@ -17,7 +19,15 @@ public struct HubPreviews: Sendable {
     public let work: URL
     /// The call to the phone (`DeviceCalls.call`). A suite's stands in.
     var call: @Sendable (_ argv: [String], _ phone: DeviceID) async throws -> RemoteCall
+    /// The call `check` makes: one the phone does not take soon is cancelled, and none shows the
+    /// person an alert, since the slot is written without it. A suite's stands in.
+    var ask: @Sendable (_ argv: [String], _ phone: DeviceID) async throws -> RemoteCall
+    /// How long `check` waits in all. A call the phone took is waited for past the time the tool
+    /// service gives `topo` (`ToolService.defaultBound`), which would lose the write with the check.
+    var checkBound: Duration
 
+    /// How long the phone is given to take a check.
+    public static let checkClaim: TimeInterval = 12
     public static let folder = "previews"
 
     /// The answer's last line, as the phone's (`WidgetTool.showThem`).
@@ -25,7 +35,9 @@ public struct HubPreviews: Sendable {
 
     public init(hub: DeviceID, database: any ZoneDatabase, devices: @escaping @Sendable () async -> [Device], work: URL,
          alertAfter: @escaping @Sendable () -> TimeInterval = { 6 },
-         call: (@Sendable (_ argv: [String], _ phone: DeviceID) async throws -> RemoteCall)? = nil) {
+         checkClaim: TimeInterval = Self.checkClaim, checkBound: Duration = .seconds(30),
+         call: (@Sendable (_ argv: [String], _ phone: DeviceID) async throws -> RemoteCall)? = nil,
+         ask: (@Sendable (_ argv: [String], _ phone: DeviceID) async throws -> RemoteCall)? = nil) {
         self.hub = hub
         self.database = database
         self.devices = devices
@@ -33,13 +45,55 @@ public struct HubPreviews: Sendable {
         self.call = call ?? { argv, phone in
             try await DeviceCalls.call(argv, on: phone, from: hub, in: database, alertAfter: alertAfter(), alert: "Drawing a widget preview")
         }
+        self.checkBound = checkBound
+        self.ask = ask ?? { argv, phone in
+            try await DeviceCalls.call(argv, on: phone, from: hub, in: database.answering(within: 8), claimWithin: checkClaim, alertAfter: -1, alert: "")
+        }
+    }
+
+    /// The phone last seen, which draws the previews and makes the checks.
+    private func phone() async -> Device? {
+        await devices().filter { $0.id != hub && $0.kind == .phone }.max { $0.seenAt < $1.seenAt }
+    }
+
+    /// What came of asking the phone for a layout check.
+    public enum Checked: Equatable, Sendable {
+        /// The phone's answer to `widget check`.
+        case answered(status: Int32, text: String)
+        /// Why there is none.
+        case unasked(String)
+    }
+
+    /// Runs `widget check` on the phone last seen for slot `slot` and the document `text`: what the
+    /// phone's own `set` would find of its layout. It gives up at `checkBound`, once the read it is on has answered.
+    public func check(slot: String, text: String) async -> Checked {
+        guard let phone = await phone() else { return .unasked("no phone has Topo on this Apple ID") }
+        let ask = ask, bound = checkBound
+        do {
+            let answer = try await withThrowingTaskGroup(of: RemoteCall?.self) { group in
+                group.addTask { try await ask(["widget", "check", slot, text], phone.id) }
+                group.addTask { try await Task.sleep(for: bound); return nil }
+                defer { group.cancelAll() }
+                return try await group.next() ?? nil
+            }
+            guard let answer else { return .unasked("\(phone.name) took the check and did not answer in time") }
+            Perf.mark("hub.check status=\(answer.status ?? -1) \(answer.evidence ?? "")")
+            return .answered(status: Int32(answer.status ?? Int64(ToolReply.failed)), text: answer.text ?? "")
+        } catch RemoteCalls.Failure.busy {
+            return .unasked("\(phone.name) is still on the call before this one")
+        } catch RemoteCalls.Failure.unclaimed {
+            return .unasked("\(phone.name) did not pick the check up")
+        } catch RemoteCalls.Failure.unanswered {
+            return .unasked("\(phone.name) took the check and did not answer in time")
+        } catch {
+            return .unasked("iCloud could not be reached to ask \(phone.name)")
+        }
     }
 
     /// Runs `widget preview` with `arguments` (the slot, the document and any flag) on the phone
     /// last seen, and answers its words with each record's name replaced by the picture's path.
     public func preview(_ arguments: [String]) async -> ToolReply {
-        let phones = await devices().filter { $0.id != hub && $0.kind == .phone }
-        guard let phone = phones.max(by: { $0.seenAt < $1.seenAt }) else {
+        guard let phone = await phone() else {
             return .failed("topo: no phone has Topo on this Apple ID, and the preview is drawn on the phone; nothing was drawn\n")
         }
         let answer: RemoteCall

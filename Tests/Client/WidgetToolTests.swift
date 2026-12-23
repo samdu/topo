@@ -179,6 +179,34 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertEqual(scheduled.count, before.3)
     }
 
+    /// A hub's `set`, its layout check asked of this phone's `topo widget check`: what the phone's
+    /// own `set` says of the layout, and the same refusal of an empty tree, with nothing written on
+    /// the phone. Mutants: the hub's `set` not taking what the phone found; the empty trees left
+    /// out of the answer; `check` writing the slot.
+    func testAHubsSetIsCheckedByThePhone() async throws {
+        var phone = try await tool(loaded: false)
+        phone.phone = { .reference }
+        let asked = phone
+        let hub = SurfaceStore(folder: folder.appendingPathComponent("Hub"))
+        let edits = WidgetSlotEdits(store: hub, expect: { _, _ in }, changed: { _, _ in }, layout: .ask { slot, text in
+            let reply = await asked.run(["check", slot, text])
+            return .answered(status: reply.status, text: reply.text)
+        })
+        let empty = #"{"families": {"systemSmall": {"kind": "vstack", "children": []}}}"#
+        let refused = await edits.set("demo", empty) { _ in .ok }
+        XCTAssertEqual(refused.status, ToolReply.refused, refused.text)
+        XCTAssertEqual(refused.text, "topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\n")
+        XCTAssertEqual(hub.slots(), [])
+        let tall = #"{"families": {"systemSmall": {"kind": "shape", "shape": "rectangle", "height": 200}, "default": {"kind": "gauge", "value": 3, "min": 0, "max": 9}}}"#
+        let there = await edits.set("demo", tall) { _ in .ok }
+        XCTAssertEqual(store.slots(), [], "the check wrote on the phone")
+        XCTAssertEqual(reloads, [])
+        let here = await phone.run(["set", "demo", tall])
+        XCTAssertTrue(there.text.contains("advice: layout: systemSmall: the tree needs") && there.text.contains("advice: layout: accessoryInline: "), there.text)
+        XCTAssertEqual(there.text, here.text)
+        XCTAssertEqual(hub.notes(slot: "demo"), store.notes(slot: "demo"))
+    }
+
     func testRunActionUncheckedWithoutHome() async throws {
         let tool = try await tool(loaded: false)
         let reply = await tool.run(["set", "demo", Self.document(Self.button("fan", ["home", "set", "Attic fan", "power", "on"]))])

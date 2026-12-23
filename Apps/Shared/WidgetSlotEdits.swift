@@ -72,16 +72,36 @@ struct WidgetSlotEdits: Sendable {
 
     /// How `judge` checks a document's layout: on the phone, laid out as the extension draws it
     /// (`WidgetFit`), what it finds said as `advice:` or refused (`LaidOut`), and nil said as
-    /// unchecked; on a Mac, which does not draw the phone's widgets, said as unchecked with why; in
-    /// a test of something else, not at all.
+    /// unchecked; on a Mac, which does not draw the phone's widgets, asked of the phone, or said as
+    /// unchecked with why; in a test of something else, not at all.
     enum LayoutCheck: Sendable {
         case check(@Sendable (_ document: WidgetDocument, _ slot: String) async -> LaidOut?)
+        /// Asked of another device, which is given the document as the mind wrote it.
+        case ask(@Sendable (_ slot: String, _ text: String) async -> Asked)
         case unchecked(String)
         case skipped
     }
 
+    /// Another device's answer to a layout check.
+    enum Asked: Equatable, Sendable {
+        case laidOut(LaidOut)
+        /// Why there is none.
+        case unchecked(String)
+
+        /// The phone's answer to `topo widget check`: its `LaidOut` where it made one.
+        static func answered(status: Int32, text: String) -> Asked {
+            if status == ToolReply.ok, let found = try? JSONDecoder().decode(LaidOut.self, from: Data(text.utf8)) { return .laidOut(found) }
+            if status == ToolReply.usage { return .unchecked("the phone's Topo is older than this Mac's and has no check to ask for") }
+            let said = text.split(separator: "\n").first.map { $0.hasPrefix("topo: ") ? String($0.dropFirst(6)) : String($0) } ?? "nothing said"
+            return .unchecked(status == ToolReply.ok ? "the phone's answer could not be read" : "the phone did not check it: \(said)")
+        }
+
+        /// Said after why a hub's `set` is unchecked.
+        static let instead = "so what does not fit or draws nothing is not known; topo widget preview has the phone lay it out and say"
+    }
+
     /// What a layout check found.
-    struct LaidOut: Equatable, Sendable {
+    struct LaidOut: Equatable, Codable, Sendable {
         /// What does not fit, a line each.
         var advice: [String] = []
         /// Each family that draws nothing at some moment, and the line that says so.
@@ -90,14 +110,14 @@ struct WidgetSlotEdits: Sendable {
         /// moment, as `set` names them: a widget placed from one would be an empty tile.
         var empty: [String] = []
 
-        struct Blank: Equatable, Sendable {
+        struct Blank: Equatable, Codable, Sendable {
             var family: String
             var line: String
         }
     }
 
     static let unlaid = "the phone could not lay it out"
-    static let onAMac = "a Mac does not draw the phone's widgets, so it was not laid out, and what does not fit or draws nothing is not known; topo widget preview has the phone lay it out and say"
+    static let onAMac = "a Mac does not draw the phone's widgets, and this one has no phone to ask"
 
     /// A document as `set` judged it, before anything is written: the document as it would be kept
     /// (a refused `run` rewritten to open Topo, a sensitive one's `unlock` set), the reader's and
@@ -114,6 +134,13 @@ struct WidgetSlotEdits: Sendable {
         var blank: [LaidOut.Blank] = []
         /// The trees it found to draw nothing anywhere (`LaidOut.empty`).
         var empty: [String] = []
+
+        /// Takes what a layout check found.
+        mutating func take(_ found: LaidOut) {
+            layout = found.advice.map { "advice: \($0)" }
+            blank = found.blank.map { LaidOut.Blank(family: $0.family, line: "advice: \($0.line)") }
+            empty = found.empty
+        }
 
         /// Why `set` does not write the document: a tree of it draws nothing anywhere. A document
         /// with a poll is written, since what it draws is still to come.
@@ -167,12 +194,11 @@ struct WidgetSlotEdits: Sendable {
         var judged = Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks)
         switch layout {
         case .check(let check):
-            if let found = await check(document, slot) {
-                judged.layout = found.advice.map { "advice: \($0)" }
-                judged.blank = found.blank.map { LaidOut.Blank(family: $0.family, line: "advice: \($0.line)") }
-                judged.empty = found.empty
-            } else {
-                judged.layout = ["unchecked: layout: \(Self.unlaid)"]
+            if let found = await check(document, slot) { judged.take(found) } else { judged.layout = ["unchecked: layout: \(Self.unlaid)"] }
+        case .ask(let ask):
+            switch await ask(slot, text) {
+            case .laidOut(let found): judged.take(found)
+            case .unchecked(let why): judged.layout = ["unchecked: layout: \(why), \(Asked.instead)"]
             }
         case .unchecked(let why): judged.layout = ["unchecked: layout: \(why)"]
         case .skipped: break
