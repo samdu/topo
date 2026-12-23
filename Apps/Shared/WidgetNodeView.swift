@@ -2,6 +2,7 @@
 import AppIntents
 import Charts
 import SwiftUI
+import WidgetKit
 #if canImport(TopoMascot)
 import TopoMascot
 #endif
@@ -40,6 +41,10 @@ struct WidgetContext: Sendable {
     /// The words are a reply's, so they are redacted where the person's settings say to
     /// (`.privacySensitive()`). The default's home-screen families; never relied on alone.
     var privateText = false
+    /// Drawn under a stack the document marked `private`: every value below is the person's.
+    var privateValues = false
+    /// Drawn under a stack the document marked `accent`: in the accented group already.
+    var accentedValues = false
     /// The controls whose last tap at this revision failed: each is drawn with the failure mark,
     /// so a run the phone refused or ran out of time on is seen rather than silent.
     var failed: Set<String> = []
@@ -76,13 +81,30 @@ struct WidgetNodeView: View {
     let context: WidgetContext
     /// Where this node is, as child indexes from the root.
     var path = "0"
+    @Environment(\.redactionReasons) var redactions
+
+    /// The document marked this node's value private, itself or a stack it is in.
+    private var isPrivate: Bool { context.privateValues || node.marks.private }
+    /// In the accented group: this node's mark or a stack's above it.
+    private var isAccented: Bool { WidgetMarks.accented(node, under: WidgetMarks(accent: context.accentedValues)) }
+    /// A private value while the system draws under the privacy reason (a locked phone): drawn with
+    /// no value, since a ring, a bar, a shape's size or a line is not what the system's own redaction
+    /// is promised to take, and in `textMuted`, since a colour can be the value (a red or a green).
+    private var hidden: Bool { isPrivate && redactions.contains(.privacy) }
     /// The layout check's recorder, which only the check sets (`WidgetFitRecorder`): nil in the
     /// extensions, where every node is drawn with nothing round it.
     @Environment(\.widgetFit) private var fit
     /// Whose am and pm a clock draws.
     @Environment(\.locale) private var locale
 
+    /// The node, in the accented group when the document marks it (`WidgetMarks.accented`): the
+    /// system carries the group to everything under it, so its own mark is what is handed on.
     var body: some View {
+        content.modifier(Accentable(on: node.marks.accent))
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch node {
         case .stack(let stack): stackView(stack)
         case .text(let text): textView(text)
@@ -94,7 +116,7 @@ struct WidgetNodeView: View {
         case .shape(let shape): shapeView(shape)
         // Not a picture's priority: a row that holds one would take the room first, and the chart
         // would be drawn flat.
-        case .chart(let chart): WidgetChartView(chart: chart, path: path)
+        case .chart(let chart): WidgetChartView(chart: hidden ? chart.valueless : chart, path: path)
         case .topo(let pose):
             // Pictures take the room the words and the controls leave.
             Group {
@@ -108,7 +130,10 @@ struct WidgetNodeView: View {
     }
 
     private func child(_ node: WidgetNode, _ index: Int) -> WidgetNodeView {
-        WidgetNodeView(node: node, context: context, path: "\(path).\(index)")
+        var inner = context
+        inner.privateValues = isPrivate
+        inner.accentedValues = isAccented
+        return WidgetNodeView(node: node, context: inner, path: "\(path).\(index)")
     }
 
     @ViewBuilder
@@ -145,7 +170,7 @@ struct WidgetNodeView: View {
     private func textView(_ text: WidgetNode.Text) -> some View {
         let drawn = styled(text)
             .lineLimit(text.lines)
-            .privacySensitive(context.privateText)
+            .privacySensitive(context.privateText || isPrivate)
             .accessibilityIdentifier("widget-text-\(path)")
         if let fit {
             // The same words with no line limit, hidden, asked how tall they are at the width the
@@ -163,7 +188,7 @@ struct WidgetNodeView: View {
         drawn(text)
             .font(.system(Self.styles[text.style] ?? .body, design: Self.designs[text.design] ?? .default)
                 .weight(text.weight.flatMap { Self.weights[$0] } ?? .regular))
-            .foregroundStyle(text.colour?.color ?? Theme.text)
+            .foregroundStyle(hidden ? Theme.textMuted : text.colour?.color ?? Theme.text)
     }
 
     /// A clock where the system has a text that keeps time by itself: its own words, then the time
@@ -228,20 +253,37 @@ struct WidgetNodeView: View {
     ]
 
     private func glyphView(_ glyph: WidgetNode.Glyph) -> some View {
-        Image(systemName: glyph.symbol)
+        // Hidden, a glyph is one neutral symbol's placeholder, read out as nothing: which symbol it
+        // is, its outline under the placeholder and its colour can each be the value.
+        Image(systemName: hidden ? Self.hiddenSymbol : glyph.symbol)
             .font(.system(size: glyph.size))
-            .foregroundStyle(glyph.colour?.color ?? Theme.text)
+            .foregroundStyle(hidden ? Theme.textMuted : glyph.colour?.color ?? Theme.text)
+            .privacySensitive(isPrivate)
+            .modifier(Placeholder(on: hidden))
+            .accessibilityHidden(hidden)
             .accessibilityIdentifier("widget-glyph-\(path)")
+    }
+
+    /// A picture the document marks as the hero is drawn in the accent in the accented rendering
+    /// mode; an unmarked one keeps the system's default for it.
+    @ViewBuilder
+    static func picture(_ image: Image, accented: Bool) -> some View {
+        #if os(watchOS)
+        if accented, #available(watchOS 11, *) { image.widgetAccentedRenderingMode(.accented) } else { image }
+        #else
+        if accented { image.widgetAccentedRenderingMode(.accented) } else { image }
+        #endif
     }
 
     @ViewBuilder
     private func imageView(_ image: WidgetNode.Image) -> some View {
         if let data = context.images[image.name], let picture = UIImage(data: data) {
-            let drawn = Image(uiImage: picture)
-                .resizable()
+            let drawn = Self.picture(Image(uiImage: picture).resizable(), accented: isAccented)
                 .aspectRatio(contentMode: image.fit == .fill ? .fill : .fit)
                 .frame(minWidth: 0, minHeight: 0)
                 .clipShape(RoundedRectangle(cornerRadius: image.corner))
+                .privacySensitive(isPrivate)
+                .modifier(Placeholder(on: hidden))
             if let fit {
                 // The priority is the stack's to read, so it is the probe's, as it is the image's.
                 WidgetFitBox(recorder: fit, path: path, name: image.name) { drawn }.layoutPriority(-1)
@@ -256,11 +298,12 @@ struct WidgetNodeView: View {
 
     @ViewBuilder
     private func gaugeView(_ gauge: WidgetNode.Gauge) -> some View {
-        let tint = gauge.colour?.color ?? Theme.highlight
-        let base = Gauge(value: gauge.value, in: gauge.min...gauge.max) {
+        // A colour can be the value (a red or a green), so a hidden gauge is drawn in neither.
+        let tint = hidden ? Theme.textMuted : gauge.colour?.color ?? Theme.highlight
+        let base = Gauge(value: hidden ? gauge.min : gauge.value, in: gauge.min...gauge.max) {
             Text(verbatim: gauge.label ?? "")
         } currentValueLabel: {
-            Text(verbatim: Self.number(gauge.value))
+            Text(verbatim: Self.number(hidden ? gauge.min : gauge.value)).privacySensitive(isPrivate)
         }
         switch gauge.style {
         case .linear: base.gaugeStyle(.linearCapacity).tint(tint)
@@ -282,11 +325,14 @@ struct WidgetNodeView: View {
         if let mark = progress.mark {
             let fraction = mark.fraction(at: context.now)
             VStack(spacing: 0) {
+                // A hidden bar keeps the caret's room and draws no caret: where it stands is the value.
                 GeometryReader { space in
-                    Image(systemName: "arrowtriangle.down.fill")
-                        .font(.system(size: Self.caretSize))
-                        .foregroundStyle(Theme.text)
-                        .position(x: space.size.width * fraction, y: space.size.height / 2)
+                    if !hidden {
+                        Image(systemName: "arrowtriangle.down.fill")
+                            .font(.system(size: Self.caretSize))
+                            .foregroundStyle(Theme.text)
+                            .position(x: space.size.width * fraction, y: space.size.height / 2)
+                    }
                 }
                 .frame(height: Self.caretSize)
                 .accessibilityHidden(true)
@@ -301,27 +347,34 @@ struct WidgetNodeView: View {
     /// draws, so a track alone changes the colour and nothing else.
     static let barThickness: CGFloat = 16
 
+    /// What a hidden glyph is drawn as, whatever its symbol.
+    static let hiddenSymbol = "circle.fill"
+
     /// The bar itself: the system's gauge, or shapes when the document gives a thickness or a
     /// track, since the gauge fixes both. The filled part is cut by the track's own ends, so a
     /// value near nothing is drawn as little as it is.
     @ViewBuilder
     private func barView(_ progress: WidgetNode.Progress) -> some View {
-        let colour = progress.colour?.color ?? Theme.highlight
+        // Hidden, a bar is empty and in neither its colour nor its track's, either of which can be
+        // the value.
+        let colour = hidden ? Theme.textMuted : progress.colour?.color ?? Theme.highlight
+        let track = hidden ? Theme.border : progress.track?.color ?? Theme.border
+        let value = hidden ? 0 : progress.value
         if progress.thickness == nil, progress.track == nil {
-            Gauge(value: progress.value) { EmptyView() }
+            Gauge(value: value) { EmptyView() }
                 .gaugeStyle(.linearCapacity)
                 .tint(colour)
         } else {
             GeometryReader { space in
-                Capsule().fill(progress.track?.color ?? Theme.border)
+                Capsule().fill(track)
                     .overlay(alignment: .leading) {
-                        Capsule().fill(colour).frame(width: space.size.width * progress.value)
+                        Capsule().fill(colour).frame(width: space.size.width * value)
                     }
                     .clipShape(Capsule())
             }
             .frame(height: progress.thickness.map { CGFloat($0) } ?? Self.barThickness)
             .accessibilityElement()
-            .accessibilityValue(Text(progress.value, format: .percent.precision(.fractionLength(0))))
+            .accessibilityValue(Text(value, format: .percent.precision(.fractionLength(0))))
         }
     }
 
@@ -329,10 +382,13 @@ struct WidgetNodeView: View {
     /// thing a crowded stack squeezes, to nothing.
     private func shapeView(_ shape: WidgetNode.Shape) -> some View {
         let width = shape.width.map { CGFloat($0) }, height = shape.height.map { CGFloat($0) }
+        // A shape's colour (a state in red or green) and its size (a bar of a chart made of shapes)
+        // are its value, so a hidden one keeps its room and draws nothing in it.
+        let fill = hidden ? WidgetColour.token(.clear).color : shape.colour?.color ?? Theme.highlight
         return Group {
             switch shape.form {
-            case .capsule: Capsule().fill(shape.colour?.color ?? Theme.highlight)
-            case .rectangle: RoundedRectangle(cornerRadius: shape.corner).fill(shape.colour?.color ?? Theme.highlight)
+            case .capsule: Capsule().fill(fill)
+            case .rectangle: RoundedRectangle(cornerRadius: shape.corner).fill(fill)
             }
         }
         .frame(width: width, height: height)
@@ -378,14 +434,14 @@ struct WidgetNodeView: View {
             case (.toggle, .turn):
                 Toggle(isOn: control.on, intent: WatchCueIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                turningOn: !control.on)) { label(control) }
-                    .toggleStyle(WidgetSwitch())
+                    .toggleStyle(WidgetSwitch(hidden: hidden))
             case (_, .turn):
                 Button(intent: WatchCueIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
             case (.toggle, _):
                 Toggle(isOn: control.on, intent: WatchOpenIntent()) { label(control) }
-                    .toggleStyle(WidgetSwitch())
+                    .toggleStyle(WidgetSwitch(hidden: hidden))
             case (_, .open), (_, .run), (_, .request), (_, .url):
                 Button(intent: WatchOpenIntent()) { label(control) }
             }
@@ -402,17 +458,17 @@ struct WidgetNodeView: View {
             case (.toggle, .turn):
                 Toggle(isOn: control.on, intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                 turningOn: !control.on)) { label(control) }
-                    .toggleStyle(WidgetSwitch())
+                    .toggleStyle(WidgetSwitch(hidden: hidden))
             case (.toggle, _) where control.unlock:
                 Toggle(isOn: control.on, intent: WidgetUnlockedRunIntent(slot: context.slot, control: control.id,
                                                                         revision: context.revision, turningOn: !control.on)) {
                     label(control)
                 }
-                .toggleStyle(WidgetSwitch())
+                .toggleStyle(WidgetSwitch(hidden: hidden))
             case (.toggle, _):
                 Toggle(isOn: control.on, intent: WidgetRunIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                 turningOn: !control.on)) { label(control) }
-                    .toggleStyle(WidgetSwitch())
+                    .toggleStyle(WidgetSwitch(hidden: hidden))
             case (_, .turn):
                 Button(intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
@@ -433,6 +489,26 @@ struct WidgetNodeView: View {
             }
         }
 #endif
+    }
+}
+
+/// A view put in the accented group while `on`, and untouched otherwise. Not private, so a suite
+/// can read off a node's view what it hands the system: `ImageRenderer` draws no rendering mode.
+struct Accentable: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on { content.widgetAccentable() } else { content }
+    }
+}
+
+/// A picture drawn as the system's placeholder while `on`, and untouched otherwise: never a
+/// `redacted(reason: [])`, which would be a second word on the reasons the system set.
+private struct Placeholder: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on { content.redacted(reason: .placeholder) } else { content }
     }
 }
 
@@ -774,6 +850,10 @@ private struct WidgetButtonLook: ViewModifier {
 /// A toggle drawn in shapes: the system's switch is UIKit's, which draws on a widget and nowhere
 /// a test can render it. The state drawn is the document's `on`; the tap is the intent's.
 struct WidgetSwitch: ToggleStyle {
+    /// Under a private stack on a locked phone: the switch says neither on nor off, its knob
+    /// centred on the track's own colour and its state read out as nothing.
+    var hidden = false
+
     func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.isOn.toggle()
@@ -781,11 +861,12 @@ struct WidgetSwitch: ToggleStyle {
             HStack(spacing: 6) {
                 configuration.label
                 Capsule()
-                    .fill(configuration.isOn ? Theme.primary : Theme.border)
+                    .fill(configuration.isOn && !hidden ? Theme.primary : Theme.border)
                     .frame(width: 34, height: 20)
-                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    .overlay(alignment: hidden ? .center : configuration.isOn ? .trailing : .leading) {
                         Circle().fill(Theme.onPrimary).padding(2)
                     }
+                    .accessibilityHidden(hidden)
             }
         }
         .buttonStyle(.plain)

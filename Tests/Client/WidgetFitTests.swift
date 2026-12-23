@@ -240,6 +240,22 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertTrue(lines.first?.hasPrefix(#"layout: systemSmall: the text "A sentence"#) == true, lines.joined(separator: "\n"))
     }
 
+    /// A tree cut off now and only into its margins from a step is said once, as cut off; one into
+    /// its margins first and cut off later is said both times. Mutant: a tree said to be cut off
+    /// said again for its margins.
+    func testATreeCutOffIsNotSaidAgainForItsMargins() async throws {
+        func tree(_ height: Int, then later: Int) -> String {
+            #"{"families": {"systemSmall": {"kind": "shape", "id": "s", "shape": "rectangle", "height": \#(height)}}, "timeline": [{"at": "2030-06-15T12:00:00Z", "set": {"s": {"height": \#(later)}}}]}"#
+        }
+        let shrinks = try await advice(tree(200, then: 150))
+        XCTAssertEqual(shrinks.count, 1, shrinks.joined(separator: "\n"))
+        XCTAssertTrue(shrinks.first?.contains("is cut off") == true, shrinks.joined(separator: "\n"))
+        let grows = try await advice(tree(150, then: 200))
+        XCTAssertEqual(grows.count, 2, grows.joined(separator: "\n"))
+        XCTAssertTrue(grows.first?.contains("runs into the margins") == true && grows.last?.contains("from ") == true
+                      && grows.last?.contains("is cut off") == true, grows.joined(separator: "\n"))
+    }
+
     /// Many steps' layouts leave the main actor to others between them. Mutant: no yield.
     func testTheCheckGivesUpTheMainActorBetweenLayouts() async throws {
         let made = try document(Self.stepped("Short", [("2030-06-15T12:00:00Z", "Noon"), ("2030-06-15T18:00:00Z", "Six")]))
