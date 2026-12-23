@@ -76,8 +76,8 @@ import TopoTools
     }
 
     /// A check nobody answers says why, and is given up on before the tool service gives up on the
-    /// `set` it is for. Mutants: no bound of its own; a call
-    /// that does not stop at its cancel waited for; a phone on another call said as unreachable.
+    /// `set` it is for. Mutants: no bound of its own; a call that does not stop at its cancel waited
+    /// for; the phone found before the bound starts; a phone on another call said as unreachable.
     @Test func aCheckNotAnsweredSaysWhy() async {
         for (failure, why) in [(RemoteCalls.Failure.busy, "Phone is still on the call before this one"),
                                (.unclaimed, "Phone did not pick the check up"),
@@ -87,16 +87,18 @@ import TopoTools
         }
         #expect(await checks { _, _ in throw URLError(.notConnectedToInternet) }.check(slot: "demo", text: "{}")
                 == .unasked("iCloud could not be reached to ask Phone"))
-        #expect(await checks(devices: []).check(slot: "demo", text: "{}") == .unasked("no phone has Topo on this Apple ID"))
-        let start = ContinuousClock.now
-        let slow = await checks(bound: .milliseconds(200)) { _, _ in
-            // A read that does not stop when it is cancelled, as one iCloud never answers may not.
-            await Task.detached { try? await Task.sleep(for: .seconds(8)) }.value
-            throw CancellationError()
+        #expect(await checks(devices: []).check(slot: "demo", text: "{}") == .unasked("no phone with Topo was found on this Apple ID"))
+        // A read that does not stop when it is cancelled, as one iCloud never answers may not: the
+        // call's, or the one that finds the phone.
+        let stuck: @Sendable () async -> Void = { await Task.detached { try? await Task.sleep(for: .seconds(8)) }.value }
+        let calling = checks(bound: .milliseconds(200)) { _, _ in await stuck(); throw CancellationError() }
+        let finding = HubPreviews(hub: Self.hub, database: InMemoryRecordDatabase(), devices: { await stuck(); return [Self.phone] },
+                                  work: work, checkBound: .milliseconds(200), ask: { _, _ in throw RemoteCalls.Failure.busy })
+        for slow in [calling, finding] {
+            let start = ContinuousClock.now
+            #expect(await slow.check(slot: "demo", text: "{}") == .unasked("the phone's answer did not come in time"))
+            #expect(ContinuousClock.now - start < .seconds(5))
         }
-            .check(slot: "demo", text: "{}")
-        #expect(slow == .unasked("Phone did not answer the check in time"))
-        #expect(ContinuousClock.now - start < .seconds(5))
         let waits = checks()
         #expect(waits.checkBound + .seconds(8) < ToolService.defaultBound)
         #expect(Duration.seconds(HubPreviews.checkClaim) < waits.checkBound)

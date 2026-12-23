@@ -57,34 +57,32 @@ public struct HubPreviews: Sendable {
     }
 
     /// Runs `widget check` on the phone last seen for slot `slot` and the document `text`: what the
-    /// phone's own `set` would find of its layout. It answers by `checkBound`, whatever the call is
-    /// still waiting on.
+    /// phone's own `set` would find of its layout. It answers by `checkBound`, whatever it is still
+    /// waiting on: the read of the person's devices is iCloud's as much as the call is.
     public func check(slot: String, text: String) async -> DeviceAnswer {
-        guard let phone = await phone() else { return .unasked("no phone has Topo on this Apple ID") }
-        let ask = ask, bound = checkBound
-        // Marked as an answer is, so how often a phone misses its time can be read.
-        func unasked(_ mark: String, _ why: String) -> DeviceAnswer {
-            Perf.mark("hub.check \(mark)")
-            return .unasked(why)
-        }
-        let asked = await Bounded.within(bound) { () -> Result<RemoteCall, any Error>? in
-            do { return .success(try await ask(["widget", "check", slot, text], phone.id)) } catch { return .failure(error) }
-        }
-        switch asked {
-        case .success(let answer):
-            Perf.mark("hub.check status=\(answer.status ?? -1) \(answer.evidence ?? "")")
-            return .answered(status: Int32(answer.status ?? Int64(ToolReply.failed)), text: answer.text ?? "")
-        case nil:
-            // Not known to be taken: the slot's own reads may be what is slow.
-            return unasked("late", "\(phone.name) did not answer the check in time")
-        case .failure(RemoteCalls.Failure.busy):
-            return unasked("busy", "\(phone.name) is still on the call before this one")
-        case .failure(RemoteCalls.Failure.unclaimed):
-            return unasked("unclaimed", "\(phone.name) did not pick the check up")
-        case .failure(RemoteCalls.Failure.unanswered):
-            return unasked("unanswered", "\(phone.name) took the check and did not answer in time")
-        case .failure:
-            return unasked("unreachable", "iCloud could not be reached to ask \(phone.name)")
+        let (mark, answer) = await Bounded.within(checkBound) { await asked(slot: slot, text: text) }
+            ?? ("late", .unasked("the phone's answer did not come in time"))
+        // Marked with no answer too, so how often a phone misses its time can be read.
+        Perf.mark("hub.check \(mark)")
+        return answer
+    }
+
+    /// `check` with no bound of its own, and what its mark says.
+    private func asked(slot: String, text: String) async -> (mark: String, answer: DeviceAnswer) {
+        // A read of the devices that failed answers none too, so this says only what was found.
+        guard let phone = await phone() else { return ("no phone", .unasked("no phone with Topo was found on this Apple ID")) }
+        do {
+            let answer = try await ask(["widget", "check", slot, text], phone.id)
+            return ("status=\(answer.status ?? -1) \(answer.evidence ?? "")",
+                    .answered(status: Int32(answer.status ?? Int64(ToolReply.failed)), text: answer.text ?? ""))
+        } catch RemoteCalls.Failure.busy {
+            return ("busy", .unasked("\(phone.name) is still on the call before this one"))
+        } catch RemoteCalls.Failure.unclaimed {
+            return ("unclaimed", .unasked("\(phone.name) did not pick the check up"))
+        } catch RemoteCalls.Failure.unanswered {
+            return ("unanswered", .unasked("\(phone.name) took the check and did not answer in time"))
+        } catch {
+            return ("unreachable", .unasked("iCloud could not be reached to ask \(phone.name)"))
         }
     }
 
