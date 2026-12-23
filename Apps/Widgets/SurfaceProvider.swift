@@ -39,19 +39,33 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: SurfaceConfiguration, in context: Context) async -> SurfaceEntry {
-        SurfaceEntry(date: Date(), surface: Self.surface(slot: configuration.slot, family: WidgetFamilyName(context.family), at: Date()))
+        #if os(iOS)
+        Self.keepSize(context.displaySize, family: context.family, inGallery: context.isPreview)
+        #endif
+        return SurfaceEntry(date: Date(), surface: Self.surface(slot: configuration.slot, family: WidgetFamilyName(context.family), at: Date()))
     }
 
     /// A polled slot's fetch is made here, when one is due, before its entries (`SlotPoll`); the
     /// snapshot never fetches, and draws what is kept.
     func timeline(for configuration: SurfaceConfiguration, in context: Context) async -> Timeline<SurfaceEntry> {
         #if os(iOS)
+        Self.keepSize(context.displaySize, family: context.family, inGallery: context.isPreview)
         await Self.poll(slot: configuration.slot)
         #endif
         return Self.timeline(slot: configuration.slot, family: WidgetFamilyName(context.family), now: Date())
     }
 
     #if os(iOS)
+    /// Keeps the size WidgetKit draws a placed widget at, for the app to lay documents out at
+    /// (`SurfaceStore.keepSize`): Apple's table lists no phone newer than itself. The gallery's
+    /// size is not a placed widget's, and the extra large has no family of its own here. A size
+    /// that cannot be written is told again at the next timeline.
+    static func keepSize(_ size: CGSize, family: WidgetFamily, inGallery: Bool, store: SurfaceStore? = SurfaceStore.shared(), now: Date = Date()) {
+        let name = WidgetFamilyName(family)
+        guard !inGallery, family != .systemExtraLarge, name != .default else { return }
+        _ = try? store?.keepSize(size, family: name, now: now)
+    }
+
     /// The fetch a timeline for `slot` makes first: its own poll's, when it polls, and nothing of
     /// any other slot's, so two slots fetch two URLs and two widgets on one slot share its fetch.
     static func poll(slot: String?, store: SurfaceStore? = SurfaceStore.shared(),
