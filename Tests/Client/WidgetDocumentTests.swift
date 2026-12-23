@@ -178,6 +178,11 @@ final class WidgetDocumentTests: XCTestCase {
         func onAWatch(_ children: String) -> [String] { read(#"{"kind": "hstack", "children": [\#(children)]}"#, family: "accessoryRectangular").advice }
         XCTAssertEqual(onAWatch("\(accentedRed), \(green)"), [], "the two in different groups")
         XCTAssertEqual(onAWatch("\(red), \(green)"), ["families.accessoryRectangular draws #00FF00, #FF0000 in what it does not mark accent, which an accented watch face draws as one colour: say the state in words or a glyph, or mark one side \"accent\""])
+        // `default` is judged as a Home Screen while it draws on one, and by group once every one is written.
+        let pair = #"{"kind": "hstack", "children": [\#(accentedRed), \#(green)]}"#
+        XCTAssertEqual(read(pair, family: "default").advice.count, 1, "default draws on the Home Screen families left out")
+        let covered = WidgetDocument.read(#"{"version": 1, "families": {"default": \#(pair), "systemSmall": {"kind": "divider"}, "systemMedium": {"kind": "divider"}, "systemLarge": {"kind": "divider"}}}"#)
+        XCTAssertEqual(covered.advice, [], "default drawn on no Home Screen family")
         // An accent elsewhere does not silence two colours in one group.
         let both = read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "72", "colour": "signal", "accent": true}, {"kind": "hstack", "children": [\#(red), \#(green)]}]}"#)
         XCTAssertEqual(both.advice.count, 1, "\(both.advice)")

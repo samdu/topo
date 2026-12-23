@@ -1838,10 +1838,7 @@ final class WidgetReader {
         // A home-screen family is drawn redacted only where the system draws it under the privacy
         // reason, by the person's settings: a mark there is kept and said, not refused.
         if source == .mind {
-            // `default` draws on a Home Screen family the document leaves out.
-            let drawnThere = WidgetFamilyName.homeScreen
-                + (homeScreen(missingFrom: document) ? [WidgetFamilyName.default] : [])
-            for family in drawnThere {
+            for family in drawnOnHomeScreen(document) {
                 var marked = false
                 document.families[family]?.walk { if $0.marks.private { marked = true } }
                 if marked {
@@ -1854,10 +1851,11 @@ final class WidgetReader {
         // both in one, so two colours there that say different things read the same: in the tree as
         // written, or as any step of the timeline draws it.
         if source == .mind {
+            let drawnOnHome = drawnOnHomeScreen(document)
             for family in WidgetFamilyName.allCases {
                 guard let tree = document.families[family] else { continue }
                 let moments = document.steps.filter { !($0.nodes[family] ?? [:]).isEmpty }.compactMap { document.tree(for: family, at: $0.at) }
-                let home = !family.isAccessory
+                let home = drawnOnHome.contains(family)
                 let groups = WidgetMarks.colourGroups([tree] + moments, asOne: home)
                 for (accented, colours) in [(true, groups.accented), (false, groups.rest)] where colours.count > 1 {
                     let alike = home ? ", which a tinted or clear Home Screen draws as one colour, marked accent or not"
@@ -1874,8 +1872,11 @@ final class WidgetReader {
         return document
     }
 
-    private func homeScreen(missingFrom document: WidgetDocument) -> Bool {
-        WidgetFamilyName.homeScreen.contains { document.families[$0] == nil }
+    /// The families whose trees a Home Screen draws: its own, and `default` where the document
+    /// leaves one of those out.
+    private func drawnOnHomeScreen(_ document: WidgetDocument) -> [WidgetFamilyName] {
+        let left = WidgetFamilyName.homeScreen.contains { document.families[$0] == nil }
+        return WidgetFamilyName.homeScreen + (left ? [.default] : [])
     }
 
     /// A slot's `poll`, `{"url": "https://…", "every": minutes}`: a URL `WidgetPoll.refusal`
