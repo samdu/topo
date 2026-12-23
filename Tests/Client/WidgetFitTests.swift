@@ -17,9 +17,9 @@ final class WidgetFitTests: XCTestCase {
     }
 
     private func advice(_ json: String, screen: CGSize = WidgetPreview.reference, typeSize: DynamicTypeSize = .large) async throws -> [String] {
-        let lines = await WidgetFit.advice(try document(json), slot: "fit", at: now, on: WidgetPreview.Phone(screen: screen, typeSize: typeSize),
+        let found = await WidgetFit.check(try document(json), slot: "fit", at: now, on: WidgetPreview.Phone(screen: screen, typeSize: typeSize),
                                        images: { $0 == "photo" ? WidgetSnapshotTests.photo : nil })
-        return try XCTUnwrap(lines)
+        return try XCTUnwrap(found).advice
     }
 
     /// `XCTAssertEqual` of values already awaited, which its autoclosures cannot hold.
@@ -96,11 +96,11 @@ final class WidgetFitTests: XCTestCase {
         let unlisted = WidgetPreview.Phone(screen: CGSize(width: 700, height: 1000), typeSize: .large)
         let phone = unlisted.drawing([.systemSmall: [CGSize(width: 150, height: 150), CGSize(width: 170, height: 170)]])
         let made = try document(#"{"families": {"default": {"kind": "vstack", "children": [\#(Self.bar(125))]}}}"#)
-        let advice = await WidgetFit.advice(made, slot: "fit", at: now, on: phone, images: { _ in nil })
+        let advice = await WidgetFit.check(made, slot: "fit", at: now, on: phone, images: { _ in nil })?.advice
         let lines = try XCTUnwrap(advice)
         XCTAssertEqual(said(lines, .systemSmall),
                        ["layout: systemSmall: the tree needs 118×125 pt and has 118×118 pt inside the widget's margins; it runs into the margins the system keeps clear"])
-        let estimated = await WidgetFit.advice(made, slot: "fit", at: now, on: unlisted, images: { _ in nil })
+        let estimated = await WidgetFit.check(made, slot: "fit", at: now, on: unlisted, images: { _ in nil })?.advice
         XCTAssertEqual(try XCTUnwrap(estimated).filter { $0.contains("systemSmall") }, [])
         let tiles = WidgetPreview.tiles(made, slot: "fit", at: now, on: phone, appearance: .light, images: { _ in nil }).tiles
         let small = try XCTUnwrap(tiles.first { $0.surface == "systemSmall" }), medium = try XCTUnwrap(tiles.first { $0.surface == "systemMedium" })
@@ -194,7 +194,7 @@ final class WidgetFitTests: XCTestCase {
             let date = try Self.date(moment)
             for row in WidgetPreview.sizes {
                 let phone = WidgetPreview.Phone(screen: row.screen, typeSize: .large)
-                same(await WidgetFit.advice(example, slot: "fit", at: date, on: phone, images: { _ in WidgetSnapshotTests.photo }), [],
+                same(await WidgetFit.check(example, slot: "fit", at: date, on: phone, images: { _ in WidgetSnapshotTests.photo })?.advice, [],
                                "\(row.screen) at \(moment)")
             }
             // A family that draws nothing is said nothing of either, so each is held to be drawn.
@@ -223,11 +223,11 @@ final class WidgetFitTests: XCTestCase {
         let made = try document(Self.stepped("Short", [("2030-06-15T12:00:00Z", "Still short"), ("2030-06-15T18:00:00Z", Self.long)]))
         XCTAssertEqual(made.steps.count, 2)
         let at = try Self.date("2030-06-15T18:00:00Z")
-        let lines = await WidgetFit.advice(made, slot: "fit", at: now, on: .reference, images: { _ in nil }) ?? []
+        let lines = await WidgetFit.check(made, slot: "fit", at: now, on: .reference, images: { _ in nil })?.advice ?? []
         XCTAssertEqual(lines.count, 1, lines.joined(separator: "\n"))
         XCTAssertTrue(lines.first?.hasPrefix(#"layout: systemSmall: from \#(ToolDates.write(at)), the text "A sentence far too long…" (id t, at 0) is cut short"#) == true,
                       lines.joined(separator: "\n"))
-        let after = await WidgetFit.advice(made, slot: "fit", at: at.addingTimeInterval(60), on: .reference, images: { _ in nil }) ?? []
+        let after = await WidgetFit.check(made, slot: "fit", at: at.addingTimeInterval(60), on: .reference, images: { _ in nil })?.advice ?? []
         XCTAssertEqual(after.count, 1)
         XCTAssertFalse(after.first?.contains("from ") == true, "a step already past was given a time: \(after)")
     }
@@ -256,12 +256,60 @@ final class WidgetFitTests: XCTestCase {
                       && grows.last?.contains("is cut off") == true, grows.joined(separator: "\n"))
     }
 
+    private func check(_ json: String) async throws -> WidgetSlotEdits.LaidOut {
+        let found = await WidgetFit.check(try document(json), slot: "fit", at: now, on: .reference, images: { _ in nil })
+        return try XCTUnwrap(found)
+    }
+
+    /// A tree the document wrote is empty where every family that uses it draws its background
+    /// alone, in light and in dark. A default that draws nothing on the Lock Screen's line alone,
+    /// as every chart, gauge, shape and picture does, is not, and nor is a missing picture or a
+    /// word its ground hides in one appearance. Mutants: a default empty where any family is; the light picture
+    /// alone looked at; a family's own empty tree not told.
+    func testATreeThatDrawsNothingAnywhereIsEmpty() async throws {
+        let nothing = #"{"kind": "text", "text": " "}"#, word = #"{"kind": "text", "text": "Hello"}"#
+        let own = try await check(#"{"families": {"systemSmall": \#(nothing), "default": \#(word)}}"#)
+        XCTAssertEqual(own.empty, ["the systemSmall tree draws nothing"])
+        XCTAssertEqual(own.blank, [.init(family: "systemSmall", line: "layout: systemSmall: its tree draws nothing here")])
+        let both = try await check(#"{"families": {"systemSmall": \#(word), "default": {"kind": "vstack", "children": []}}}"#)
+        XCTAssertEqual(both.empty, ["the default tree draws nothing in any family that uses it"])
+        XCTAssertEqual(both.blank.map(\.family), ["systemMedium", "systemLarge", "accessoryCircular", "accessoryRectangular", "accessoryInline"])
+        for tree in [Self.chart, #"{"kind": "gauge", "value": 3, "min": 0, "max": 9}"#, #"{"kind": "shape", "shape": "capsule", "height": 6}"#,
+                     #"{"kind": "image", "name": "none"}"#, #"{"kind": "topo"}"#] {
+            let found = try await check(#"{"families": {"default": \#(tree)}}"#)
+            XCTAssertEqual(found.empty, [], tree)
+            XCTAssertEqual(found.blank, [.init(family: "accessoryInline",
+                                               line: "layout: accessoryInline: the default's tree draws nothing here: this family keeps one text and one glyph")], tree)
+        }
+        func word(light: String, dark: String) -> String {
+            ##"{"families": {"systemSmall": {"kind": "text", "text": "Hello", "colour": {"light": "\##(light)", "dark": "\##(dark)"}}}, "tint": {"light": "#FFFFFF", "dark": "#000000"}}"##
+        }
+        let dark = try await check(word(light: "#FFFFFF", dark: "#FFFFFF"))
+        XCTAssertEqual(dark, .init(), "a word seen in dark alone")
+        let light = try await check(word(light: "#000000", dark: "#000000"))
+        XCTAssertEqual(light, .init(), "a word seen in light alone")
+        let never = try await check(word(light: "#FFFFFF", dark: "#000000"))
+        XCTAssertEqual(never.empty, ["the systemSmall tree draws nothing"], "a word the colour of its ground")
+    }
+
+    /// A tree that draws nothing for part of the time is not empty, and is said with when. Mutant:
+    /// empty judged by the moment of the call alone.
+    func testATreeThatDrawsNothingForATimeIsSaid() async throws {
+        let noon = "2030-06-15T12:00:00Z", at = ToolDates.write(try Self.date(noon))
+        let fills = try await check(Self.stepped(" ", [(noon, "Noon")]))
+        XCTAssertEqual(fills.empty, [])
+        XCTAssertEqual(fills.blank.map(\.line), ["layout: systemSmall: its tree draws nothing here until \(at)"])
+        let empties = try await check(Self.stepped("Now", [(noon, " ")]))
+        XCTAssertEqual(empties.empty, [])
+        XCTAssertEqual(empties.blank.map(\.line), ["layout: systemSmall: from \(at), its tree draws nothing here"])
+    }
+
     /// Many steps' layouts leave the main actor to others between them. Mutant: no yield.
     func testTheCheckGivesUpTheMainActorBetweenLayouts() async throws {
         let made = try document(Self.stepped("Short", [("2030-06-15T12:00:00Z", "Noon"), ("2030-06-15T18:00:00Z", "Six")]))
         var order: [String] = []
         let other = Task { order.append("another's work") }
-        _ = await WidgetFit.advice(made, slot: "fit", at: now, on: .reference, images: { _ in nil })
+        _ = await WidgetFit.check(made, slot: "fit", at: now, on: .reference, images: { _ in nil })
         order.append("the check done")
         await other.value
         XCTAssertEqual(order, ["another's work", "the check done"])

@@ -71,17 +71,34 @@ struct WidgetSlotEdits: Sendable {
     // MARK: Set
 
     /// How `judge` checks a document's layout: on the phone, laid out as the extension draws it
-    /// (`WidgetFit`), each line it gives said as `advice:`, and nil said as unchecked; on a Mac,
+    /// (`WidgetFit`), what it finds said as `advice:` or refused (`LaidOut`), and nil said as
+    /// unchecked; on a Mac,
     /// which does not draw the phone's widgets, said as unchecked with why; in a test of
     /// something else, not at all.
     enum LayoutCheck: Sendable {
-        case check(@Sendable (_ document: WidgetDocument, _ slot: String) async -> [String]?)
+        case check(@Sendable (_ document: WidgetDocument, _ slot: String) async -> LaidOut?)
         case unchecked(String)
         case skipped
     }
 
+    /// What a layout check found.
+    struct LaidOut: Equatable, Sendable {
+        /// What does not fit, a line each.
+        var advice: [String] = []
+        /// Each family that draws nothing at some moment, and the line that says so.
+        var blank: [Blank] = []
+        /// The trees the document wrote that draw nothing in any family that uses them, at any
+        /// moment, as `set` names them: a widget placed from one would be an empty tile.
+        var empty: [String] = []
+
+        struct Blank: Equatable, Sendable {
+            var family: String
+            var line: String
+        }
+    }
+
     static let unlaid = "the phone could not lay it out"
-    static let onAMac = "a Mac does not draw the phone's widgets, so it was not laid out; the phone's topo widget set and preview lay a document out at its widget sizes"
+    static let onAMac = "a Mac does not draw the phone's widgets, so it was not laid out, and what does not fit or draws nothing is not known; the phone's topo widget set and preview lay a document out at its widget sizes"
 
     /// A document as `set` judged it, before anything is written: the document as it would be kept
     /// (a refused `run` rewritten to open Topo, a sensitive one's `unlock` set), the reader's and
@@ -92,8 +109,19 @@ struct WidgetSlotEdits: Sendable {
         var unchecked: [String]
         var advice: [String]
         var unlocks: [String]
-        /// What the layout check said: `advice:` lines, or one `unchecked:` line.
+        /// What the layout check said does not fit: `advice:` lines, or one `unchecked:` line.
         var layout: [String] = []
+        /// The families it found to draw nothing at some moment, each with its `advice:` line.
+        var blank: [LaidOut.Blank] = []
+        /// The trees it found to draw nothing anywhere (`LaidOut.empty`).
+        var empty: [String] = []
+
+        /// Why `set` does not write the document: a tree of it draws nothing anywhere. A document
+        /// with a poll is written, since what it draws is still to come.
+        var refusal: String? {
+            guard document.poll == nil, !empty.isEmpty else { return nil }
+            return "\(empty.joined(separator: "; and ")), so a widget would be empty"
+        }
     }
 
     enum Judging {
@@ -137,19 +165,26 @@ struct WidgetSlotEdits: Sendable {
             }
             if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
         }
-        let laidOut: [String]
+        var judged = Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks)
         switch layout {
         case .check(let check):
-            laidOut = await check(document, slot).map { $0.map { "advice: \($0)" } } ?? ["unchecked: layout: \(Self.unlaid)"]
-        case .unchecked(let why): laidOut = ["unchecked: layout: \(why)"]
-        case .skipped: laidOut = []
+            if let found = await check(document, slot) {
+                judged.layout = found.advice.map { "advice: \($0)" }
+                judged.blank = found.blank.map { LaidOut.Blank(family: $0.family, line: "advice: \($0.line)") }
+                judged.empty = found.empty
+            } else {
+                judged.layout = ["unchecked: layout: \(Self.unlaid)"]
+            }
+        case .unchecked(let why): judged.layout = ["unchecked: layout: \(why)"]
+        case .skipped: break
         }
-        return .judged(Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks, layout: laidOut))
+        return .judged(judged)
     }
 
     /// Writes the slot's document, as `WidgetDocument.read` takes it from the mind, with each
     /// control's `run` judged by `judge` (a refused one opens Topo instead): the whole document,
-    /// replacing whatever the slot held, whoever wrote it. `poll`, `--poll` and `--every`, is the
+    /// replacing whatever the slot held, whoever wrote it. A document with a tree that draws nothing
+    /// in any family that uses it is not written (`Judged.refusal`). `poll`, `--poll` and `--every`, is the
     /// document's `poll`, read as the document's would be, over any the document names.
     func set(_ slot: String, _ text: String, poll: Poll? = nil, judge: (WidgetControl) async -> WidgetRunVerdict) async -> ToolReply {
         var judged: Judged
@@ -163,8 +198,11 @@ struct WidgetSlotEdits: Sendable {
             judged.document.poll = reader.poll(poll.field)
             judged.notes += reader.notes
         }
+        if let refusal = judged.refusal {
+            return .refused((["topo: \(refusal); nothing was written"] + judged.notes.map { "refused: \($0)" }).joined(separator: "\n") + "\n")
+        }
         let (document, notes, unchecked, unlocks) = (judged.document, judged.notes, judged.unchecked, judged.unlocks)
-        let advice = judged.advice + judged.layout
+        let advice = judged.advice + judged.layout + judged.blank.map(\.line)
         if let refused = await expecting([slot], .whole) { return refused }
         let revision: Int
         do {

@@ -155,6 +155,31 @@ final class WidgetPreviewTests: XCTestCase {
     /// Review Focus 2: the images said to be missing are those the tiles draw at the preview's
     /// moment, a step's node in its id's place, as `SurfaceProvider` draws them. Mutant: the walk
     /// over `tree(for:)`, the tree before any step.
+    /// `preview` refuses what `set` would refuse for drawing nothing, and says so; what `set` takes
+    /// with a family blank, a chart alone by default, it draws and says beside the blank family why.
+    /// Mutants: every blank family refused; the refusal not said.
+    func testABlankFamilyIsJudgedAsSetJudgesIt() async throws {
+        let made = tool(store())
+        let chart = #"{"families": {"default": {"kind": "chart", "series": [{"points": [[0, 1], [1, 4], [2, 2]]}]}}}"#
+        let line = "advice: layout: accessoryInline: the default's tree draws nothing here: this family keeps one text and one glyph\n"
+        let drawn = await run(made, ["preview", "chart", chart])
+        XCTAssertEqual(drawn.status, ToolReply.ok, drawn.text)
+        XCTAssertTrue(drawn.text.contains("blank: accessoryInline: preview drew nothing\n") && drawn.text.contains(line), drawn.text)
+        XCTAssertEqual(pictures.count, 5)
+        let set = await run(made, ["set", "chart", chart])
+        XCTAssertEqual(set.status, ToolReply.ok, set.text)
+        XCTAssertTrue(set.text.contains(line), set.text)
+        let nothing = #"{"families": {"default": {"kind": "text", "text": " "}}}"#
+        let why = "the default tree draws nothing in any family that uses it, so a widget would be empty"
+        let blank = await run(made, ["preview", "empty", nothing])
+        XCTAssertEqual(blank.status, ToolReply.refused, blank.text)
+        XCTAssertTrue(blank.text.contains("refused: topo widget set would refuse it: \(why)\n"), blank.text)
+        let refused = await run(made, ["set", "empty", nothing])
+        XCTAssertEqual(refused.status, ToolReply.refused, refused.text)
+        XCTAssertEqual(refused.text, "topo: \(why); nothing was written\n")
+        XCTAssertFalse(store().slots().contains("empty"))
+    }
+
     /// A preview is drawn at this phone's sizes, and says what of it does not fit there. Mutants:
     /// the tiles drawn at the reference phone's sizes; the layout's lines left out of the answer.
     func testDrawsAtThePhonesSizesAndSaysTheLayout() async throws {

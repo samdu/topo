@@ -28,37 +28,72 @@ enum WidgetFit {
 
     /// What does not fit when `document` is drawn as slot `slot` on `phone`, at its sizes and its
     /// text size, at `now` and at each later step that changes a family's tree, its images read by
-    /// `images`, as lines for `advice:`; nil when a family could not be drawn, so nothing is said
-    /// of a layout that was not made. A fault is said at the first moment that has it, with the
+    /// `images`, and what of it draws nothing; nil when a family could not be drawn, so nothing is
+    /// said of a layout that was not made. A fault is said at the first moment that has it, with the
     /// step's time when that is not `now`. A layout holds the main thread some milliseconds, and a
     /// document of 48 steps has hundreds, so the main actor is given up before each after the first.
-    static func advice(_ document: WidgetDocument, slot: String, at now: Date, on phone: WidgetPreview.Phone,
-                       images: (String) -> Data?) async -> [String]? {
+    ///
+    /// A family draws nothing where its picture is its background alone in light and in dark
+    /// (`PreviewSheet.inked`). A tree the document wrote, a family's own or the default, is empty
+    /// where every family that uses it draws nothing at every moment. A default that draws nothing
+    /// in some of its families alone is not: the Lock Screen's line keeps one text and one glyph, so
+    /// a chart, a gauge or a picture draws nothing there and is whole everywhere else.
+    static func check(_ document: WidgetDocument, slot: String, at now: Date, on phone: WidgetPreview.Phone,
+                      images: (String) -> Data?) async -> WidgetSlotEdits.LaidOut? {
         let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
-        var lines: [String] = [], drawn = false
+        var made = WidgetSlotEdits.LaidOut(), drawn = false
+        var defaults: (used: Int, empty: Int) = (0, 0)
         for (family, size, _) in WidgetPreview.families(on: phone) where offered.contains(family) {
             var found: [String] = [], said: Set<String> = [], last: WidgetNode?
+            var inks: [(at: Date, inked: Bool)] = []
             for moment in [now] + document.stages(for: family, after: now).map(\.at) {
                 guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: moment, images: images),
                       case .drawn(let node, _, _, _) = surface, node != last else { continue }
                 last = node
                 if drawn { await Task.yield() }
                 drawn = true
+                func picture(_ content: some View, _ appearance: PreviewSheet.Appearance) -> CGImage? {
+                    PreviewSheet.image(of: WidgetPreview.frame(content, surface: surface, family: family, size: size,
+                                                               appearance: appearance, typeSize: phone.typeSize), scale: 1)
+                }
                 let recorder = WidgetFitRecorder()
                 let content = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }
                     .environment(\.widgetFit, recorder)
-                let renderer = ImageRenderer(content: WidgetPreview.frame(content, surface: surface, family: family, size: size,
-                                                                          appearance: .light, typeSize: phone.typeSize))
-                guard renderer.cgImage != nil else { return nil }
+                guard let light = picture(content, .light), let bare = picture(Color.clear, .light),
+                      var inked = PreviewSheet.inked(light, over: bare) else { return nil }
+                if !inked {
+                    guard let dark = picture(SurfacePresentation(surface: surface), .dark), let bare = picture(Color.clear, .dark),
+                          let inkedDark = PreviewSheet.inked(dark, over: bare) else { return nil }
+                    inked = inkedDark
+                }
+                inks.append((moment, inked))
                 for fault in faults(recorder, family: family, charts: node.charts) where said.insert(fault.key).inserted {
                     // A tree said to be cut off is not said again for running into its margins.
                     if fault.key == "tree cut" { said.insert("tree") }
                     found.append((moment == now ? "" : "from \(ToolDates.write(moment)), ") + fault.words)
                 }
             }
-            lines += capped(found, family: family)
+            made.advice += capped(found, family: family)
+            guard !inks.isEmpty else { continue }
+            let own = document.families[family] != nil, empty = !inks.contains { $0.inked }
+            if !own { defaults = (defaults.used + 1, defaults.empty + (empty ? 1 : 0)) }
+            if own, empty { made.empty.append("the \(family.rawValue) tree draws nothing") }
+            if let line = blank(inks, family: family, own: own, now: now) {
+                made.blank.append(.init(family: family.rawValue, line: "layout: \(family.rawValue): \(line)"))
+            }
         }
-        return lines
+        if defaults.used > 0, defaults.empty == defaults.used { made.empty.append("the default tree draws nothing in any family that uses it") }
+        return made
+    }
+
+    /// What is said of a family that draws nothing at the moments `inks` says, in time's order; nil
+    /// where it always draws something.
+    static func blank(_ inks: [(at: Date, inked: Bool)], family: WidgetFamilyName, own: Bool, now: Date) -> String? {
+        guard let first = inks.firstIndex(where: { !$0.inked }) else { return nil }
+        let from = inks[first].at == now ? "" : "from \(ToolDates.write(inks[first].at)), "
+        let until = inks[first...].first { $0.inked }.map { " until \(ToolDates.write($0.at))" } ?? ""
+        let why = family == .accessoryInline ? ": this family keeps one text and one glyph" : ""
+        return "\(from)\(own ? "its tree" : "the default's tree") draws nothing here\(until)\(why)"
     }
 
     /// `found` as `family`'s lines, at most `linesPerFamily` and a count of the rest.

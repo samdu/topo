@@ -69,7 +69,8 @@ final class WidgetSlotEditsTests: XCTestCase {
         }
         let cases: [(WidgetSlotEdits.LayoutCheck, String)] = [
             (.unchecked(WidgetSlotEdits.onAMac), "unchecked: layout: \(WidgetSlotEdits.onAMac)"),
-            (.check { _, _ in ["layout: systemSmall: a line"] }, "advice: layout: systemSmall: a line"),
+            (.check { _, _ in .init(advice: ["layout: systemSmall: a line"]) }, "advice: layout: systemSmall: a line"),
+            (.check { _, _ in .init(blank: [.init(family: "accessoryInline", line: "layout: accessoryInline: nothing")]) }, "advice: layout: accessoryInline: nothing"),
             (.check { _, _ in nil }, "unchecked: layout: \(WidgetSlotEdits.unlaid)"),
         ]
         for (layout, line) in cases {
@@ -80,6 +81,34 @@ final class WidgetSlotEditsTests: XCTestCase {
         }
         let skipped = await edits(.skipped).set("demo", document) { _ in .ok }
         XCTAssertFalse(skipped.text.contains("layout"), skipped.text)
+    }
+
+    /// A document with a tree that draws nothing anywhere is not written: the slot keeps what it
+    /// held, nothing is owed for it, and the reader's notes, which say why, are in the answer. One
+    /// with a poll is written, whichever way the poll is given, and says it as advice. Mutants: the
+    /// refusal taken out; the refusal made after what the slot owes is told; a poll not looked at.
+    func testATreeThatDrawsNothingIsNotWritten() async {
+        let told = Told(), store = store
+        let empty = WidgetSlotEdits.LaidOut(blank: [.init(family: "systemSmall", line: "layout: systemSmall: nothing")],
+                                            empty: ["the systemSmall tree draws nothing"])
+        let edits = WidgetSlotEdits(store: store, expect: { slots, _ in for slot in slots { told.add("expect \(slot)") } },
+                                    changed: { slots, _ in for slot in slots { told.add("owe \(slot)") } },
+                                    layout: .check { _, slot in slot == "demo" ? empty : .init() })
+        let unknown = #"{"version": 1, "families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "video"}]}}}"#
+        let reply = await edits.set("demo", unknown) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+        XCTAssertTrue(reply.text.hasPrefix("topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\nrefused: "), reply.text)
+        XCTAssertTrue(reply.text.contains("video"), reply.text)
+        XCTAssertFalse(store.slots().contains("demo"))
+        XCTAssertEqual(told.lines, [])
+        let polled = await edits.set("demo", document, poll: .init(url: "https://example.com/w.json", every: nil)) { _ in .ok }
+        XCTAssertEqual(polled.status, ToolReply.ok, polled.text)
+        XCTAssertTrue(polled.text.contains("advice: layout: systemSmall: nothing\n"), polled.text)
+        let revision = store.read(slot: "demo")?.document.revision
+        let again = await edits.set("demo", unknown) { _ in .ok }
+        XCTAssertEqual(again.status, ToolReply.refused, again.text)
+        XCTAssertEqual(store.read(slot: "demo")?.document.revision, revision, "the slot did not keep what it held")
+        XCTAssertEqual(told.lines, ["expect demo", "owe demo"])
     }
 
     /// What the slot owes that cannot be kept refuses the write: nothing is written and the expect
