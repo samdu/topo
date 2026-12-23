@@ -57,8 +57,8 @@ public struct HubPreviews: Sendable {
     }
 
     /// Runs `widget check` on the phone last seen for slot `slot` and the document `text`: what the
-    /// phone's own `set` would find of its layout. It gives up at `checkBound`, once the read it is
-    /// on has answered.
+    /// phone's own `set` would find of its layout. It answers by `checkBound`, whatever the call is
+    /// still waiting on.
     public func check(slot: String, text: String) async -> DeviceAnswer {
         guard let phone = await phone() else { return .unasked("no phone has Topo on this Apple ID") }
         let ask = ask, bound = checkBound
@@ -67,24 +67,23 @@ public struct HubPreviews: Sendable {
             Perf.mark("hub.check \(mark)")
             return .unasked(why)
         }
-        do {
-            let answer = try await withThrowingTaskGroup(of: RemoteCall?.self) { group in
-                group.addTask { try await ask(["widget", "check", slot, text], phone.id) }
-                group.addTask { try await Task.sleep(for: bound); return nil }
-                defer { group.cancelAll() }
-                return try await group.next() ?? nil
-            }
-            // Not known to be taken: the slot's own reads may be what is slow.
-            guard let answer else { return unasked("late", "\(phone.name) did not answer the check in time") }
+        let asked = await Bounded.within(bound) { () -> Result<RemoteCall, any Error>? in
+            do { return .success(try await ask(["widget", "check", slot, text], phone.id)) } catch { return .failure(error) }
+        }
+        switch asked {
+        case .success(let answer):
             Perf.mark("hub.check status=\(answer.status ?? -1) \(answer.evidence ?? "")")
             return .answered(status: Int32(answer.status ?? Int64(ToolReply.failed)), text: answer.text ?? "")
-        } catch RemoteCalls.Failure.busy {
+        case nil:
+            // Not known to be taken: the slot's own reads may be what is slow.
+            return unasked("late", "\(phone.name) did not answer the check in time")
+        case .failure(RemoteCalls.Failure.busy):
             return unasked("busy", "\(phone.name) is still on the call before this one")
-        } catch RemoteCalls.Failure.unclaimed {
+        case .failure(RemoteCalls.Failure.unclaimed):
             return unasked("unclaimed", "\(phone.name) did not pick the check up")
-        } catch RemoteCalls.Failure.unanswered {
+        case .failure(RemoteCalls.Failure.unanswered):
             return unasked("unanswered", "\(phone.name) took the check and did not answer in time")
-        } catch {
+        case .failure:
             return unasked("unreachable", "iCloud could not be reached to ask \(phone.name)")
         }
     }

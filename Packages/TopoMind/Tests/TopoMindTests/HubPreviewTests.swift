@@ -76,7 +76,8 @@ import TopoTools
     }
 
     /// A check nobody answers says why, and is given up on before the tool service gives up on the
-    /// `set` it is for. Mutants: no bound of its own; a phone on another call said as unreachable.
+    /// `set` it is for. Mutants: no bound of its own; a call
+    /// that does not stop at its cancel waited for; a phone on another call said as unreachable.
     @Test func aCheckNotAnsweredSaysWhy() async {
         for (failure, why) in [(RemoteCalls.Failure.busy, "Phone is still on the call before this one"),
                                (.unclaimed, "Phone did not pick the check up"),
@@ -88,10 +89,14 @@ import TopoTools
                 == .unasked("iCloud could not be reached to ask Phone"))
         #expect(await checks(devices: []).check(slot: "demo", text: "{}") == .unasked("no phone has Topo on this Apple ID"))
         let start = ContinuousClock.now
-        let slow = await checks(bound: .milliseconds(200)) { _, _ in try await Task.sleep(for: .seconds(20)); throw CancellationError() }
+        let slow = await checks(bound: .milliseconds(200)) { _, _ in
+            // A read that does not stop when it is cancelled, as one iCloud never answers may not.
+            await Task.detached { try? await Task.sleep(for: .seconds(8)) }.value
+            throw CancellationError()
+        }
             .check(slot: "demo", text: "{}")
         #expect(slow == .unasked("Phone did not answer the check in time"))
-        #expect(ContinuousClock.now - start < .seconds(10))
+        #expect(ContinuousClock.now - start < .seconds(5))
         let waits = checks()
         #expect(waits.checkBound + .seconds(8) < ToolService.defaultBound)
         #expect(Duration.seconds(HubPreviews.checkClaim) < waits.checkBound)
