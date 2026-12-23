@@ -156,19 +156,25 @@ final class WidgetPreviewTests: XCTestCase {
     /// moment, a step's node in its id's place, as `SurfaceProvider` draws them. Mutant: the walk
     /// over `tree(for:)`, the tree before any step.
     /// `preview` refuses what `set` would refuse for drawing nothing, and says so; what `set` takes
-    /// with a family blank, a chart alone by default, it draws and says beside the blank family why.
+    /// with a family blank, a chart alone by default (whose loss on the Lock Screen's line the
+    /// reader notes) or a tree a step fills, it draws and says beside the blank family why.
     /// Mutants: every blank family refused; the refusal not said.
     func testABlankFamilyIsJudgedAsSetJudgesIt() async throws {
         let made = tool(store())
         let chart = #"{"families": {"default": {"kind": "chart", "series": [{"points": [[0, 1], [1, 4], [2, 2]]}]}}}"#
         let line = "advice: layout: accessoryInline: the default's tree draws nothing here: this family keeps one text and one glyph\n"
         let drawn = await run(made, ["preview", "chart", chart])
-        XCTAssertEqual(drawn.status, ToolReply.ok, drawn.text)
         XCTAssertTrue(drawn.text.contains("blank: accessoryInline: preview drew nothing\n") && drawn.text.contains(line), drawn.text)
+        XCTAssertFalse(drawn.text.contains("would refuse it"), drawn.text)
         XCTAssertEqual(pictures.count, 5)
         let set = await run(made, ["set", "chart", chart])
-        XCTAssertEqual(set.status, ToolReply.ok, set.text)
-        XCTAssertTrue(set.text.contains(line), set.text)
+        XCTAssertTrue(set.text.hasPrefix("set: chart, revision 1\n") && set.text.contains(line), set.text)
+        let later = #"{"families": {"systemSmall": {"kind": "text", "id": "t", "text": " "}}, "timeline": [{"at": "2090-06-15T12:00:00Z", "set": {"t": {"text": "Noon"}}}]}"#
+        for call in ["preview", "set"] {
+            let reply = await run(made, [call, "later", later])
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            XCTAssertTrue(reply.text.contains("advice: layout: systemSmall: its tree draws nothing here until 2090-06-15T"), reply.text)
+        }
         let nothing = #"{"families": {"default": {"kind": "text", "text": " "}}}"#
         let why = "the default tree draws nothing in any family that uses it, so a widget would be empty"
         let blank = await run(made, ["preview", "empty", nothing])

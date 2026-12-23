@@ -282,7 +282,7 @@ final class WidgetFitTests: XCTestCase {
                                                line: "layout: accessoryInline: the default's tree draws nothing here: this family keeps one text and one glyph")], tree)
         }
         func painted(light: String, dark: String) -> String {
-            ##"{"families": {"systemSmall": {"kind": "text", "text": "Hello", "colour": {"light": "\##(light)", "dark": "\##(dark)"}}}, "tint": {"light": "#FFFFFF", "dark": "#000000"}}"##
+            ##"{"families": {"systemSmall": {"kind": "text", "text": "Hello", "colour": ["\##(light)", "\##(dark)"]}}, "tint": ["#FFFFFF", "#000000"]}"##
         }
         let dark = try await check(painted(light: "#FFFFFF", dark: "#FFFFFF"))
         XCTAssertEqual(dark, WidgetSlotEdits.LaidOut(), "a word seen in dark alone")
