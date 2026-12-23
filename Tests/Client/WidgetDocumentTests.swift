@@ -1214,6 +1214,68 @@ extension WidgetDocumentTests {
         XCTAssertEqual(glyph.symbol, "questionmark")
     }
 
+    /// A step's `relevance` holds from its `at` until a later step says otherwise, whether or not
+    /// the step sets a field, and is kept as written; a step at the score already held changes nothing.
+    func testAStepScoresTheDocumentFromItsMoment() throws {
+        let families = #"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#
+        let steps = #"""
+        [{"at": "\#(at(0))", "relevance": 0.9}, {"at": "\#(at(10))", "set": {"t": {"text": "ten"}}},
+         {"at": "\#(at(20))", "relevance": 0.9}, {"at": "\#(at(30))", "set": {"t": {"text": "thirty"}}, "relevance": 0.1}]
+        """#
+        let reading = WidgetDocument.read(#"{"version": 1, "relevance": 0.4, "families": \#(families), "timeline": \#(steps)}"#)
+        XCTAssertEqual(reading.notes, [])
+        for document in [reading.document, WidgetDocument.read(reading.document.text, from: .store).document] {
+            XCTAssertEqual(document.steps.map(\.at), [0, 10, 20, 30].map(moment))
+            XCTAssertEqual([-1, 0, 10, 29, 30, 99].map { document.relevance(at: moment($0)) }, [0.4, 0.9, 0.9, 0.9, 0.1, 0.1])
+            XCTAssertEqual(document.scores(after: moment(-1)), [WidgetScore(at: moment(0), score: 0.9), WidgetScore(at: moment(30), score: 0.1)])
+            XCTAssertEqual(document.stages(for: .systemSmall, after: moment(-1)).map(\.at), [moment(10), moment(30)], "a score alone draws nothing new")
+        }
+        let unscored = document(families, #"[{"at": "\#(at(0))", "relevance": 1}]"#).document
+        XCTAssertNil(unscored.relevance(at: moment(-1)))
+        XCTAssertEqual(unscored.relevance(at: moment(0)), 1)
+    }
+
+    /// A bad score costs itself and the step's fields stand; a good one stands where the step's
+    /// `set` is refused or names nothing; and a step with neither is dropped.
+    func testABadScoreCostsItselfAlone() throws {
+        let reading = document(#"{"systemSmall": {"kind": "text", "id": "t", "text": "base"}}"#, #"""
+        [{"at": "\#(at(0))", "set": {"t": {"text": "zero"}}, "relevance": 1.5}, {"at": "\#(at(10))", "relevance": "high"},
+         {"at": "\#(at(20))", "set": "words", "relevance": 0.2}, {"at": "\#(at(30))", "set": {"nobody": {"text": "x"}}, "relevance": 0.3},
+         {"at": "\#(at(32))", "relevance": 0.8}]
+        """#)
+        let notes = reading.notes
+        XCTAssertTrue(notes.contains("timeline[0].relevance is not a number between 0 and 1"), "\(notes)")
+        XCTAssertTrue(notes.contains("timeline[1].relevance is not a number between 0 and 1"), "\(notes)")
+        XCTAssertTrue(notes.contains("timeline[1].set is not an object of fields by node id, and the step was dropped"), "\(notes)")
+        XCTAssertTrue(notes.contains("timeline[2].set is not an object of fields by node id, and was not read"), "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[3].set.nobody names no text") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[4].at is 120 seconds after timeline[3]") }, "\(notes)")
+        XCTAssertEqual(notes.count, 6, "\(notes)")
+        XCTAssertEqual(reading.document.steps.map(\.at), [0, 20, 30].map(moment))
+        XCTAssertEqual(reading.document.steps.map(\.relevance), [nil, 0.2, 0.3])
+    }
+
+    /// A step that scores is an entry of every family's timeline, so the archive is counted at it
+    /// whatever its `set` names, once where it names a node of the tree as well.
+    func testAScoreIsCountedInTheArchive() {
+        let tree: [String: Any] = ["kind": "text", "id": "t", "text": "a"]
+        XCTAssertEqual(WidgetReader.timeline(tree, steps: [["t"], ["u"]], scored: 3).entries, 5)
+        let gauges = (0..<54).map { _ in #"{"kind": "gauge", "value": 1, "min": 0, "max": 2}"# }.joined(separator: ", ")
+        let scores = (0..<31).map { #"{"at": "\#(at($0 * 10))", "relevance": \#($0.isMultiple(of: 2) ? 1 : 0)}"# }.joined(separator: ", ")
+        let families = #"{"systemLarge": {"kind": "vstack", "children": [\#(gauges)]}}"#
+        XCTAssertEqual(WidgetDocument.read(#"{"version": 1, "families": \#(families)}"#).notes, [])
+        XCTAssertTrue(document(families, "[\(scores)]").notes.contains { $0.contains("32 entries, for its steps") })
+    }
+
+    /// `set` says when a score is past the first timeline, though no family draws anything new.
+    func testAScorePastTheFirstTimelineIsAdvisedOn() {
+        let scores = (0..<40).map { #"{"at": "\#(at($0 * 10))", "relevance": \#($0.isMultiple(of: 2) ? 1 : 0)}"# }.joined(separator: ", ")
+        let reading = document(#"{"systemSmall": {"kind": "divider"}}"#, "[\(scores)]")
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertTrue(WidgetTimeline.advice(reading.document, now: moment(-1))?.hasPrefix("timeline: its steps run to \(at(390))") == true)
+        XCTAssertNil(WidgetTimeline.advice(reading.document, now: moment(200)))
+    }
+
     /// A step that is wrong in any way costs that step, or that field, and nothing else: the
     /// tree as written, and the good step beside them, stand.
     func testABadStepCostsItselfAlone() throws {
@@ -1226,7 +1288,7 @@ extension WidgetDocumentTests {
          {"at": "\#(at(0))", "set": {"t": {"text": "good", "date": "\#(at(60))"}, "nobody": {"text": "x"}, "b": {"text": "x"}, "Bad Id": {}}},
          {"at": "\#(at(2))", "set": {"t": {"text": "too soon"}}},
          {"at": "\#(at(10))", "set": "not an object"},
-         {"at": "\#(at(20))", "set": {"t": {"text": "late"}}, "relevance": 1},
+         {"at": "\#(at(20))", "set": {"t": {"text": "late"}}, "relevant": 1},
          {"at": "\#(at(120))", "set": {"t": {"text": "past until"}}}]
         """#, until: at(90))
         let notes = reading.notes
@@ -1237,7 +1299,7 @@ extension WidgetDocumentTests {
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[1].set.Bad Id is not a node id") }, "\(notes)")
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[2].at is 120 seconds after timeline[1]") }, "\(notes)")
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[3].set is not an object") }, "\(notes)")
-        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[4].relevance is not a field of a step") }, "\(notes)")
+        XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[4].relevant is not a field of a step") }, "\(notes)")
         XCTAssertTrue(notes.contains { $0.hasPrefix("timeline[5].at is at or past until") }, "\(notes)")
         XCTAssertEqual(reading.document.steps.map(\.at), [moment(0), moment(20)])
         func words(_ minutes: Int) throws -> String {

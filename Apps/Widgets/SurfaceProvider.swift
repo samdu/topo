@@ -8,10 +8,14 @@ struct SurfaceEntry: TimelineEntry, Sendable {
     let date: Date
     let surface: Surface
 
-    /// The drawn document's `relevance`, which orders the Smart Stack.
+    /// How relevant the drawn document is at the entry's moment, which orders the Smart Stack, for
+    /// as long as that score holds: to the next step that changes it, or the slot's `until`, or
+    /// `WidgetTimeline.scoreHold` where neither is ahead.
     var relevance: TimelineEntryRelevance? {
         guard case .drawn(_, let context, _, _) = surface, let score = context.relevance else { return nil }
-        return TimelineEntryRelevance(score: Float(score))
+        let end = context.scores.first { $0.at > date }?.at ?? .distantFuture
+        let held = min(end, context.until ?? .distantFuture)
+        return TimelineEntryRelevance(score: Float(score), duration: held == .distantFuture ? WidgetTimeline.scoreHold : held.timeIntervalSince(date))
     }
 }
 
@@ -23,11 +27,13 @@ enum Surface: Sendable {
     case signedOut
 
     /// The same drawing at another moment: where the carets fall, what the minutes count to, and
-    /// the step of the document's timeline that holds then (`WidgetContext.stages`).
+    /// the step of the document's timeline that holds then (`WidgetContext.stages`), and how
+    /// relevant it is then (`WidgetContext.scores`).
     func at(_ moment: Date) -> Surface {
         guard case .drawn(let node, var context, let tint, let tap) = self else { return self }
         context.now = moment
         let staged = context.stages.last { $0.at <= moment }?.node ?? node
+        context.relevance = context.scores.last { $0.at <= moment }?.score ?? context.relevance
         return .drawn(node: staged, context: context, tint: tint, tap: tap)
     }
 }
@@ -113,7 +119,7 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         let until = slot.flatMap { store?.read(slot: $0)?.document.until }.flatMap { $0 > now ? $0 : nil }
         let plan: WidgetTimeline.Plan
         if case .drawn(let node, let context, _, _) = current.surface {
-            plan = WidgetTimeline.plan(node, steps: context.stages.map(\.at), now: now, until: until)
+            plan = WidgetTimeline.plan(node, steps: context.stages.map(\.at) + context.scores.map(\.at), now: now, until: until)
         } else {
             plan = WidgetTimeline.Plan()
         }
@@ -214,8 +220,9 @@ struct SurfaceProvider: AppIntentTimelineProvider {
         }
         let context = WidgetContext(slot: slot, revision: document.revision, family: family, images: images,
                                     privateText: privateText, failed: failed(),
-                                    relevance: document.relevance, now: date,
-                                    stages: document.stages(for: family, after: date))
+                                    relevance: document.relevance(at: date), now: date,
+                                    stages: document.stages(for: family, after: date),
+                                    scores: document.scores(after: date), until: document.until)
         return .drawn(node: node, context: context, tint: document.tint, tap: document.tap)
     }
 }

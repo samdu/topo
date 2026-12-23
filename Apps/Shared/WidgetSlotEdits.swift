@@ -518,7 +518,7 @@ struct WidgetSlotEdits: Sendable {
     fetches the document there (a plain https GET, no secret in the URL), reads it as set does and draws it,
     asking again every --every minutes (\(WidgetPoll.minutes.lowerBound) to \(WidgetPoll.minutes.upperBound), \(WidgetPoll.everyDefault) if not given), a request iOS grants within its budget.
     A fetch that fails keeps the last document fetched, or the set one; the listing says why. A polled
-    document has no controls, images, tap, until or relevant: the set document's tap and until stand.
+    document has no controls, images, tap, until, relevant or timeline: the set document's tap and until stand, its steps do not.
     A host on the tailnet answers only while Tailscale is up on the phone. topo widget poll SLOT off stops it.
     Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
     text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family), \(WidgetArchive.megabytes(WidgetArchive.imageBudget)) of kept PNGs a slot,
@@ -531,6 +531,9 @@ struct WidgetSlotEdits: Sendable {
     being the same node there. A step sets a text's text and colour; a glyph's symbol and colour; a gauge's value, min, max, label and
     colour; a progress's value and colour; a shape's colour, width and height; a chart's series, band, markers, x and y, a step's x or y
     replacing that axis whole and an end the document did not write, or wrote past a point, fitting the step's points. Nothing else: not a date or a mark, an image or a control.
+    A step may carry "relevance" (0 to 1), with "set" or in its place: from its "at" that is how much the slot matters in the
+    phone's Smart Stack, until a later step says otherwise, over the document's own "relevance". Use one scale across your
+    slots; the stack weighs it with clues of its own, so a high score may bring the widget up and never must.
     One timeline holds \(WidgetArchive.entryLimit) entries with the caret's and minutes' moments, the earliest kept; a step past them is drawn once WidgetKit
     reloads the widget (about 40 to 70 times a day), and set says how far the first timeline reaches on an advice: line.
     Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;

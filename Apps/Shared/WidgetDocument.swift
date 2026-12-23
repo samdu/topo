@@ -42,7 +42,7 @@ struct WidgetDocument: Equatable, Sendable {
     /// What a tap anywhere on the widget does, where no control takes it: a turn or opening
     /// Topo, since the whole widget's tap is a URL and hands on no intent.
     var tap: WidgetAction?
-    /// How relevant the Smart Stack should take it to be, 0 to 1.
+    /// How relevant the Smart Stack should take it to be, 0 to 1, until a step says otherwise.
     var relevance: Double?
     /// When the slot matters, any one of which makes it so: the watch's Smart Stack brings the
     /// slot up then, placed or not. The phone keeps it and draws nothing from it.
@@ -84,6 +84,23 @@ struct WidgetDocument: Equatable, Sendable {
         let source: WidgetFamilyName = families[family] == nil ? .default : family
         return steps.filter { $0.at > date && !($0.nodes[source] ?? [:]).isEmpty }.compactMap { step in
             tree(for: family, at: step.at).map { WidgetStage(at: step.at, node: $0) }
+        }
+    }
+
+    /// How relevant the document is at `date`: what the latest step at or before it that scores
+    /// says, or the document's own `relevance`.
+    func relevance(at date: Date) -> Double? {
+        steps.last { $0.at <= date && $0.relevance != nil }?.relevance ?? relevance
+    }
+
+    /// The moments after `date` at which a step changes how relevant the document is, each with
+    /// the score from it on, whatever any family draws then.
+    func scores(after date: Date) -> [WidgetScore] {
+        var held = relevance(at: date)
+        return steps.compactMap { step in
+            guard step.at > date, let score = step.relevance, score != held else { return nil }
+            held = score
+            return WidgetScore(at: step.at, score: score)
         }
     }
 
@@ -240,12 +257,21 @@ struct WidgetStep: Equatable, Sendable {
     /// The fields the step sets, by id, as written (those a step may set, of ids a node took),
     /// as JSON with sorted keys: what the kept copy writes back, judged again at each read.
     var set = "{}"
+    /// How relevant the document is from `at` until a later step says otherwise, or nil for a step
+    /// that leaves it as it was.
+    var relevance: Double?
 }
 
 /// What a family draws from a step's moment on (`WidgetDocument.stages`).
 struct WidgetStage: Equatable, Sendable {
     var at: Date
     var node: WidgetNode
+}
+
+/// How relevant a document is from a step's moment on (`WidgetDocument.scores`).
+struct WidgetScore: Equatable, Sendable {
+    var at: Date
+    var score: Double
 }
 
 // MARK: The timeline's moments
@@ -274,6 +300,11 @@ enum WidgetTimeline {
     /// others' entries, so it lags by under a minute.
     static let minuteTimes = 3
 
+    /// How long a score with no later one, in a document with no `until`, is offered to the Smart
+    /// Stack: `TimelineEntryRelevance.duration` is the seconds after an entry's date in which the
+    /// stack may turn to the widget, so a score that is given none may never be acted on.
+    static let scoreHold: TimeInterval = 24 * 60 * 60
+
     struct Plan: Equatable, Sendable {
         /// After now and before `until`, in order.
         var moments: [Date] = []
@@ -284,7 +315,7 @@ enum WidgetTimeline {
     /// The moments of a timeline drawing `node` from `now`: while a progress bar's mark runs, one
     /// every `markStep` up to the last mark's end or `markHorizon`; while a text counts the minutes
     /// to a time ahead, one at each moment its number changes (`minuteMoments`); and one at each
-    /// of `steps`, the moments a step of the document changes what is drawn. Together past what
+    /// of `steps`, the moments a step of the document changes what is drawn or how relevant it is. Together past what
     /// `entryLimit` leaves beside now and `until` they are cut there, the earliest kept, so what
     /// is kept is a stretch of time drawn whole; the provider is asked again at the earliest of
     /// the caret's last entry, the last of minutes cut at `minuteEntries` and the last moment kept
@@ -363,7 +394,8 @@ enum WidgetTimeline {
         var soonest: (family: WidgetFamilyName, reach: Date)?
         var last: Date?
         for family in WidgetFamilyName.allCases where document.families[family] != nil {
-            let steps = document.stages(for: family, after: now).map(\.at).filter { $0 < (until ?? .distantFuture) }
+            let moments = Set(document.stages(for: family, after: now).map(\.at) + document.scores(after: now).map(\.at))
+            let steps = moments.sorted().filter { $0 < (until ?? .distantFuture) }
             guard let final = steps.last, let node = document.tree(for: family, at: now) else { continue }
             last = max(last ?? final, final)
             let made = Self.plan(node, steps: steps, now: now, until: until)
@@ -1214,8 +1246,12 @@ extension WidgetDocument {
         if let poll { object["poll"] = ["url": poll.url, "every": poll.every] }
         if !steps.isEmpty {
             object["timeline"] = steps.map { step -> [String: Any] in
-                ["at": WidgetReader.fractionalDates.string(from: step.at),
-                 "set": (try? JSONSerialization.jsonObject(with: Data(step.set.utf8))) ?? [String: Any]()]
+                var written: [String: Any] = ["at": WidgetReader.fractionalDates.string(from: step.at)]
+                if let relevance = step.relevance { written["relevance"] = relevance }
+                if step.relevance == nil || !step.nodes.isEmpty {
+                    written["set"] = (try? JSONSerialization.jsonObject(with: Data(step.set.utf8))) ?? [String: Any]()
+                }
+                return written
             }
         }
         return object
@@ -1461,8 +1497,10 @@ final class WidgetReader {
         let at: Date
         /// The fields as written, by id.
         let set: [String: [String: Any]]
-        /// Whether it names a node of the families as written with a field a step sets on that
-        /// node's kind, so it takes a place in the spacing and the limit; one that does not is
+        /// How relevant the document is from `at` on, where the step says.
+        let relevance: Double?
+        /// Whether it scores, or names a node of the families as written with a field a step sets on
+        /// that node's kind, so it takes a place in the spacing and the limit; one that does not is
         /// read only to be told why it sets nothing.
         let counts: Bool
         /// The settable fields as written, by id, for each id a family's node took.
@@ -1509,10 +1547,11 @@ final class WidgetReader {
 
     /// The entries a tree as written is counted at: `WidgetArchive.entryLimit` for a `mark` or a
     /// text counted in `minutes`, and otherwise one and one more for each of `steps` (the ids each
-    /// step of the timeline names) that names a node of the tree, up to that limit; whether it
+    /// step of the timeline names) that names a node of the tree and each of the `scored` steps,
+    /// which are entries of every family's, up to that limit; whether it
     /// draws an image; and whether its steps are what it is counted at. Read before the tree is, so
     /// what is cut for the archive is cut against the most the tree could ask for.
-    static func timeline(_ tree: [String: Any], steps: [Set<String>] = []) -> (entries: Int, images: Bool, steps: Bool) {
+    static func timeline(_ tree: [String: Any], steps: [Set<String>] = [], scored: Int = 0) -> (entries: Int, images: Bool, steps: Bool) {
         var timed = false, images = false
         var named: Set<String> = []
         func scan(_ object: [String: Any]) {
@@ -1530,8 +1569,8 @@ final class WidgetReader {
             }
         }
         scan(tree)
-        // A step that names a node of the tree is an entry of its own.
-        let stepped = steps.filter { !$0.isDisjoint(with: named) }.count
+        // A step that names a node of the tree is an entry of its own, and so is one that scores.
+        let stepped = scored + steps.filter { !$0.isDisjoint(with: named) }.count
         return (timed ? WidgetArchive.entryLimit : min(WidgetArchive.entryLimit, 1 + stepped), images, !timed && stepped > 0)
     }
 
@@ -1607,7 +1646,8 @@ final class WidgetReader {
                 note(path, "is not a node")
                 continue
             }
-            (entries, imaged, stepCounted) = Self.timeline(tree, steps: pending.filter(\.counts).map { Set($0.set.keys) })
+            (entries, imaged, stepCounted) = Self.timeline(tree, steps: pending.filter { $0.counts && $0.relevance == nil }.map { Set($0.set.keys) },
+                                                             scored: pending.filter { $0.relevance != nil }.count)
             weight = 0
             room = WidgetArchive.room(entries: entries, images: imaged)
             guard var node = self.node(tree, path, depth: 1) else { continue }
@@ -1765,10 +1805,10 @@ final class WidgetReader {
     }
 
     /// `timeline`'s steps, each read on its own so one that lies is dropped with a note and the
-    /// rest stand: an `at` and a `set` of fields by id, before `until`, at least
+    /// rest stand: an `at` with a `set` of fields by id, a `relevance` or both, before `until`, at least
     /// `WidgetDocument.stepSpacing` after the step read before it, and at most
-    /// `WidgetDocument.stepLimit` of them. Only a step that names one of `targets` with a field it
-    /// may set there is spaced and counted, so a step that sets nothing on the tree as written
+    /// `WidgetDocument.stepLimit` of them. Only a step that scores, or names one of `targets` with a field it
+    /// may set there, is spaced and counted, so a step that sets nothing on the tree as written
     /// costs no other its place.
     /// What each id's fields are worth is judged with the node it names (`stepped`).
     private func steps(_ raw: Any, until: Date?, targets: [String: Set<String>]) -> [PendingStep] {
@@ -1780,23 +1820,33 @@ final class WidgetReader {
         for (index, item) in list.enumerated() {
             let path = "timeline[\(index)]"
             guard let object = item as? [String: Any] else { note(path, "is not a step {\"at\": …, \"set\": {…}}, and was dropped"); continue }
-            for key in object.keys.sorted() where key != "at" && key != "set" { note("\(path).\(key)", "is not a field of a step") }
+            for key in object.keys.sorted() where !["at", "set", "relevance"].contains(key) { note("\(path).\(key)", "is not a field of a step") }
             guard let at = object["at"].flatMap(date) else { note("\(path).at", Self.notADate + ", and the step was dropped"); continue }
             // `until` is kept to the second, so a step is judged against it as the kept copy is.
             if let until, at >= Date(timeIntervalSince1970: until.timeIntervalSince1970.rounded(.down)) {
                 note("\(path).at", "is at or past until, when the slot draws the default, so the step would never draw and was dropped")
                 continue
             }
-            guard let fields = object["set"] as? [String: Any] else { note("\(path).set", "is not an object of fields by node id, and the step was dropped"); continue }
+            var relevance: Double?
+            if let raw = object["relevance"] {
+                if let number = finite(raw), (0...1).contains(number) { relevance = number }
+                else { note("\(path).relevance", "is not a number between 0 and 1") }
+            }
+            // A step that scores needs no `set`, and keeps its score where its `set` is refused.
+            let fields = object["set"] as? [String: Any]
+            if fields == nil, object["set"] != nil || relevance == nil {
+                note("\(path).set", "is not an object of fields by node id, and " + (relevance == nil ? "the step was dropped" : "was not read"))
+                if relevance == nil { continue }
+            }
             var set: [String: [String: Any]] = [:]
-            for id in fields.keys.sorted() {
+            for (id, value) in (fields ?? [:]).sorted(by: { $0.key < $1.key }) {
                 guard WidgetDocument.isName(id) else { note("\(path).set.\(id)", "is not a node id ([a-z0-9-], 1 to 32 characters), and was not read"); continue }
-                guard let patch = fields[id] as? [String: Any] else { note("\(path).set.\(id)", "is not an object of fields, and was not read"); continue }
+                guard let patch = value as? [String: Any] else { note("\(path).set.\(id)", "is not an object of fields, and was not read"); continue }
                 set[id] = patch
             }
-            guard !set.isEmpty else { note("\(path).set", "sets nothing, and the step was dropped"); continue }
-            let counts = set.contains { id, patch in !(targets[id] ?? []).isDisjoint(with: patch.keys) }
-            read.append(PendingStep(index: index, at: at, set: set, counts: counts))
+            guard !set.isEmpty || relevance != nil else { note("\(path).set", "sets nothing, and the step was dropped"); continue }
+            let counts = relevance != nil || set.contains { id, patch in !(targets[id] ?? []).isDisjoint(with: patch.keys) }
+            read.append(PendingStep(index: index, at: at, set: set, relevance: relevance, counts: counts))
         }
         var kept: [PendingStep] = [], counted: [PendingStep] = []
         for step in read.sorted(by: { ($0.at, $0.index) < ($1.at, $1.index) }) {
@@ -1816,7 +1866,8 @@ final class WidgetReader {
         return kept
     }
 
-    /// The steps kept, with a note for each id a step names that no family's node took.
+    /// The steps kept, each that scores or that a family's node took, with a note for each id a
+    /// step names that no family's node took.
     private func keptSteps() -> [WidgetStep] {
         var kept: [WidgetStep] = []
         for step in pending {
@@ -1826,9 +1877,9 @@ final class WidgetReader {
                     : "names no text, glyph, gauge, progress, shape or chart kept in any family"
                 note("timeline[\(step.index)].set.\(id)", why + ", and was not read")
             }
-            guard !step.kept.isEmpty, !step.nodes.isEmpty else { continue }
+            guard step.relevance != nil || !step.nodes.isEmpty else { continue }
             let data = (try? JSONSerialization.data(withJSONObject: step.kept, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8)
-            kept.append(WidgetStep(at: step.at, nodes: step.nodes, set: String(decoding: data, as: UTF8.self)))
+            kept.append(WidgetStep(at: step.at, nodes: step.nodes, set: String(decoding: data, as: UTF8.self), relevance: step.relevance))
         }
         return kept
     }

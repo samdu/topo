@@ -43,7 +43,7 @@ struct WidgetContext: Sendable {
     /// The controls whose last tap at this revision failed: each is drawn with the failure mark,
     /// so a run the phone refused or ran out of time on is seen rather than silent.
     var failed: Set<String> = []
-    /// The drawn document's `relevance`, handed to WidgetKit for the Smart Stack's order.
+    /// How relevant the drawn document is at `now`, handed to WidgetKit for the Smart Stack's order.
     var relevance: Double?
     /// The moment the entry stands for: where a progress bar's caret is drawn in its window, and
     /// what a text's `minutes` are counted from.
@@ -52,6 +52,10 @@ struct WidgetContext: Sendable {
     /// (`WidgetDocument.stages`), which `Surface.at` draws an entry with. The view draws the node
     /// it is handed and reads none of these.
     var stages: [WidgetStage] = []
+    /// How relevant the document is from each later moment a step changes it
+    /// (`WidgetDocument.scores`), and the slot's `until`, which ends the last: `SurfaceEntry.relevance`'s.
+    var scores: [WidgetScore] = []
+    var until: Date?
     /// No entry comes after this one (the watch's Smart Stack card), so `minutes` would stand still:
     /// to a time still ahead it is drawn `relative`, which the system ticks.
     var standsAlone = false

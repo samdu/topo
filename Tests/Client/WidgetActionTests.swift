@@ -474,6 +474,38 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertNil(SurfaceProvider.timeline(slot: "plain", family: .systemSmall, now: Date(), store: store).entries.first?.relevance)
     }
 
+    /// Each entry's score is its own moment's, a step's that only scores included, and is offered to
+    /// the stack until the next change, `until`, or `scoreHold` where neither is ahead.
+    func testAnEntryCarriesItsMomentsScoreForAsLongAsItHolds() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ minutes: Double) -> String { WidgetReader.dates.string(from: now + minutes * 60) }
+        func document(_ until: String) -> String {
+            #"""
+            {"relevance": 0.2, \#(until)"families": {"systemSmall": {"kind": "text", "id": "t", "text": "a"}}, "timeline": [
+              {"at": "\#(at(-10))", "relevance": 0.4}, {"at": "\#(at(10))", "relevance": 0.9},
+              {"at": "\#(at(20))", "set": {"t": {"text": "b"}}}, {"at": "\#(at(30))", "relevance": 0.1}]}
+            """#
+        }
+        func told(_ timeline: Timeline<SurfaceEntry>) -> [String] {
+            timeline.entries.map { entry in
+                "\(Int(entry.date.timeIntervalSince(now) / 60)): " + (entry.relevance.map { String(format: "%.1f for %.0f", $0.score, $0.duration / 60) } ?? "none")
+            }
+        }
+        XCTAssertEqual(told(try timeline(document(""), now: now)), ["0: 0.4 for 10", "10: 0.9 for 20", "20: 0.9 for 10", "30: 0.1 for 1440"])
+        // `until`'s entry draws the default, which scores nothing here.
+        XCTAssertEqual(told(try timeline(document(#""until": "\#(at(45))", "#), now: now)),
+                       ["0: 0.4 for 10", "10: 0.9 for 20", "20: 0.9 for 10", "30: 0.1 for 15", "45: none"])
+    }
+
+    /// A polled slot's drawing has no steps, so the set document's score holds, and its steps' do not.
+    func testAPolledDrawingTakesNoStepsScore() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let set = WidgetDocument.read(#"{"relevance": 0.3, "families": {"systemSmall": {"kind": "divider"}}, "timeline": [{"at": "\#(WidgetReader.dates.string(from: now))", "relevance": 1}]}"#).document
+        XCTAssertEqual(set.relevance(at: now), 1)
+        let polled = WidgetDocument.read(#"{"families": {"systemSmall": {"kind": "divider"}}}"#, from: .mind, polled: true).document
+        XCTAssertEqual(SurfaceProvider.drawing(polled, over: set).relevance(at: now), 0.3)
+    }
+
     /// A running mark is an entry every step, each drawing the caret at its own moment, up to the
     /// window's end; a document with none is one entry, read again only when the app reloads it.
     func testARunningMarkMovesTheCaretWithNoReload() throws {
