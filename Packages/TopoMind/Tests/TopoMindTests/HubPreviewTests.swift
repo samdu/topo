@@ -90,7 +90,7 @@ import TopoTools
         let start = ContinuousClock.now
         let slow = await checks(bound: .milliseconds(200)) { _, _ in try await Task.sleep(for: .seconds(20)); throw CancellationError() }
             .check(slot: "demo", text: "{}")
-        #expect(slow == .unasked("Phone took the check and did not answer in time"))
+        #expect(slow == .unasked("Phone did not answer the check in time"))
         #expect(ContinuousClock.now - start < .seconds(10))
         let waits = checks()
         #expect(waits.checkBound + .seconds(8) < ToolService.defaultBound)

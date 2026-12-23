@@ -62,6 +62,11 @@ public struct HubPreviews: Sendable {
     public func check(slot: String, text: String) async -> DeviceAnswer {
         guard let phone = await phone() else { return .unasked("no phone has Topo on this Apple ID") }
         let ask = ask, bound = checkBound
+        // Marked as an answer is, so how often a phone misses its time can be read.
+        func unasked(_ mark: String, _ why: String) -> DeviceAnswer {
+            Perf.mark("hub.check \(mark)")
+            return .unasked(why)
+        }
         do {
             let answer = try await withThrowingTaskGroup(of: RemoteCall?.self) { group in
                 group.addTask { try await ask(["widget", "check", slot, text], phone.id) }
@@ -69,17 +74,18 @@ public struct HubPreviews: Sendable {
                 defer { group.cancelAll() }
                 return try await group.next() ?? nil
             }
-            guard let answer else { return .unasked("\(phone.name) took the check and did not answer in time") }
+            // Not known to be taken: the slot's own reads may be what is slow.
+            guard let answer else { return unasked("late", "\(phone.name) did not answer the check in time") }
             Perf.mark("hub.check status=\(answer.status ?? -1) \(answer.evidence ?? "")")
             return .answered(status: Int32(answer.status ?? Int64(ToolReply.failed)), text: answer.text ?? "")
         } catch RemoteCalls.Failure.busy {
-            return .unasked("\(phone.name) is still on the call before this one")
+            return unasked("busy", "\(phone.name) is still on the call before this one")
         } catch RemoteCalls.Failure.unclaimed {
-            return .unasked("\(phone.name) did not pick the check up")
+            return unasked("unclaimed", "\(phone.name) did not pick the check up")
         } catch RemoteCalls.Failure.unanswered {
-            return .unasked("\(phone.name) took the check and did not answer in time")
+            return unasked("unanswered", "\(phone.name) took the check and did not answer in time")
         } catch {
-            return .unasked("iCloud could not be reached to ask \(phone.name)")
+            return unasked("unreachable", "iCloud could not be reached to ask \(phone.name)")
         }
     }
 
