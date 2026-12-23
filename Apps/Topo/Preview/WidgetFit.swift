@@ -45,7 +45,9 @@ enum WidgetFit {
         var defaults: (used: Int, empty: Int) = (0, 0)
         for (family, size, _) in WidgetPreview.families(on: phone) where offered.contains(family) {
             var found: [String] = [], said: Set<String> = [], last: WidgetNode?
-            var inks: [(at: Date, inked: Bool)] = []
+            var inks: [(at: Date, ink: Ink)] = []
+            // A step changes the tree alone, never the document's tint, so one ground does for all.
+            var grounds: [PreviewSheet.Appearance: CGImage] = [:]
             for moment in [now] + document.stages(for: family, after: now).map(\.at) {
                 guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: moment, images: images),
                       case .drawn(let node, _, _, _) = surface, node != last else { continue }
@@ -56,17 +58,21 @@ enum WidgetFit {
                     PreviewSheet.image(of: WidgetPreview.frame(content, surface: surface, family: family, size: size,
                                                                appearance: appearance, typeSize: phone.typeSize), scale: 1)
                 }
+                func inked(_ content: some View, _ appearance: PreviewSheet.Appearance) -> Bool? {
+                    guard let drawn = picture(content, appearance), let ground = grounds[appearance] ?? picture(Color.clear, appearance) else { return nil }
+                    grounds[appearance] = ground
+                    return PreviewSheet.inked(drawn, over: ground)
+                }
                 let recorder = WidgetFitRecorder()
                 let content = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }
                     .environment(\.widgetFit, recorder)
-                guard let light = picture(content, .light), let bare = picture(Color.clear, .light),
-                      var inked = PreviewSheet.inked(light, over: bare) else { return nil }
-                if !inked {
-                    guard let dark = picture(SurfacePresentation(surface: surface), .dark), let bare = picture(Color.clear, .dark),
-                          let inkedDark = PreviewSheet.inked(dark, over: bare) else { return nil }
-                    inked = inkedDark
+                guard let light = inked(content, .light) else { return nil }
+                var ink = Ink.seen
+                if !light {
+                    guard let dark = inked(SurfacePresentation(surface: surface), .dark) else { return nil }
+                    ink = dark ? .darkAlone : .none
                 }
-                inks.append((moment, inked))
+                inks.append((moment, ink))
                 for fault in faults(recorder, family: family, charts: node.charts) where said.insert(fault.key).inserted {
                     // A tree said to be cut off is not said again for running into its margins.
                     if fault.key == "tree cut" { said.insert("tree") }
@@ -75,7 +81,7 @@ enum WidgetFit {
             }
             made.advice += capped(found, family: family)
             guard !inks.isEmpty else { continue }
-            let own = document.families[family] != nil, empty = !inks.contains { $0.inked }
+            let own = document.families[family] != nil, empty = !inks.contains { $0.ink != .none }
             if !own { defaults = (defaults.used + 1, defaults.empty + (empty ? 1 : 0)) }
             if own, empty { made.empty.append("the \(family.rawValue) tree draws nothing") }
             if let line = blank(inks, family: family, own: own, now: now) {
@@ -86,14 +92,21 @@ enum WidgetFit {
         return made
     }
 
-    /// What is said of a family that draws nothing at the moments `inks` says, in time's order; nil
-    /// where it always draws something.
-    static func blank(_ inks: [(at: Date, inked: Bool)], family: WidgetFamilyName, own: Bool, now: Date) -> String? {
-        guard let first = inks.firstIndex(where: { !$0.inked }) else { return nil }
+    /// What a family's picture shows on its background: something in light, something in dark
+    /// alone, or nothing in either. Dark is drawn only where light shows nothing, so a tree that
+    /// shows nothing in dark alone is not told.
+    enum Ink { case seen, darkAlone, none }
+
+    /// What is said of a family that draws nothing at some of the moments `inks` says, in time's
+    /// order, or failing that nothing in light; nil where it always draws something in light.
+    static func blank(_ inks: [(at: Date, ink: Ink)], family: WidgetFamilyName, own: Bool, now: Date) -> String? {
+        let worst: Ink = inks.contains { $0.ink == .none } ? .none : .darkAlone
+        guard let first = inks.firstIndex(where: { $0.ink == worst }) else { return nil }
         let from = inks[first].at == now ? "" : "from \(ToolDates.write(inks[first].at)), "
-        let until = inks[first...].first { $0.inked }.map { " until \(ToolDates.write($0.at))" } ?? ""
-        let why = family == .accessoryInline ? ": this family keeps one text and one glyph" : ""
-        return "\(from)\(own ? "its tree" : "the default's tree") draws nothing here\(until)\(why)"
+        let until = inks[first...].first { $0.ink != worst }.map { " until \(ToolDates.write($0.at))" } ?? ""
+        let light = worst == .darkAlone ? " in light appearance" : ""
+        let why = family == .accessoryInline && worst == .none ? ": this family keeps one text and one glyph" : ""
+        return "\(from)\(own ? "its tree" : "the default's tree") draws nothing here\(light)\(until)\(why)"
     }
 
     /// `found` as `family`'s lines, at most `linesPerFamily` and a count of the rest.

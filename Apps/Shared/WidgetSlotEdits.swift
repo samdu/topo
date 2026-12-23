@@ -72,9 +72,8 @@ struct WidgetSlotEdits: Sendable {
 
     /// How `judge` checks a document's layout: on the phone, laid out as the extension draws it
     /// (`WidgetFit`), what it finds said as `advice:` or refused (`LaidOut`), and nil said as
-    /// unchecked; on a Mac,
-    /// which does not draw the phone's widgets, said as unchecked with why; in a test of
-    /// something else, not at all.
+    /// unchecked; on a Mac, which does not draw the phone's widgets, said as unchecked with why; in
+    /// a test of something else, not at all.
     enum LayoutCheck: Sendable {
         case check(@Sendable (_ document: WidgetDocument, _ slot: String) async -> LaidOut?)
         case unchecked(String)
@@ -98,7 +97,7 @@ struct WidgetSlotEdits: Sendable {
     }
 
     static let unlaid = "the phone could not lay it out"
-    static let onAMac = "a Mac does not draw the phone's widgets, so it was not laid out, and what does not fit or draws nothing is not known; the phone's topo widget set and preview lay a document out at its widget sizes"
+    static let onAMac = "a Mac does not draw the phone's widgets, so it was not laid out, and what does not fit or draws nothing is not known; topo widget preview has the phone lay it out and say"
 
     /// A document as `set` judged it, before anything is written: the document as it would be kept
     /// (a refused `run` rewritten to open Topo, a sensitive one's `unlock` set), the reader's and

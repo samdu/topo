@@ -285,7 +285,8 @@ final class WidgetFitTests: XCTestCase {
             ##"{"families": {"systemSmall": {"kind": "text", "text": "Hello", "colour": ["\##(light)", "\##(dark)"]}}, "tint": ["#FFFFFF", "#000000"]}"##
         }
         let dark = try await check(painted(light: "#FFFFFF", dark: "#FFFFFF"))
-        XCTAssertEqual(dark, WidgetSlotEdits.LaidOut(), "a word seen in dark alone")
+        XCTAssertEqual(dark.empty, [], "a word seen in dark alone")
+        XCTAssertEqual(dark.blank.map(\.line), ["layout: systemSmall: its tree draws nothing here in light appearance"])
         let light = try await check(painted(light: "#000000", dark: "#000000"))
         XCTAssertEqual(light, WidgetSlotEdits.LaidOut(), "a word seen in light alone")
         let never = try await check(painted(light: "#FFFFFF", dark: "#000000"))

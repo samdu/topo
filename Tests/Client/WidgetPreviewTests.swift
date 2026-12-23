@@ -179,7 +179,7 @@ final class WidgetPreviewTests: XCTestCase {
         let why = "the default tree draws nothing in any family that uses it, so a widget would be empty"
         let blank = await run(made, ["preview", "empty", nothing])
         XCTAssertEqual(blank.status, ToolReply.refused, blank.text)
-        XCTAssertTrue(blank.text.contains("refused: topo widget set would refuse it: \(why)\n"), blank.text)
+        XCTAssertTrue(blank.text.contains("refused: the phone's topo widget set would refuse it: \(why)\n"), blank.text)
         let refused = await run(made, ["set", "empty", nothing])
         XCTAssertEqual(refused.status, ToolReply.refused, refused.text)
         XCTAssertEqual(refused.text, "topo: \(why); nothing was written\n")

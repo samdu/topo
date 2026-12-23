@@ -158,6 +158,27 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertTrue(store.notes(slot: "demo").contains(line), store.notes(slot: "demo").joined(separator: "\n"))
     }
 
+    /// `set` on the phone does not write a document whose tree draws nothing anywhere: the slot
+    /// keeps what it held, and nothing is reloaded or owed. Mutants: the refusal downgraded to
+    /// advice; the check's empty trees not told.
+    func testSetRefusesATreeThatDrawsNothing() async throws {
+        var tool = try await tool(loaded: false)
+        tool.phone = { .reference }
+        let kept = await tool.run(["set", "demo", #"{"families": {"systemSmall": {"kind": "text", "text": "Kept"}}}"#])
+        XCTAssertEqual(kept.status, ToolReply.ok, kept.text)
+        let before = (try Data(contentsOf: store.url(slot: "demo")), store.notes(slot: "demo"), reloads, scheduled.count)
+        for (slot, there) in [("demo", true), ("new", false)] {
+            let reply = await tool.run(["set", slot, #"{"families": {"systemSmall": {"kind": "vstack", "children": []}}}"#])
+            XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+            XCTAssertEqual(reply.text, "topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\n")
+            XCTAssertEqual(store.slots().contains(slot), there)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.url(slot: "demo")), before.0)
+        XCTAssertEqual(store.notes(slot: "demo"), before.1)
+        XCTAssertEqual(reloads, before.2)
+        XCTAssertEqual(scheduled.count, before.3)
+    }
+
     func testRunActionUncheckedWithoutHome() async throws {
         let tool = try await tool(loaded: false)
         let reply = await tool.run(["set", "demo", Self.document(Self.button("fan", ["home", "set", "Attic fan", "power", "on"]))])

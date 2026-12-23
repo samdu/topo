@@ -274,7 +274,7 @@ struct WidgetTool: Tool {
         lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }
         // A family said to be blank at this moment is said why, or from when it is not, beside it.
         lines += judged.layout + judged.blank.map(\.line)
-        if let refusal = judged.refusal { lines.append("refused: topo widget set would refuse it: \(refusal)") }
+        if let refusal = judged.refusal { lines.append("refused: the phone's topo widget set would refuse it: \(refusal)") }
         lines += judging
         lines.append(WidgetTool.showThem)
         let said = lines.joined(separator: "\n") + "\n"
