@@ -84,7 +84,7 @@ struct WidgetSlotEdits: Sendable {
     struct LaidOut: Equatable, Sendable {
         /// What does not fit, a line each.
         var advice: [String] = []
-        /// Each family that draws nothing at some moment, and the line that says so.
+        /// Each stretch of time in which a family draws nothing: the family, and the line that says so.
         var blank: [Blank] = []
         /// The trees the document wrote that draw nothing in any family that uses them, at any
         /// moment, as `set` names them: a widget placed from one would be an empty tile.

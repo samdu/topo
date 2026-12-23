@@ -84,9 +84,7 @@ enum WidgetFit {
             let own = document.families[family] != nil, empty = !inks.contains { $0.ink != .none }
             if !own { defaults = (defaults.used + 1, defaults.empty + (empty ? 1 : 0)) }
             if own, empty { made.empty.append("the \(family.rawValue) tree draws nothing") }
-            if let line = blank(inks, family: family, own: own, now: now) {
-                made.blank.append(.init(family: family.rawValue, line: "layout: \(family.rawValue): \(line)"))
-            }
+            made.blank += capped(blank(inks, family: family, own: own, now: now), family: family).map { .init(family: family.rawValue, line: $0) }
         }
         if defaults.used > 0, defaults.empty == defaults.used { made.empty.append("the default tree draws nothing in any family that uses it") }
         return made
@@ -97,16 +95,21 @@ enum WidgetFit {
     /// shows nothing in dark alone is not told.
     enum Ink { case seen, darkAlone, none }
 
-    /// What is said of a family that draws nothing at some of the moments `inks` says, in time's
-    /// order, or failing that nothing in light; nil where it always draws something in light.
-    static func blank(_ inks: [(at: Date, ink: Ink)], family: WidgetFamilyName, own: Bool, now: Date) -> String? {
-        let worst: Ink = inks.contains { $0.ink == .none } ? .none : .darkAlone
-        guard let first = inks.firstIndex(where: { $0.ink == worst }) else { return nil }
-        let from = inks[first].at == now ? "" : "from \(ToolDates.write(inks[first].at)), "
-        let until = inks[first...].first { $0.ink != worst }.map { " until \(ToolDates.write($0.at))" } ?? ""
-        let light = worst == .darkAlone ? " in light appearance" : ""
-        let why = family == .accessoryInline && worst == .none ? ": this family keeps one text and one glyph" : ""
-        return "\(from)\(own ? "its tree" : "the default's tree") draws nothing here\(light)\(until)\(why)"
+    /// What is said of a family over the moments of `inks`, in time's order: each stretch of them in
+    /// which it draws nothing, or nothing in light, with when it starts and ends.
+    static func blank(_ inks: [(at: Date, ink: Ink)], family: WidgetFamilyName, own: Bool, now: Date) -> [String] {
+        var stretches: [(at: Date, ink: Ink, until: Date?)] = []
+        for (at, ink) in inks where ink != stretches.last?.ink {
+            if !stretches.isEmpty { stretches[stretches.count - 1].until = at }
+            stretches.append((at, ink, nil))
+        }
+        return stretches.filter { $0.ink != .seen }.map { stretch in
+            let from = stretch.at == now ? "" : "from \(ToolDates.write(stretch.at)), "
+            let until = stretch.until.map { " until \(ToolDates.write($0))" } ?? ""
+            let light = stretch.ink == .darkAlone ? " in light appearance" : ""
+            let why = family == .accessoryInline && stretch.ink == .none ? ": this family keeps one text and one glyph" : ""
+            return "\(from)\(own ? "its tree" : "the default's tree") draws nothing here\(light)\(until)\(why)"
+        }
     }
 
     /// `found` as `family`'s lines, at most `linesPerFamily` and a count of the rest.

@@ -235,7 +235,7 @@ final class WidgetPreviewTests: XCTestCase {
     /// `preview` refuses what `set` would refuse for drawing nothing, and says so; what `set` takes
     /// with a family blank, a chart alone by default (whose loss on the Lock Screen's line the
     /// reader notes) or a tree a step fills, it draws and says beside the blank family why.
-    /// Mutants: every blank family refused; the refusal not said.
+    /// Mutants: every blank family refused; a default blank in one family refused; the refusal not said.
     func testABlankFamilyIsJudgedAsSetJudgesIt() async throws {
         let made = tool(store())
         let chart = #"{"families": {"default": {"kind": "chart", "series": [{"points": [[0, 1], [1, 4], [2, 2]]}]}}}"#
@@ -246,6 +246,12 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertEqual(pictures.count, 5)
         let set = await run(made, ["set", "chart", chart])
         XCTAssertTrue(set.text.hasPrefix("set: chart, revision 1\n") && set.text.contains(line), set.text)
+        // A gauge is as blank there and the reader notes nothing of it, so nothing else makes the status.
+        for call in ["preview", "set"] {
+            let reply = await run(made, [call, "gauge", #"{"families": {"default": {"kind": "gauge", "value": 3, "min": 0, "max": 9}}}"#])
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            XCTAssertTrue(reply.text.contains(line), reply.text)
+        }
         let later = #"{"families": {"systemSmall": {"kind": "text", "id": "t", "text": " "}}, "timeline": [{"at": "2090-06-15T12:00:00Z", "set": {"t": {"text": "Noon"}}}]}"#
         for call in ["preview", "set"] {
             let reply = await run(made, [call, "later", later])
