@@ -8,10 +8,10 @@ import TopoTools
 public enum DeviceCalls {
     /// Calls `argv` on `target`. A call still unclaimed `alertAfter` seconds on shows `alert` on the
     /// person's devices, since an app the person swiped away gets no silent push (`docs/hub.md`);
-    /// negative, never.
+    /// negative, never. One unclaimed for `claimWithin` seconds is cancelled.
     public static func call(_ argv: [String], on target: DeviceID, from hub: DeviceID, in database: any RecordDatabase,
-                            alertAfter: TimeInterval, alert: String) async throws -> RemoteCall {
-        try await RemoteCalls.call(argv, on: target, from: hub, in: database, wakeAfter: max(alertAfter, 0)) { _ in
+                            claimWithin: TimeInterval = 45, alertAfter: TimeInterval, alert: String) async throws -> RemoteCall {
+        try await RemoteCalls.call(argv, on: target, from: hub, in: database, claimWithin: claimWithin, wakeAfter: max(alertAfter, 0)) { _ in
             guard alertAfter >= 0 else { return }
             try? await RemoteAlert(hub: hub, title: "Topo", body: alert).save(to: database)
         }

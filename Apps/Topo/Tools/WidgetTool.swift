@@ -68,6 +68,8 @@ struct WidgetTool: Tool {
                                                  draw the document as set would keep it, one PNG per family it fills,
                                                  into \(PreviewFiles.guestHome)/\(PreviewFiles.folder), and print each path with its caption and
                                                  what set would say; nothing is set, written to the slot or reloaded
+        topo widget check SLOT JSON              what of the document does not fit or draws nothing, as JSON; nothing is set.
+                                                 set and preview say the same in words; a Mac's set asks for this
         topo widget clear [SLOT]                 remove a slot, or every slot; a placed widget showing it draws the default
         topo widget taps [SLOT]                  the last \(SurfaceStore.tapsKept) controls tapped: time, slot, control, revision, kind, status
         topo widget example                      a document with every node kind: the quickest way to the shape
@@ -110,6 +112,8 @@ struct WidgetTool: Tool {
                 return .usage("topo: --appearance takes light or dark\n")
             }
             return await preview(arguments[1], arguments[2], appearance: named, store)
+        case ("check", 3):
+            return await check(arguments[1], arguments[2], store)
         case ("image", 4):
             return await image(slot: arguments[1], name: arguments[2], path: arguments[3], store)
         case ("clear", 1), ("clear", 2):
@@ -117,7 +121,7 @@ struct WidgetTool: Tool {
         case ("taps", 1), ("taps", 2):
             return taps(arguments.count == 2 ? arguments[1] : nil, store)
         default:
-            return .usage("topo: widget takes nothing, set, poll, preview, image, clear, taps or example\n\n\(usage)\n")
+            return .usage("topo: widget takes nothing, set, poll, preview, check, image, clear, taps or example\n\n\(usage)\n")
         }
     }
 
@@ -161,15 +165,28 @@ struct WidgetTool: Tool {
         return await MainActor.run { phone().drawing(own) }
     }
 
+    /// `document`'s layout check as slot `slot`, on this phone; nil where it could not be drawn.
+    @MainActor private func laidOut(_ document: WidgetDocument, slot: String, _ store: SurfaceStore) async -> WidgetSlotEdits.LaidOut? {
+        let phone = await drawing(store)
+        return await WidgetFit.check(document, slot: slot, at: now(), on: phone, images: { store.imageData(slot: slot, name: $0) })
+    }
+
+    /// The layout check alone, as JSON (`WidgetSlotEdits.Asked.answered` reads it), for a hub's
+    /// `set`, which judges the rest of the document itself. It writes nothing.
+    private func check(_ slot: String, _ text: String, _ store: SurfaceStore) async -> ToolReply {
+        if let refusal = WidgetSlotEdits.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
+        let reading = WidgetDocument.read(text, from: .mind)
+        guard case .read = reading.state else { return .refused("topo: the document could not be read\n") }
+        guard let found = await laidOut(reading.document, slot: slot, store), let json = try? JSONEncoder().encode(found) else {
+            return .failed("topo: \(WidgetSlotEdits.unlaid)\n")
+        }
+        return .ok(String(decoding: json, as: UTF8.self) + "\n")
+    }
+
     private func edits(_ store: SurfaceStore) -> WidgetSlotEdits {
-        let now = now
-        return WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
-                               layout: .check { @MainActor document, slot in
-                                   let phone = await drawing(store)
-                                   return await WidgetFit.check(document, slot: slot, at: now(), on: phone,
-                                                                  images: { store.imageData(slot: slot, name: $0) })
-                               },
-                               unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
+        WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
+                        layout: .check { await laidOut($0, slot: $1, store) },
+                        unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
     }
 
     private func set(_ slot: String, _ text: String, poll: WidgetSlotEdits.Poll?, _ store: SurfaceStore) async -> ToolReply {

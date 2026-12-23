@@ -55,6 +55,66 @@ import TopoTools
         }
     }
 
+    /// The hub's previews whose layout check is asked by `ask`.
+    func checks(_ database: InMemoryRecordDatabase = InMemoryRecordDatabase(), devices: [Device] = [phone], claim: TimeInterval = 12,
+                bound: Duration = .seconds(30), ask: (@Sendable ([String], DeviceID) async throws -> RemoteCall)? = nil) -> HubPreviews {
+        HubPreviews(hub: Self.hub, database: database, devices: { devices }, work: work, checkClaim: claim, checkBound: bound, ask: ask)
+    }
+
+    /// A check is asked of the phone last seen, with the document as written, and its answer handed
+    /// back as it came. Mutant: any phone asked; the status dropped.
+    @Test func aCheckIsThePhonesLastSeen() async {
+        let old = Device(id: Self.other, name: "Old", kind: .phone, publicKey: "", registeredAt: Date(), seenAt: Date(timeIntervalSinceNow: -9000))
+        let found = await checks(devices: [old, Self.phone, old]) { argv, target in
+            #expect(argv == ["widget", "check", "demo", "{doc}"])
+            #expect(target == Self.phone.id)
+            var answered = RemoteCall(target: target, caller: Self.hub, argv: argv, expiresAt: Date())
+            (answered.state, answered.status, answered.text) = (.done, 6, "words")
+            return answered
+        }.check(slot: "demo", text: "{doc}")
+        #expect(found == .answered(status: 6, text: "words"))
+    }
+
+    /// A check nobody answers says why, and is given up on before the tool service gives up on the
+    /// `set` it is for. Mutants: no bound of its own; a call that does not stop at its cancel waited
+    /// for; the phone found before the bound starts; a phone on another call said as unreachable.
+    @Test func aCheckNotAnsweredSaysWhy() async {
+        for (failure, why) in [(RemoteCalls.Failure.busy, "Phone is still on the call before this one"),
+                               (.unclaimed, "Phone did not pick the check up"),
+                               (.unanswered, "Phone took the check and did not answer in time")] {
+            let found = await checks { _, _ in throw failure }.check(slot: "demo", text: "{}")
+            #expect(found == .unasked(why))
+        }
+        #expect(await checks { _, _ in throw URLError(.notConnectedToInternet) }.check(slot: "demo", text: "{}")
+                == .unasked("iCloud could not be reached to ask Phone"))
+        #expect(await checks(devices: []).check(slot: "demo", text: "{}") == .unasked("no phone with Topo was found on this Apple ID"))
+        // A read that does not stop when it is cancelled, as one iCloud never answers may not: the
+        // call's, or the one that finds the phone.
+        let stuck: @Sendable () async -> Void = { await Task.detached { try? await Task.sleep(for: .seconds(8)) }.value }
+        let calling = checks(bound: .milliseconds(200)) { _, _ in await stuck(); throw CancellationError() }
+        let finding = HubPreviews(hub: Self.hub, database: InMemoryRecordDatabase(), devices: { await stuck(); return [Self.phone] },
+                                  work: work, checkBound: .milliseconds(200), ask: { _, _ in throw RemoteCalls.Failure.busy })
+        for slow in [calling, finding] {
+            let start = ContinuousClock.now
+            #expect(await slow.check(slot: "demo", text: "{}") == .unasked("the phone's answer did not come in time"))
+            #expect(ContinuousClock.now - start < .seconds(5))
+        }
+        let waits = checks()
+        #expect(waits.checkBound + .seconds(8) < ToolService.defaultBound)
+        #expect(Duration.seconds(HubPreviews.checkClaim) < waits.checkBound)
+    }
+
+    /// A check the phone does not take is cancelled within its claim, so it never runs late, and
+    /// shows the person no alert. Mutants: the claim left at a preview's; the alert sent.
+    @Test func aCheckNotTakenIsCancelledWithNoAlert() async throws {
+        let database = InMemoryRecordDatabase()
+        let found = await checks(database, claim: 0.7, bound: .seconds(8)).check(slot: "demo", text: "{}")
+        #expect(found == .unasked("Phone did not pick the check up"))
+        let slot = try #require(try await database.fetch(RemoteCall.recordID(for: Self.phone.id)))
+        #expect(RemoteCall(record: slot)?.state == .cancelled)
+        #expect(try await database.fetch(RemoteAlert.recordID(for: Self.hub)) == nil)
+    }
+
     /// Mutant: the record left in place after the picture is written, or the path printed without
     /// the picture placed.
     @Test func placesThePhonesPicturesAndDeletesThem() async throws {

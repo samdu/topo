@@ -22,7 +22,8 @@ struct HubWidgetTool: Tool {
     let writes: SurfaceWrites
     /// The device id the hub saves as: provenance alone.
     let runner: String
-    /// `widget preview`, drawn on the phone (`HubPreviews`); nil where there is no phone to ask.
+    /// `widget preview`, drawn on the phone, and the layout check a `set` asks of it (`HubPreviews`);
+    /// nil where there is no phone to ask.
     var previews: HubPreviews? = nil
 
     /// The tool over `store`, its writes owed in `_owed.json` beside the slots, before the write
@@ -59,7 +60,10 @@ struct HubWidgetTool: Tool {
         topo widget                              every slot the person has, whichever device wrote it: its families, until,
                                                  what the reader said of it here, and whether its record is behind
         topo widget set SLOT JSON                write a slot's document, replacing what it held (status 6 with the notes
-                                                 when part of it was refused and the rest kept, 2 when none of it could be read)
+                                                 when part of it was refused and the rest kept, 2 when none of it could be read);
+                                                 the phone is asked what does not fit, for \(Int(HubPreviews.checkClaim)) s before set goes on without it
+                                                 and says unchecked: layout:. One whose tree draws nothing in any family that uses
+                                                 it is not written (6, "nothing was written"), unless it has a poll
         topo widget set SLOT JSON --poll URL [--every MINUTES]
                                                  the same, the slot drawing what URL answers, fetched by the phone
         topo widget poll SLOT URL [--every MINUTES]
@@ -76,8 +80,7 @@ struct HubWidgetTool: Tool {
                                                  ones that matter in your reply as ![caption](path); set it once it looks right
         topo widget example                      a document with every node kind: the quickest way to the shape
 
-        Each slot is saved to iCloud and the phone and the watch draw it from there: nothing is asked of
-        the phone. A slot is the person's whichever device wrote it, so this Mac writes over what the
+        Each slot is saved to iCloud and the phone and the watch draw it from there. A slot is the person's whichever device wrote it, so this Mac writes over what the
         phone wrote and the phone over what this Mac wrote, the later write standing; a toggle tapped on
         the phone keeps its state in the slot. Taps are the phone's: topo --device iphone widget taps.
         A poll is fetched by the phone, which keeps how each fetch went: topo --device iphone widget.
@@ -142,7 +145,8 @@ struct HubWidgetTool: Tool {
         return WidgetSlotEdits(store: store,
                                expect: { slots, owed in try await MainActor.run { for slot in slots { try writes.expect(owed, slot: slot) } } },
                                changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
-                               layout: .unchecked(WidgetSlotEdits.onAMac),
+                               // The widget's views are the phone's, so a `set`'s layout check is asked of it.
+                               layout: previews.map { .ask($0.check) } ?? .unchecked(WidgetSlotEdits.onAMac),
                                unexpect: { slots in await MainActor.run { for slot in slots { writes.unexpect(slot: slot) } } })
     }
 
