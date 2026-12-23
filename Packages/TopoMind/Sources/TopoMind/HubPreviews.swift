@@ -56,17 +56,10 @@ public struct HubPreviews: Sendable {
         await devices().filter { $0.id != hub && $0.kind == .phone }.max { $0.seenAt < $1.seenAt }
     }
 
-    /// What came of asking the phone for a layout check.
-    public enum Checked: Equatable, Sendable {
-        /// The phone's answer to `widget check`.
-        case answered(status: Int32, text: String)
-        /// Why there is none.
-        case unasked(String)
-    }
-
     /// Runs `widget check` on the phone last seen for slot `slot` and the document `text`: what the
-    /// phone's own `set` would find of its layout. It gives up at `checkBound`, once the read it is on has answered.
-    public func check(slot: String, text: String) async -> Checked {
+    /// phone's own `set` would find of its layout. It gives up at `checkBound`, once the read it is
+    /// on has answered.
+    public func check(slot: String, text: String) async -> DeviceAnswer {
         guard let phone = await phone() else { return .unasked("no phone has Topo on this Apple ID") }
         let ask = ask, bound = checkBound
         do {

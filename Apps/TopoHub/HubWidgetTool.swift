@@ -145,19 +145,9 @@ struct HubWidgetTool: Tool {
         return WidgetSlotEdits(store: store,
                                expect: { slots, owed in try await MainActor.run { for slot in slots { try writes.expect(owed, slot: slot) } } },
                                changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
-                               layout: layout,
+                               // The widget's views are the phone's, so a `set`'s layout check is asked of it.
+                               layout: previews.map { .ask($0.check) } ?? .unchecked(WidgetSlotEdits.onAMac),
                                unexpect: { slots in await MainActor.run { for slot in slots { writes.unexpect(slot: slot) } } })
-    }
-
-    /// A `set`'s layout check, asked of the phone, since the widget's views are the phone's.
-    private var layout: WidgetSlotEdits.LayoutCheck {
-        guard let previews else { return .unchecked(WidgetSlotEdits.onAMac) }
-        return .ask { slot, text in
-            switch await previews.check(slot: slot, text: text) {
-            case .answered(let status, let text): .answered(status: status, text: text)
-            case .unasked(let why): .unchecked(why)
-            }
-        }
     }
 
     /// The copy made the records' before a call reads or writes it: what was owed is sent first,

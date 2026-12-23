@@ -90,16 +90,17 @@ final class WidgetSlotEditsTests: XCTestCase {
     func testAnotherDevicesAnswerIsReadOrSaidUnchecked() async throws {
         let found = WidgetSlotEdits.LaidOut(advice: ["a"], blank: [.init(family: "systemSmall", line: "b")], empty: ["c"])
         let json = String(decoding: try JSONEncoder().encode(found), as: UTF8.self)
-        XCTAssertEqual(WidgetSlotEdits.Asked.answered(status: ToolReply.ok, text: json + "\n"), .laidOut(found))
-        let cases: [(Int32, String, String)] = [
-            (ToolReply.ok, String(json.dropLast(4)), "the phone's answer could not be read"),
-            (ToolReply.usage, "topo: widget takes nothing, set\n\nusage\n", "the phone's Topo is older than this Mac's and has no check to ask for"),
-            (ToolReply.refused, "topo: signed out on that device\n", "the phone did not check it: signed out on that device"),
+        XCTAssertEqual(WidgetSlotEdits.Asked(.answered(status: ToolReply.ok, text: json + "\n")), .laidOut(found))
+        let cases: [(DeviceAnswer, String)] = [
+            (.answered(status: ToolReply.ok, text: String(json.dropLast(4))), "the phone's answer could not be read"),
+            (.answered(status: ToolReply.usage, text: "topo: widget takes nothing, set\n\nusage\n"),
+             "the phone's Topo is older than this Mac's and has no check to ask for"),
+            (.answered(status: ToolReply.refused, text: "topo: signed out on that device\n"), "the phone did not check it: signed out on that device"),
+            (.unasked("Phone did not pick the check up"), "Phone did not pick the check up"),
         ]
-        for (status, text, why) in cases {
-            XCTAssertEqual(WidgetSlotEdits.Asked.answered(status: status, text: text), .unchecked(why))
-            let edits = WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in },
-                                        layout: .ask { _, _ in .answered(status: status, text: text) })
+        for (answer, why) in cases {
+            XCTAssertEqual(WidgetSlotEdits.Asked(answer), .unchecked(why))
+            let edits = WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }, layout: .ask { _, _ in answer })
             let reply = await edits.set("demo", document) { _ in .ok }
             XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
             let line = "unchecked: layout: \(why), \(WidgetSlotEdits.Asked.instead)"

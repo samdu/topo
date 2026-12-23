@@ -77,7 +77,7 @@ struct WidgetSlotEdits: Sendable {
     enum LayoutCheck: Sendable {
         case check(@Sendable (_ document: WidgetDocument, _ slot: String) async -> LaidOut?)
         /// Asked of another device, which is given the document as the mind wrote it.
-        case ask(@Sendable (_ slot: String, _ text: String) async -> Asked)
+        case ask(@Sendable (_ slot: String, _ text: String) async -> DeviceAnswer)
         case unchecked(String)
         case skipped
     }
@@ -88,12 +88,20 @@ struct WidgetSlotEdits: Sendable {
         /// Why there is none.
         case unchecked(String)
 
-        /// The phone's answer to `topo widget check`: its `LaidOut` where it made one.
-        static func answered(status: Int32, text: String) -> Asked {
-            if status == ToolReply.ok, let found = try? JSONDecoder().decode(LaidOut.self, from: Data(text.utf8)) { return .laidOut(found) }
-            if status == ToolReply.usage { return .unchecked("the phone's Topo is older than this Mac's and has no check to ask for") }
-            let said = text.split(separator: "\n").first.map { $0.hasPrefix("topo: ") ? String($0.dropFirst(6)) : String($0) } ?? "nothing said"
-            return .unchecked(status == ToolReply.ok ? "the phone's answer could not be read" : "the phone did not check it: \(said)")
+        /// Reads the phone's answer to `topo widget check`: its `LaidOut` where it made one.
+        init(_ answer: DeviceAnswer) {
+            switch answer {
+            case .unasked(let why):
+                self = .unchecked(why)
+            case .answered(ToolReply.ok, let text):
+                let found = try? JSONDecoder().decode(LaidOut.self, from: Data(text.utf8))
+                self = found.map { .laidOut($0) } ?? .unchecked("the phone's answer could not be read")
+            case .answered(ToolReply.usage, _):
+                self = .unchecked("the phone's Topo is older than this Mac's and has no check to ask for")
+            case .answered(_, let text):
+                let said = text.split(separator: "\n").first.map(String.init) ?? "it said nothing"
+                self = .unchecked("the phone did not check it: \(said.hasPrefix("topo: ") ? String(said.dropFirst(6)) : said)")
+            }
         }
 
         /// Said after why a hub's `set` is unchecked.
@@ -196,7 +204,7 @@ struct WidgetSlotEdits: Sendable {
         case .check(let check):
             if let found = await check(document, slot) { judged.take(found) } else { judged.layout = ["unchecked: layout: \(Self.unlaid)"] }
         case .ask(let ask):
-            switch await ask(slot, text) {
+            switch Asked(await ask(slot, text)) {
             case .laidOut(let found): judged.take(found)
             case .unchecked(let why): judged.layout = ["unchecked: layout: \(why), \(Asked.instead)"]
             }
