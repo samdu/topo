@@ -305,6 +305,27 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertEqual(empties.blank.map(\.line), ["layout: systemSmall: from \(at), its tree draws nothing here"])
     }
 
+    /// Every stretch in which a tree draws nothing is said, and so is one it draws in dark alone,
+    /// each with its own start and end; past four, a count. Mutants: the first stretch alone; the
+    /// stretches seen in dark alone dropped where another draws nothing; no count.
+    func testEveryBlankStretchIsSaid() async throws {
+        let hours = try (12...20).map { ToolDates.write(try Self.date("2030-06-15T\($0):00:00Z")) }
+        func step(_ hour: Int, _ text: String) -> (at: String, text: String) { ("2030-06-15T\(hour):00:00Z", text) }
+        let twice = try await check(Self.stepped(" ", [step(12, "Noon"), step(18, " "), step(20, "Eight")]))
+        XCTAssertEqual(twice.empty, [])
+        XCTAssertEqual(twice.blank.map(\.line), ["layout: systemSmall: its tree draws nothing here until \(hours[0])",
+                                                 "layout: systemSmall: from \(hours[6]), its tree draws nothing here until \(hours[8])"])
+        // White words on a ground white in light and black in dark show in dark alone.
+        let white = ##""colour": ["#FFFFFF", "#FFFFFF"]"##, black = ##""colour": ["#000000", "#FFFFFF"]"##
+        let mixed = try await check(##"{"families": {"systemSmall": {"kind": "text", "id": "t", "text": " ", \##(white)}}, "tint": ["#FFFFFF", "#000000"], "timeline": [{"at": "2030-06-15T12:00:00Z", "set": {"t": {"text": "Noon"}}}, {"at": "2030-06-15T18:00:00Z", "set": {"t": {\##(black)}}}]}"##)
+        XCTAssertEqual(mixed.empty, [])
+        XCTAssertEqual(mixed.blank.map(\.line), ["layout: systemSmall: its tree draws nothing here until \(hours[0])",
+                                                 "layout: systemSmall: from \(hours[0]), its tree draws nothing here in light appearance until \(hours[6])"])
+        let five = try await check(Self.stepped(" ", (12...19).map { step($0, $0.isMultiple(of: 2) ? "Seen" : " ") }))
+        XCTAssertEqual(five.blank.count, WidgetFit.linesPerFamily + 1)
+        XCTAssertEqual(five.blank.last, .init(family: "systemSmall", line: "layout: systemSmall: and 1 more"))
+    }
+
     /// Many steps' layouts leave the main actor to others between them. Mutant: no yield.
     func testTheCheckGivesUpTheMainActorBetweenLayouts() async throws {
         let made = try document(Self.stepped("Short", [("2030-06-15T12:00:00Z", "Noon"), ("2030-06-15T18:00:00Z", "Six")]))
