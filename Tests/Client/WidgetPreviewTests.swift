@@ -246,11 +246,15 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertEqual(pictures.count, 5)
         let set = await run(made, ["set", "chart", chart])
         XCTAssertTrue(set.text.hasPrefix("set: chart, revision 1\n") && set.text.contains(line), set.text)
-        // A gauge is as blank there and the reader notes nothing of it, so nothing else makes the status.
+        // The reader notes the chart's loss on the line, which alone makes status 6. Words that a bar
+        // the colour of the ground pushes past the edge of the Lock Screen's round and wide sizes are
+        // noted by nothing, and the line has words of its own: the default is blank there, and taken.
+        let pushed = ##"{"families": {"default": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 300, "colour": ["#FFFFFF", "#FFFFFF"]}, {"kind": "text", "text": "Hello"}]}, "accessoryInline": {"kind": "text", "text": "Hi"}}, "tint": ["#FFFFFF", "#FFFFFF"]}"##
         for call in ["preview", "set"] {
-            let reply = await run(made, [call, "gauge", #"{"families": {"default": {"kind": "gauge", "value": 3, "min": 0, "max": 9}}}"#])
+            let reply = await run(made, [call, "pushed", pushed])
             XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
-            XCTAssertTrue(reply.text.contains(line), reply.text)
+            XCTAssertTrue(reply.text.contains("advice: layout: accessoryCircular: the default's tree draws nothing here\n"), reply.text)
+            XCTAssertFalse(reply.text.contains("systemLarge: the default's tree draws nothing"), reply.text)
         }
         let later = #"{"families": {"systemSmall": {"kind": "text", "id": "t", "text": " "}}, "timeline": [{"at": "2090-06-15T12:00:00Z", "set": {"t": {"text": "Noon"}}}]}"#
         for call in ["preview", "set"] {
