@@ -480,6 +480,8 @@ enum WidgetFamilyName: String, CaseIterable, Sendable {
 
     /// A family drawn on a lock screen or a watch face, where the phone may be locked.
     var isAccessory: Bool { rawValue.hasPrefix("accessory") }
+    /// The Home Screen's families.
+    static let homeScreen: [WidgetFamilyName] = [.systemSmall, .systemMedium, .systemLarge]
 
     /// A family drawn on a lock screen or a watch face, and on its behalf `default`'s tree when
     /// it draws there.
@@ -836,6 +838,22 @@ struct WidgetControl: Equatable, Sendable {
     }
 }
 
+/// What a document marks a node as, beside what it draws. `private`: a value the system redacts
+/// where it draws the widget under the privacy reason (a locked phone), its label and the layout
+/// standing. `accent`: the widget's hero, which a tinted or clear Home Screen and an accented watch
+/// face draw in the accent while the rest is drawn as secondary. A stack's marks cover everything
+/// under it.
+struct WidgetMarks: Equatable, Sendable {
+    var `private` = false
+    var accent = false
+
+    /// These marks with a parent's: a mark set above is never taken back below, as the system
+    /// keeps a view in the accented group whatever its subviews say.
+    func under(_ parent: WidgetMarks) -> WidgetMarks {
+        WidgetMarks(private: `private` || parent.private, accent: accent || parent.accent)
+    }
+}
+
 indirect enum WidgetNode: Equatable, Sendable {
     case stack(Stack)
     case text(Text)
@@ -856,6 +874,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var children: [WidgetNode] = []
         var spacing: Double?
         var alignment: String = "center"
+        var marks = WidgetMarks()
 
         static func alignments(_ axis: Axis) -> [String] {
             switch axis {
@@ -944,6 +963,7 @@ indirect enum WidgetNode: Equatable, Sendable {
 
         /// The name a step of the document's `timeline` changes this text by.
         var id: String?
+        var marks = WidgetMarks()
 
         /// What `minutes` draws at `now`: the whole minutes left to `date`, rounded down, at most
         /// `furthest`'s, and once it has come `past`, or 0. Not the system's own timer format, which at a minute's
@@ -975,6 +995,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var colour: WidgetColour?
         var size: Double = 17
         var id: String?
+        var marks = WidgetMarks()
     }
 
     struct Image: Equatable, Sendable {
@@ -982,6 +1003,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var name: String
         var fit: Fit = .fit
         var corner: Double = 0
+        var marks = WidgetMarks()
     }
 
     struct Gauge: Equatable, Sendable {
@@ -993,6 +1015,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var style: Style = .circular
         var colour: WidgetColour?
         var id: String?
+        var marks = WidgetMarks()
     }
 
     struct Progress: Equatable, Sendable {
@@ -1006,6 +1029,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var thickness: Double?
         var track: WidgetColour?
         var id: String?
+        var marks = WidgetMarks()
 
         struct Mark: Equatable, Sendable {
             var from: Date
@@ -1072,6 +1096,19 @@ indirect enum WidgetNode: Equatable, Sendable {
             /// own under the tree and under each step.
             var writtenMin: Double?
             var writtenMax: Double?
+
+            /// The axis of a hidden chart: over its labels' span, or one either side of a lone
+            /// label, or 0 to 1 with none, so nothing of the range the values set is drawn.
+            var valueless: Axis {
+                var axis = self
+                let at = labels.map(\.at)
+                switch (at.min(), at.max()) {
+                case let (low?, high?) where high > low: (axis.min, axis.max) = (low, high)
+                case let (low?, _): (axis.min, axis.max) = (low - 1, low + 1)
+                default: (axis.min, axis.max) = (0, 1)
+                }
+                return axis
+            }
         }
 
         var series: [Series] = []
@@ -1081,6 +1118,23 @@ indirect enum WidgetNode: Equatable, Sendable {
         var y = Axis(min: 0, max: 1)
         /// The name a step of the document's `timeline` changes this chart by.
         var id: String?
+
+        var marks = WidgetMarks()
+
+        /// The chart with its axes and their labels and none of its values: no line, band or
+        /// marker. What a private chart draws on a locked phone.
+        var valueless: Chart {
+            var chart = self
+            chart.series = []
+            chart.band = nil
+            chart.markers = []
+            // An axis's range is read from what the chart draws, so it is a value too: each is
+            // drawn over its labels' own span, which the document wrote, and its labels and ticks
+            // stand where they would whatever the values were.
+            chart.x = chart.x.valueless
+            chart.y = chart.y.valueless
+            return chart
+        }
     }
 
     /// A filled shape: a rule, a swatch, a bar, or with both sides given a badge's ground. A side
@@ -1094,6 +1148,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         /// A rectangle's alone: a capsule's ends are round already.
         var corner: Double = 0
         var id: String?
+        var marks = WidgetMarks()
     }
 
     /// Topo himself, in one of the poses the engine draws for work, and idle.
@@ -1119,6 +1174,51 @@ indirect enum WidgetNode: Equatable, Sendable {
     }
 
     var control: WidgetControl? { if case .control(let control) = self { control } else { nil } }
+
+    /// The kinds a document may mark: what draws a value or holds what does. Topo, a spacer, a
+    /// divider and a control draw none of the person's.
+    static let markable: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart"]
+
+    /// This node's own marks, not those of the stacks it is in.
+    var marks: WidgetMarks {
+        switch self {
+        case .stack(let each): each.marks
+        case .text(let each): each.marks
+        case .glyph(let each): each.marks
+        case .image(let each): each.marks
+        case .gauge(let each): each.marks
+        case .progress(let each): each.marks
+        case .shape(let each): each.marks
+        case .chart(let each): each.marks
+        case .topo, .spacer, .divider, .control: WidgetMarks()
+        }
+    }
+
+    /// This node with `marks` as its own; a kind that takes none is returned as it is.
+    func marked(_ marks: WidgetMarks) -> WidgetNode {
+        switch self {
+        case .stack(var each): each.marks = marks; return .stack(each)
+        case .text(var each): each.marks = marks; return .text(each)
+        case .glyph(var each): each.marks = marks; return .glyph(each)
+        case .image(var each): each.marks = marks; return .image(each)
+        case .gauge(var each): each.marks = marks; return .gauge(each)
+        case .progress(var each): each.marks = marks; return .progress(each)
+        case .shape(var each): each.marks = marks; return .shape(each)
+        case .chart(var each): each.marks = marks; return .chart(each)
+        case .topo, .spacer, .divider, .control: return self
+        }
+    }
+
+    /// Every node of the tree with the marks it is drawn under: its own and every stack's above it.
+    func walkMarked(_ inherited: WidgetMarks = WidgetMarks(), _ visit: (WidgetNode, WidgetMarks) -> Void) {
+        let drawn = marks.under(inherited)
+        visit(self, drawn)
+        switch self {
+        case .stack(let stack): stack.children.forEach { $0.walkMarked(drawn, visit) }
+        case .control(let control): control.label.forEach { $0.walkMarked(drawn, visit) }
+        default: break
+        }
+    }
 
     /// The fields a step of a document's `timeline` may set on a node of each kind, each replaced
     /// whole. Nothing that makes moments (a date, a mark) is here, so the caret's and the minutes'
@@ -1175,10 +1275,11 @@ indirect enum WidgetNode: Equatable, Sendable {
         var text: WidgetNode?
         var glyph: WidgetNode?
         var dropped: [String] = []
-        walk { each in
+        // The stacks are dropped, so what they marked is carried by the text and the glyph kept.
+        walkMarked { each, marks in
             switch each {
-            case .text where text == nil: text = each
-            case .glyph where glyph == nil: glyph = each
+            case .text where text == nil: text = each.marked(marks)
+            case .glyph where glyph == nil: glyph = each.marked(marks)
             case .stack where each == self: break
             default: dropped.append(each.kind)
             }
@@ -1225,6 +1326,71 @@ indirect enum WidgetNode: Equatable, Sendable {
         case .control(let control): control.label.forEach { $0.walk(visit) }
         default: break
         }
+    }
+}
+
+// MARK: The accented group
+
+extension WidgetMarks {
+    /// The tokens that carry no meaning of their own: words, rules and grounds.
+    static let neutral: Set<WidgetColour.Token> = [.text, .textMuted, .border, .background, .surface, .clear]
+
+    /// Whether `node`, drawn under `inherited`, is in the accented group: its own mark or a stack's
+    /// above it. What `WidgetNodeView` hands `widgetAccentable` is the node's own mark, which the
+    /// system carries to everything under it, so the two agree.
+    static func accented(_ node: WidgetNode, under inherited: WidgetMarks) -> Bool {
+        node.marks.under(inherited).accent
+    }
+
+    /// The colours that are not neutral in the tree that share an opacity with another, by the group
+    /// they are drawn in: a tinted Home Screen draws a group in one colour and tells its views apart
+    /// by opacity alone, so only those read the same. A colour left to its default is the default's
+    /// (the highlight for a gauge, a bar, a shape and a line). A hex is compared as the channels it
+    /// is drawn in, however it is spelt, and in each appearance apart, so a light/dark pair counts by
+    /// both halves; one drawn at no opacity is not drawn, and is left out.
+    /// Every tree in `trees` counts together, so a colour one moment draws and another moment's
+    /// colour are compared too.
+    static func colourGroups(_ trees: [WidgetNode]) -> (accented: Set<String>, rest: Set<String>) {
+        /// What is drawn alike but for its colour: one appearance, one opacity.
+        struct Look: Hashable { var dark: Bool, opacity: Int }
+        func byte(_ channel: Double) -> Int { Int((channel * 255).rounded()) }
+        var accented: [Look: Set<String>] = [:], rest: [Look: Set<String>] = [:]
+        for tree in trees { tree.walkMarked { node, marks in
+            let highlight = WidgetColour.token(.highlight)
+            var colours: [WidgetColour] = []
+            switch node {
+            case .text(let text): colours = text.colour.map { [$0] } ?? []
+            case .glyph(let glyph): colours = glyph.colour.map { [$0] } ?? []
+            case .gauge(let gauge): colours = [gauge.colour ?? highlight]
+            case .progress(let progress): colours = [progress.colour ?? highlight] + (progress.track.map { [$0] } ?? [])
+            case .shape(let shape): colours = [shape.colour ?? highlight]
+            case .chart(let chart):
+                colours = chart.series.map { $0.colour ?? highlight } + chart.markers.compactMap(\.colour)
+                    + (chart.band?.colour.map { [$0] } ?? [])
+            default: break
+            }
+            for colour in colours {
+                for dark in [false, true] {
+                    let (name, opacity): (String, Int)
+                    switch colour {
+                    case .token(let token):
+                        if neutral.contains(token) { continue }
+                        (name, opacity) = (token.rawValue, 255)
+                    case .hex(let light, let night):
+                        guard let drawn = Theme.Channels(dark ? night : light), byte(drawn.alpha) > 0 else { continue }
+                        opacity = byte(drawn.alpha)
+                        name = String(format: "#%02X%02X%02X", byte(drawn.red), byte(drawn.green), byte(drawn.blue))
+                            + (opacity == 255 ? "" : String(format: "%02X", opacity))
+                    }
+                    let look = Look(dark: dark, opacity: opacity)
+                    if marks.accent { accented[look, default: []].insert(name) } else { rest[look, default: []].insert(name) }
+                }
+            }
+        } }
+        func alike(_ byLook: [Look: Set<String>]) -> Set<String> {
+            byLook.values.filter { $0.count > 1 }.reduce(into: []) { $0.formUnion($1) }
+        }
+        return (alike(accented), alike(rest))
     }
 }
 
@@ -1332,6 +1498,8 @@ extension WidgetNode {
             if control.kind == .toggle { object["on"] = control.on }
             if control.unlock { object["unlock"] = true }
         }
+        if marks.private { object["private"] = true }
+        if marks.accent { object["accent"] = true }
         if let id = stepID { object["id"] = id }
         return object
     }
@@ -1666,12 +1834,44 @@ final class WidgetReader {
                 note("families.default", "has a text of \(longest) characters, and draws on \(missing.rawValue), a lock-screen family, cut to \(WidgetDocument.accessoryTextLimit)")
             }
         }
+        // A home-screen family is drawn redacted only where the system draws it under the privacy
+        // reason, by the person's settings: a mark there is kept and said, not refused.
+        if source == .mind {
+            // `default` draws on a Home Screen family the document leaves out.
+            let drawnThere = WidgetFamilyName.homeScreen
+                + (homeScreen(missingFrom: document) ? [WidgetFamilyName.default] : [])
+            for family in drawnThere {
+                var marked = false
+                document.families[family]?.walk { if $0.marks.private { marked = true } }
+                if marked {
+                    advice.append("families.\(family.rawValue) marks a value private, and draws on the Home Screen, where it is redacted only where the system draws that family locked, by the person's settings")
+                }
+            }
+        }
+        document.steps = keptSteps()
+        // A tinted or clear Home Screen, and an accented watch face, draw each group in one colour,
+        // so two colours in one group that say different things read the same: in the tree as
+        // written, or as any step of the timeline draws it.
+        if source == .mind {
+            for family in WidgetFamilyName.allCases {
+                guard let tree = document.families[family] else { continue }
+                let moments = document.steps.filter { !($0.nodes[family] ?? [:]).isEmpty }.compactMap { document.tree(for: family, at: $0.at) }
+                let groups = WidgetMarks.colourGroups([tree] + moments)
+                for (accented, colours) in [(true, groups.accented), (false, groups.rest)] where colours.count > 1 {
+                    let group = accented ? "its accented nodes" : "what it does not mark accent"
+                    advice.append("families.\(family.rawValue) draws \(colours.sorted().joined(separator: ", ")) in \(group), which a tinted or clear Home Screen and an accented watch face draw as one colour: say the state in words or a glyph, or mark one side \"accent\"")
+                }
+            }
+        }
         // `accessoryInline` draws the default as one line (`tree(for:)`), which is said here.
         if source == .mind, let fallback = document.families[.default], document.families[.accessoryInline] == nil {
             _ = inline(fallback, "families.default, on accessoryInline,")
         }
-        document.steps = keptSteps()
         return document
+    }
+
+    private func homeScreen(missingFrom document: WidgetDocument) -> Bool {
+        WidgetFamilyName.homeScreen.contains { document.families[$0] == nil }
     }
 
     /// A slot's `poll`, `{"url": "https://…", "every": minutes}`: a URL `WidgetPoll.refusal`
@@ -2002,8 +2202,11 @@ final class WidgetReader {
         case "chart": made = chart(fields)
         default: made = nil
         }
+        // A step's node keeps the marks its node is written with: a value marked private stays
+        // hidden at every moment a step changes it.
+        let marked = made.map { marks($0, fields) }
         fields.finish()
-        return made
+        return marked
     }
 
     // MARK: A node
@@ -2070,6 +2273,7 @@ final class WidgetReader {
         case "divider": made = .divider
         default: made = control(.init(rawValue: kind)!, fields, depth: depth)
         }
+        if let kept = made { made = marks(kept, fields) } else { fields.skip(["private", "accent"]) }
         fields.finish()
         made = made?.withStepID(id)
         guard let made else {
@@ -2095,6 +2299,24 @@ final class WidgetReader {
         }
         nodes += 1
         return made
+    }
+
+    /// `node` with the marks its fields give: a value that is not true or false costs the mark
+    /// alone, and a kind that takes none says so and stands.
+    private func marks(_ node: WidgetNode, _ fields: Fields) -> WidgetNode {
+        guard WidgetNode.markable.contains(node.kind) else {
+            if fields.take("private") != nil {
+                fields.note("private", "is not read on a \(node.kind), which draws none of the person's values; mark the node that does")
+            }
+            if fields.take("accent") != nil {
+                fields.note("accent", "is not read on a \(node.kind); mark the node that draws the hero")
+            }
+            return node
+        }
+        var marks = WidgetMarks()
+        if let isPrivate = fields.bool("private") { marks.private = isPrivate }
+        if let accent = fields.bool("accent") { marks.accent = accent }
+        return node.marked(marks)
     }
 
     private func stack(_ axis: WidgetNode.Stack.Axis, _ fields: Fields, depth: Int) -> WidgetNode {

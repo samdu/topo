@@ -24,6 +24,183 @@ final class WidgetDocumentTests: XCTestCase {
         return stack.children
     }
 
+    // MARK: Private values (#1073)
+
+    /// `private` is read on every kind that draws a value or holds one, kept on that node, and
+    /// written back, so the record and every copy carry it.
+    func testPrivateIsReadOnEachKindAndKept() throws {
+        let kinds = [
+            #"{"kind": "text", "text": "72 bpm", "private": true}"#,
+            #"{"kind": "glyph", "symbol": "heart.fill", "private": true}"#,
+            #"{"kind": "image", "name": "photo", "private": true}"#,
+            #"{"kind": "gauge", "value": 0.4, "private": true}"#,
+            #"{"kind": "progress", "value": 0.4, "private": true}"#,
+            #"{"kind": "shape", "colour": "signal", "width": 8, "height": 8, "private": true}"#,
+            #"{"kind": "chart", "series": [{"points": [[0, 1], [1, 2]]}], "private": true}"#,
+            #"{"kind": "vstack", "children": [], "private": true}"#,
+        ]
+        for json in kinds {
+            let reading = read(json)
+            XCTAssertEqual(reading.notes, [], json)
+            let node = try tree(reading)
+            XCTAssertTrue(node.marks.private, json)
+            let kept = WidgetDocument.read(reading.document.text, from: .store)
+            XCTAssertEqual(kept.notes, [], json)
+            XCTAssertEqual(kept.document, reading.document, "the kept copy lost the mark: \(json)")
+        }
+        // Unmarked, and marked false, is today's node, with nothing written back.
+        for json in [#"{"kind": "text", "text": "a"}"#, #"{"kind": "text", "text": "a", "private": false}"#] {
+            let reading = read(json)
+            XCTAssertEqual(reading.notes, [])
+            XCTAssertFalse(try tree(reading).marks.private)
+            XCTAssertFalse(reading.document.text.contains("private"), json)
+        }
+    }
+
+    /// A mark that is not true or false costs the mark alone, and one on a kind that draws none of
+    /// the person's values is said and the node stands.
+    func testABadPrivateCostsItselfAlone() throws {
+        let bad = read(#"{"kind": "text", "text": "72 bpm", "private": "yes"}"#)
+        XCTAssertEqual(bad.notes, ["families.systemSmall.private is not true or false"])
+        guard case .text(let text) = try tree(bad) else { return XCTFail("the text was dropped") }
+        XCTAssertEqual(text.text, "72 bpm")
+        XCTAssertFalse(text.marks.private)
+
+        let spacer = read(#"{"kind": "vstack", "children": [{"kind": "spacer", "private": true}, {"kind": "text", "text": "a"}]}"#)
+        XCTAssertEqual(spacer.notes, ["families.systemSmall.children[0].private is not read on a spacer, which draws none of the person's values; mark the node that does"])
+        XCTAssertEqual(try children(try tree(spacer)).count, 2)
+
+        // A node dropped for what it is says that alone, not its mark too.
+        let dropped = read(#"{"kind": "vstack", "children": [{"kind": "image", "name": "Not A Name", "private": true}]}"#)
+        XCTAssertEqual(dropped.notes.count, 1, "\(dropped.notes)")
+        XCTAssertFalse(dropped.notes.contains { $0.contains("private") }, "\(dropped.notes)")
+    }
+
+    /// A document a slot's poll fetches (#1089) is read by the same reader, so its marks are read,
+    /// kept in the text the poll record keeps, and read again from it as the drawing reads it.
+    func testAPolledDocumentKeepsItsPrivateMarks() throws {
+        let fetched = WidgetDocument.read(#"{"version": 1, "families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "text", "text": "Balance"}, {"kind": "text", "text": "£1,204", "private": true}]}}}"#, polled: true)
+        XCTAssertEqual(fetched.notes, [])
+        let kept = WidgetDocument.read(fetched.document.text, from: .store, polled: true)
+        XCTAssertEqual(kept.notes, [])
+        let drawn = try children(XCTUnwrap(kept.document.tree(for: .systemSmall)))
+        XCTAssertEqual(drawn.map(\.marks.private), [false, true], "the poll's kept copy lost the mark")
+    }
+
+    /// A stack's mark covers what is under it, and `accessoryInline`, which drops the stacks, keeps
+    /// it on the text and the glyph it draws.
+    func testAStacksMarkCoversItsChildrenAndOutlivesTheInlineLine() throws {
+        let stack = #"{"kind": "hstack", "private": true, "children": [{"kind": "glyph", "symbol": "heart.fill"}, {"kind": "text", "text": "72 bpm"}]}"#
+        var drawn: [Bool] = []
+        try tree(read(stack)).walkMarked { _, marks in drawn.append(marks.private) }
+        XCTAssertEqual(drawn, [true, true, true])
+
+        let inline = read(stack, family: "accessoryInline")
+        XCTAssertEqual(inline.notes, [])
+        let line = try children(try tree(inline, .accessoryInline))
+        XCTAssertEqual(line.map(\.marks.private), [true, true], "the inline line dropped the stack's mark")
+        // The default drawn on accessoryInline is the same line.
+        let fallback = read(stack, family: "default")
+        let drawnInline = try XCTUnwrap(fallback.document.tree(for: .accessoryInline))
+        XCTAssertEqual(try children(drawnInline).map(\.marks.private), [true, true])
+    }
+
+    /// A Home Screen family's mark is kept with advice, not a note: it is not refused, and is
+    /// redacted only where the system draws that family locked. So is `default`'s, which draws on
+    /// the Home Screen families a document leaves out. A lock-screen family's, and a kept copy's,
+    /// are said nothing of.
+    func testAPrivateMarkOnAHomeScreenFamilyIsAdvisedOn() throws {
+        let marked = #"{"kind": "text", "text": "72 bpm", "private": true}"#
+        for family in ["systemSmall", "systemMedium", "systemLarge"] {
+            let reading = read(marked, family: family)
+            XCTAssertEqual(reading.notes, [])
+            XCTAssertEqual(reading.advice, ["families.\(family) marks a value private, and draws on the Home Screen, where it is redacted only where the system draws that family locked, by the person's settings"])
+            XCTAssertEqual(read(marked, family: family, .store).advice, [])
+        }
+        for family in ["accessoryRectangular", "accessoryCircular"] {
+            XCTAssertEqual(read(marked, family: family).advice, [], family)
+        }
+        XCTAssertEqual(read(marked, family: "default").advice.count, 1, "default draws on the Home Screen families left out")
+        let covered = WidgetDocument.read(#"{"version": 1, "families": {"default": \#(marked), "systemSmall": {"kind": "divider"}, "systemMedium": {"kind": "divider"}, "systemLarge": {"kind": "divider"}}}"#)
+        XCTAssertEqual(covered.advice, [], "default drawn on no Home Screen family")
+    }
+
+    // MARK: The hero (#1074)
+
+    /// `accent` is read on every kind that takes `private`, kept on that node and written back.
+    func testAccentIsReadAndKept() throws {
+        for json in [#"{"kind": "text", "text": "72", "accent": true}"#, #"{"kind": "gauge", "value": 0.4, "accent": true}"#,
+                     #"{"kind": "image", "name": "photo", "accent": true}"#, #"{"kind": "hstack", "children": [], "accent": true}"#] {
+            let reading = read(json)
+            XCTAssertEqual(reading.notes, [], json)
+            XCTAssertTrue(try tree(reading).marks.accent, json)
+            XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document, reading.document, json)
+        }
+        XCTAssertFalse(read(#"{"kind": "text", "text": "72"}"#).document.text.contains("accent"))
+    }
+
+    /// A bad `accent` costs the mark alone; one on a kind that takes none is said and the node stands.
+    func testABadAccentCostsItselfAlone() throws {
+        let bad = read(#"{"kind": "text", "text": "72", "accent": 1}"#)
+        XCTAssertEqual(bad.notes, ["families.systemSmall.accent is not true or false"])
+        XCTAssertFalse(try tree(bad).marks.accent)
+        let topo = read(#"{"kind": "topo", "accent": true}"#)
+        XCTAssertEqual(topo.notes, ["families.systemSmall.accent is not read on a topo; mark the node that draws the hero"])
+        XCTAssertNotNil(topo.document.families[.systemSmall])
+        let dropped = read(#"{"kind": "vstack", "children": [{"kind": "image", "name": "Not A Name", "accent": true}]}"#)
+        XCTAssertEqual(dropped.notes.count, 1, "\(dropped.notes)")
+        XCTAssertFalse(dropped.notes.contains { $0.contains("accent") }, "\(dropped.notes)")
+    }
+
+    /// The accented group is a node's own mark or a stack's above it, and nothing else.
+    func testTheAccentedGroupIsTheMarkedHeroAlone() throws {
+        let tree = try tree(read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "Usage"}, {"kind": "hstack", "accent": true, "children": [{"kind": "gauge", "value": 0.7}]}, {"kind": "text", "text": "72", "accent": true}]}"#))
+        var drawn: [Bool] = []
+        func visit(_ node: WidgetNode, under inherited: WidgetMarks) {
+            drawn.append(WidgetMarks.accented(node, under: inherited))
+            if case .stack(let stack) = node { stack.children.forEach { visit($0, under: node.marks.under(inherited)) } }
+        }
+        visit(tree, under: WidgetMarks())
+        XCTAssertEqual(drawn, [false, false, true, true, true], "the vstack, its label, the accented hstack and its gauge, and the accented text")
+    }
+
+    /// Two colours that say different things in one group read the same on a tinted Home Screen,
+    /// which set advises on; one colour, or the two in different groups, it does not.
+    func testColourOnlyMeaningIsAdvisedOn() throws {
+        let red = ##"{"kind": "shape", "colour": "#FF0000", "width": 8, "height": 8}"##
+        let green = ##"{"kind": "shape", "colour": "#00FF00", "width": 8, "height": 8}"##
+        func reading(_ children: String) -> WidgetDocument.Reading { read(#"{"kind": "hstack", "children": [\#(children)]}"#) }
+        XCTAssertEqual(reading("\(red), \(green)").advice, ["families.systemSmall draws #00FF00, #FF0000 in what it does not mark accent, which a tinted or clear Home Screen and an accented watch face draw as one colour: say the state in words or a glyph, or mark one side \"accent\""])
+        XCTAssertEqual(reading("\(red), {\"kind\": \"text\", \"text\": \"a\", \"colour\": \"textMuted\"}").advice, [], "one colour beside a neutral one")
+        let accentedRed = red.replacingOccurrences(of: "\"width\"", with: "\"accent\": true, \"width\"")
+        XCTAssertEqual(reading("\(accentedRed), \(green)").advice, [], "the two in different groups")
+        // An accent elsewhere does not silence two colours in one group.
+        let both = read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "72", "colour": "signal", "accent": true}, {"kind": "hstack", "children": [\#(red), \#(green)]}]}"#)
+        XCTAssertEqual(both.advice.count, 1, "\(both.advice)")
+        XCTAssertEqual(read(#"{"kind": "hstack", "children": [\#(red), \#(green)]}"#, .store).advice, [], "a kept copy is said nothing of")
+        // A bar's track and a chart's band are colours too.
+        XCTAssertEqual(read(#"{"kind": "progress", "value": 0.4, "thickness": 12, "track": "signal"}"#).advice.count, 1)
+        XCTAssertEqual(read(#"{"kind": "chart", "series": [{"points": [[0, 1], [1, 2]]}], "band": {"points": [[0, 0, 1], [1, 1, 3]], "colour": "signal"}}"#).advice.count, 1)
+        // Colours told apart by opacity are not one colour; one hex in two cases is one colour.
+        let faint = ##"{"kind": "shape", "colour": "#FF000040", "width": 8, "height": 8}"##
+        let lower = ##"{"kind": "shape", "colour": "#ff0000", "width": 8, "height": 8}"##
+        XCTAssertEqual(reading("\(red), \(faint)").advice, [], "two opacities")
+        XCTAssertEqual(reading("\(red), \(lower)").advice, [], "one colour in two cases")
+        // One colour however it is spelt: with its full opacity said, or with no #.
+        func shape(_ colour: String) -> String { #"{"kind": "shape", "colour": \#(colour), "width": 8, "height": 8}"# }
+        XCTAssertEqual(reading("\(red), \(shape(##""#FF0000FF""##))").advice, [], "one opaque colour in six digits and in eight")
+        XCTAssertEqual(reading("\(red), \(shape(#""FF0000""#))").advice, [], "one colour with no #")
+        XCTAssertEqual(reading("\(shape(##""#FF000040""##)), \(shape(##""#00FF0040""##))").advice.count, 1, "two colours at one opacity")
+        XCTAssertEqual(reading("\(shape(##""#FF000000""##)), \(shape(##""#00FF0000""##))").advice, [], "two colours drawn at no opacity")
+        // A light/dark pair counts in each appearance: alike in one and apart in the other is advised on.
+        let day = reading("\(shape(##"["#FF0000", "#FF0000"]"##)), \(shape(##"["#FF0000", "#00FF00"]"##))").advice
+        XCTAssertEqual(day.count, 1, "two colours in dark appearance alone")
+        XCTAssertTrue(day.first?.contains("draws #00FF00, #FF0000 in") == true, "\(day)")
+        XCTAssertEqual(reading("\(shape(##"["#0000FF", "#FF0000"]"##)), \(shape(##"["#00FF00", "#FF0000"]"##))").advice.count, 1, "two colours in light appearance alone")
+        // One pair's light half is never held against another's dark half: they are not drawn together.
+        XCTAssertEqual(reading("\(shape(##"["#FF0000", "#00FF00"]"##)), \(shape(##"["#FF0000FF", "#00ff00"]"##))").advice, [], "one pair, spelt twice")
+    }
+
     // MARK: A poll
 
     private func poll(_ field: String) -> WidgetDocument.Reading {
@@ -1183,6 +1360,46 @@ extension WidgetDocumentTests {
     private func document(_ families: String, _ timeline: String, until: String? = nil) -> WidgetDocument.Reading {
         let end = until.map { #", "until": "\#($0)""# } ?? ""
         return WidgetDocument.read(#"{"version": 1, "families": \#(families), "timeline": \#(timeline)\#(end)}"#)
+    }
+
+    /// A node marked private keeps its mark under every step that changes it, in the tree drawn
+    /// at each moment and in the kept copy, and the step is said nothing of for it.
+    func testAStepKeepsItsNodesPrivateMark() throws {
+        let reading = document(#"""
+        {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "gauge", "id": "g", "value": 5, "min": 0, "max": 10, "private": true},
+          {"kind": "text", "id": "t", "text": "72 bpm", "private": true},
+          {"kind": "chart", "id": "c", "series": [{"points": [[0, 1], [6, 2]]}], "private": true}]}}
+        """#, #"[{"at": "\#(at(0))", "set": {"g": {"value": 8}, "t": {"text": "80 bpm"}, "c": {"series": [{"points": [[0, 5], [6, 90]]}]}}}]"#)
+        XCTAssertEqual(reading.notes, [])
+        for kept in [reading.document, WidgetDocument.read(reading.document.text, from: .store).document] {
+            let after = try children(XCTUnwrap(kept.tree(for: .systemSmall, at: moment(0))))
+            let written = try children(XCTUnwrap(kept.tree(for: .systemSmall)))
+            guard case .gauge(let gauge) = after[0], case .text(let text) = after[1], case .chart(let chart) = after[2],
+                  case .chart(let before) = written[2] else { return XCTFail("\(after)") }
+            XCTAssertEqual(gauge.value, 8)
+            XCTAssertEqual(text.text, "80 bpm")
+            XCTAssertEqual(chart.series[0].points.map(\.y), [5, 90])
+            XCTAssertEqual(after.map(\.marks.private), [true, true, true], "a step lost its node's mark")
+            XCTAssertNotEqual(chart.y, before.y, "the step moved no axis, so the next line shows nothing")
+            XCTAssertEqual(chart.valueless, before.valueless, "a hidden chart shows that a step changed its values")
+        }
+    }
+
+    /// A step keeps its node's `accent` as it keeps `private`, and a colour a step sets counts in
+    /// the colour advice as the tree's own does: a state told by red, then by green, reads as one
+    /// colour on a tinted Home Screen whichever moment it is.
+    func testAStepKeepsItsNodesAccentAndItsColoursAreAdvisedOn() throws {
+        let reading = document(#"""
+        {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "gauge", "id": "g", "value": 5, "min": 0, "max": 10, "accent": true},
+          {"kind": "shape", "id": "s", "colour": "#FF0000", "width": 8, "height": 8}]}}
+        """#, ##"[{"at": "\##(at(0))", "set": {"g": {"value": 8}, "s": {"colour": "#00FF00"}}}]"##)
+        XCTAssertEqual(reading.notes, [])
+        let after = try children(XCTUnwrap(reading.document.tree(for: .systemSmall, at: moment(0))))
+        XCTAssertEqual(after.map(\.marks.accent), [true, false], "a step lost its node's accent")
+        XCTAssertEqual(reading.advice.count, 1, "\(reading.advice)")
+        XCTAssertTrue(reading.advice.first?.contains("#00FF00, #FF0000 in what it does not mark accent") == true, "\(reading.advice)")
     }
 
     /// Each settable field a step sets out of its range is read as the tree's own would be: a
