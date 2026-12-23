@@ -232,6 +232,47 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertTrue(one.text.contains("not filled: systemSmall, systemMedium, systemLarge, accessoryCircular, accessoryInline"), one.text)
     }
 
+    /// `preview` refuses what `set` would refuse for drawing nothing, and says so; what `set` takes
+    /// with a family blank, a chart alone by default (whose loss on the Lock Screen's line the
+    /// reader notes) or a tree a step fills, it draws and says beside the blank family why.
+    /// Mutants: every blank family refused; a default blank in one family refused; the refusal not said.
+    func testABlankFamilyIsJudgedAsSetJudgesIt() async throws {
+        let made = tool(store())
+        let chart = #"{"families": {"default": {"kind": "chart", "series": [{"points": [[0, 1], [1, 4], [2, 2]]}]}}}"#
+        let line = "advice: layout: accessoryInline: the default's tree draws nothing here: this family keeps one text and one glyph\n"
+        let drawn = await run(made, ["preview", "chart", chart])
+        XCTAssertTrue(drawn.text.contains("blank: accessoryInline: preview drew nothing\n") && drawn.text.contains(line), drawn.text)
+        XCTAssertFalse(drawn.text.contains("would refuse it"), drawn.text)
+        XCTAssertEqual(pictures.count, 5)
+        let set = await run(made, ["set", "chart", chart])
+        XCTAssertTrue(set.text.hasPrefix("set: chart, revision 1\n") && set.text.contains(line), set.text)
+        // The reader notes the chart's loss on the line, which alone makes status 6. Words that a bar
+        // the colour of the ground pushes past the edge of the Lock Screen's round and wide sizes are
+        // noted by nothing, and the line has words of its own: the default is blank there, and taken.
+        let pushed = ##"{"families": {"default": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 300, "colour": ["#FFFFFF", "#FFFFFF"]}, {"kind": "text", "text": "Hello"}]}, "accessoryInline": {"kind": "text", "text": "Hi"}}, "tint": ["#FFFFFF", "#FFFFFF"]}"##
+        for call in ["preview", "set"] {
+            let reply = await run(made, [call, "pushed", pushed])
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            XCTAssertTrue(reply.text.contains("advice: layout: accessoryCircular: the default's tree draws nothing here\n"), reply.text)
+            XCTAssertFalse(reply.text.contains("systemLarge: the default's tree draws nothing"), reply.text)
+        }
+        let later = #"{"families": {"systemSmall": {"kind": "text", "id": "t", "text": " "}}, "timeline": [{"at": "2090-06-15T12:00:00Z", "set": {"t": {"text": "Noon"}}}]}"#
+        for call in ["preview", "set"] {
+            let reply = await run(made, [call, "later", later])
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            XCTAssertTrue(reply.text.contains("advice: layout: systemSmall: its tree draws nothing here until 2090-06-15T"), reply.text)
+        }
+        let nothing = #"{"families": {"default": {"kind": "text", "text": " "}}}"#
+        let why = "the default tree draws nothing in any family that uses it, so a widget would be empty"
+        let blank = await run(made, ["preview", "empty", nothing])
+        XCTAssertEqual(blank.status, ToolReply.refused, blank.text)
+        XCTAssertTrue(blank.text.contains("refused: the phone's topo widget set would refuse it: \(why)\n"), blank.text)
+        let refused = await run(made, ["set", "empty", nothing])
+        XCTAssertEqual(refused.status, ToolReply.refused, refused.text)
+        XCTAssertEqual(refused.text, "topo: \(why); nothing was written\n")
+        XCTAssertFalse(store().slots().contains("empty"))
+    }
+
     /// `scripts/hub-preview-measure.sh` draws a document the reader keeps whole: with a part refused
     /// a preview answers status 6, and the measurement stops at its first. Mutant: a node of a kind
     /// there is not.

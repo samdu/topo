@@ -53,7 +53,9 @@ struct WidgetTool: Tool {
         topo widget                              every slot: its families, until, what the reader said of it, the controls
                                                  judged only at the tap, and which placed widgets show it
         topo widget set SLOT JSON                write a slot's document (status 6 with the notes when part of it was
-                                                 refused and the rest kept, 2 when none of it could be read)
+                                                 refused and the rest kept, 2 when none of it could be read);
+                                                 one whose tree draws nothing in any family that uses it is not
+                                                 written (6, "nothing was written"), unless it has a poll
         topo widget set SLOT JSON --poll URL [--every MINUTES]
                                                  the same, the slot drawing what URL answers, fetched by this phone
         topo widget poll SLOT URL [--every MINUTES]
@@ -164,8 +166,8 @@ struct WidgetTool: Tool {
         return WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
                                layout: .check { @MainActor document, slot in
                                    let phone = await drawing(store)
-                                   return await WidgetFit.advice(document, slot: slot, at: now(), on: phone,
-                                                                 images: { store.imageData(slot: slot, name: $0) })
+                                   return await WidgetFit.check(document, slot: slot, at: now(), on: phone,
+                                                                  images: { store.imageData(slot: slot, name: $0) })
                                },
                                unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
     }
@@ -220,24 +222,24 @@ struct WidgetTool: Tool {
         let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
         let missing = WidgetPreview.missingImages(document, at: now, images: images)
         let phone = await drawing(store)
-        let drawn = await MainActor.run { () -> (pictures: [(surface: String, png: Data, line: String)], blank: [String], unfilled: [WidgetFamilyName]) in
+        let drawn = await MainActor.run { () -> (pictures: [(surface: String, png: Data, line: String)], blank: [String], undrawn: [String], unfilled: [WidgetFamilyName]) in
             let appearance = named ?? appearance()
             let canvas = canvas()
             let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone, appearance: appearance,
                                                         images: images)
             var pictures: [(surface: String, png: Data, line: String)] = []
-            var blank: [String] = []
+            var blank: [String] = [], undrawn: [String] = []
             for tile in tiles {
                 switch PreviewSheet.draw(tile, on: canvas) {
                 case .success(let png):
                     pictures.append((tile.surface, png, PreviewSheet.layout(tile, on: canvas).caption.joined(separator: " | ")))
                 case .failure(.blank):
-                    blank.append("blank: \(tile.surface): preview drew nothing")
+                    blank.append(tile.surface)
                 case .failure(.unrendered):
-                    blank.append("blank: \(tile.surface): the picture could not be drawn")
+                    undrawn.append(tile.surface)
                 }
             }
-            return (pictures, blank, unfilled)
+            return (pictures, blank, undrawn, unfilled)
         }
         await rendered()
         let home = home()
@@ -273,13 +275,16 @@ struct WidgetTool: Tool {
         if !drawn.unfilled.isEmpty {
             lines.append("not filled: " + drawn.unfilled.map(\.rawValue).joined(separator: ", ") + " (no tree of their own and no default)")
         }
-        lines += drawn.blank
+        lines += drawn.blank.map { "blank: \($0): preview drew nothing" }
+        lines += drawn.undrawn.map { "blank: \($0): the picture could not be drawn" }
         lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }
-        lines += judged.layout
+        // A family said to be blank at this moment is said why, or from when it is not, beside it.
+        lines += judged.layout + judged.blank.map(\.line)
+        if let refusal = judged.refusal { lines.append("refused: the phone's topo widget set would refuse it: \(refusal)") }
         lines += judging
         if RemotePreview.current == nil { lines.append(WidgetTool.showThem) }
         let said = lines.joined(separator: "\n") + "\n"
-        return judged.notes.isEmpty && drawn.blank.isEmpty ? .ok(said) : .refused(said)
+        return judged.notes.isEmpty && judged.refusal == nil && drawn.undrawn.isEmpty ? .ok(said) : .refused(said)
     }
 
     private func clear(_ slot: String?, _ store: SurfaceStore) async -> ToolReply {

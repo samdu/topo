@@ -290,7 +290,7 @@ struct WidgetNodeView: View {
                 .modifier(Placeholder(on: hidden))
             if let fit {
                 // The priority is the stack's to read, so it is the probe's, as it is the image's.
-                WidgetFitBox(recorder: fit, path: path, name: image.name) { drawn }.layoutPriority(-1)
+                WidgetFitBox(told: { [path] in fit.image(.init(path: path, name: image.name, has: $0)) }) { drawn }.layoutPriority(-1)
             } else {
                 drawn.layoutPriority(-1)
             }
@@ -579,7 +579,7 @@ struct WidgetChartView: View {
                     ZStack { ForEach(Array(chart.y.labels.enumerated()), id: \.offset) { label($0.element) } }
                         .padding(.trailing, ticks.y).hidden()
                 }
-                if let fit { WidgetFitChart(recorder: fit, path: path, id: chart.id) { plot } } else { plot }
+                if let fit { WidgetFitBox(told: { [path, id = chart.id] in fit.chart(.init(path: path, id: id, has: $0)) }) { plot } } else { plot }
             }
             if let first = chart.x.labels.first { label(first).hidden() }
         }
@@ -985,11 +985,10 @@ struct WidgetFitText: Layout {
     }
 }
 
-/// Lays out its one view as if it stood alone and tells the recorder the room it was given.
+/// Lays out its one view, an image or a chart's plot inside its labels, as if it stood alone and
+/// tells `told` the room it was given.
 struct WidgetFitBox: Layout {
-    let recorder: WidgetFitRecorder
-    let path: String
-    let name: String
+    let told: @Sendable (CGSize) -> Void
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         subviews[0].sizeThatFits(proposal)
@@ -997,24 +996,7 @@ struct WidgetFitBox: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
-        recorder.image(.init(path: path, name: name, has: bounds.size))
-    }
-}
-
-/// Lays out a chart's plot, inside its labels, as if it stood alone and tells the recorder the room
-/// it was given.
-struct WidgetFitChart: Layout {
-    let recorder: WidgetFitRecorder
-    let path: String
-    let id: String?
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        subviews[0].sizeThatFits(proposal)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
-        recorder.chart(.init(path: path, id: id, has: bounds.size))
+        told(bounds.size)
     }
 }
 
