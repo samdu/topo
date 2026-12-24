@@ -364,8 +364,10 @@ final class ActivityKeeper {
     private func poll(_ id: String, _ url: URL) async {
         while !Task.isCancelled {
             try? await sleep(Self.interval)
-            guard !Task.isCancelled, await round(id, url) else { return }
+            guard !Task.isCancelled else { return }
+            let goesOn = await round(id, url)
             onMoved?()
+            guard goesOn else { return }
         }
     }
 

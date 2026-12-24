@@ -39,11 +39,11 @@ final class ActivityWatcherTests: XCTestCase {
         _ = try await ActivityPosts.mark(XCTUnwrap(post), status: 0, text: "", evidence: "", in: database)
     }
 
-    private static func at(step: Int, note: String = "", eta: Double? = nil, state: String = "running", updated: Double = 1_793_580_100) -> String {
+    private static func at(step: Int, note: String = "", eta: Double? = nil, state: String = "running", updated: Double = 1_793_580_100, title: String = "Node") -> String {
         let steps = ["Drain", "Reboot", "Ready"].enumerated().map { index, label in
             #"{"label": "\#(label)", "state": "\#(index < step ? "done" : index == step ? "running" : "waiting")", "note": "\#(index == step ? note : "")"}"#
         }
-        return #"{"title": "Node", "steps": [\#(steps.joined(separator: ","))], "current": \#(min(step, 2)), "state": "\#(state)", "eta": \#(eta.map { "\($0)" } ?? "null"), "started": 1793580000, "updated": \#(updated), "owner": {"session": "s", "address": "secret-host", "link": "https://secret"}, "history": [{"event": "posted"}]}"#
+        return #"{"title": "\#(title)", "steps": [\#(steps.joined(separator: ","))], "current": \#(min(step, 2)), "state": "\#(state)", "eta": \#(eta.map { "\($0)" } ?? "null"), "started": 1793580000, "updated": \#(updated), "owner": {"session": "s", "address": "secret-host", "link": "https://secret"}, "history": [{"event": "posted"}]}"#
     }
 
     /// Mutants: the time a source was last heard from, or an estimate moved by seconds, taken as news.
@@ -62,7 +62,8 @@ final class ActivityWatcherTests: XCTestCase {
     func testAStepAStateANoteAndAnEstimateAreEachNews() async throws {
         let eta = 1_793_590_000.0
         for (index, changed) in [Self.at(step: 1, eta: eta), Self.at(step: 0, eta: eta, state: "failed"), Self.at(step: 0, note: "2 pods", eta: eta),
-                                 Self.at(step: 0, eta: eta + 120), Self.at(step: 0, eta: eta - 120), Self.at(step: 0)].enumerated() {
+                                 Self.at(step: 0, eta: eta + 120), Self.at(step: 0, eta: eta - 120), Self.at(step: 0),
+                                 Self.at(step: 0, eta: eta, title: "Another node")].enumerated() {
             let id = "activity-\(index)"
             try await ask(id, shown: Self.at(step: 0, eta: eta))
             source.answer = changed
@@ -168,6 +169,60 @@ final class ActivityWatcherTests: XCTestCase {
         try await ask(until: 600)
         await round()
         XCTAssertEqual(source.fetched.count, fetches + 1)
+    }
+
+    /// The source moves after the mind's post was applied and before the phone rewrote the request.
+    /// Mutant: the watcher's own post taking the place of the only record of the later `until`, so the
+    /// source is no longer fetched once the first has come.
+    func testALaterUntilOutlivesTheWatchersOwnPost() async throws {
+        try await ask(until: 60, shown: Self.at(step: 0))
+        clock.advance(10)
+        let later = clock.date.addingTimeInterval(3600)
+        try await apply(ActivityPosts.post(.update(json: #"{"until": "\#(ToolDates.write(later))"}"#), for: id, from: hub, in: database, now: clock.date))
+        source.answer = Self.at(step: 1)
+        clock.advance(300)
+        await round()
+        var found = await post()
+        XCTAssertEqual(card(found)?.current, 1)
+        try await apply(found)
+        source.answer = Self.at(step: 2)
+        clock.advance(300)
+        await round()
+        found = await post()
+        XCTAssertEqual(card(found)?.current, 2)
+        let request = await database.current(ActivityWatch.recordID(for: id)).flatMap(ActivityWatch.init(record:))
+        XCTAssertEqual(request?.until, later)
+        XCTAssertNotNil(request?.shown)
+    }
+
+    /// Mutant: the lease asked after only as a look begins, so a hub that lost it posts and deletes.
+    func testALeaseLostDuringTheFetchWritesNothing() async throws {
+        try await ask(shown: Self.at(step: 0))
+        source.answer = Self.at(step: 3, state: "done")
+        let lease = HeldLease()
+        source.during = { lease.held = false }
+        let before = await database.writes.count
+        await ActivityWatcher(hub: hub, database: database, holds: { lease.held }, fetcher: source, now: { [clock] in clock.date }).round()
+        let after = await database.writes.count, left = await requested()
+        XCTAssertEqual(source.fetched.count, 1)
+        XCTAssertEqual(after, before)
+        XCTAssertTrue(left)
+    }
+
+    /// Mutant: a card the phone cut to the system's budget taken as other news than the whole one, which
+    /// is then posted, cut and written back for ever.
+    func testACardWithoutItsLabelsIsNoNews() async throws {
+        let whole = TrackerCard(try XCTUnwrap(ProgressTracker.read(Data(Self.at(step: 1).utf8)).tracker))
+        try await ActivityWatch(activity: id, caller: phone, url: "https://h/progress/x", until: nil, shown: whole.withoutLabels.text,
+                                started: clock.date, askedAt: clock.date).save(in: database)
+        source.answer = Self.at(step: 1)
+        await round()
+        var count = await posts()
+        XCTAssertEqual(count, 0)
+        source.answer = Self.at(step: 2)
+        await round()
+        count = await posts()
+        XCTAssertEqual(count, 1)
     }
 
     /// The other way about: the phone's own word after a post's. Mutant: any post taken for the later.
@@ -333,12 +388,18 @@ private final class Source: TrackerFetcher, @unchecked Sendable {
     }
 }
 
-private struct RefusesPosts: ZoneDatabase {
+private final class HeldLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var here = true
+    var held: Bool { get { lock.withLock { here } } set { lock.withLock { here = newValue } } }
+}
+
+private struct RefusesPosts: ForwardingDatabase, ZoneDatabase {
     let inner: InMemoryRecordDatabase
-    func save(_ records: [Record]) async throws -> [Record] { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
-    func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] { try await inner.fetch(ids) }
-    func query(_ query: RecordQuery) async throws -> [Record] { try await inner.query(query) }
-    func records(ofType type: String) async throws -> [Record] { try await inner.records(ofType: type) }
+    var base: any RecordDatabase { inner }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet))
+    }
     func delete(_ ids: [RecordID]) async throws { try await inner.delete(ids) }
     func changes(ofType type: String, since token: Data?) async throws -> RecordChanges { try await inner.changes(ofType: type, since: token) }
 }

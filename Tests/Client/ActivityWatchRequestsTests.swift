@@ -88,6 +88,51 @@ final class ActivityWatchRequestsTests: XCTestCase {
         try await eventually("an end left the request") { await request(id) == nil }
     }
 
+    /// Topo polls for itself with the hub away, and is then suspended. Mutant: the request left with
+    /// the card of the start, so the hub posts what the phone shows already; or written for a source
+    /// that only said it is still there.
+    func testACardThatMovedIsWrittenAndARepeatIsNot() async throws {
+        let requests = requests()
+        let id = try started()
+        func show(_ steps: [(String, String)], updated: TimeInterval) throws {
+            var card = TrackerCard(try XCTUnwrap(ProgressTracker.read(Data(TrackerFixtures.tracker(steps: steps).utf8)).tracker))
+            card.updated = clock.date.addingTimeInterval(updated)
+            host.records[0].state.card = card
+        }
+        try show([("a", "running"), ("b", "waiting")], updated: 0)
+        await requests.sync()
+        try show([("a", "running"), ("b", "waiting")], updated: 60)
+        await requests.sync()
+        XCTAssertEqual(store.requests, 1)
+        try show([("a", "done"), ("b", "running")], updated: 80)
+        await requests.sync()
+        let found = await request(id)
+        XCTAssertEqual(found?.shown.flatMap(TrackerCard.init(text:)), host.records[0].state.card)
+    }
+
+    /// Mutant: a save or a delete asked with no bound, so a stalled iCloud holds a wake past its time.
+    func testEveryRequestIsBounded() async throws {
+        let requests = requests()
+        _ = try started()
+        await requests.sync()
+        host.records = []
+        await requests.sync()
+        XCTAssertEqual(store.bounds, [ActivityWatchRequests.bound, ActivityWatchRequests.bound])
+    }
+
+    /// Topo stays in front as the person takes the activity off. Mutant: the poll that finds it gone
+    /// telling nobody.
+    func testAPollThatFindsTheActivityGoneTakesTheRequestBack() async throws {
+        requests()
+        let id = try started()
+        keeper.keep(id)
+        try await eventually("the start asked for nothing") { await request(id) != nil }
+        try await eventually("no poll stands") { clock.sleepers == 1 }
+        host.records = []
+        clock.advance(20)
+        try await eventually("the request was left") { await request(id) == nil }
+    }
+
     /// Mutants: every wake writing what is written already; an activity with no source asked for.
     func testNothingMovedAsksNothing() async throws {
         let requests = requests()
@@ -253,26 +298,37 @@ final class ActivityWatchRequestsTests: XCTestCase {
 }
 
 /// A zone that counts what it is asked, and refuses or holds it.
-private final class Store: ZoneDatabase, @unchecked Sendable {
-    let inner = InMemoryRecordDatabase()
+private final class Store: ForwardingDatabase, ZoneDatabase, @unchecked Sendable {
+    let inner: InMemoryRecordDatabase
+    private let holding: HoldingDatabase
+    var base: any RecordDatabase { holding }
     private let lock = NSLock()
-    private var state = (refuses: false, requests: 0, wait: nil as (@Sendable () async -> Void)?)
+    private var state = (refuses: false, requests: 0, wait: nil as (@Sendable () async -> Void)?, taken: 0, deletes: [TimeInterval]())
+
+    init() {
+        inner = InMemoryRecordDatabase()
+        holding = HoldingDatabase(inner)
+    }
+
     var refuses: Bool { get { lock.withLock { state.refuses } } set { lock.withLock { state.refuses = newValue } } }
     var wait: (@Sendable () async -> Void)? { get { lock.withLock { state.wait } } set { lock.withLock { state.wait = newValue } } }
     var requests: Int { lock.withLock { state.requests } }
     /// Seconds the test says its requests have taken.
-    var elapsed: Int { get { lock.withLock { taken } } set { lock.withLock { taken = newValue } } }
-    private var taken = 0
+    var elapsed: Int { get { lock.withLock { state.taken } } set { lock.withLock { state.taken = newValue } } }
+    /// The bounds that reached the store under this: the saves', then the deletes'.
+    var bounds: [TimeInterval] { holding.bounds + lock.withLock { state.deletes } }
 
     private func asked() async throws {
         let (refused, wait) = lock.withLock { state.requests += 1; return (state.refuses, state.wait) }
         await wait?()
         if refused { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
     }
-    func save(_ records: [Record]) async throws -> [Record] { try await asked(); return try await inner.save(records) }
-    func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] { try await asked(); return try await inner.fetch(ids) }
-    func query(_ query: RecordQuery) async throws -> [Record] { try await inner.query(query) }
-    func records(ofType type: String) async throws -> [Record] { try await inner.records(ofType: type) }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] { try await asked(); return try await base.save(records) }
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] { try await asked(); return try await base.fetch(ids) }
     func delete(_ ids: [RecordID]) async throws { try await asked(); try await inner.delete(ids) }
+    func delete(_ ids: [RecordID], within seconds: TimeInterval) async throws {
+        lock.withLock { state.deletes.append(seconds) }
+        try await delete(ids)
+    }
     func changes(ofType type: String, since token: Data?) async throws -> RecordChanges { try await inner.changes(ofType: type, since: token) }
 }

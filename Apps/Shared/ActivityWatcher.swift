@@ -48,6 +48,7 @@ struct ActivityWatcher: Sendable {
     /// One look at every request.
     func round() async {
         guard await holds(), let records = try? await database.records(ofType: RemoteCall.recordType) else { return }
+        let requests = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         let expired = Set(ActivityPosts.expired(in: records, at: now()))
         var posts: [String: ActivityPost] = [:]
         var watches: [ActivityWatch] = []
@@ -72,6 +73,14 @@ struct ActivityWatcher: Sendable {
         for watch in watches {
             let step = Self.step(for: watch, after: posts[watch.activity], tracker: trackers[watch.activity], now: moment)
             guard let ask = step, !waits || ask.isEnd || ask == Self.wake else { continue }
+            // The fetches may have taken seconds: the mind may be another device's by now.
+            guard await holds() else { return }
+            // This post takes the place of the one that carries a later `until`, so the request has it first.
+            let id = ActivityWatch.recordID(for: watch.activity)
+            if let until = Self.until(of: watch, after: posts[watch.activity]), until != watch.until {
+                guard let request = requests[id],
+                      (try? await ActivityWatch.move(request, until: until, in: database.answering(within: Self.bound))) == true else { continue }
+            }
             do {
                 _ = try await ActivityPosts.post(ask, for: watch.activity, from: hub, in: database.answering(within: Self.bound), now: moment)
                 Perf.mark("hub.activity.watched end=\(ask.isEnd)")
@@ -81,14 +90,17 @@ struct ActivityWatcher: Sendable {
                 // Not known to be saved: the next round reads what is there and says it again if it is not.
                 continue
             }
-            if ask.isEnd { await delete([ActivityWatch.recordID(for: watch.activity)]) }
+            if ask.isEnd { await delete([id]) }
         }
     }
 
     /// A delete that fails is made again next round, which finds the record still there.
     private func delete(_ ids: Set<RecordID>) async {
         // Apart, so one already gone cannot fail another's.
-        for id in ids { try? await database.delete([id], within: Self.bound) }
+        for id in ids {
+            guard await holds() else { return }
+            try? await database.delete([id], within: Self.bound)
+        }
     }
 
     private func fetched(_ watches: [ActivityWatch]) async -> [String: ProgressTracker] {
@@ -177,10 +189,15 @@ extension TrackerCard {
         self = card
     }
 
-    /// Whether the two draw the same news. When each was last heard from is not news, and nor is an
+    /// The steps' labels were dropped for the system's budget (`ActivityPayload.fit`).
+    private var isUnlabelled: Bool { steps.allSatisfy(\.label.isEmpty) }
+
+    /// Whether the two draw the same news. A card whose labels were dropped to fit says what the whole
+    /// one does: posted again, it would be cut again. When each was last heard from is not news, and nor is an
     /// estimate a source works out afresh at every answer and moves by seconds.
     func says(_ other: TrackerCard) -> Bool {
-        guard title == other.title, steps == other.steps, current == other.current, note == other.note, state == other.state else { return false }
+        let sameSteps = isUnlabelled || other.isUnlabelled ? steps.map(\.state) == other.steps.map(\.state) : steps == other.steps
+        guard sameSteps, title == other.title, current == other.current, note == other.note, state == other.state else { return false }
         switch (eta, other.eta) {
         case (nil, nil): return true
         case (let one?, let two?): return abs(one.timeIntervalSince(two)) < ActivityWatcher.estimate

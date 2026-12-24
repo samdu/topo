@@ -12,7 +12,7 @@ import TopoCore
 ///
 /// Under no login nothing is wanted, so a sign-out's own `sync` deletes every request. One is noted
 /// on disk before its save begins, so one whose answer never came, or came after the login ended, is
-/// deleted too. The note is an activity's id and its `until`, and never the URL.
+/// deleted too. The note is an activity's id, its `until` and the card written, and never the URL.
 @MainActor
 final class ActivityWatchRequests {
     static let shared = ActivityWatchRequests()
@@ -32,9 +32,17 @@ final class ActivityWatchRequests {
     private var running: Task<Void, Never>?
     private var again = false
 
-    private struct Written: Codable, Equatable {
+    private struct Written: Codable {
         var until: Date?
+        var shown: String?
         var saved: Bool
+
+        /// Whether the request says what `state` does, by what the hub counts as news.
+        func says(_ state: ActivityState) -> Bool {
+            guard saved, until == state.until else { return false }
+            guard let card = state.card else { return shown == nil }
+            return shown.flatMap(TrackerCard.init(text:)).map(card.says) ?? false
+        }
     }
 
     init(keeper: ActivityKeeper = .shared, login: LoginLife = .shared, device: DeviceID = DeviceIdentity.current,
@@ -82,12 +90,13 @@ final class ActivityWatchRequests {
             written[id] = nil
         }
         for record in wanted {
-            guard let poll = record.attributes.poll, written[record.id] != Written(until: record.state.until, saved: true) else { continue }
+            guard let poll = record.attributes.poll, !(written[record.id]?.says(record.state) ?? false) else { continue }
             guard epoch.isCurrent else { return again = true }
             guard mayAsk() else { return }
-            written[record.id] = Written(until: record.state.until, saved: false)
+            let shown = record.state.card?.text
+            written[record.id] = Written(until: record.state.until, shown: shown, saved: false)
             let watch = ActivityWatch(activity: record.id, caller: device, url: poll.absoluteString, until: record.state.until,
-                                      shown: record.state.card?.text, started: record.attributes.started, askedAt: now())
+                                      shown: shown, started: record.attributes.started, askedAt: now())
             guard (try? await watch.save(in: database.answering(within: Self.bound), mayAsk: { await self.mayAsk() })) != nil else {
                 // Its login ended while it was out: it may be there, and is deleted.
                 if !epoch.isCurrent { again = true }

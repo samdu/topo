@@ -2,7 +2,7 @@ import Foundation
 
 /// A phone's request that a hub watch the source of one polled Live Activity while the phone's Topo
 /// is suspended: the record `activity-watch/<activity id>`, written when the activity starts and
-/// when its `until` moves, and deleted when it is over. The hub that holds the lease finds it in the
+/// when its `until` or its card moves, and deleted when it is over. The hub that holds the lease finds it in the
 /// zone, fetches `url`, and posts what changes (`ActivityPost`).
 ///
 /// It is a `ToolCall` under a name of its own, as a post is, with `sequence` 0: outside every
@@ -69,7 +69,23 @@ public struct ActivityWatch: Sendable, Equatable {
         return Record(type: RemoteCall.recordType, id: Self.recordID(for: activity), fields: fields, changeTag: changeTag)
     }
 
-    /// Writes this over whatever request the activity has: the phone that runs it is its one writer.
+    /// The request as `record` has it with its `until` moved, saved only over that very record. The
+    /// hub's one write to it: a later `until` its mind posted, kept here before another post takes
+    /// that one's place. False when the phone has written it meanwhile, whose word stands.
+    public static func move(_ record: Record, until: Date, in database: any RecordDatabase) async throws -> Bool {
+        guard var watch = ActivityWatch(record: record), let tag = record.changeTag else { return false }
+        watch.until = until
+        do {
+            _ = try await database.save(watch.record(changeTag: tag))
+            return true
+        } catch RecordDatabaseError.serverRecordChanged {
+            return false
+        } catch RecordDatabaseError.unknownItem {
+            return false
+        }
+    }
+
+    /// Writes this over whatever request the activity has: the phone's word on it is the last.
     /// Over one that is there it takes two requests, and `mayAsk` is put before each: refused, it
     /// throws `contended`.
     public func save(in database: any RecordDatabase, mayAsk: @Sendable () async -> Bool = { true }) async throws {

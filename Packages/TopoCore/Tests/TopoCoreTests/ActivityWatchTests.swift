@@ -57,4 +57,18 @@ import TopoCoreTesting
         #expect(await database.current(ActivityWatch.recordID(for: id)) == nil)
         #expect(await database.current(RemoteCall.recordID(for: phone)) != nil)
     }
+
+    /// The hub's one write to a request. Mutants: it made over what the phone has written since; the
+    /// rest of the request lost.
+    @Test func aMovedUntilStandsOnlyOverTheRecordRead() async throws {
+        let database = InMemoryRecordDatabase(), later = at.addingTimeInterval(99)
+        try await watch(until: at, shown: "{}").save(in: database)
+        let read = try #require(await database.current(ActivityWatch.recordID(for: id)))
+        #expect(try await ActivityWatch.move(read, until: later, in: database))
+        let moved = try #require(await database.current(ActivityWatch.recordID(for: id)))
+        #expect(ActivityWatch(record: moved) == watch(until: later, shown: "{}"))
+        #expect(moved.int("sequence") == 0)
+        #expect(try await ActivityWatch.move(read, until: at, in: database) == false)
+        #expect(await database.current(ActivityWatch.recordID(for: id)).flatMap(ActivityWatch.init(record:))?.until == later)
+    }
 }

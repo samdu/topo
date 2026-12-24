@@ -40,7 +40,7 @@ struct ActivityTool: Tool {
                      suspended: at once when it has posted for no activity in the last \(Int(ActivityWatcher.spacing / 60)) minutes, else when they
                      are up, and an end at once. iOS promises no wake to take a post, so steps may be missed, and the last one too.
                      With no hub it is fetched once at each background refresh, twice an hour at most and when iOS
-                     chooses. An activity nothing has moved for a minute, or for \(Int(ActivityKeeper.staleAfterPost / 60)) after a hub's post, reads "updated N ago";
+                     chooses. An activity nothing has moved for a minute, or for \(Int(ActivityKeeper.staleAfterPost / 60)) after a hub's post that brought a tracker, reads "updated N ago";
           "families": a node tree per region, in topo widget's grammar: lockScreen, islandExpanded,
                      islandCompactLeading, islandCompactTrailing, islandMinimal, and small (the watch's Smart
                      Stack). A region without one draws the tracker, or Topo's mark; small without one draws
