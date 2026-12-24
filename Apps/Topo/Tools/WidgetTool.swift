@@ -81,7 +81,7 @@ struct WidgetTool: Tool {
         when they say so. Each picture is drawn at its true size where the chat's column allows, in the phone's
         appearance unless --appearance names one, and its caption names the surface, its size, its appearance
         and what is approximate (the system's corners, margins and lock-screen tint; times as at this moment).
-        The watch's circular, rectangular and inline are drawn as on a face, at 41 and 45 mm in one picture;
+        The watch's circular, rectangular and inline are drawn as on a face, always dark, at 41 and 45 mm in one picture;
         its corner is not, and shows only on the watch.
         An image node draws the slot's image of that name, or the missing-picture glyph until topo widget image
         puts one there. The pictures go after \(Int(PreviewFiles.lasts / 86400)) days and at sign-out; keep nothing of your own in that folder.
