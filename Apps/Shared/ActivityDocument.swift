@@ -173,6 +173,12 @@ struct ActivityLayout: Equatable, Sendable {
         return found
     }
 
+    /// The buttons a failed tap can mark (`SurfaceStore.failed`): those that run a call or make a
+    /// request.
+    var markable: [String] {
+        buttons.values.filter { $0.argv() != nil || $0.request() != nil }.map(\.id).sorted()
+    }
+
     /// What a tap on each button does, as `SurfaceStore.writeButtons` keeps it, or nil with no
     /// button: every button by its id, labelled with it, so a document whose words alone changed
     /// is the same one.
@@ -342,18 +348,32 @@ enum ActivityPayload {
         ((try? encoder.encode(attributes))?.count ?? 0) + ((try? encoder.encode(state))?.count ?? 0)
     }
 
+    /// `state` at the most its buttons make it: the longest revision they are given, and every one
+    /// that can fail marked.
+    private static func fullest(_ state: ActivityState) -> ActivityState {
+        var full = state
+        let layout = state.layout.map(ActivityLayout.read) ?? ActivityLayout()
+        full.revision = layout.buttons.isEmpty ? nil : 999_999_999
+        full.failed = layout.markable.isEmpty ? nil : layout.markable
+        return full
+    }
+
     /// `state` within the budget beside `attributes`: as given, or with the card's labels dropped
-    /// when that is what puts it over (with a note), or nil with a note when nothing fits.
+    /// when that is what puts it over (with a note), or nil with a note when nothing fits. Judged
+    /// at its `fullest`, so the revision and the failure marks put in later take it over nothing.
     static func fit(_ state: ActivityState, with attributes: TopoActivityAttributes) -> (state: ActivityState?, note: String?) {
-        if bytes(attributes, state) <= ActivityDocument.payloadLimit { return (state, nil) }
+        var full = fullest(state)
+        let asked = bytes(attributes, full)
+        if asked <= ActivityDocument.payloadLimit { return (state, nil) }
         if let card = state.card {
             var trimmed = state
             trimmed.card = card.withoutLabels
-            if bytes(attributes, trimmed) <= ActivityDocument.payloadLimit {
+            full.card = trimmed.card
+            if bytes(attributes, full) <= ActivityDocument.payloadLimit {
                 return (trimmed, "the tracker's labels put the activity over the \(ActivityDocument.payloadLimit) bytes the system holds, so its steps are drawn without them")
             }
         }
-        return (nil, "is \(bytes(attributes, state)) bytes with the activity's attributes, over the \(ActivityDocument.payloadLimit) the system holds")
+        return (nil, "is \(asked) bytes with the activity's attributes\(full.revision == nil ? "" : " and its buttons' failure marks"), over the \(ActivityDocument.payloadLimit) the system holds")
     }
 }
 #endif

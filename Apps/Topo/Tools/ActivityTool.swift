@@ -171,15 +171,6 @@ struct ActivityTool: Tool {
         return state
     }
 
-    /// `state` as the payload's budget judges it: one that draws a button with no revision yet has
-    /// the longest a revision is given, so the one `keeping` puts in takes it over nothing.
-    private static func weighed(_ state: ActivityState) -> ActivityState {
-        guard state.revision == nil, state.layout.map(ActivityLayout.read)?.taps != nil else { return state }
-        var state = state
-        state.revision = 999_999_999
-        return state
-    }
-
     private static func unkept(_ outcome: String) -> ToolReply {
         .failed("topo: what the buttons do could not be kept on the phone, so a tap would do nothing; \(outcome)\n")
     }
@@ -290,7 +281,7 @@ struct ActivityTool: Tool {
             tracker = got
         }
         let attributes = TopoActivityAttributes(slot: slot, poll: document.poll, started: started ?? now())
-        let asked = Self.weighed(ActivityState(document, tracker: tracker))
+        let asked = ActivityState(document, tracker: tracker)
         let fitted = ActivityPayload.fit(asked, with: attributes)
         guard let state = fitted.state else {
             return .answered(Self.overBudget(fitted.note, notes, "nothing started"))
@@ -316,7 +307,7 @@ struct ActivityTool: Tool {
         // Merged over the state the host holds when the gate opens, not as it was before the
         // wait, so a poll's round that passed first keeps its card.
         let reply = await keeper.changing(id) { record -> ToolReply in
-            let asked = Self.weighed(ActivityState(document, tracker: document.tracker, over: record.state))
+            let asked = ActivityState(document, tracker: document.tracker, over: record.state)
             let fitted = ActivityPayload.fit(asked, with: record.attributes)
             guard let fit = fitted.state else {
                 return Self.overBudget(fitted.note, notes, "nothing changed")
@@ -382,7 +373,7 @@ struct ActivityTool: Tool {
             var notes = last?.notes ?? []
             if let document = last?.document {
                 if document.poll != nil { notes.append(Self.pollStands) }
-                let asked = Self.weighed(ActivityState(document, tracker: document.tracker, over: record.state))
+                let asked = ActivityState(document, tracker: document.tracker, over: record.state)
                 let fitted = ActivityPayload.fit(asked, with: record.attributes)
                 guard let fit = fitted.state else {
                     return Self.overBudget(fitted.note, notes, "nothing ended")

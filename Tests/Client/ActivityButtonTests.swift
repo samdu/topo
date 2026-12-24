@@ -20,8 +20,8 @@ final class ActivityButtonTests: XCTestCase {
     private var clock: FakeClock!
     private var keeper: ActivityKeeper!
     private var login: LoginLife!
-    private let notify = AnsweringTool("notify")
-    private let calendar = AnsweringTool("calendar")
+    private let notify = CountingTool("notify")
+    private let calendar = CountingTool("calendar")
 
     override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("activity-buttons-\(UUID().uuidString)")
@@ -353,6 +353,42 @@ final class ActivityButtonTests: XCTestCase {
         XCTAssertEqual(host.updates, updates, "a tap that changes no mark drew the activity again")
     }
 
+    /// A failed run is marked however full the activity is: the room for every button's mark is kept
+    /// when the document is taken, and one that would leave none is refused.
+    func testTheFullestActivityHasRoomForItsFailureMarks() async throws {
+        let ids = ["a", "b"].map { $0 + String(repeating: "x", count: 31) }
+        func document(_ texts: Int, _ last: Int) -> String {
+            let words = Array(repeating: 40, count: texts) + [last]
+            let nodes = words.map { #"{"kind": "text", "text": "\#(String(repeating: "w", count: $0))"}"# }
+                + ids.map { #"{"kind": "button", "id": "\#($0)", "label": "Go", "action": \#(runs("notify", "x"))}"# }
+            return "{\"families\": {\"lockScreen\": {\"kind\": \"vstack\", \"children\": [\(nodes.joined(separator: ", "))]}}}"
+        }
+        let attributes = TopoActivityAttributes(slot: "tea", poll: nil, started: clock.date)
+        func state(_ json: String) -> ActivityState {
+            ActivityState(ActivityDocument.read(json, now: clock.date).document, tracker: nil)
+        }
+        func fits(_ json: String) -> Bool { ActivityPayload.fit(state(json), with: attributes).state != nil }
+        let texts = try XCTUnwrap((1...55).last { fits(document($0, 1)) })
+        XCTAssertLessThan(texts, 55, "the texts never fill the payload")
+        // The longest last text that fits, or one text more when even the longest does.
+        let last = try XCTUnwrap((1...60).last { fits(document(texts, $0)) })
+        let over = last < 60 ? document(texts, last + 1) : document(texts + 1, 1)
+        XCTAssertLessThan(ActivityPayload.bytes(attributes, state(over)), ActivityDocument.payloadLimit, "refused for more than its marks")
+        let refused = await run(["start", "tea", over])
+        XCTAssertEqual(refused.status, ToolReply.refused)
+        XCTAssertTrue(host.records.isEmpty)
+
+        let started = await run(["start", "tea", document(texts, last)])
+        XCTAssertEqual(started.status, 0, started.text)
+        notify.reply = .failed("no\n")
+        let actions = actions([notify])
+        for id in ids {
+            _ = await actions.tap(slot: slot, control: id, revision: try revision(), turningOn: nil, unlocked: false, inFront: false)
+        }
+        XCTAssertEqual(host.records[0].state.failed, ids)
+        XCTAssertLessThanOrEqual(ActivityPayload.bytes(host.records[0].attributes, host.records[0].state), ActivityDocument.payloadLimit)
+    }
+
     /// A button may end the activity it is on: its call carries the login, as the guest's does.
     func testAButtonEndsItsOwnActivity() async throws {
         _ = await run(["start", "tea", document(turn)])
@@ -371,28 +407,6 @@ final class ActivityButtonTests: XCTestCase {
         return Harness(database: InMemoryRecordDatabase(), device: DeviceID("phone"), ensureZone: { throw Unexpected() },
                        defaults: UserDefaults(suiteName: name)!, brain: guestBrain(over: NoTransport()), leaseSleep: parked,
                        pause: { _ in throw CancellationError() })
-    }
-}
-
-/// A tool that records its calls and answers what the test says.
-private final class AnsweringTool: Tool, @unchecked Sendable {
-    let name: String
-    let summary = "a tool the test answers for"
-    let usage = "anything"
-    private let lock = NSLock()
-    private var _calls: [[String]] = []
-    private var _reply = ToolReply.ok("done\n")
-    var calls: [[String]] { lock.withLock { _calls } }
-    var reply: ToolReply {
-        get { lock.withLock { _reply } }
-        set { lock.withLock { _reply = newValue } }
-    }
-
-    init(_ name: String) { self.name = name }
-
-    func run(_ arguments: [String]) async -> ToolReply {
-        lock.withLock { _calls.append(arguments) }
-        return reply
     }
 }
 
