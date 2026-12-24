@@ -71,7 +71,16 @@ The record is `activity-post/<activity id>`. ActivityKit's id is a UUID, so it n
 | `sequence` | 1; the phone's mark writes 0 |
 | `status`, `text`, `evidence` | the phone's answer, its tool's own, and what woke it |
 
-Nothing lists `ToolCall` records, and a device's mailbox is fetched by its own name, so no reader takes a post for a call.
+### What sharing the type does to calls
+
+The PM's ruling (2026-12-24) is to build on `ToolCall` on three conditions. What the code says of each:
+
+- **A phone on an older build is not harmed. Holds.** It does not refuse a post; it never reads one. The push has it fetch its own mailbox, `tool-call/<device>`, by name (`RemoteCalls.serve`), and nothing in the app lists the type. A post handed to `RemoteCall`'s reader is no call either, since the record's name must be its target's mailbox. The post stays unapplied, and the hub says so. Pin: `RemoteCallRunnerTests.testAPostIsNotRunAsACall`.
+- **A post reaches nothing off the allowlist. Holds.** A post is read only as `activity update` or `activity end` of the activity it is named for, which is less than `RemoteCallRunner.allowed` gives `activity`, and the tool comes from the table that list filters. Pin: Review Focus 8.
+- **Posts do not hold up calls or raise the alert. Holds for the records, not wholly for the pushes.**
+    - A call is refused as `busy` only by its own mailbox, which a post never touches, and the phone's pass runs beside its check for calls, not ahead of it. A post saves no `Alert`. Pin: `ActivityPostTests.aPostLeavesTheMailboxAndTheAlertAlone`.
+    - A post's push is the calls' own subscription, so one that replaces a held call's push still has the phone read its mailbox.
+    - Both spend the same few silent pushes an hour. If iOS throttles Topo because of posts, a call to a suspended phone is likelier to be still unclaimed at 6 seconds, and so to show its own alert. A new `Tracker` type would share that allowance too, since it is the app's and not a subscription's. The hub's spacing in #1136 is what limits it, and the device check makes a call straight after the burst to see.
 
 ### Why not the call the hub makes today
 
@@ -173,6 +182,6 @@ The recommendation is to build the record, measure it, and bring this to the own
 **The device check**, an issue of its own after the release, on a locked phone with Topo not swiped away:
 
 - Start an activity, lock the phone, wait ten minutes, and have the hub update it, then end it. Record how long each took. Repeat three times.
-- Post five updates a minute apart. Record which were seen, and whether the last was.
+- Post five updates a minute apart. Record which were seen, and whether the last was. Then have the hub make one call to the phone (`topo --device iphone timer`). Record how long it took and whether its alert showed.
 - Reboot a node with its tracker polled. Record which states the lock screen showed, and whether it ended at Ready.
 - With the hub off, start an activity with an `until` 20 minutes ahead and lock the phone. Record when it was taken off.
