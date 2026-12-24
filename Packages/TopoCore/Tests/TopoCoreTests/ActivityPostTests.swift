@@ -135,6 +135,23 @@ import TopoCoreTesting
         #expect(await ActivityPosts.answer(to: first, within: 1, interval: 0.01, in: database) == nil)
     }
 
+    /// Mutant: the read made with no bound, so the wait lasts as long as iCloud's silence.
+    @Test(.timeLimit(.minutes(1))) func aStalledReadEndsWithTheWait() async throws {
+        let store = InMemoryRecordDatabase(), held = HoldingDatabase(store)
+        let post = try await ActivityPosts.post(.update(json: "{}"), for: id, from: hub, in: store)
+        held.holdNextFetch()
+        let asking = Task { await ActivityPosts.answer(to: post, within: 0.2, interval: 0.01, in: held) }
+        let late = Task {
+            try await Task.sleep(for: .seconds(10))
+            held.release()
+        }
+        let answer = await asking.value
+        #expect(answer == nil)
+        #expect(held.holding, "the wait outlasted the stalled read")
+        late.cancel()
+        held.release()
+    }
+
     /// Mutant: the sweep taking every `ToolCall`, a device's mailbox included.
     @Test func theSweepTakesOnlyOldPosts() async throws {
         let database = InMemoryRecordDatabase()

@@ -65,6 +65,47 @@ final class HubActivityToolTests: XCTestCase {
         XCTAssertTrue(all.isEmpty)
     }
 
+    /// Mutants: an end not posted for its document's sake, which leaves the activity up; its note dropped.
+    func testAnEndIsPostedWhateverItsDocument() async throws {
+        // Inside the reader's 16 KB and past what the system holds.
+        let children = Array(repeating: #"{"kind": "text", "text": "\#(String(repeating: "語", count: 60))"}"#, count: 40).joined(separator: ", ")
+        let over = #"{"families": {"lockScreen": {"kind": "vstack", "children": [\#(children)]}}}"#
+        let cases: [(document: String, noted: String?)] = [("{}", nil), ("nope", "is not JSON"), (#"{"tint": "mauve"}"#, "tint "),
+                                                           (over, "the system holds"), (String(repeating: " ", count: 17 * 1024), "a document holds")]
+        for (index, given) in cases.enumerated() {
+            let id = "activity-\(index)"
+            let reply = await tool().run(["end", id, "--dismiss", "now", given.document])
+            let post = try await ActivityPosts.waiting(for: [id], in: database).first
+            XCTAssertEqual(post?.ask, .end(dismiss: "now", json: nil), reply.text)
+            XCTAssertTrue(reply.text.hasPrefix(HubActivityTool.unanswered), reply.text)
+            XCTAssertEqual(reply.status, given.noted == nil ? ToolReply.ok : ToolReply.refused, reply.text)
+            if let noted = given.noted { XCTAssertTrue(reply.text.contains(noted), reply.text) }
+        }
+        let update = await tool().run(["update", id, over])
+        XCTAssertEqual(update.status, ToolReply.refused, update.text)
+        XCTAssertTrue(update.text.contains("nothing was posted"), update.text)
+        let posted = try await waiting()
+        XCTAssertNil(posted)
+    }
+
+    /// iCloud gone quiet at the save; at the wait for the phone it is `ActivityPostTests`' to hold.
+    /// Mutant: the save asked with no bound.
+    func testAStalledICloudHoldsNoCall() async throws {
+        let held = HoldingDatabase(database)
+        defer { held.release() }
+        let tool = HubActivityTool(hub: hub, database: held, phone: { _ in .ok("") }, wait: 0.2, interval: 0.01, bound: 0.2)
+        let arguments = ["update", id, #"{"relevance": 1}"#]
+        // A call with no bound is let go by this, and then finds nothing held.
+        let late = Task { try await Task.sleep(for: .seconds(10)); held.release() }
+        defer { late.cancel() }
+        held.holdNextSave()
+        let unsaved = await tool.run(arguments)
+        XCTAssertTrue(held.holding, "the save was waited out")
+        XCTAssertEqual(unsaved.status, ToolReply.failed)
+        XCTAssertTrue(unsaved.text.contains("may or may not be saved"), unsaved.text)
+        XCTAssertEqual(held.bounds.first, 0.2)
+    }
+
     /// Mutant: a save that failed said as nothing changed, or as saved.
     func testASaveNotConfirmedIsSaidAsThat() async throws {
         let tool = HubActivityTool(hub: hub, database: RefusesSaves(inner: database), phone: { _ in .ok("") }, wait: 0.05, interval: 0.01)

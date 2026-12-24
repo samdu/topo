@@ -173,13 +173,16 @@ public enum ActivityPosts {
         throw Failure.contended
     }
 
-    /// The post with the phone's answer, or nil when none came within `seconds`.
+    /// The post with the phone's answer, or nil when none came within `seconds`, which bound each
+    /// read too: a store that does not answer holds the caller no longer than a phone that does not.
     public static func answer(to post: ActivityPost, within seconds: TimeInterval, interval: TimeInterval = 0.5,
                               in database: any RecordDatabase) async -> ActivityPost? {
         let clock = ContinuousClock(), deadline = clock.now + .seconds(seconds)
-        while clock.now < deadline, !Task.isCancelled {
+        while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(interval))
-            guard let record = try? await database.fetch(ActivityPost.recordID(for: post.activity)),
+            let left = (deadline - clock.now) / .seconds(1)
+            guard left > 0 else { return nil }
+            guard let record = try? await database.answering(within: left).fetch(ActivityPost.recordID(for: post.activity)),
                   let seen = ActivityPost(record: record) else { continue }
             // Another post took its place, carrying this one's document: its answer is not this one's.
             guard seen.id == post.id else { return nil }

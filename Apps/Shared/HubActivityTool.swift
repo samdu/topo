@@ -18,6 +18,8 @@ struct HubActivityTool: Tool {
     /// How long a post waits here for the phone's own answer.
     var wait: TimeInterval = 10
     var interval: TimeInterval = 0.5
+    /// How long iCloud is given to answer each request of the save.
+    var bound: TimeInterval = 8
 
     let name = "activity"
     let summary = "a Live Activity on the phone's lock screen and in its Dynamic Island, moved from this Mac while the phone is locked"
@@ -37,7 +39,7 @@ struct HubActivityTool: Tool {
         activity is over, the last is never shown. A Topo swiped away takes them only when it is next opened.
         For news the person must have, send topo notify too.
         An update over one the phone has not taken yet joins it; nothing follows an end it has
-        not taken yet.
+        not taken yet. An end is posted whatever its document: one that cannot be drawn is left out, with a note.
         For the document itself: topo --device iphone help activity.
         """
     }
@@ -50,7 +52,8 @@ struct HubActivityTool: Tool {
             return .ok(ActivityExamples.text(now: now()) + "\n")
         case ("update", 3):
             switch judge(arguments[2]) {
-            case .answered(let reply): return reply
+            case .nothing(let status, let why, let notes):
+                return ToolReply(status: status, text: "topo: the document \(why); nothing was posted\n" + Self.lines(notes))
             case .document(let json, let notes): return await post(.update(json: json), for: arguments[1], notes: notes)
             }
         case ("end", 2...5):
@@ -71,7 +74,11 @@ struct HubActivityTool: Tool {
             guard rest.count <= 1 else { return .usage("topo: end takes an id, --dismiss and at most one document\n") }
             guard let text = rest.first else { return await post(.end(dismiss: dismiss, json: nil), for: arguments[1], notes: []) }
             switch judge(text) {
-            case .answered(let reply): return reply
+            case .nothing(_, let why, let notes):
+                // The end is what was asked for, and one not posted leaves the activity up. An empty
+                // document is no fault in an end, as the phone's tool has it.
+                let left = why == Self.empty ? [] : ["without its last document, which \(why)"]
+                return await post(.end(dismiss: dismiss, json: nil), for: arguments[1], notes: left + notes)
             case .document(let json, let notes): return await post(.end(dismiss: dismiss, json: json), for: arguments[1], notes: notes)
             }
         default:
@@ -91,15 +98,18 @@ struct HubActivityTool: Tool {
 
     private enum Judged {
         case document(String, notes: [String])
-        case answered(ToolReply)
+        /// Nothing in it can be posted: the status an update answers with, and why.
+        case nothing(Int32, why: String, notes: [String])
     }
+
+    private static let empty = "carries nothing an activity takes"
 
     /// The document as the phone's reader takes it, less every top-level field it refused: a post is laid
     /// over one still waiting, where a refused field would put out a good one.
     private func judge(_ text: String) -> Judged {
         let reading = ActivityDocument.read(text, now: now(), update: true)
         if case .unreadable(let why) = reading.state {
-            return .answered(.usage("topo: the document \(why)\n" + Self.lines(reading.notes)))
+            return .nothing(ToolReply.usage, why: why, notes: reading.notes)
         }
         let document = reading.document
         var notes = reading.notes
@@ -109,13 +119,13 @@ struct HubActivityTool: Tool {
                                     "relevance": document.relevance != nil, "families": document.familiesGiven]
         root = root.filter { kept[$0.key] ?? false }
         guard !root.isEmpty, let data = try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes]) else {
-            return .answered(.refused("topo: the document carries nothing an activity takes; nothing was posted\n" + Self.lines(notes)))
+            return .nothing(ToolReply.refused, why: Self.empty, notes: notes)
         }
         // The attributes are the phone's to count: what is over the budget without them is over it.
         let bare = TopoActivityAttributes(slot: "", poll: nil, started: now())
         let fitted = ActivityPayload.fit(ActivityState(document, tracker: document.tracker), with: bare)
         guard fitted.state != nil else {
-            return .answered(.refused("topo: the document \(fitted.note ?? "is over the payload budget"); nothing was posted\n" + Self.lines(notes)))
+            return .nothing(ToolReply.refused, why: fitted.note ?? "is over the payload budget", notes: notes)
         }
         return .document(String(decoding: data, as: UTF8.self), notes: notes)
     }
@@ -127,7 +137,7 @@ struct HubActivityTool: Tool {
         }
         let posted: ActivityPost
         do {
-            posted = try await ActivityPosts.post(ask, for: id, from: hub, in: database, now: now())
+            posted = try await ActivityPosts.post(ask, for: id, from: hub, in: database.answering(within: bound), now: now())
         } catch ActivityPosts.Failure.ending {
             return .failed("topo: \(id) has an end saved that the phone has not said it took; nothing follows it\n")
         } catch {
