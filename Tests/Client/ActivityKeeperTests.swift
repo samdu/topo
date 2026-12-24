@@ -433,5 +433,8 @@ final class ActivityKeeperTests: XCTestCase {
         XCTAssertEqual(keeper.staleDate(until: until, polled: false), until)
         XCTAssertEqual(keeper.staleDate(until: nil, polled: true), clock.date.addingTimeInterval(60))
         XCTAssertEqual(keeper.staleDate(until: until, polled: true), until, "the earlier of the two")
+        let held = clock.date.addingTimeInterval(1000)
+        XCTAssertEqual(keeper.staleDate(until: nil, polled: true, held: held), held, "a poll does not bring forward what a post gave")
+        XCTAssertEqual(keeper.staleDate(until: until, polled: true, held: held), until)
     }
 }

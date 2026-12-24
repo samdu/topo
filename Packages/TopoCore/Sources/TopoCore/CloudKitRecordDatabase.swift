@@ -272,13 +272,18 @@ public final class CloudKitRecordDatabase: ZoneDatabase, @unchecked Sendable {
                             moreComing: page.moreComing)
     }
 
-    public func delete(_ ids: [RecordID]) async throws {
+    public func delete(_ ids: [RecordID]) async throws { try await delete(ids, bound: nil) }
+
+    public func delete(_ ids: [RecordID], within seconds: TimeInterval) async throws { try await delete(ids, bound: seconds) }
+
+    private func delete(_ ids: [RecordID], bound: TimeInterval?) async throws {
         guard !ids.isEmpty else { return }
         let ckIDs = ids.map { CKRecord.ID(recordName: $0.name, zoneID: zoneID) }
         let result: [CKRecord.ID: Result<Void, any Error>]
         do {
-            result = try await database.modifyRecords(saving: [], deleting: ckIDs, savePolicy: .ifServerRecordUnchanged,
-                                                      atomically: true).deleteResults
+            result = try await requesting(within: bound) {
+                try await $0.modifyRecords(saving: [], deleting: ckIDs, savePolicy: .ifServerRecordUnchanged, atomically: true).deleteResults
+            }
         } catch {
             // A record already gone is what was asked for.
             if let ck = error as? CKError, ck.code == .unknownItem { return }

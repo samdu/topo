@@ -20,7 +20,7 @@ import UIKit
 /// login's end forgets them.
 @MainActor
 final class ActivityWakes {
-    static let shared = ActivityWakes()
+    static let shared = ActivityWakes(watches: .shared)
     nonisolated static let key = "zone.hexagon.topo.activity-posts"
     /// Each request's bound, and how long a pass goes on starting requests, of the 30 seconds the
     /// system gives a wake: what is left waits for the next one.
@@ -28,6 +28,7 @@ final class ActivityWakes {
     nonisolated static let budget: Duration = .seconds(20)
 
     private let keeper: ActivityKeeper
+    private let watches: ActivityWatchRequests?
     private let login: LoginLife
     private let signedIn: @MainActor () -> Bool
     private let defaults: UserDefaults
@@ -38,6 +39,8 @@ final class ActivityWakes {
     private var database: (any RecordDatabase)?
     private var running: Task<Bool, Never>?
     private var again = false
+    /// A background refresh asked, and the sources have yet to be fetched for it.
+    private var refresh = false
     /// The newest caller's name, and until when a pass starts requests: both the newest wake's, since
     /// a pass suspended half way goes on in a later one.
     private var via = ""
@@ -52,10 +55,13 @@ final class ActivityWakes {
         var evidence: String
     }
 
-    init(keeper: ActivityKeeper = .shared, login: LoginLife = .shared, defaults: UserDefaults = .standard,
+    /// `watches`: told at the end of each pass, for an activity the person took off meanwhile, or a
+    /// request that did not reach iCloud.
+    init(keeper: ActivityKeeper = .shared, watches: ActivityWatchRequests? = nil, login: LoginLife = .shared, defaults: UserDefaults = .standard,
          now: @escaping () -> Date = { Date() }, instant: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
          signedIn: @escaping @MainActor () -> Bool = { LoginCache.standard.isSignedIn }) {
         self.keeper = keeper
+        self.watches = watches
         self.login = login
         self.defaults = defaults
         self.now = now
@@ -77,6 +83,7 @@ final class ActivityWakes {
     @discardableResult
     func pass(via: String) async -> Bool {
         self.via = via
+        if via == "refresh" { refresh = true }
         deadline = instant() + Self.budget
         if let running {
             again = true
@@ -99,8 +106,16 @@ final class ActivityWakes {
         let applied = await posts()
         // Whatever the posts came to, and signed in or not: it judges the login itself.
         await keeper.resume()
+        // After the posts, which may have ended one. Each only while the budget holds the whole of it.
+        if refresh {
+            refresh = false
+            if signedIn(), has(URLTrackerFetcher.deadline) { await keeper.fetchOnce() }
+        }
+        if has(.seconds(ActivityWatchRequests.bound)) { await watches?.sync() }
         return applied
     }
+
+    private func has(_ time: Duration) -> Bool { instant() + time <= deadline }
 
     private func posts() async -> Bool {
         let epoch = login.epoch
@@ -126,7 +141,9 @@ final class ActivityWakes {
             if let kept = kept[post.activity], kept.post == post.id {
                 answer = kept
             } else {
-                let reply = await ToolCall.$context.withValue(epoch) { await Self.run(Self.due(post.ask, now: now()), for: post.activity, with: tool) }
+                let reply = await ToolCall.$context.withValue(epoch) {
+                    await ActivityPosting.$current.withValue(true) { await Self.run(Self.due(post.ask, now: now()), for: post.activity, with: tool) }
+                }
                 // Its login ended while it ran: nothing is kept or said of it.
                 guard epoch.isCurrent else { return ran }
                 ran = true

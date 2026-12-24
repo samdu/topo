@@ -148,6 +148,8 @@ struct TopoApp: App {
         RemoteCallRunner.shared.install(tools: GuestResident.shared.toolTable, database: nudgeRecords)
         // What a hub posted for an activity here, applied at every wake.
         ActivityWakes.shared.install(tools: RemoteCallRunner.shared.table, database: nudgeRecords)
+        // The polled ones a hub is asked to watch.
+        ActivityWatchRequests.shared.install(database: nudgeRecords)
         // While a hub answers a turn this phone sent, its mind may ask this phone for a tool: the
         // slot is watched from the hand-over, by the heads-up's connection or the nudge's, until
         // the reply is here.
@@ -371,7 +373,8 @@ struct TopoApp: App {
         // The hub's slots, read behind Topo when iOS grants the refresh, and the next asked for.
         .backgroundTask(.appRefresh(PhoneSurfaces.refreshIdentifier)) {
             async let slots: Void = PhoneSurfaces.fetches.refreshed()
-            // An activity past its until goes, with a hub or with none.
+            // An activity past its until goes, and a polled one's source is fetched once, with a hub
+            // or with none.
             await ActivityWakes.shared.pass(via: "refresh")
             await slots
         }

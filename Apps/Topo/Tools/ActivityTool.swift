@@ -35,8 +35,12 @@ struct ActivityTool: Tool {
                      drawn as a segmented bar with the step in focus, its note and the estimate;
           "poll": an http(s) URL answering that JSON (GET /progress/<id>), fetched at the start (a tracker
                      given beside it is set aside, and nothing starts if the fetch fails) and every
-                     \(Int(ActivityKeeper.interval.components.seconds)) s while Topo runs — in front or holding background time — and
-                     never while it is suspended: locked away, the activity reads "updated N ago" rather than moving;
+                     \(Int(ActivityKeeper.interval.components.seconds)) s while Topo runs — in front or holding background time. While it is
+                     suspended a hub that is the mind fetches it instead, so it must answer the hub too, and
+                     posts each change: the first at once, the rest no more than one post every \(Int(ActivityWatcher.spacing / 60)) minutes,
+                     the end at once. iOS promises no wake to take a post, so steps may be missed, and the last one too.
+                     With no hub it is fetched once at each background refresh, twice an hour at most and when iOS
+                     chooses. Between, the activity reads "updated N ago" rather than moving;
           "families": a node tree per region, in topo widget's grammar: lockScreen, islandExpanded,
                      islandCompactLeading, islandCompactTrailing, islandMinimal, and small (the watch's Smart
                      Stack). A region without one draws the tracker, or Topo's mark; small without one draws
@@ -231,7 +235,11 @@ struct ActivityTool: Tool {
         // Merged over the state the host holds when the gate opens, not as it was before the
         // wait, so a poll's round that passed first keeps its card.
         let reply = await keeper.changing(id) { record -> ToolReply in
-            let asked = ActivityState(reading.document, tracker: reading.document.tracker, over: record.state)
+            let polled = record.attributes.poll != nil, posted = ActivityPosting.current
+            var tracker = reading.document.tracker
+            // A hub's post waited while Topo polled the source itself: what it read since stands.
+            if posted, polled, let given = tracker, let card = record.state.card, given.updated < card.updated { tracker = nil }
+            let asked = ActivityState(reading.document, tracker: tracker, over: record.state)
             let fitted = ActivityPayload.fit(asked, with: record.attributes)
             guard let state = fitted.state else {
                 return Self.overBudget(fitted.note, notes, "nothing changed")
@@ -240,7 +248,7 @@ struct ActivityTool: Tool {
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the update waited; nothing changed\n") }
             keeper.touch(id)
-            let updated = await host().update(id, keeper.notice(state, polled: record.attributes.poll != nil))
+            let updated = await host().update(id, keeper.notice(state, polled: polled, held: record.stale, posted: posted))
             guard updated else { return .failed("topo: no activity \(id) running\n") }
             // Kept only while the login that updated it stands: after an `endAll` nothing is restarted.
             if epoch.isCurrent { keeper.keep(id) }

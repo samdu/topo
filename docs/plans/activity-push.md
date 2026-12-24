@@ -124,13 +124,13 @@ A final post followed by `topo notify` is the hub's strongest finish: that notif
 
 ## #1136: the hub watches the source
 
-- **Which activities.** The hub watches any activity with a `poll`, whichever mind started it. The phone writes a watch request at the start and at a change of `until`: a `ToolCall` named `activity-watch/<activity id>`, with the URL and the `until` in `argv` and `sequence` 0, so it pushes to nobody. The hub finds it in the zone's changes, which it reads for every turn. A sign-out or an end deletes it.
+- **Which activities.** The hub watches any activity with a `poll`, whichever mind started it. The phone writes a watch request at the start and at a change of `until`: a `ToolCall` named `activity-watch/<activity id>`, with the URL and the `until` in `argv`, the card it shows in `text` and `sequence` 0, so it pushes to nobody. The hub finds it in the zone's changes, which it reads for every turn. A sign-out or an end deletes it.
 - **What it does.** The hub fetches the URL every 20 seconds with the phone's own fetcher and posts through #1135 when the tracker says something new: a step, a state, a note or an estimate. A fetch that only repeats the last one posts nothing.
-- **Spending the pushes.** The first change after a quiet spell and the end are posted at once. Others wait until two minutes after the last post and go as one. This is a starting figure, set from what the device check measures.
+- **Spending the pushes.** The first change after a quiet spell and the end are posted at once. Others wait until two minutes after the last post, whichever activity's, and go as one. This is a starting figure, set from what the device check measures.
 - **The end.** A finished tracker, or `until`, is posted as an end. A source the hub cannot reach changes nothing, and the card goes on reading "updated N ago".
 - **While Topo is on the screen** the phone polls for itself, and a post that says what the card says already changes nothing.
 - **When the card reads stale.** A polled activity goes stale 60 seconds after its last update, which with these gaps would be nearly always. One updated by a post goes stale 30 minutes after it, or at its `until`: a hub that has gone away still shows, and a long step does not read as a fault. The figure is set again from the device check.
-- **Restart.** The requests are records, so a hub that restarts picks them up. With the mind off, the hub does not watch.
+- **Restart.** The requests are records, so a hub that restarts picks them up. With the mind off, or the lease another device's, the hub does not watch.
 - **Privacy.** The URL is in a record in the person's private database, as a polled widget's is. It is in no log line.
 
 Its pins: a repeat posts nothing; changes inside the spacing are one post; the end is not held back; a restarted hub resumes; a deleted request stops the fetching.
