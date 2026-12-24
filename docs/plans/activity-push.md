@@ -4,7 +4,7 @@ This plan is for #1135 (an activity is updated and ended while Topo is suspended
 
 **The proposal in one line:** the hub writes each update to a CloudKit record named for the activity, a silent push wakes the phone, and the phone runs the update through its own `topo activity`. A phone alone does the same catching up on the background refresh it already has.
 
-**What it cannot promise:** when. Apple does not guarantee a silent push and asks for no more than two or three an hour. The last state gets there; the steps on the way may not. *How reliable a silent push is* has the detail and the route if that is not enough.
+**What it cannot promise:** when an update shows, or that it does. Apple does not guarantee a silent push and asks for no more than two or three an hour. A wake that comes while the activity is up brings it to the latest state, whatever was missed on the way. If none comes before the activity is over, that state is never shown (*A post nobody applied in time*). *How reliable a silent push is* has the detail and the route if that is not enough.
 
 **What it needs from the owner before it is built or merged:** nothing. No schema deploy, no key, no entitlement.
 
@@ -34,7 +34,7 @@ This plan is for #1135 (an activity is updated and ended while Topo is suspended
 
 ## Review Focus
 
-Each entry is pinned to the test that catches it.
+Each entry is pinned to the test that is to catch it, written with the slice.
 
 1. **A push for one thing swallows the push for another.** The system holds only the newest silent push, so an activity's push followed by a widget's reaches Topo as the widget's alone. Every wake applies the activities' posts, whichever subscription it names. Pin: `ActivityWakesTests.anyWakeApplies`, over each kind of push and the background refresh.
 2. **An update lost under a later one.** Two posts before the phone wakes are one record. The hub merges a post over one not yet applied, field by field as an update stands over a state, so the phone applies both at once. Pin: `ActivityPostTests.aPostOverAWaitingOneKeepsBoth`.
@@ -82,6 +82,15 @@ The PM's ruling (2026-12-24) is to build on `ToolCall` on three conditions. What
     - A call is refused as `busy` only by its own mailbox, which a post never touches, and the phone's pass runs beside its check for calls, not ahead of it. A post saves no `Alert`. Pin: `ActivityPostTests.aPostLeavesTheMailboxAndTheAlertAlone`.
     - A post's push is the calls' own subscription, so one that replaces a held call's push still has the phone read its mailbox.
     - Both spend the same few silent pushes an hour. If iOS throttles Topo because of posts, a call to a suspended phone is likelier to be still unclaimed at 6 seconds, and so to show its own alert. A new `Tracker` type would share that allowance too, since it is the app's and not a subscription's. The hub's spacing in #1136 is what limits it, and the device check makes a call straight after the burst to see.
+
+### A post nobody applied in time
+
+ActivityKit ends an activity after eight hours and takes it off the lock screen within four more, and the person can remove it sooner. If every push was dropped until then, the final state has nowhere to be drawn:
+
+- **Ended and still on the lock screen:** the phone's next pass finds the post, the tool refuses it as no activity running, and the post is marked with that. The lock screen keeps what it last showed, marked stale if it had an `until`.
+- **Gone from the phone:** the post is never read. The hub's next post, for any activity, deletes it once it is 12 hours old.
+
+Either way nothing is shown late or drawn on another activity, and the hub never said it was shown: its answer was that the post was saved and not taken. The final state is not lost with it where it matters, since the mind has it, and `topo notify` sends it as a visible notification, which does not depend on the activity.
 
 ### Why not the call the hub makes today
 
@@ -141,7 +150,7 @@ So a phone alone moves at most about twice an hour, as often as iOS grants the r
 |---|---|
 | On the screen | Applied in a second or two |
 | Suspended, a push or two an hour | Usually delivered, not guaranteed; iOS may hold it |
-| Suspended, a burst | Held or dropped; only the newest is kept, and it carries the latest state |
+| Suspended, a burst | Held or dropped; only the newest is kept, and if it is delivered the phone reads the latest state |
 | Ended by iOS for memory | Launched by the push, when it is delivered: the flag "causes the system to wake or launch an app that isn't currently running" ([shouldSendContentAvailable](https://developer.apple.com/documentation/cloudkit/cksubscription/notificationinfo-swift.class/shouldsendcontentavailable)). One the system was holding when it ended Topo is discarded |
 | Swiped away by the person | Nothing until Topo is opened |
 | Background App Refresh off, or Low Power Mode | Expect nothing until Topo is opened |
@@ -176,11 +185,13 @@ The recommendation is to build the record, measure it, and bring this to the own
 1. **#1135**, one PR: the post in TopoCore, the hub's `topo activity`, the phone's pass, `until` on the refresh, the help, and `docs/widgets.md`, `docs/hub.md` and `docs/cloudkit.md`.
 2. **#1136**, one PR on top of it: the watch request, the hub's watcher, and the phone's one fetch on the refresh.
 
-## Proof
+## What each slice must prove
 
-**The suites** hold everything in *Review Focus*, against the in-memory database and `FakeActivityHost`. No suite delivers a push or suspends an app.
+None of this exists yet: the tests named in *Review Focus* and under *What sharing the type does to calls* are written with the slice they belong to, and are its acceptance.
 
-**The simulator** shows a post applied with Topo on the screen. It is not evidence about delivery.
+**The suites** are to hold everything in *Review Focus*, against the in-memory database and `FakeActivityHost`. No suite delivers a push or suspends an app.
+
+**The simulator** is to show a post applied with Topo on the screen. It is not evidence about delivery.
 
 **The device check**, an issue of its own after the release, on a locked phone with Topo not swiped away:
 
