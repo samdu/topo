@@ -268,7 +268,7 @@ final class WidgetDocumentTests: XCTestCase {
          "families": {"systemSmall": {"kind": "vstack", "children": [
            {"kind": "text", "text": "kept"},
            {"kind": "button", "id": "go", "label": "Go", "action": {"kind": "open"}},
-           {"kind": "image", "name": "sky"}]}}}
+           {"kind": "image", "name": "sky", "width": 12, "height": 12}]}}}
         """#
         let reading = WidgetDocument.read(text, polled: true)
         XCTAssertTrue(reading.readable)

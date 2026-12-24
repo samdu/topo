@@ -2448,7 +2448,7 @@ final class WidgetReader {
         }
         guard !polled else {
             fields.note("kind", "is image, and a polled document has no images of its own, so it was dropped")
-            fields.skip(["name", "fit", "corner"])
+            fields.skip(["name", "fit", "corner", "width", "height"])
             return nil
         }
         guard let name = fields.string("name"), WidgetDocument.isName(name) else {

@@ -76,6 +76,14 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertEqual(lines, ["layout: systemSmall: the image photo (at 0.1) is left no room"])
     }
 
+    /// A sized image holds its box (#1070), so one wider than the family is said as the tree's, and
+    /// one that fits is not said, however little room is left. Mutant: the size not drawn.
+    func testASizedImageWiderThanTheFamilyIsSaid() async throws {
+        let lines = try await advice(Self.small(#"{"kind": "image", "name": "photo", "width": 300, "height": 12}"#))
+        XCTAssertEqual(lines, ["layout: systemSmall: the tree needs 300×12 pt and has 138×138 pt inside the widget's margins; what is past the widget's edge is cut off"])
+        same(try await advice(Self.small(Self.bar(126) + #", {"kind": "image", "name": "photo", "width": 12, "height": 12}"#, spacing: 0)), [])
+    }
+
     /// Mutant: every phone laid out at the reference phone's sizes.
     func testAPhoneIsLaidOutAtItsOwnSizes() async throws {
         let fits = Self.small(Self.bar(120))
@@ -370,6 +378,8 @@ final class WidgetFitTests: XCTestCase {
           {"kind": "hstack", "alignment": "firstTextBaseline", "children": [
             {"kind": "text", "text": "Big", "style": "largeTitle"}, {"kind": "text", "text": "small words that wrap a while", "style": "caption2"}]},
           {"kind": "image", "name": "photo"},
+          {"kind": "hstack", "alignment": "firstTextBaseline", "children": [
+            {"kind": "image", "name": "photo", "height": 12}, {"kind": "text", "text": "Arsenal"}]},
           {"kind": "text", "text": "London", "clock": "Europe/London", "format": "HH:mm"},
           {"kind": "text", "text": "A sentence far too long to sit on one line of a widget", "lines": 1}]}}}
         """#)

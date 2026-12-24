@@ -573,7 +573,7 @@ struct WidgetSlotEdits: Sendable {
     A shape is {"kind": "shape", "shape": "capsule"|"rectangle", "colour": …, "width": …, "height": …, "corner": …}
     (0.5 to 400 points a side, a rectangle's corner 0 to 32), a highlight rectangle unless it says. A side given
     is fixed, so one larger than the family pushes what is beside it off the widget (a small one has about 138
-    points across); one left out takes all the room there is, Topo's and an image's included.
+    points across); one left out takes all the room there is, Topo's and an unsized image's included.
     An image is {"kind": "image", "name": …, "fit": "fit"|"fill", "corner": …, "width": …, "height": …}. With a
     "width" or "height" (0.5 to 400 points) it is drawn that size and fixed, as a glyph is; one side alone keeps
     the picture's proportions (a 3:1 logo given "height": 12 is 36 × 12). In an hstack aligned firstTextBaseline
