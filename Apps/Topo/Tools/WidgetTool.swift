@@ -242,12 +242,12 @@ struct WidgetTool: Tool {
         let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
         let missing = WidgetPreview.missingImages(document, at: now, images: images)
         let phone = await drawing(store)
-        let (drawn, unfilled) = await MainActor.run { () -> (PreviewPictures, [WidgetFamilyName]) in
+        let (drawn, unfilled, watched) = await MainActor.run { () -> (PreviewPictures, [WidgetFamilyName], Bool) in
             let appearance = named ?? appearance()
             let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone, appearance: appearance,
                                                         images: images)
             let watch = WatchPreview.tiles(document, slot: slot, at: now, images: images)
-            return (PreviewPictures.draw(tiles + watch, on: canvas()), unfilled)
+            return (PreviewPictures.draw(tiles + watch, on: canvas()), unfilled, !watch.isEmpty)
         }
         await rendered()
         let paths: [String]
@@ -260,6 +260,7 @@ struct WidgetTool: Tool {
         if !unfilled.isEmpty {
             lines.append("not filled: " + unfilled.map(\.rawValue).joined(separator: ", ") + " (no tree of their own and no default)")
         }
+        if watched { lines.append(WatchPreview.unchecked) }
         if document.tree(for: .accessoryCorner, at: now) != nil { lines.append(WatchPreview.noCorner) }
         lines += drawn.missing
         lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }

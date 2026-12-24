@@ -61,7 +61,8 @@ final class ActivityPreviewTests: XCTestCase {
     }
 
     /// Mutants: the preview reading the document itself rather than through `ActivityTool.prepare`;
-    /// the state drawn as asked for rather than as fitted.
+    /// the state drawn as asked for rather than as fitted; `started` left as the moment of the call,
+    /// so a preview is let through where the start that follows is refused.
     func testPreviewsWhatStartWouldSend() async throws {
         let long = (0..<20).map { _ in (String(repeating: "語", count: 40), "waiting") }
         func words(_ count: Int) -> String {
@@ -86,21 +87,31 @@ final class ActivityPreviewTests: XCTestCase {
         // What a start refuses is refused in the same words, and nothing is drawn.
         let over = #"{"families": {"lockScreen": \#(words(40))}}"#
         let drawn = pictures
+        func bytes(_ text: String) throws -> Int { try XCTUnwrap(text.firstMatch(of: /is (\d+) bytes/).flatMap { Int($0.output.1) }, text) }
         for (slot, json) in [("over", over), ("bad", "not json"), ("bad", #"{"tint": "primary"}"#), ("Not A Slot", documents[0]),
                              ("poll", documents[1])] {
             let preview = await run(tool(), ["preview", slot, json])
             let start = await run(tool(), ["start", slot, json])
             XCTAssertTrue(start.text.hasPrefix("topo: "), start.text)
             XCTAssertEqual(preview.status, start.status, slot)
-            // The size said of one over the budget is a preview's own: its beginning is encoded at its longest.
+            // The size said of one over the budget is a preview's own: its beginning is encoded at
+            // its longest, where this clock's whole second is encoded at its shortest.
+            if slot == "over" {
+                func began(_ date: Date) -> Int {
+                    ActivityPayload.bytes(TopoActivityAttributes(slot: slot, poll: nil, started: date), ActivityState())
+                }
+                let longer = began(ActivityTool.longest(clock.date)) - began(clock.date)
+                XCTAssertGreaterThan(longer, 0)
+                XCTAssertEqual(try bytes(preview.text), try bytes(start.text) + longer)
+            }
             func words(_ text: String) -> String { text.replacing(/is \d+ bytes/, with: "is N bytes") }
             XCTAssertEqual(words(preview.text), words(start.text), slot)
         }
         XCTAssertEqual(pictures, drawn)
     }
 
-    /// A start's moment may encode longer than a preview's, so the preview is judged at the longest.
-    /// Mutant: `started` left as the moment of the call.
+    /// No start's moment encodes longer than the one a preview is judged with. Mutant: `longest`
+    /// giving back the date it was handed.
     func testAPreviewsStartIsEncodedAtItsLongest() {
         func bytes(_ date: Date) -> Int {
             ActivityPayload.bytes(TopoActivityAttributes(slot: "s", poll: nil, started: date), ActivityState())
@@ -219,7 +230,7 @@ final class ActivityPreviewTests: XCTestCase {
     /// preview's own that moves it.
     func testTilesAreThePresentation() throws {
         let text = #"{"kind": "hstack", "children": [{"kind": "text", "text": "Tea", "style": "headline"}, {"kind": "spacer"}, {"kind": "text", "text": "4"}]}"#
-        let state = Self.state(##"{"tint": "#204060", "families": {"lockScreen": \##(text), "small": \##(text), "islandExpanded": \##(text)}}"##)
+        let state = Self.state(##"{"tint": "#204060", "families": {"lockScreen": \##(text), "small": \##(text), "islandExpanded": \##(text), "islandMinimal": {"kind": "text", "text": "7"}, "islandCompactLeading": {"kind": "text", "text": "W"}}}"##)
         let tint = try XCTUnwrap(ActivityPresentation.tint(state))
         let tiles = Self.tiles(state).tiles
         XCTAssertEqual(tiles.map(\.surface), Self.surfaces)
@@ -238,6 +249,25 @@ final class ActivityPreviewTests: XCTestCase {
         }.environment(\.colorScheme, .dark)
         XCTAssertLessThanOrEqual(WidgetSnapshotTests.changed(try Self.pixels(tiles[4].view, tiles[4].size), try Self.pixels(cards, tiles[4].size)),
                                  WidgetSnapshotTests.changedTolerance)
+
+        // The expanded island under the camera's band, 16 points in from each side, and the minimal one.
+        func island(_ region: some View) -> some View {
+            region.frame(width: 376).padding(.top, 37).frame(width: 408, height: tiles[1].size.height, alignment: .top).background(.black)
+                .clipShape(RoundedRectangle(cornerRadius: ActivityPreview.expandedCorner, style: .continuous)).environment(\.colorScheme, .dark)
+        }
+        XCTAssertEqual(tiles[1].size.width, 408)
+        let expanded = try Self.pixels(tiles[1].view, tiles[1].size)
+        XCTAssertLessThanOrEqual(WidgetSnapshotTests.changed(expanded, try Self.pixels(island(ActivityPresentation(region: .islandExpanded, slot: "s", state: state)), tiles[1].size)),
+                                 WidgetSnapshotTests.changedTolerance)
+        XCTAssertGreaterThan(WidgetSnapshotTests.changed(expanded, try Self.pixels(island(ActivityRegionView(region: .islandExpanded, slot: "s", state: state)), tiles[1].size)),
+                             WidgetSnapshotTests.changedTolerance, "the presentation's inset is too little to be seen here")
+        func small(_ region: ActivityRegion) -> some View {
+            ActivityPresentation(region: region, slot: "s", state: state).frame(minWidth: 37, minHeight: 37)
+                .background(.black, in: Capsule()).environment(\.colorScheme, .dark)
+        }
+        let minimal = try Self.pixels(tiles[3].view, tiles[3].size)
+        XCTAssertLessThanOrEqual(WidgetSnapshotTests.changed(minimal, try Self.pixels(small(.islandMinimal), tiles[3].size)), WidgetSnapshotTests.changedTolerance)
+        XCTAssertGreaterThan(WidgetSnapshotTests.changed(minimal, try Self.pixels(small(.islandCompactLeading), tiles[3].size)), WidgetSnapshotTests.changedTolerance)
     }
 
     /// The compact pair stands either side of the camera, each region in its own place. Mutant: the
@@ -264,6 +294,10 @@ final class ActivityPreviewTests: XCTestCase {
         XCTAssertEqual(ActivityPreview.width(on: CGSize(width: 430, height: 932)), 408)
         XCTAssertEqual(ActivityPreview.width(on: CGSize(width: 852, height: 393)), 371)
         XCTAssertEqual(ActivityPreview.width(on: .zero), 371)
+        // Apple's iPadOS table.
+        for (screen, card) in [(CGSize(width: 1366, height: 1024), 500.0), (CGSize(width: 834, height: 1194), 425), (CGSize(width: 1024, height: 768), 425)] {
+            XCTAssertEqual(ActivityPreview.width(on: screen), card)
+        }
         let short = Self.state(#"{"families": {"lockScreen": {"kind": "text", "text": "x"}}}"#)
         let fits = Self.tiles(short)
         XCTAssertEqual(fits.tiles[0].size, CGSize(width: 408, height: 84))
@@ -272,7 +306,23 @@ final class ActivityPreviewTests: XCTestCase {
         XCTAssertTrue(Self.tiles(short, screen: CGSize(width: 402, height: 874)).tiles[0].approximate.contains { $0.contains("estimate") })
         let tall = Self.tiles(Self.state(#"{"families": {"lockScreen": {"kind": "shape", "shape": "rectangle", "height": 200}}}"#))
         XCTAssertEqual(tall.tiles[0].size.height, 160)
-        XCTAssertEqual(tall.advice, ["advice: layout: lockScreen: it needs 232 pt of height and has 160; the rest is cut off"])
+        XCTAssertEqual(tall.advice, ["advice: layout: lockScreen: it needs 232 pt of height and has 160; what does not fit is cut off or shortened"])
+
+        // Words offered too little height are shortened to fit, which is a loss all the same.
+        let words = Array(repeating: #"{"kind": "text", "style": "title2", "text": "\#(String(repeating: "wordy ", count: 9))"}"#, count: 6).joined(separator: ", ")
+        let wrapped = Self.tiles(Self.state(#"{"families": {"lockScreen": {"kind": "vstack", "children": [\#(words)]}, "islandExpanded": {"kind": "shape", "shape": "rectangle", "height": 107}}}"#))
+        XCTAssertEqual(wrapped.advice.count, 1, "\(wrapped.advice)")
+        XCTAssertTrue(wrapped.advice.first?.hasPrefix("advice: layout: lockScreen: ") == true, "\(wrapped.advice)")
+        // The expanded island has 107 points under the camera's band and above its lower margin.
+        XCTAssertEqual(wrapped.tiles[1].size.height, 160)
+        let over = Self.tiles(Self.state(##"{"families": {"lockScreen": {"kind": "text", "text": "x"}, "islandExpanded": {"kind": "shape", "shape": "rectangle", "height": 120, "colour": "#FF0000"}}}"##))
+        XCTAssertEqual(over.advice, ["advice: layout: islandExpanded: it needs 120 pt of height and has 107; what does not fit is cut off or shortened"])
+        // And what is said to be cut off is not in the picture.
+        let image = try XCTUnwrap(PreviewSheet.image(of: over.tiles[1].view.frame(width: 408, height: 160), scale: 1))
+        let bytes = PreviewSheet.pixels(image)
+        let red = (0..<image.height).filter { bytes[($0 * image.width + 204) * 4] > 200 }
+        XCTAssertEqual(red.first, 37)
+        XCTAssertEqual(red.last, 143)
     }
 
     /// Each caption says what its region is drawn from. Mutant: the region's own fallback order

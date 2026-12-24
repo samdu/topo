@@ -111,14 +111,14 @@ The images cover every region or family the document fills, plus the fallback a 
 
 | Surface | Size, points | Drawable | Source |
 |---|---|---|---|
-| Lock screen activity | 364 wide, its own height up to 160 | yes | width from `WidgetSnapshotTests` **(code)**; ceiling **(guess)** |
-| Island expanded | 364 wide, bottom region only, as the extension declares | yes, shape approximate | region **(code)**, size **(guess)** |
+| Lock screen activity | 408 wide on a 430-point screen and 371 on a 393-point one, its own height from 84 to 160 | yes | Apple's Live Activity specifications **(docs)** |
+| Island expanded | as the lock screen's, bottom region only, as the extension declares | yes, shape approximate | region **(code)**, size **(docs)** |
 | Island compact leading, trailing | each within 52.33 × 36.67 (a ceiling; 62.33 wide on a 430-pt phone), drawn as a pair either side of a black pill | yes, pill approximate | `ActivityRegionView.compactBound` **(code)** |
 | Island minimal | within 45 × 36.67 | yes | `minimalBound` **(code)** |
 | Watch small (Smart Stack) | 165 × 72.5 (41 mm), 184 × 80.5 (45 mm) | yes, approximate (below) | #971's `WatchRenderTests.sizes` **(code)** |
 | `systemSmall`, `systemMedium`, `systemLarge` | 170², 364 × 170, 364 × 382 | yes; on a 393-point phone medium drawn at about 73% and large at about 64% | `WidgetSnapshotTests.families` **(code)** |
 | `accessoryCircular`, `accessoryRectangular`, `accessoryInline` | 76², 172 × 76, 257 × 26 | yes, colour approximate | `WidgetSnapshotTests.families` **(code)** |
-| Watch `accessoryRectangular`, `accessoryCircular`, `accessoryInline` | per 41/45 mm | yes, approximate (below) | sizes **(guess)**, read from Apple's specifications in slice 3 |
+| Watch `accessoryRectangular`, `accessoryCircular`, `accessoryInline` | 171.5 × 73 and 193 × 82; 44.5² and 50²; a line, whose size Apple does not give; 41 and 45 mm in one picture | yes, approximate (below) | Apple's complication specifications **(docs)** |
 | Watch `accessoryCorner` | — | **no**: its curved label is the watch face's, so the image says "not drawable here" | **(code: a watch-only family)** |
 
 ## 3. Reuse: the same code, so they cannot drift

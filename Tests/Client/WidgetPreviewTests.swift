@@ -218,7 +218,7 @@ final class WidgetPreviewTests: XCTestCase {
         for (line, watch) in zip(lines.suffix(WatchPreview.families.count), WatchPreview.families) {
             XCTAssertTrue(line.contains("-demo-\(watch.surface)-") && line.contains("the default's tree"), line)
         }
-        XCTAssertTrue(reply.text.contains(WatchPreview.noCorner + "\n"), reply.text)
+        XCTAssertTrue(reply.text.contains(WatchPreview.unchecked + "\n" + WatchPreview.noCorner + "\n"), reply.text)
         // The answer tells the mind to show the pictures, not only Read them.
         XCTAssertEqual(reply.text.split(separator: "\n").last.map(String.init), WidgetTool.showThem, reply.text)
         for (line, family) in zip(lines, SurfacePresentation.families.map(WidgetFamilyName.init)) {

@@ -11,10 +11,12 @@ enum ActivityPreview {
     /// points on a 430-point screen and 371 on a 393-point one (Human Interface Guidelines, *Live
     /// Activities*, iOS dimensions).
     static let inset: CGFloat = 22
-    /// The widths of screen Apple's table lists; any other's is worked out the same way, and said to be.
-    static let listed: Set<CGFloat> = [430, 393]
-    /// The widest a card is drawn: Apple's figure for a pad.
+    /// The widths of screen, held upright, that Apple's tables list, the pads' among them; any
+    /// other's card is worked out from them, and said to be.
+    static let listed: Set<CGFloat> = [430, 393, 1024, 834, 810, 768]
+    /// The widest a card is drawn, Apple's figure for a pad, and for one 1024 points wide or more.
     static let widest: CGFloat = 425
+    static let widestOnLargePad: CGFloat = 500
     /// How tall the system lets the lock screen's card and the expanded island be.
     static let heights: ClosedRange<CGFloat> = 84...160
 
@@ -34,7 +36,7 @@ enum ActivityPreview {
     /// narrower of the two Apple lists.
     static func width(on screen: CGSize) -> CGFloat {
         let upright = min(screen.width, screen.height)
-        return min((upright > 0 ? upright : 393) - inset, widest)
+        return min((upright > 0 ? upright : 393) - inset, upright >= 1024 ? widestOnLargePad : widest)
     }
 
     /// The tiles for `state` as slot `slot` on `phone`, in the order the pictures are drawn, and
@@ -45,22 +47,28 @@ enum ActivityPreview {
         let tint = layout.tint?.color
         let width = width(on: phone.screen)
         let estimate = listed.contains(min(phone.screen.width, phone.screen.height))
-            ? [] : ["its width, an estimate: Apple's table does not list this phone"]
+            ? [] : ["its width, an estimate: Apple's table does not list this screen"]
         let material = tint == nil ? " and material" : ""
         var advice: [String] = []
 
         func region(_ region: ActivityRegion) -> ActivityPresentation { ActivityPresentation(region: region, slot: slot, state: state) }
-        /// How tall `region` is at `width` points wide, offered `room` points of height.
+        /// How tall `region` is at `width` points wide, offered `room` points of height. What it
+        /// needs is measured with its height left to it as well, since words offered too little
+        /// are shortened to fit and take no more than they are offered.
         func height(_ region: ActivityRegion, width: CGFloat, room: CGFloat) -> CGFloat {
-            let renderer = ImageRenderer(content: ActivityPresentation(region: region, slot: slot, state: state)
-                .frame(width: width).environment(\.dynamicTypeSize, phone.typeSize))
-            renderer.proposedSize = ProposedViewSize(width: width, height: room)
-            renderer.scale = 1
-            let needs = CGFloat(renderer.cgImage?.height ?? 0)
-            if needs > room + 1 {
-                advice.append("advice: layout: \(region.rawValue): it needs \(Int(needs)) pt of height and has \(Int(room)); the rest is cut off")
+            func measured(_ view: some View, _ height: CGFloat?) -> CGFloat {
+                let renderer = ImageRenderer(content: view.frame(width: width).environment(\.dynamicTypeSize, phone.typeSize))
+                renderer.proposedSize = ProposedViewSize(width: width, height: height)
+                renderer.scale = 1
+                return CGFloat(renderer.cgImage?.height ?? 0)
             }
-            return needs
+            let view = ActivityPresentation(region: region, slot: slot, state: state)
+            let takes = measured(view, room)
+            let needs = max(takes, measured(view.fixedSize(horizontal: false, vertical: true), nil))
+            if needs > room + 1 {
+                advice.append("advice: layout: \(region.rawValue): it needs \(Int(needs)) pt of height and has \(Int(room)); what does not fit is cut off or shortened")
+            }
+            return takes
         }
         func tile(_ surface: String, _ title: String, _ size: CGSize, _ regions: [ActivityRegion], _ appearance: PreviewSheet.Appearance,
                   approximate: [String], measure: String? = nil, _ view: @escaping (_ inked: Bool) -> some View) -> PreviewSheet.Tile {
@@ -91,7 +99,8 @@ enum ActivityPreview {
             tile("islandExpanded", "Dynamic Island, expanded", expanded, [.islandExpanded], .dark,
                  approximate: ["the island's shape and margins"] + estimate) { inked in
                 region(.islandExpanded).opacity(inked ? 1 : 0)
-                    .frame(width: inner)
+                    .frame(width: inner, height: expanded.height - band, alignment: .top)
+                    .clipped()
                     .padding(.top, islandHeight)
                     .frame(width: expanded.width, height: expanded.height, alignment: .top)
                     .background(.black)

@@ -274,7 +274,7 @@ struct ActivityTool: Tool {
         case .kept(let made): paths = made
         case .answered(let reply): return reply
         }
-        let lines = ["preview: \(slot): nothing was started; start with the same slot and document puts it live"]
+        let lines = ["preview: \(slot): nothing was started; start with the same slot and document puts it live, or update ID with the document where the slot already has one"]
             + drawn.lines(paths) + drawn.missing + advice
         let said = lines.joined(separator: "\n") + "\n" + Self.notes(prepared.notes)
             + PreviewPictures.closing.map { $0 + "\n" }.joined()

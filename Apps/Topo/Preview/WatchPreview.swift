@@ -72,6 +72,9 @@ struct WatchPreview {
         (.accessoryInline, "watchInline", "Watch, inline"),
     ]
 
+    /// Said beside the watch's pictures: the layout check reads the phone's families alone (`WidgetFit`).
+    static let unchecked = "not checked: the watch's families for what does not fit; look at their pictures"
+
     static let noCorner = "not drawn: accessoryCorner: its label curves round the watch face, which only the watch draws"
 
     /// The tiles of `document` on a watch face as slot `slot` at `now`, one a family it fills.
