@@ -374,8 +374,9 @@ is() {  # is <case> <got> <want>; appends $out, which lib.sh's does not
 }
 
 # listed <pattern> — whether a process of this Mac has it in its arguments. The listing is read
-# whole and counted, as the script's own `going` does: a grep that left at its first match ends
-# what writes to it with SIGPIPE, which pipefail reads as no match, so a wait on it never ends.
+# whole and counted, as the script's own `going` does: a grep that left at its first match can end
+# what writes to it with SIGPIPE, which pipefail reads as no match, and a wait on it then runs out
+# its bound with the process there.
 listed() { [ "$(ps -axww -o args= | grep -v grep | grep -c -e "$1")" -gt 0 ]; }
 
 # A documentation change: no suite, pushed, no status.
@@ -1737,6 +1738,7 @@ release "$work/host-two/second.hold"; wait "$second"; is "two on a host: the sec
 # run, and a process with that run's results in its arguments.
 printf 'ghost\nothers\n' > "$there/slots/1/run"
 perl -e 'sleep 600' "$there/logs/ghost" left & ghost=$!
+until_true listed "$there/logs/ghost " || fail "a suite left going on a host: it was never listed"
 # Its results, the oldest there of more than are kept: the runs below prune, and leave them.
 mkdir -p "$there/logs/ghost"; for n in 1 2 3 4 5 6; do mkdir -p "$there/logs/newer-$n"; done
 touch -t 199901010000 "$there/logs/ghost"
