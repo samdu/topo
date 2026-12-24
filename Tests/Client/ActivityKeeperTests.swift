@@ -193,10 +193,17 @@ final class ActivityKeeperTests: XCTestCase {
         let keeper = keeper(fetcher)
         let id = try start()
         keeper.keep(id)
-        await tick(); await tick(); await tick()
+        for round in 1...3 {
+            // The poll is back at its wait before the clock is moved, however many hops that took.
+            for _ in 0..<500 where clock.sleepers == 0 { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(clock.sleepers, 1, "the poll did not go on")
+            clock.advance(20)
+            for _ in 0..<500 where fetcher.fetched.count < round { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(fetcher.fetched.count, round)
+        }
+        await settle()
         XCTAssertEqual(host.updates, 0)
         XCTAssertEqual(host.ends.count, 0)
-        XCTAssertEqual(fetcher.fetched.count, 3, "and the poll goes on")
         keeper.forget(id)
     }
 
@@ -433,5 +440,8 @@ final class ActivityKeeperTests: XCTestCase {
         XCTAssertEqual(keeper.staleDate(until: until, polled: false), until)
         XCTAssertEqual(keeper.staleDate(until: nil, polled: true), clock.date.addingTimeInterval(60))
         XCTAssertEqual(keeper.staleDate(until: until, polled: true), until, "the earlier of the two")
+        let held = clock.date.addingTimeInterval(1000)
+        XCTAssertEqual(keeper.staleDate(until: nil, polled: true, held: held), held, "a poll does not bring forward what a post gave")
+        XCTAssertEqual(keeper.staleDate(until: until, polled: true, held: held), until)
     }
 }

@@ -194,6 +194,14 @@ struct RoutedRecordDatabase: ZoneDatabase {
     func query(_ query: RecordQuery) async throws -> [Record] { try await store().query(query) }
     func records(ofType type: String) async throws -> [Record] { try await store().records(ofType: type) }
     func delete(_ ids: [RecordID]) async throws { try await zone().delete(ids) }
+    func delete(_ ids: [RecordID], within seconds: TimeInterval) async throws {
+        // The wait for the route spends from the one bound, as `store()`'s does.
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        let zone = try await RoutedRecordDatabase(route: route, cloud: cloud, bound: seconds).zone()
+        let left = (deadline - .now) / .seconds(1)
+        guard left > 0 else { throw RecordDatabaseError.unavailable(underlying: BoundSpent()) }
+        try await zone.delete(ids, within: left)
+    }
     func changes(ofType type: String, since token: Data?) async throws -> RecordChanges {
         try await zone().changes(ofType: type, since: token)
     }
