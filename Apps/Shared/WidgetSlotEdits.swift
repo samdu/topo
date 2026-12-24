@@ -158,6 +158,38 @@ struct WidgetSlotEdits: Sendable {
         }
     }
 
+    /// A document's controls judged, a widget's or a Live Activity's: what to change in it and what
+    /// to say of it.
+    struct Runs {
+        /// The controls whose run was refused, to open Topo instead, and those to ask for unlock.
+        var opening: [String] = []
+        var unlocking: [String] = []
+        var notes: [String] = []
+        var unchecked: [String] = []
+        var unlocks: [String] = []
+
+        static func judge(_ controls: [String: WidgetControl], by judge: (WidgetControl) async -> WidgetRunVerdict) async -> Runs {
+            var runs = Runs()
+            for control in controls.values.sorted(by: { $0.id < $1.id }) {
+                var unlock = control.unlock ? (control.action.unlockReason ?? "the document asks for it") : nil
+                let verdict = await judge(control)
+                if let why = verdict.refused {
+                    runs.notes.append("\(control.id): its run \(why); it opens Topo instead")
+                    runs.opening.append(control.id)
+                    unlock = nil
+                } else {
+                    if let why = verdict.unchecked { runs.unchecked.append("unchecked: \(control.id): \(why)") }
+                    if let why = verdict.unlock {
+                        unlock = why
+                        runs.unlocking.append(control.id)
+                    }
+                }
+                if let unlock { runs.unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
+            }
+            return runs
+        }
+    }
+
     enum Judging {
         case judged(Judged)
         case answered(ToolReply)
@@ -179,27 +211,13 @@ struct WidgetSlotEdits: Sendable {
         }
         var document = reading.document
         var notes = reading.notes
-        var unchecked: [String] = []
-        var unlocks: [String] = []
         var advice = reading.advice.map { "advice: \($0)" }
         if let timeline = WidgetTimeline.advice(reading.document, now: Date()) { advice.append("advice: \(timeline)") }
-        for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
-            var unlock = control.unlock ? (control.action.unlockReason ?? "the document asks for it") : nil
-            let verdict = await judge(control)
-            if let why = verdict.refused {
-                notes.append("\(control.id): its run \(why); it opens Topo instead")
-                document.setAction(.open, ofControl: control.id)
-                unlock = nil
-            } else {
-                if let why = verdict.unchecked { unchecked.append("unchecked: \(control.id): \(why)") }
-                if let why = verdict.unlock {
-                    unlock = why
-                    document.setUnlock(ofControl: control.id)
-                }
-            }
-            if let unlock { unlocks.append("unlock: \(control.id): \(unlock); a tap on a locked phone asks for Face ID or the passcode first") }
-        }
-        var judged = Judged(document: document, notes: notes, unchecked: unchecked, advice: advice, unlocks: unlocks)
+        let runs = await Runs.judge(document.controls, by: judge)
+        notes += runs.notes
+        for id in runs.opening { document.setAction(.open, ofControl: id) }
+        for id in runs.unlocking { document.setUnlock(ofControl: id) }
+        var judged = Judged(document: document, notes: notes, unchecked: runs.unchecked, advice: advice, unlocks: runs.unlocks)
         switch layout {
         case .check(let check):
             if let found = await check(document, slot) { judged.take(found) } else { judged.layout = ["unchecked: layout: \(Self.unlaid)"] }

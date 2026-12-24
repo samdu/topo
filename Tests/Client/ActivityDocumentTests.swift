@@ -4,7 +4,7 @@ import XCTest
 @testable import Topo
 
 /// Review Focus 2, 7 and 9: the activity's document read field by field, the payload budget judged
-/// over the attributes and the state together, and no control or image in a region.
+/// over the attributes and the state together, and no control but a button, and no image, in a region.
 final class ActivityDocumentTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_793_580_000)
     private var attributes: TopoActivityAttributes { TopoActivityAttributes(slot: "job", poll: nil, started: now) }
@@ -34,7 +34,7 @@ final class ActivityDocumentTests: XCTestCase {
         XCTAssertTrue(reading.notes.contains { $0.hasPrefix("families.systemSmall ") && $0.contains("not a region") })
     }
 
-    func testControlsAndImagesRefused() throws {
+    func testControlsButButtonsAndImagesRefused() throws {
         let reading = read("""
         {"families": {"lockScreen": {"kind": "vstack", "children": [
             {"kind": "text", "text": "kept"},
@@ -45,8 +45,8 @@ final class ActivityDocumentTests: XCTestCase {
         """)
         XCTAssertTrue(reading.readable)
         guard case .stack(let stack)? = reading.document.regions[.lockScreen] else { return XCTFail("no lock screen tree") }
-        XCTAssertEqual(stack.children.count, 1, "the text alone is kept")
-        XCTAssertEqual(reading.notes.filter { $0.contains("draws no control") }.count, 3)
+        XCTAssertEqual(stack.children.count, 2, "the text and the button are kept")
+        XCTAssertEqual(reading.notes.filter { $0.contains("draws no control") }.count, 2)
         XCTAssertEqual(reading.notes.filter { $0.contains("has no images") }.count, 1)
         // Nothing of a refused control is noted twice as an unknown field.
         XCTAssertFalse(reading.notes.contains { $0.contains("is not a field of this node") }, "\(reading.notes)")

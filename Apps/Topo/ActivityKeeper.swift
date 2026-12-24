@@ -11,6 +11,8 @@ struct ActivityRecord: Equatable, Sendable {
     var state: ActivityState
     /// Ended by the app or the person, and still shown until the system takes it down.
     var ended: Bool
+    /// When its content goes stale, as last sent.
+    var stale: Date?
 }
 
 /// What a start or an update hands the system: the state, when it goes stale, how prominent.
@@ -60,7 +62,8 @@ final class ActivityKitHost: ActivityHost {
     func running() -> [ActivityRecord] {
         Activity<TopoActivityAttributes>.activities.map { activity in
             ActivityRecord(id: activity.id, attributes: activity.attributes, state: activity.content.state,
-                           ended: activity.activityState == .ended || activity.activityState == .dismissed)
+                           ended: activity.activityState == .ended || activity.activityState == .dismissed,
+                           stale: activity.content.staleDate)
         }
     }
 
@@ -234,6 +237,23 @@ final class ActivityKeeper {
     func end(_ id: String, _ state: ActivityState?, dismissal: ActivityDismissal) async -> Bool {
         if dismissal == .now { takenDown.insert(id) }
         return await host.end(id, state, dismissal: dismissal)
+    }
+
+    /// Draws the failure mark on the buttons of the activity running in `slot` whose last tap failed
+    /// (`failed`, asked for the revision its buttons are at) and takes it off the rest. Its stale
+    /// date stands, since a tap brings nothing newer to draw; a mark there is no room for is left out.
+    func mark(slot: String, failed: (Int) -> Set<String>) async {
+        let epoch = login.epoch
+        for id in host.running().filter({ $0.attributes.slot == slot && !$0.ended }).map(\.id) {
+            await changing(id) { record in
+                guard epoch.isCurrent, let revision = record.state.revision else { return }
+                var state = record.state
+                let marked = failed(revision).sorted()
+                state.failed = marked.isEmpty ? nil : marked
+                guard state != record.state, ActivityPayload.bytes(record.attributes, state) <= ActivityDocument.payloadLimit else { return }
+                await host.update(id, ActivityNotice(state: state, stale: record.stale, relevance: state.relevance))
+            }
+        }
     }
 
     private func enter() async {

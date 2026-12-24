@@ -11,6 +11,10 @@ struct ActivityTool: Tool {
     var keeper: @MainActor @Sendable () -> ActivityKeeper
     var fetcher: TrackerFetcher = URLTrackerFetcher()
     var now: @Sendable () -> Date = { Date() }
+    /// Judges each button's `run`, as a widget's is judged.
+    var judge = WidgetRunJudge()
+    /// Where what the buttons do is kept for their taps (`ActivitySlot`).
+    var store: @Sendable () -> SurfaceStore? = { SurfaceStore.shared() }
     /// Awaited by a start, an update or an end before it goes to the main actor: a test parks the
     /// call there.
     var parked: @Sendable () async -> Void = {}
@@ -28,7 +32,8 @@ struct ActivityTool: Tool {
                                                  lock screen a while, now takes it off, DATE (ISO 8601) at that time
                                                  or four hours after the end, whichever is sooner;
                                                  one ended and still shown is taken down with now or DATE and no document
-        topo activity example                    a tracker and a countdown: the quickest way to the shape
+        topo activity taps [SLOT]                the last taps on an activity's buttons: time, slot, button, revision, kind, status
+        topo activity example                    a tracker, a countdown and a button: the quickest way to the shape
 
         A SLOT is [a-z0-9-], at most 32 characters, one activity a slot. The document is an object with any of:
           "tracker": the decisions pane's progress tracker JSON (title, steps[label, state, note], current, eta…),
@@ -46,7 +51,13 @@ struct ActivityTool: Tool {
                      next comes to the screen, and reads stale past it meanwhile;
           "tint": a Theme token or #RRGGBB, the activity's background;  "relevance": 0–100, its order.
         Every region shows on a locked phone and on the watch: put nothing private in one.
-        No control and no image in an activity.
+        Buttons go in lockScreen and islandExpanded only, at most \(WidgetDocument.controlLimit) a region, as topo widget's:
+          {"kind": "button", "id": "stop", "label": "Stop", "action": …}, the action a turn ("say", sent as
+          activity SLOT: …), open, a run of any topo call with no turn, a request or a url; topo help widget has
+          each one's fields and what asks for Face ID or the passcode on a locked phone. A button that ends or
+          updates its own activity names the ID start prints, so give it in an update after the start.
+          An update that changes what a button does makes a tap on the old drawing do nothing (stale in taps).
+        No toggle, link or image in an activity, and the watch draws no button.
         Budgets: \(ActivityDocument.payloadLimit) bytes for the state with the attributes (a long tracker keeps its steps and
         loses their labels), text \(WidgetDocument.accessoryTextLimit) characters, \(WidgetDocument.nodeLimit) nodes.
         An activity starts only while Topo is on the screen (status 1 otherwise); the system caps how many run,
@@ -59,6 +70,9 @@ struct ActivityTool: Tool {
         case (nil, _):
             guard let login = Self.callLogin() else { return Self.noLogin }
             return await list(login: login)
+        case ("taps", 1...2):
+            guard let login = Self.callLogin() else { return Self.noLogin }
+            return await taps(arguments.dropFirst().first, login: login)
         case ("example", 1):
             return .ok(Self.example(now: now()) + "\n")
         case ("start", 3):
@@ -74,7 +88,7 @@ struct ActivityTool: Tool {
             await parked()
             return await end(Array(arguments.dropFirst()), login: login)
         default:
-            return .usage("topo: activity takes nothing, start, update, end or example\n\n\(usage)\n")
+            return .usage("topo: activity takes nothing, start, update, end, taps or example\n\n\(usage)\n")
         }
     }
 
@@ -115,6 +129,54 @@ struct ActivityTool: Tool {
         return .ok(lines.joined(separator: "\n") + "\n")
     }
 
+    /// The taps kept of the activities' buttons, as `topo widget taps` lists the widgets'.
+    @MainActor
+    private func taps(_ slot: String?, login: LoginLife.Epoch) -> ToolReply {
+        guard login.isCurrent else { return Self.loginEnded }
+        let lines = (store()?.taps() ?? []).compactMap { tap -> String? in
+            guard let activity = ActivitySlot.slot(stored: tap.slot), slot == nil || slot == activity else { return nil }
+            return PhoneTool.line([ToolDates.write(tap.time), activity, tap.id, "revision \(tap.revision)", tap.kind, tap.status]
+                                  + (tap.code.map { ["HTTP \($0)"] } ?? []))
+        }
+        return .ok(PhoneTool.lines(lines, none: "no taps"))
+    }
+
+    // MARK: Buttons
+
+    /// The document with each button's `run` judged as a widget's is (`WidgetSlotEdits.Runs`): a
+    /// refused one opens Topo, with a note, and one that sets a lock's or a door's target asks for
+    /// unlock. `said` is what is no refusal: the runs left unchecked, and which buttons ask.
+    private func judged(_ document: ActivityDocument) async -> (document: ActivityDocument, notes: [String], said: [String]) {
+        var document = document
+        let runs = await WidgetSlotEdits.Runs.judge(document.layout.buttons) { await judge.judge($0) }
+        for id in runs.opening { document.regions = document.regions.mapValues { $0.settingAction(.open, ofControl: id) } }
+        for id in runs.unlocking { document.regions = document.regions.mapValues { $0.settingUnlock(ofControl: id) } }
+        return (document, runs.notes, runs.unchecked + runs.unlocks)
+    }
+
+    /// `state` with what its buttons do kept for their taps, under the revision it then carries, or
+    /// nil when they could not be kept. Called as the last step before the host is asked, with no
+    /// hop between, so no tap finds one without the other. `document` is what the call carried: an
+    /// update with no `families` leaves the buttons and their revision standing.
+    @MainActor
+    private func keeping(_ state: ActivityState, of document: ActivityDocument, slot: String, starting: Bool) -> ActivityState? {
+        guard starting || document.familiesGiven else { return state }
+        var state = state
+        guard let taps = state.layout.map(ActivityLayout.read)?.taps else {
+            state.revision = nil
+            state.failed = nil
+            return state
+        }
+        guard let revision = try? store()?.writeButtons(taps, activity: slot, starting: starting) else { return nil }
+        if state.revision != revision { state.failed = nil }
+        state.revision = revision
+        return state
+    }
+
+    private static func unkept(_ outcome: String) -> ToolReply {
+        .failed("topo: what the buttons do could not be kept on the phone, so a tap would do nothing; \(outcome)\n")
+    }
+
     // MARK: Starting
 
     @MainActor
@@ -149,12 +211,16 @@ struct ActivityTool: Tool {
         case .ready(let ready): prepared = ready
         }
         let notes = prepared.notes
-        let notice = keeper.notice(prepared.state, polled: prepared.attributes.poll != nil)
+        try? store()?.removeButtons(except: Set(host().running().map(\.attributes.slot)))
+        guard let state = keeping(prepared.state, of: prepared.document, slot: slot, starting: true) else {
+            return Self.unkept("nothing started")
+        }
+        let notice = keeper.notice(state, polled: prepared.attributes.poll != nil)
         let started = Result { try host().start(prepared.attributes, notice) }
         switch started {
         case .success(let id):
             keeper.keep(id)
-            let text = "started \(id) for slot \(slot)\n" + Self.notes(notes)
+            let text = "started \(id) for slot \(slot)\n" + Self.notes(notes) + Self.lines(prepared.said)
             return notes.isEmpty ? .ok(text) : .refused(text)
         case .failure(let error):
             return Self.refused(error)
@@ -175,6 +241,9 @@ struct ActivityTool: Tool {
         /// The state as fitted, which is what is sent and drawn.
         let state: ActivityState
         let notes: [String]
+        /// The document the state is of, its buttons judged, and what was said of them.
+        let document: ActivityDocument
+        let said: [String]
     }
 
     @MainActor
@@ -183,8 +252,11 @@ struct ActivityTool: Tool {
         guard case .read = reading.state else {
             return .answered(.usage("topo: the document " + Self.why(reading.state) + "\n" + Self.notes(reading.notes)))
         }
-        var notes = reading.notes
-        let document = reading.document
+        let (document, refused, said) = await judged(reading.document)
+        guard login.isCurrent else {
+            return .answered(.failed("topo: the login has ended; nothing started\n"))
+        }
+        var notes = reading.notes + refused
         var tracker = document.tracker
         // A poll is fetched at the start whatever else the document carries, and what it answers
         // is the tracker drawn: it is what every later round draws too.
@@ -212,7 +284,7 @@ struct ActivityTool: Tool {
             return .answered(Self.overBudget(fitted.note, notes, "nothing started"))
         }
         if let note = fitted.note { notes.append(note) }
-        return .ready(Prepared(attributes: attributes, state: state, notes: notes))
+        return .ready(Prepared(attributes: attributes, state: state, notes: notes, document: document, said: said))
     }
 
     // MARK: Updating
@@ -223,28 +295,32 @@ struct ActivityTool: Tool {
         guard case .read = reading.state else {
             return .usage("topo: the document " + Self.why(reading.state) + "\n" + Self.notes(reading.notes))
         }
-        var notes = reading.notes
-        if reading.document.poll != nil { notes.append(Self.pollStands) }
+        let (document, refused, said) = await judged(reading.document)
+        var notes = reading.notes + refused
+        if document.poll != nil { notes.append(Self.pollStands) }
         let keeper = keeper()
         guard login.isCurrent else { return Self.loginEnded }
         let epoch = login
         // Merged over the state the host holds when the gate opens, not as it was before the
         // wait, so a poll's round that passed first keeps its card.
         let reply = await keeper.changing(id) { record -> ToolReply in
-            let asked = ActivityState(reading.document, tracker: reading.document.tracker, over: record.state)
+            let asked = ActivityState(document, tracker: document.tracker, over: record.state)
             let fitted = ActivityPayload.fit(asked, with: record.attributes)
-            guard let state = fitted.state else {
+            guard let fit = fitted.state else {
                 return Self.overBudget(fitted.note, notes, "nothing changed")
             }
             if let note = fitted.note { notes.append(note) }
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the update waited; nothing changed\n") }
+            guard let state = keeping(fit, of: document, slot: record.attributes.slot, starting: false) else {
+                return Self.unkept("nothing changed")
+            }
             keeper.touch(id)
             let updated = await host().update(id, keeper.notice(state, polled: record.attributes.poll != nil))
             guard updated else { return .failed("topo: no activity \(id) running\n") }
             // Kept only while the login that updated it stands: after an `endAll` nothing is restarted.
             if epoch.isCurrent { keeper.keep(id) }
-            let text = "updated \(id)\n" + Self.notes(notes)
+            let text = "updated \(id)\n" + Self.notes(notes) + Self.lines(said)
             return notes.isEmpty ? .ok(text) : .refused(text)
         }
         return reply ?? .failed("topo: no activity \(id) running\n")
@@ -272,17 +348,18 @@ struct ActivityTool: Tool {
             rest.removeSubrange(flag...(flag + 1))
         }
         guard rest.count <= 1 else { return .usage("topo: end takes an id, --dismiss and at most one document\n") }
-        var reading: ActivityDocument.Reading?
+        var last: (document: ActivityDocument, notes: [String], said: [String])?
         if let json = rest.first {
             let read = ActivityDocument.read(json, now: now(), update: true)
             guard case .read = read.state else {
                 return .usage("topo: the document " + Self.why(read.state) + "\n" + Self.notes(read.notes))
             }
-            reading = read
+            let (document, refused, said) = await judged(read.document)
+            last = (document, read.notes + refused, said)
         }
         // One ended and still shown can be taken down with `--dismiss now` or a date, and nothing
         // else: a last document or the default dismissal is for one still running.
-        let takesDown = reading == nil && dismissal != .standard
+        let takesDown = last == nil && dismissal != .standard
         let keeper = keeper()
         guard login.isCurrent else { return Self.loginEnded }
         let epoch = login
@@ -290,10 +367,10 @@ struct ActivityTool: Tool {
         // one ended, and no second end is sent.
         let reply = await keeper.changing(id, ended: takesDown) { record -> ToolReply in
             var state: ActivityState?
-            var notes = reading?.notes ?? []
-            if let reading {
-                if reading.document.poll != nil { notes.append(Self.pollStands) }
-                let asked = ActivityState(reading.document, tracker: reading.document.tracker, over: record.state)
+            var notes = last?.notes ?? []
+            if let document = last?.document {
+                if document.poll != nil { notes.append(Self.pollStands) }
+                let asked = ActivityState(document, tracker: document.tracker, over: record.state)
                 let fitted = ActivityPayload.fit(asked, with: record.attributes)
                 guard let fit = fitted.state else {
                     return Self.overBudget(fitted.note, notes, "nothing ended")
@@ -303,6 +380,12 @@ struct ActivityTool: Tool {
             }
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the end waited; the sign-out ends it\n") }
+            if let document = last?.document, let fit = state {
+                guard let kept = keeping(fit, of: document, slot: record.attributes.slot, starting: false) else {
+                    return Self.unkept("nothing ended")
+                }
+                state = kept
+            }
             keeper.forget(id)
             guard await keeper.end(id, state, dismissal: dismissal) else { return .failed("topo: no activity \(id) running\n") }
             let said: String
@@ -311,7 +394,7 @@ struct ActivityTool: Tool {
             case (true, _): said = "took down \(id)\n"
             default: said = "ended \(id)\n"
             }
-            let text = said + Self.notes(notes)
+            let text = said + Self.notes(notes) + Self.lines(last?.said ?? [])
             return notes.isEmpty ? .ok(text) : .refused(text)
         }
         return reply ?? .failed("topo: no activity \(id) running\n")
@@ -348,6 +431,8 @@ struct ActivityTool: Tool {
         notes.isEmpty ? "" : notes.map { "note: \($0)\n" }.joined()
     }
 
+    private static func lines(_ said: [String]) -> String { said.map { $0 + "\n" }.joined() }
+
     static func example(now: Date) -> String {
         examples(now: now).map { "\($0.label):\n\($0.json)" }.joined(separator: "\n")
     }
@@ -370,12 +455,15 @@ struct ActivityTool: Tool {
             {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 28, "colour": "primary"},
             {"kind": "vstack", "alignment": "leading", "children": [
               {"kind": "text", "text": "Tea", "style": "headline"},
-              {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "title2", "design": "rounded"}]}]},
-          "islandExpanded": {"kind": "text", "text": "Tea", "date": "\(soon)", "dateStyle": "timer", "style": "title3"},
+              {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "title2", "design": "rounded"}]},
+            {"kind": "button", "id": "poured", "label": "Poured", "action": {"kind": "turn", "say": "the tea is poured"}}]},
+          "islandExpanded": {"kind": "hstack", "children": [
+            {"kind": "text", "text": "Tea", "date": "\(soon)", "dateStyle": "timer", "style": "title3"},
+            {"kind": "button", "id": "poured", "label": "Poured", "action": {"kind": "turn", "say": "the tea is poured"}}]},
           "islandCompactLeading": {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 14, "colour": "primary"},
           "islandCompactTrailing": {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "caption"},
           "islandMinimal": {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 14, "colour": "primary"}}}
         """
-        return [("a tracker given whole", tracker), ("a tracker polled from the pane", polled), ("a countdown, which needs no update and makes no sound (topo timer sounds)", timer)]
+        return [("a tracker given whole", tracker), ("a tracker polled from the pane", polled), ("a countdown with a button, which needs no update and makes no sound (topo timer sounds)", timer)]
     }
 }

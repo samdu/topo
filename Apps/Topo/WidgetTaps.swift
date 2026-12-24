@@ -123,8 +123,9 @@ private struct Tapped {
                           turn: { document.turn(slot: control, turningOn: $0) },
                           reload: { $0.reloadControls(kind: document.kind.controlKind) })
         }
+        // An activity's buttons are a widget's document under its own name (`ActivitySlot`).
         guard let document = read(store, slot) else { return nil }
-        let reload: @MainActor (SurfaceReloader) -> Void = { $0.reload() }
+        let reload: @MainActor (SurfaceReloader) -> Void = { reloadGone($0, slot: slot) }
         guard let control = document.controls[id] else {
             return Tapped(revision: document.revision, isControl: false, isToggle: false, on: false, argv: { _ in nil },
                           turn: { _ in document.turn(slot: slot, control: id, turningOn: nil) }, reload: reload)
@@ -141,12 +142,13 @@ private struct Tapped {
         return URL(string: text)
     }
 
-    /// What a slot that holds nothing now shows is drawn again.
+    /// What a slot that holds nothing now shows is drawn again. An activity is drawn from its own
+    /// state, which no reload reads (`WidgetActions.redraw`).
     @MainActor
     static func reloadGone(_ reloader: SurfaceReloader, slot: String) {
         if let control = ControlSlot.slot(stored: slot), let kind = ControlSlot.kind(of: control) {
             reloader.reloadControls(kind: kind.controlKind)
-        } else {
+        } else if ActivitySlot.slot(stored: slot) == nil {
             reloader.reload()
         }
     }
@@ -281,6 +283,12 @@ final class WidgetActions {
     let read: @MainActor (SurfaceStore, String) -> WidgetDocument?
     /// The slot's record owed the toggle's state (slot, control), laid on the record as it is.
     let changed: @MainActor (String, String) -> Void
+    /// Marks the buttons whose last tap failed on the Live Activity in a slot, which a reload does
+    /// not draw again: awaited by the tap, since the process may be suspended once its intent ends.
+    let redraw: @MainActor (String) async -> Void
+    /// The login a run is made under: what its call carries, as a call from the guest carries its
+    /// launch's (`ToolCall.context`), so a button can run a tool that asks for one.
+    private let login: LoginLife
     /// Each control's last run, which its next waits on, so a control's effects land in the
     /// order its taps were handled.
     private var chains: [String: Task<Bool, Never>] = [:]
@@ -308,6 +316,10 @@ final class WidgetActions {
          askLocal: @escaping @MainActor (URL) -> Void = { url in
              if LocalNetworkAccess.shared.state == .notAsked { LocalNetworkAccess.shared.ask(for: url) }
          },
+         redraw: @escaping @MainActor (String) async -> Void = { slot in
+             guard let store = SurfaceStore.shared() else { return }
+             await ActivityKeeper.shared.mark(slot: slot) { store.failed(slot: ActivitySlot.stored(slot), revision: $0) }
+         },
          login: LoginLife = .shared) {
         self.table = table
         self.unlockedTable = unlocked ?? table
@@ -318,6 +330,8 @@ final class WidgetActions {
         self.perform = perform
         self.read = read
         self.changed = changed
+        self.redraw = redraw
+        self.login = login
         login.onEnd { [weak self] in self?.cancelAll() }
     }
 
@@ -438,6 +452,8 @@ final class WidgetActions {
         // In the background no permission is asked for: one never asked makes the call do nothing,
         // and the tap is made again in front.
         let unasked = inFront ? nil : Unasked()
+        // The revision found above is this login's, since its end takes every document away.
+        let epoch = login.epoch
         let task = Task { @MainActor () -> Bool in
             _ = await previous?.value
             let status: Int32
@@ -448,7 +464,9 @@ final class WidgetActions {
                 if let url = URL(string: form.url), LocalNetworkAccess.mayBeLocal(url) { askLocal(url) }
             } else {
                 status = await PermissionBroker.$unasked.withValue(unasked) {
-                    await ToolService.bounded(argv ?? [], table: table, until: .now + bound, bound: bound).status
+                    await ToolCall.$context.withValue(epoch) {
+                        await ToolService.bounded(argv ?? [], table: table, until: .now + bound, bound: bound).status
+                    }
                 }
             }
             let deferred = unasked?.isEmpty == false
@@ -491,6 +509,7 @@ final class WidgetActions {
             baseline = baseline.filter { !$0.key.hasPrefix(key + "/") }
             latest[key] = nil
         }
+        if let activity = ActivitySlot.slot(stored: slot) { await redraw(activity) }
         return again ? .again : .background
     }
 }

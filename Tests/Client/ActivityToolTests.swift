@@ -619,7 +619,7 @@ final class ActivityToolTests: XCTestCase {
 
     func testHelpSaysWhatItCannotDo() {
         let usage = tool.usage
-        for phrase in ["never while it is suspended", "locked phone", "No control and no image", "only while Topo is on the screen", "Settings"] {
+        for phrase in ["never while it is suspended", "locked phone", "No toggle, link or image", "Buttons go in lockScreen and islandExpanded only", "only while Topo is on the screen", "Settings"] {
             XCTAssertTrue(usage.contains(phrase), phrase)
         }
     }
