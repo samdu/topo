@@ -70,6 +70,9 @@ struct WidgetContext: Sendable {
     /// Each text style's size in points, for a preview of the watch's drawing on the phone, whose
     /// styles are other sizes; nil, everywhere else, is the system's own.
     var textSizes: [WidgetNode.Text.Style: CGFloat]?
+    /// How wide a circular gauge is drawn here and how wide the watch's face has it, for the same
+    /// preview: the system draws one at a size of its own, whatever room it is given.
+    var gaugeWidths: (here: CGFloat, watch: CGFloat)?
 
     #if os(watchOS)
     static let onWatch = true
@@ -319,8 +322,8 @@ struct WidgetNodeView: View {
         }
         switch gauge.style {
         case .linear: base.gaugeStyle(.linearCapacity).tint(tint)
-        case .circular: base.gaugeStyle(.accessoryCircular).tint(tint).scaledToFit().layoutPriority(-1)
-        case .circularCapacity: base.gaugeStyle(.accessoryCircularCapacity).tint(tint).scaledToFit().layoutPriority(-1)
+        case .circular: base.gaugeStyle(.accessoryCircular).tint(tint).scaledToFit().modifier(GaugeWidth(widths: context.gaugeWidths)).layoutPriority(-1)
+        case .circularCapacity: base.gaugeStyle(.accessoryCircularCapacity).tint(tint).scaledToFit().modifier(GaugeWidth(widths: context.gaugeWidths)).layoutPriority(-1)
         }
     }
 
@@ -511,6 +514,19 @@ struct Accentable: ViewModifier {
 
     func body(content: Content) -> some View {
         if on { content.widgetAccentable() } else { content }
+    }
+}
+
+/// A circular gauge drawn at a watch's width in a preview, and untouched otherwise.
+private struct GaugeWidth: ViewModifier {
+    let widths: (here: CGFloat, watch: CGFloat)?
+
+    func body(content: Content) -> some View {
+        if let widths, widths.here > 0 {
+            content.scaleEffect(widths.watch / widths.here).frame(width: widths.watch, height: widths.watch)
+        } else {
+            content
+        }
     }
 }
 

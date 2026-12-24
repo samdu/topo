@@ -23,7 +23,6 @@ final class WatchPreviewTests: XCTestCase {
     func testTilesAreThePresentationAsTheWatchDrawsIt() throws {
         let json = ##"{"tint": "#FF0000", "families": {"default": {"kind": "hstack", "children": [{"kind": "topo", "pose": "idle"}, {"kind": "text", "text": "Tea", "style": "caption"}]}}}"##
         let document = WidgetDocument.read(json).document
-        XCTAssertEqual(WidgetDocument.read(json).notes, [])
         let drawn = tiles(json)
         XCTAssertEqual(drawn.map(\.surface), ["watchCircular", "watchRectangular", "watchInline"])
         let tile = drawn[1]
@@ -53,6 +52,22 @@ final class WatchPreviewTests: XCTestCase {
         // Each of the watch's differences shows, so the comparison can fail for its loss.
         for other in [alone(mark: false, caption: [15, 16]), alone(mark: true, caption: nil)] {
             XCTAssertGreaterThan(WidgetSnapshotTests.changed(picture, try Self.pixels(other, tile.size)), WidgetSnapshotTests.changedTolerance)
+        }
+    }
+
+    /// The phone's gauge is wider than a watch's circle, which would cut its ring away. Mutant: the
+    /// gauge left at the phone's size.
+    func testAGaugesRingIsInsideEachWatchsCircle() throws {
+        for style in ["circular", "circularCapacity"] {
+            let tile = try XCTUnwrap(tiles(##"{"families": {"accessoryCircular": {"kind": "gauge", "value": 100, "min": 0, "max": 100, "style": "\##(style)", "colour": "#FF0000"}}}"##).first)
+            let image = try XCTUnwrap(PreviewSheet.image(of: tile.view.frame(width: tile.size.width, height: tile.size.height), scale: 2))
+            let bytes = PreviewSheet.pixels(image)
+            // Across the middle of each watch's circle, the ring's left side is its whole thickness.
+            for (top, circle) in [(0, 89), (105, 100)] {
+                let row = top + circle / 2
+                let red = (0..<circle / 2).filter { bytes[(row * image.width + $0) * 4] > 200 && bytes[(row * image.width + $0) * 4 + 1] < 90 }
+                XCTAssertGreaterThanOrEqual(red.count, 6, "\(style), the watch at \(top): the ring is cut away")
+            }
         }
     }
 

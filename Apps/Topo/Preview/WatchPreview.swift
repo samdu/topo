@@ -75,30 +75,35 @@ struct WatchPreview {
     static let noCorner = "not drawn: accessoryCorner: its label curves round the watch face, which only the watch draws"
 
     /// The tiles of `document` on a watch face as slot `slot` at `now`, one a family it fills.
-    static func tiles(_ document: WidgetDocument, slot: String, at now: Date, images: (String) -> Data?) -> [PreviewSheet.Tile] {
+    @MainActor static func tiles(_ document: WidgetDocument, slot: String, at now: Date, images: (String) -> Data?) -> [PreviewSheet.Tile] {
         families.compactMap { family, name, title in
             guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: now, images: images),
                   case .drawn(let node, _, _, _) = surface else { return nil }
             var what = ["drawn in full colour; the face may tint it"]
             if family == .accessoryInline { what.append("its width and font, which each face sets") }
             what += WidgetPreview.moving(node)
-            var controlled = false
-            node.walk { if case .control = $0 { controlled = true } }
+            var controlled = false, gauged = false
+            node.walk { each in
+                if case .control = each { controlled = true }
+                if case .gauge(let gauge) = each, gauge.style != .linear { gauged = true }
+            }
+            let gauge = gauged ? gaugeWidth : nil
+            if gauged { what.append("its gauge, the phone's drawn as wide as the face") }
             if controlled { what.append("its buttons, drawn as the phone's") }
             return PreviewSheet.Tile(
                 surface: name, title: title, size: stacked(sizes.compactMap { $0.face[family] }), appearance: .dark,
                 approximate: what, notes: [document.families[family] != nil ? "its own tree" : "the default's tree"],
                 measure: measure { $0.face[family] ?? .zero },
-                view: AnyView(stack { $0.complication(surface, family: family) }),
-                ground: AnyView(stack { $0.complication(surface, family: family, inked: false) }))
+                view: AnyView(stack { $0.complication(surface, family: family, gauge: gauge) }),
+                ground: AnyView(stack { $0.complication(surface, family: family, gauge: gauge, inked: false) }))
         }
     }
 
     /// `surface` as this watch's face draws it: on black, since a face takes a widget's own
     /// background away, and cut to the family's shape; not `inked`, that ground alone.
-    func complication(_ surface: Surface, family: WidgetFamilyName, inked: Bool = true) -> some View {
+    func complication(_ surface: Surface, family: WidgetFamilyName, gauge: CGFloat?, inked: Bool = true) -> some View {
         let size = face[family] ?? .zero
-        return SurfacePresentation(surface: worn(surface))
+        return SurfacePresentation(surface: worn(surface, gauge: gauge))
             .opacity(inked ? 1 : 0)
             .frame(width: size.width, height: size.height)
             .background(.black)
@@ -110,12 +115,19 @@ struct WatchPreview {
         family == .accessoryCircular ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: family == .accessoryRectangular ? 4 : 0))
     }
 
-    /// `surface` with what the watch's extension draws otherwise: Topo as the mark, and the text
-    /// styles at the watch's sizes.
-    func worn(_ surface: Surface) -> Surface {
+    /// How wide the system draws a circular gauge on this phone; nil where it could not be drawn.
+    @MainActor static var gaugeWidth: CGFloat? {
+        PreviewSheet.image(of: Gauge(value: 0.5) { Text(verbatim: "") }.gaugeStyle(.accessoryCircularCapacity), scale: 1).map { CGFloat($0.width) }
+    }
+
+    /// `surface` with what the watch's extension draws otherwise: Topo as the mark, the text
+    /// styles at the watch's sizes, and a circular gauge, `gauge` points wide here, as wide as the
+    /// face's circle.
+    func worn(_ surface: Surface, gauge: CGFloat?) -> Surface {
         guard case .drawn(let node, var context, let tint, let tap) = surface else { return surface }
         context.topoAsMark = true
         context.textSizes = text
+        if let gauge, let circle = face[.accessoryCircular] { context.gaugeWidths = (gauge, circle.width) }
         return .drawn(node: node, context: context, tint: tint, tap: tap)
     }
 }
