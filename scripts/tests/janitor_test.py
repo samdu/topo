@@ -2106,7 +2106,7 @@ class Standstill:
     seconds over each, so its whole time says how busy the Mac is. QUIET is the
     longest a pass may go without a call; CALLS is far past what any pass makes,
     for one that calls for ever."""
-    QUIET, CALLS = 60, 2000
+    QUIET, CALLS = 60, 1000
 
     def __init__(self):
         self.count, self.since = None, None
@@ -2192,31 +2192,35 @@ class WholePass(unittest.TestCase):
         done = None
         if kill_after is not None:   # the pass is sent `signal` once its log shows `marker`
             marker, sig = kill_after
-            done = self.followed(child, len(before), marker)
+            done = self.followed(child, len(before), lambda calls: marker in calls)
             if done is None:
                 child.send_signal(sig)
         out, err = done or self.followed(child, len(before))
         return subprocess.CompletedProcess(argv, child.returncode, out, err), self.calls()[len(before):]
 
-    def followed(self, child, before, marker=None, stuck=None):
-        """What the pass wrote, once it has ended, or None as soon as its calls
-        show `marker`. A pass at a `Standstill` is killed, and fails with where it stood."""
+    def followed(self, child, before=0, until=None, stuck=None):
+        """What the pass wrote, once it has ended, or None as soon as `until` holds
+        of its calls. A pass at a `Standstill` fails with where it stood, and none
+        is left running by a failure."""
         stuck = stuck or Standstill()
-        while True:
-            try:
-                return child.communicate(timeout=0.1)
-            except subprocess.TimeoutExpired as ex:
-                said = (ex.stderr or b"").decode(errors="replace")
-            calls = self.calls()[before:]
-            if marker is not None and marker in calls:
-                return None
-            why = stuck.look(calls.count("\n"), time.monotonic())
-            if why:
-                child.kill()
-                child.wait()
-                child.stdout.close()
-                child.stderr.close()
-                self.fail(f"the pass {why}\nits last calls:\n{calls[-1500:]}\nits stderr:\n{said[-1500:]}")
+        try:
+            while True:
+                try:
+                    return child.communicate(timeout=0.1)
+                except subprocess.TimeoutExpired as ex:
+                    said = (ex.stderr or b"").decode(errors="replace")
+                calls = self.calls()[before:]
+                if until is not None and until(calls):
+                    return None
+                why = stuck.look(calls.count("\n"), time.monotonic())
+                if why:
+                    self.fail(f"the pass {why}\nits last calls:\n{calls[-1500:]}\nits stderr:\n{said[-1500:]}")
+        except BaseException:
+            child.kill()
+            child.wait()
+            child.stdout.close()
+            child.stderr.close()
+            raise
 
     def test_a_stuck_pass_is_killed_and_says_where_it_stood(self):
         class Now(Standstill):
@@ -2740,11 +2744,9 @@ class WholePass(unittest.TestCase):
                 json.dump(self.scripted(pm_down=True), f)
             argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--no-triage"]
             child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            deadline = time.time() + 30
-            while not Bridge.received and time.time() < deadline and child.poll() is None:
-                time.sleep(0.05)
+            self.assertIsNone(self.followed(child, until=lambda calls: Bridge.received), "the pass ended before it sent")
             child.kill()
-            child.communicate(timeout=30)
+            child.communicate()
         finally:
             Bridge.hold.set()
             Bridge.hold = None
@@ -4318,13 +4320,9 @@ class WholePass(unittest.TestCase):
             json.dump(s, f)
         proc = subprocess.Popen([sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo"],
                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        import time
-        deadline = time.time() + 20
-        while time.time() < deadline and "publish-topo" not in self.calls():
-            time.sleep(0.1)
-        self.assertIn("publish-topo", self.calls(), "the publish never started")
+        self.assertIsNone(self.followed(proc, until=lambda calls: "publish-topo" in calls), "the publish never started")
         proc.send_signal(15)
-        out, err = proc.communicate(timeout=20)
+        out, err = self.followed(proc)
         self.assertNotEqual(proc.returncode, -15, "SIGTERM was not turned into an ordinary exit")
         state = self.state_file()
         self.assertEqual((state["pending"], state["undelivered"]), ([], []), "the report was delivered before the process ended: " + err)
