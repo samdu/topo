@@ -72,10 +72,13 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UN
     @MainActor
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        let posts = Task { await ActivityWakes.shared.pass(via: "push") }
+        let posts = Task { await activities() }
         let result = await handle(userInfo)
         return await posts.value ? .newData : result
     }
+
+    /// What a push has the activities do: a suite stands in for it.
+    @MainActor var activities: @MainActor () async -> Bool = { await ActivityWakes.shared.pass(via: "push") }
 
     @MainActor
     private func handle(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {

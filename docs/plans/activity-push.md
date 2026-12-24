@@ -87,7 +87,7 @@ The PM's ruling (2026-12-24) is to build on `ToolCall` on three conditions. The 
 
 ActivityKit ends an activity after eight hours and takes it off the lock screen within four more, and the person can remove it sooner. If every push was dropped until then, the final state has nowhere to be drawn:
 
-- **Ended and still on the lock screen:** a waiting update, or an end with a document or the default dismissal, is refused by the tool as no activity running, and marked so. A waiting end with `--dismiss now` or a date and no document takes the activity off the lock screen, as the tool does today. Neither draws the final state.
+- **Ended and still on the lock screen:** a waiting update, or an end with the default dismissal, is refused by the tool as no activity running, and marked so. A waiting end with `--dismiss now` or a date takes the activity off the lock screen, without its document if it has one. Neither draws the final state.
 - **Gone from the phone:** the post is never read. The hub's next post, for any activity, deletes it once it is 12 hours old.
 
 A post is only ever applied to its own activity, and the hub never said the state was shown: its answer was that the post was saved and not taken. Where a mind posted it, that answer is the mind's cue to tell the person another way, and `topo notify` does not depend on the activity. Where #1136's watcher posted it there is no mind behind it: nothing else is sent, and the card reads stale until the phone wakes or the system takes it down. That is the feature's limit, and `topo help activity` says so.

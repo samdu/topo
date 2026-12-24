@@ -114,6 +114,16 @@ import TopoCoreTesting
         #expect(try await ActivityPosts.waiting(for: [id], in: database).map(\.id) == [second.id])
     }
 
+    /// Two hubs at once. Mutant: a save refused by a newer record given up on, or made again whole.
+    @Test func twoPostsAtOnceAreBothKept() async throws {
+        let database = InMemoryRecordDatabase(), id = id, hub = hub
+        async let one = ActivityPosts.post(.update(json: #"{"tint":"a"}"#), for: id, from: hub, in: database)
+        async let two = ActivityPosts.post(.update(json: #"{"until":"b"}"#), for: id, from: DeviceID("mac-2"), in: database)
+        _ = try await (one, two)
+        let waiting = try #require(try await ActivityPosts.waiting(for: [id], in: database).first)
+        #expect(try json(waiting.ask) == ["tint": "a", "until": "b"])
+    }
+
     @Test func theAnswerIsThisPostsAlone() async throws {
         let database = InMemoryRecordDatabase()
         let first = try await ActivityPosts.post(.update(json: "{}"), for: id, from: hub, in: database)

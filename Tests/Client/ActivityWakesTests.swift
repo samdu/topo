@@ -17,6 +17,8 @@ final class ActivityWakesTests: XCTestCase {
     private var database: InMemoryRecordDatabase!
     private var defaults: UserDefaults!
     private var signedIn = true
+    /// The passes made, held as the app holds its one: the keeper has it weakly.
+    private var made: [ActivityWakes] = []
     private let suite = "ActivityWakesTests"
     private let hub = DeviceID("mac-test")
 
@@ -32,7 +34,7 @@ final class ActivityWakesTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
     }
 
-    override func tearDown() async throws { defaults.removePersistentDomain(forName: suite) }
+    override func tearDown() async throws { made = []; defaults.removePersistentDomain(forName: suite) }
 
     private func wakes(over store: (any RecordDatabase)? = nil) -> ActivityWakes {
         let wakes = ActivityWakes(keeper: keeper, login: login, defaults: defaults, now: { [clock] in clock!.date },
@@ -40,6 +42,7 @@ final class ActivityWakesTests: XCTestCase {
         let tool = ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: FakeTrackerFetcher([]),
                                 now: { [clock] in clock!.date })
         wakes.install(tools: ToolTable([tool]), database: store ?? database)
+        made.append(wakes)
         return wakes
     }
 
@@ -73,18 +76,41 @@ final class ActivityWakesTests: XCTestCase {
         XCTAssertEqual(host.ends, [.end(id: id, state: nil, dismissal: .now)])
     }
 
-    /// Mutant: the pass run only for the activity's own push. The system keeps the newest silent
-    /// push alone, so an activity's may arrive as a widget's; the delegate is read, since no suite
-    /// can hand it a push of CloudKit's.
-    func testAnyWakeApplies() throws {
+    /// The refresh and the return to the screen are the scene's, which no suite can drive, so their
+    /// lines are read.
+    func testTheRefreshAndTheFrontRunThePass() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let delegate = try String(contentsOf: root.appending(path: "Apps/Topo/TopoAppDelegate.swift"), encoding: .utf8)
-        let received = try XCTUnwrap(delegate.range(of: "didReceiveRemoteNotification userInfo"))
-        let body = delegate[received.upperBound...].prefix(while: { $0 != "}" })
-        let pass = try XCTUnwrap(body.range(of: "ActivityWakes.shared.pass"), "a push runs no pass")
-        XCTAssertFalse(body[..<pass.lowerBound].contains("if "), "the pass is only for some pushes")
         let app = try String(contentsOf: root.appending(path: "Apps/Topo/TopoApp.swift"), encoding: .utf8)
         for via in ["refresh", "front"] { XCTAssertTrue(app.contains("ActivityWakes.shared.pass(via: \"\(via)\")"), via) }
+    }
+
+    /// The same, driven. Mutants: the pass run only for the pushes that are somebody's; its answer
+    /// not awaited, so iOS suspends Topo mid-post; the push's own work held until it is done.
+    func testAPushRunsThePassBesideItsOwnWork() async throws {
+        let delegate = TopoAppDelegate(), gate = HostGate(), woken = HostGate()
+        delegate.activities = { await gate.wait(); return true }
+        let nobodys = Task { await delegate.application(UIApplication.shared, didReceiveRemoteNotification: ["aps": ["content-available": 1]]) }
+        for _ in 0..<500 where gate.held == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(gate.held, 1, "a push nobody owns ran no pass")
+        PushWake.install { await woken.wait() }
+        defer { PushWake.remove() }
+        let turn: [AnyHashable: Any] = ["ck": ["ce": 2, "cd": ["sid": TurnPush.subscriptionID]]]
+        XCTAssertTrue(TurnPush.isOurs(turn))
+        let finished = Finished()
+        let owned = Task {
+            let result = await delegate.application(UIApplication.shared, didReceiveRemoteNotification: turn)
+            finished.done = true
+            return result
+        }
+        for _ in 0..<500 where woken.held == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(woken.held, 1, "the pass held up the push's own work")
+        woken.openUp()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(finished.done, "the wake was given back before the pass was done")
+        gate.openUp()
+        let one = await nobodys.value, two = await owned.value
+        XCTAssertEqual(one, .newData)
+        XCTAssertEqual(two, .newData)
     }
 
     /// Mutant: a mark's conflict taken as done, so the post that landed meanwhile waits for another push.
@@ -120,7 +146,11 @@ final class ActivityWakesTests: XCTestCase {
         let answer = await record(id)
         XCTAssertEqual(answer?.applied, true)
         XCTAssertEqual(answer?.text, "updated \(id)\n")
-        // The login's end forgets it.
+        XCTAssertNil(defaults.data(forKey: ActivityWakes.key), "a marked answer was kept")
+        // An answer still unmarked when the login ends goes with it.
+        try await post(.update(json: #"{"relevance": 2}"#), for: id)
+        await wakes(over: RefusesSaves(inner: database)).pass(via: "push")
+        XCTAssertNotNil(defaults.data(forKey: ActivityWakes.key))
         await SigningOut.now(login)
         XCTAssertNil(defaults.data(forKey: ActivityWakes.key))
     }
@@ -190,6 +220,58 @@ final class ActivityWakesTests: XCTestCase {
         XCTAssertEqual(host.ends, [.end(id: id, state: nil, dismissal: .now)])
     }
 
+    /// The wait stood at the start runs out behind the lock and returns at the wake a post's own push
+    /// gives. Mutant: the wait ending the activity itself, before the post that moved its `until` is read.
+    func testAWaitThatRanOutReadsThePostsFirst() async throws {
+        let id = try started(until: clock.date.addingTimeInterval(60))
+        let holding = HoldingDatabase(database)
+        let wakes = wakes(over: holding)
+        keeper.keep(id)
+        for _ in 0..<500 where clock.sleepers == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try await post(.update(json: #"{"until": "\#(at(3600))"}"#), for: id)
+        holding.holdNextFetch()
+        clock.advance(120)
+        for _ in 0..<500 where !holding.holding { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(holding.holding, "the wait asked for no pass")
+        let push = Task { await wakes.pass(via: "push") }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(host.ends, [], "ended before the posts were read")
+        holding.release()
+        _ = await push.value
+        XCTAssertEqual(host.ends, [])
+        XCTAssertGreaterThan(try XCTUnwrap(host.records[0].state.until), clock.date)
+        // And with nothing posted, it goes.
+        for _ in 0..<500 where host.ends.isEmpty { clock.advance(3601); try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(host.ends, [.end(id: id, state: nil, dismissal: .now)])
+    }
+
+    /// Mutant: an end marked as run though its document, a waiting update's it was merged over, was
+    /// refused and nothing ended.
+    func testAnEndIsMetWithoutADocumentTheToolRefuses() async throws {
+        let shown = try started()
+        _ = await host.end(shown, nil, dismissal: .standard)
+        try await post(.update(json: #"{"relevance": 1}"#), for: shown)
+        try await post(.end(dismiss: "now", json: nil), for: shown)
+        await wakes().pass(via: "push")
+        XCTAssertEqual(host.ends.last, .end(id: shown, state: nil, dismissal: .now))
+        let answer = await record(shown)
+        XCTAssertEqual(answer?.status, Int64(ToolReply.refused))
+        XCTAssertEqual(answer?.text?.hasPrefix("took down \(shown)\nnote: without its last document: "), true, answer?.text ?? "")
+    }
+
+    /// Mutant: the pass's `resume` taking down at once what a post ended with a later dismissal,
+    /// because its `until` had passed.
+    func testADismissalLaterThanTheUntilStands() async throws {
+        let id = try started(until: clock.date.addingTimeInterval(60))
+        let later = Date(timeIntervalSince1970: clock.date.timeIntervalSince1970 + 3600)
+        clock.advance(120)
+        try await post(.end(dismiss: ToolDates.write(later), json: #"{"relevance": 1}"#), for: id)
+        await wakes().pass(via: "push")
+        await wakes().pass(via: "push")
+        XCTAssertEqual(host.ends.count, 1, "\(host.ends)")
+        XCTAssertEqual(host.records[0].state.until, later)
+    }
+
     /// Mutant: a date that has passed since the post handed to the tool, which refuses it and leaves
     /// the activity up.
     func testADatePassedSinceThePostIsMetNow() async throws {
@@ -206,10 +288,12 @@ final class ActivityWakesTests: XCTestCase {
     }
 }
 
-private struct Refused: Error {}
+@MainActor private final class Finished { var done = false }
+
+struct Refused: Error {}
 
 /// The store with every save refused, as one whose network goes after the read.
-private actor RefusesSaves: ForwardingDatabase {
+actor RefusesSaves: ForwardingDatabase {
     let inner: InMemoryRecordDatabase
     nonisolated var base: any RecordDatabase { inner }
     init(inner: InMemoryRecordDatabase) { self.inner = inner }

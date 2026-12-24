@@ -23,7 +23,7 @@ final class HubActivityToolTests: XCTestCase {
         let reply = await tool().run(["update", id, #"{"relevance": 1}"#])
         XCTAssertEqual(reply.status, ToolReply.ok)
         XCTAssertEqual(reply.text, HubActivityTool.unanswered)
-        for word in ["not taken", "gone", "id", "too old"] { XCTAssertTrue(reply.text.contains(word), word) }
+        for word in ["has not said it took it", "gone", "id", "too old"] { XCTAssertTrue(reply.text.contains(word), word) }
         let post = try await waiting()
         XCTAssertEqual(post?.ask, .update(json: #"{"relevance":1}"#))
     }
@@ -63,6 +63,20 @@ final class HubActivityToolTests: XCTestCase {
         }
         let all = try await database.records(ofType: RemoteCall.recordType)
         XCTAssertTrue(all.isEmpty)
+    }
+
+    /// Mutant: a save that failed said as nothing changed, or as saved.
+    func testASaveNotConfirmedIsSaidAsThat() async throws {
+        let tool = HubActivityTool(hub: hub, database: RefusesSaves(inner: database), phone: { _ in .ok("") }, wait: 0.05, interval: 0.01)
+        let reply = await tool.run(["update", id, #"{"relevance": 1}"#])
+        XCTAssertEqual(reply.status, ToolReply.failed)
+        XCTAssertTrue(reply.text.contains("may or may not be saved"), reply.text)
+        _ = await self.tool().run(["end", id, "--dismiss", "now", #"{"relevance": 2}"#])
+        let post = try await waiting()
+        XCTAssertEqual(post?.ask, .end(dismiss: "now", json: #"{"relevance":2}"#))
+        let after = await self.tool().run(["update", id, #"{"relevance": 3}"#])
+        XCTAssertEqual(after.status, ToolReply.failed)
+        XCTAssertTrue(after.text.contains("nothing follows it"), after.text)
     }
 
     /// A start and the listing are the phone's to do.

@@ -301,6 +301,7 @@ struct ActivityTool: Tool {
                 if let note = fitted.note { notes.append(note) }
                 state = fit
             }
+            if !record.ended { state = Self.shown(state ?? record.state, dismissal, now: now()) ?? state }
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the end waited; the sign-out ends it\n") }
             keeper.forget(id)
@@ -315,6 +316,20 @@ struct ActivityTool: Tool {
             return notes.isEmpty ? .ok(text) : .refused(text)
         }
         return reply ?? .failed("topo: no activity \(id) running\n")
+    }
+
+    /// The last state with the `until` its dismissal leaves it, or nil where that is the one it has:
+    /// a resume takes down what is past its `until`, an ended one included, and would take this one
+    /// down before the dismissal asked for.
+    static func shown(_ state: ActivityState, _ dismissal: ActivityDismissal, now: Date) -> ActivityState? {
+        guard let until = state.until else { return nil }
+        var state = state
+        switch dismissal {
+        case .at(let date) where until < date: state.until = date
+        case .standard where until <= now: state.until = nil
+        default: return nil
+        }
+        return state
     }
 
     // MARK: Words

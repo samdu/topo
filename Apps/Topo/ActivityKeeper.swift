@@ -171,6 +171,11 @@ final class ActivityKeeper {
     /// and finds it moved when its turn at the gate comes leaves that round to the next.
     private var revisions: [String: Int] = [:]
     private var resuming = false
+    /// What an `until` that comes asks for in the app: a pass, which reads what a hub posted before
+    /// its `resume` ends anything, since a post may have moved the `until` (`ActivityWakes.install`).
+    /// A sleep that ran out while Topo was suspended returns at the wake the post's own push gives.
+    /// Without it the wait ends the activity itself.
+    var atUntil: (@MainActor () async -> Void)?
     /// The gate every change to an activity passes, one at a time: an update, an end, a resume's
     /// or a sign-out's. Each reads the activity again inside it, so none acts on what the host
     /// held before another's call to it returned, and none of them overtakes another in the host.
@@ -296,6 +301,12 @@ final class ActivityKeeper {
                 while now() < until {
                     try? await sleep(.seconds(until.timeIntervalSince(now())))
                     guard !Task.isCancelled else { return }
+                }
+                if let atUntil {
+                    await atUntil()
+                    // Gone some other way, with nothing left to replace this task.
+                    if !Task.isCancelled, !host.running().contains(where: { $0.id == id && !$0.ended }) { forget(id) }
+                    return
                 }
                 // Read again at the gate: the person may have ended it, or an update moved its
                 // `until` (which replaces this task), while the task slept or waited.

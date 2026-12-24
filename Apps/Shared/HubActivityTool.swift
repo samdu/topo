@@ -36,7 +36,8 @@ struct HubActivityTool: Tool {
         close together may not all be seen, so post a change and not every tick; and with no wake before the
         activity is over, the last is never shown. A Topo swiped away takes them only when it is next opened.
         For news the person must have, send topo notify too.
-        An update over one the phone has not taken yet joins it; nothing follows an end.
+        An update over one the phone has not taken yet joins it; nothing follows an end it has
+        not taken yet.
         For the document itself: topo --device iphone help activity.
         """
     }
@@ -82,8 +83,9 @@ struct HubActivityTool: Tool {
 
     /// Nothing here can tell a phone asleep from one that will never read the post.
     static let unanswered = """
-    saved, and not taken by the phone yet: it is when iOS next wakes Topo, or when Topo is opened. It never is if \
-    the activity is already gone, the id is another's, or the phone's Topo is too old to read it: topo activity asks the phone
+    saved; the phone has not said it took it. It does when iOS next wakes Topo, or when Topo is opened, and never if \
+    the activity is already gone, the id is another's, or the phone's Topo is too old to read it. topo activity asks the \
+    phone now, with an alert there if it is asleep
 
     """
 
@@ -92,7 +94,7 @@ struct HubActivityTool: Tool {
         case answered(ToolReply)
     }
 
-    /// The document as the phone's reader takes it, less every field it refused: a post is laid
+    /// The document as the phone's reader takes it, less every top-level field it refused: a post is laid
     /// over one still waiting, where a refused field would put out a good one.
     private func judge(_ text: String) -> Judged {
         let reading = ActivityDocument.read(text, now: now(), update: true)
@@ -127,9 +129,9 @@ struct HubActivityTool: Tool {
         do {
             posted = try await ActivityPosts.post(ask, for: id, from: hub, in: database, now: now())
         } catch ActivityPosts.Failure.ending {
-            return .failed("topo: \(id) has an end waiting for the phone; nothing follows it\n")
+            return .failed("topo: \(id) has an end saved that the phone has not said it took; nothing follows it\n")
         } catch {
-            return .failed("topo: iCloud could not take the post; nothing was changed\n")
+            return .failed("topo: iCloud did not confirm the post, which may or may not be saved; ask again\n")
         }
         if let zone = database as? any ZoneDatabase {
             let moment = now()

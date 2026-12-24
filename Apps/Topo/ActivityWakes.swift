@@ -14,8 +14,9 @@ import UIKit
 /// activity's may have been replaced by a widget's. With no activity here nothing is asked of iCloud.
 ///
 /// A post is run once. Its answer is kept on disk by activity until the record is marked with it, so
-/// a mark that did not reach iCloud is tried again at the next wake without the post being run again
-/// over what the phone's own mind changed since. A login's end forgets them.
+/// a mark that did not reach iCloud is tried again at the next wake, whether or not the activity is
+/// still there, without the post being run again over what the phone's own mind changed since. A
+/// login's end forgets them.
 @MainActor
 final class ActivityWakes {
     static let shared = ActivityWakes()
@@ -34,6 +35,10 @@ final class ActivityWakes {
     private var database: (any RecordDatabase)?
     private var running: Task<Bool, Never>?
     private var again = false
+    /// The newest caller's name, and until when a pass starts requests: both the newest wake's, since
+    /// a pass suspended half way goes on in a later one.
+    private var via = ""
+    private var deadline = ContinuousClock.now
     private let log = TopoLog(.activity)
 
     /// An answer kept for a post: its id, and the tool's status and words.
@@ -41,6 +46,7 @@ final class ActivityWakes {
         var post: String
         var status: Int32
         var text: String
+        var evidence: String
     }
 
     init(keeper: ActivityKeeper = .shared, login: LoginLife = .shared, defaults: UserDefaults = .standard,
@@ -57,23 +63,25 @@ final class ActivityWakes {
     func install(tools: ToolTable?, database: any RecordDatabase) {
         self.tools = tools
         self.database = database
+        keeper.atUntil = { [weak self] in _ = await self?.pass(via: "until") }
     }
 
     /// One pass at a time; one asked for meanwhile runs after it, since the post it is for may have
     /// been saved since the read. Answers whether a post was applied.
     @discardableResult
     func pass(via: String) async -> Bool {
+        self.via = via
+        deadline = ContinuousClock.now + Self.budget
         if let running {
             again = true
             return await running.value
         }
         let task = Task { @MainActor in
-            let deadline = ContinuousClock.now + Self.budget
             var applied = false
             repeat {
                 again = false
-                if await once(via: via, by: deadline) { applied = true }
-            } while again && ContinuousClock.now < deadline
+                if await once() { applied = true }
+            } while again
             running = nil
             return applied
         }
@@ -81,26 +89,30 @@ final class ActivityWakes {
         return await task.value
     }
 
-    private func once(via: String, by deadline: ContinuousClock.Instant) async -> Bool {
-        let epoch = login.epoch
-        guard signedIn(), epoch.isCurrent else { return false }
-        let ids = keeper.host.running().map(\.id)
-        guard !ids.isEmpty else { return false }
-        var applied = false
-        if let tool = tools?.tool(named: "activity"), let database = database?.answering(within: Self.bound) {
-            prune(to: ids)
-            for post in (try? await ActivityPosts.waiting(for: ids, in: database)) ?? [] {
-                if await apply(post, with: tool, under: epoch, via: via, by: deadline, in: database) { applied = true }
-            }
-        }
-        guard signedIn(), epoch.isCurrent else { return applied }
+    private func once() async -> Bool {
+        let applied = await posts()
+        // Whatever the posts came to, and signed in or not: it judges the login itself.
         await keeper.resume()
         return applied
     }
 
+    private func posts() async -> Bool {
+        let epoch = login.epoch
+        guard signedIn(), epoch.isCurrent, ContinuousClock.now < deadline,
+              let tool = tools?.tool(named: "activity"), let database = database?.answering(within: Self.bound) else { return false }
+        let ids = Set(keeper.host.running().map(\.id)).union(kept.keys)
+        guard !ids.isEmpty, let waiting = try? await ActivityPosts.waiting(for: Array(ids), in: database),
+              epoch.isCurrent else { return false }
+        // An answer whose post no longer waits is marked, or its record is gone.
+        kept = kept.filter { answer in waiting.contains { $0.activity == answer.key } }
+        var applied = false
+        for post in waiting where await apply(post, with: tool, under: epoch, in: database) { applied = true }
+        return applied
+    }
+
     /// Runs the post, and any that took its place meanwhile, marking each with the tool's answer.
-    private func apply(_ first: ActivityPost, with tool: any Tool, under epoch: LoginLife.Epoch, via: String,
-                       by deadline: ContinuousClock.Instant, in database: any RecordDatabase) async -> Bool {
+    private func apply(_ first: ActivityPost, with tool: any Tool, under epoch: LoginLife.Epoch,
+                       in database: any RecordDatabase) async -> Bool {
         var post = first, ran = false
         for _ in 0..<4 {
             guard epoch.isCurrent, ContinuousClock.now < deadline else { return ran }
@@ -108,25 +120,41 @@ final class ActivityWakes {
             if let kept = kept[post.activity], kept.post == post.id {
                 answer = kept
             } else {
-                let arguments = Array(Self.due(post.ask, now: now()).argv(post.activity).dropFirst())
-                let reply = await ToolCall.$context.withValue(epoch) { await tool.run(arguments) }
+                let reply = await ToolCall.$context.withValue(epoch) { await Self.run(Self.due(post.ask, now: now()), for: post.activity, with: tool) }
                 // Its login ended while it ran: nothing is kept or said of it.
                 guard epoch.isCurrent else { return ran }
                 ran = true
-                answer = Kept(post: post.id, status: reply.status, text: reply.text)
+                let app = UIApplication.shared.applicationState == .active ? "active" : "background"
+                // Bounded: the date is the record's, and any writer's.
+                let after = Int(min(max(now().timeIntervalSince(post.postedAt), 0), ActivityPost.life))
+                answer = Kept(post: post.id, status: reply.status, text: reply.text, evidence: "via=\(via) app=\(app) after=\(after)s")
                 kept[post.activity] = answer
                 log.info("activity \(post.activity) post applied via=\(via) status=\(reply.status)")
             }
-            let app = UIApplication.shared.applicationState == .active ? "active" : "background"
-            let evidence = "via=\(via) app=\(app) after=\(Int(now().timeIntervalSince(post.postedAt)))s"
-            guard let marked = try? await ActivityPosts.mark(post, status: Int64(answer.status), text: answer.text, evidence: evidence,
-                                                             in: database), !marked,
-                  ContinuousClock.now < deadline,
+            guard let marked = try? await ActivityPosts.mark(post, status: Int64(answer.status), text: answer.text, evidence: answer.evidence,
+                                                             in: database), epoch.isCurrent else { return ran }
+            // The mark is there, or a newer post is: either way this answer is done with.
+            kept[post.activity] = nil
+            guard !marked, ContinuousClock.now < deadline,
                   let next = try? await ActivityPosts.waiting(for: [post.activity], in: database).first else { return ran }
             post = next
         }
         return ran
     }
+
+    /// Runs the ask. An end whose last document the tool refuses (over the budget beside this
+    /// activity's own attributes, or for one ended already) is run again without it: the document may
+    /// be a waiting update's that the end was merged over, and the end is what was asked for.
+    private static func run(_ ask: ActivityPost.Ask, for activity: String, with tool: any Tool) async -> ToolReply {
+        let reply = await tool.run(Array(ask.argv(activity).dropFirst()))
+        guard case .end(let dismiss, .some) = ask, reply.status != ToolReply.ok, reply.text.hasPrefix(refusal) else { return reply }
+        let bare = await tool.run(Array(ActivityPost.Ask.end(dismiss: dismiss, json: nil).argv(activity).dropFirst()))
+        guard bare.status == ToolReply.ok else { return reply }
+        return .refused(bare.text + "note: without its last document: " + reply.text.dropFirst(refusal.count))
+    }
+
+    /// How the tool's words open when it did nothing.
+    private static let refusal = "topo: "
 
     /// The ask as it stands now: a date that was ahead at the post and has passed since is met at
     /// once, where the tool would refuse it and leave the activity up.
@@ -147,13 +175,6 @@ final class ActivityWakes {
 
     private var kept: [String: Kept] {
         get { defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([String: Kept].self, from: $0) } ?? [:] }
-        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.key) }
-    }
-
-    /// Lets go of the answers for activities the system no longer has.
-    private func prune(to ids: [String]) {
-        let all = kept
-        let standing = all.filter { ids.contains($0.key) }
-        if standing.count != all.count { kept = standing }
+        set { newValue.isEmpty ? defaults.removeObject(forKey: Self.key) : defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.key) }
     }
 }
