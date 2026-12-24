@@ -67,6 +67,9 @@ struct WidgetContext: Sendable {
     /// Topo is drawn as the mark, as a watch draws him, since the pixel engine is iOS only: true on
     /// the watch, false elsewhere unless set.
     var topoAsMark = WidgetContext.onWatch
+    /// Each text style's size in points, for a preview of the watch's drawing on the phone, whose
+    /// styles are other sizes; nil, everywhere else, is the system's own.
+    var textSizes: [WidgetNode.Text.Style: CGFloat]?
 
     #if os(watchOS)
     static let onWatch = true
@@ -190,9 +193,14 @@ struct WidgetNodeView: View {
 
     private func styled(_ text: WidgetNode.Text) -> some View {
         drawn(text)
-            .font(.system(Self.styles[text.style] ?? .body, design: Self.designs[text.design] ?? .default)
-                .weight(text.weight.flatMap { Self.weights[$0] } ?? .regular))
+            .font(font(text).weight(text.weight.flatMap { Self.weights[$0] } ?? .regular))
             .foregroundStyle(hidden ? Theme.textMuted : text.colour?.color ?? Theme.text)
+    }
+
+    private func font(_ text: WidgetNode.Text) -> Font {
+        let design = Self.designs[text.design] ?? .default
+        if let size = context.textSizes?[text.style] { return .system(size: size, design: design) }
+        return .system(Self.styles[text.style] ?? .body, design: design)
     }
 
     /// A clock where the system has a text that keeps time by itself: its own words, then the time

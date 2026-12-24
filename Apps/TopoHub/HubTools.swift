@@ -50,7 +50,8 @@ enum HubTools {
     - The row of your steps under each of the person's messages on the phone (what you searched, ran and read before answering) is hidden with `topo --device iphone look set work.shown false` and shown again with `true`, when they ask you to hide or show your steps.
     - `topo calendar` and `topo reminders` read and add to the calendar and the reminders of this Mac's own accounts, with no phone needed; `topo help calendar` and `topo help reminders` say how. The first call of each makes macOS ask the person at this Mac to allow it, and waits for their answer; a refusal says where they can allow it.
     - `topo notes` reads the person's notes in the Notes app on this Mac, and changes none: `topo notes` lists them, `topo notes search TEXT` finds them, `topo notes show ID` prints one as plain text, and `topo help notes` says the rest. The first call makes macOS ask the person at this Mac whether Topo Hub may control Notes; a refusal says where they can allow it.
-    - `topo widget` writes the person's home-screen and lock-screen widgets and watch complications from this Mac, with nothing asked of the phone but a preview: `topo help widget` says how, and `topo widget example` shows the shape. `topo widget preview SLOT JSON` has the phone draw the document as `set` would keep it, one picture a family, into `previews/` here: Read them to check the layout and show the person the ones that matter as `![caption](path)` before setting it. A slot is the person's whichever device wrote it: a set here replaces what is there, and `topo widget` lists every slot, the phone's included.
+    - `topo widget` writes the person's home-screen and lock-screen widgets and watch complications from this Mac, with nothing asked of the phone but a preview: `topo help widget` says how, and `topo widget example` shows the shape. `topo widget preview SLOT JSON` has the phone draw the document as `set` would keep it, one picture a family, the watch's too, into `previews/` here: Read them to check the layout and show the person the ones that matter as `![caption](path)` before setting it. A slot is the person's whichever device wrote it: a set here replaces what is there, and `topo widget` lists every slot, the phone's included.
+    - `topo --device iphone activity …` puts a Live Activity on their lock screen, in the Dynamic Island and in the watch's Smart Stack; `topo --device iphone help activity` says how. `topo --device iphone activity preview SLOT JSON` has the phone draw it without starting it, one picture a surface, into `previews/` here (that help names the phone's own folder): Read them and show the person the ones that matter as `![caption](path)`, then `start` it with the same document. A start needs Topo open on the phone; a preview does not.
     - `topo notify TITLE [BODY]` shows a notification on every one of the person's devices now. For one at a later time, use the phone's own: `topo --device iphone notify TITLE --in 15m`.
     - `topo secret` reads the person's 1Password vaults that their connected service account reaches, run on this Mac: `topo secret vaults`, `topo secret list [VAULT]`, `topo secret show ITEM VAULT` (what an item holds, no values) and `topo secret get op://VAULT/ITEM/FIELD` (one value). `topo help secret` says the rest. Read a value only when the task needs it, and never repeat one to the person unless they ask for it.
 
@@ -111,6 +112,9 @@ struct DeviceTool: Tool {
     /// Seconds a call stands unclaimed before the alert that says so is shown on the person's
     /// devices; negative, never.
     let alertAfter: @Sendable () -> TimeInterval
+    /// Takes a preview's call, whose pictures come back as records for this Mac to fetch and place;
+    /// nil where the store lists no records.
+    var previews: HubPreviews? = nil
 
     let name = "device"
     let summary = "run one of another device's own tools on it: topo --device iphone timer …"
@@ -118,6 +122,7 @@ struct DeviceTool: Tool {
     topo --device NAME <tool> [arguments…]   run the tool on that device and print its answer
     topo --device NAME help [tool]           the tools that device lets this Mac run
 
+    A preview's pictures (activity preview, widget preview) are put in previews/ here and their paths printed.
     NAME is iphone, ipad, watch, a device's id, or part of its name (topo devices lists them).
     """
 
@@ -128,6 +133,9 @@ struct DeviceTool: Tool {
             return .failed("topo: no device called \(arguments[0]); topo devices lists them\n")
         }
         let argv = Array(arguments.dropFirst())
+        if let previews, HubPreviews.isPreview(argv) {
+            return await previews.preview(Array(argv.dropFirst(2)), of: argv[0], on: target)
+        }
         do {
             let answer = try await DeviceCalls.call(argv, on: target.id, from: hub, in: database, alertAfter: alertAfter(),
                                                     alert: "Using \(target.name): \(argv.prefix(3).joined(separator: " "))")

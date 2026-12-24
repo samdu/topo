@@ -119,7 +119,7 @@ struct TopoApp: App {
                        canvas: { .phone(look: .worn(memory)) }),
             ControlTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
                         leftBehind: connections.leftBehind),
-            ActivityTool(host: { ActivityKeeper.shared.host }, keeper: { ActivityKeeper.shared }),
+            ActivityTool(host: { ActivityKeeper.shared.host }, keeper: { ActivityKeeper.shared }, canvas: { .phone(look: .worn(memory)) }),
             TimerTool(scheduler: TimerRecords.scheduler, records: .shared, broker: broker),
             LogTool(reader: UnifiedLogReader()),
             PerfTool(reader: UnifiedLogReader()),

@@ -31,6 +31,8 @@ final class WidgetPreviewTests: XCTestCase {
     private var onRendered: @MainActor () -> Void = {}
 
     static let canvas = PreviewSheet.Canvas(column: 400, maxHeight: 320, scale: 1)
+    /// How many pictures a document that fills every family makes: the phone's families and the watch's.
+    static let every = SurfacePresentation.families.count + WatchPreview.families.count
 
     override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("widget-preview-\(UUID().uuidString)")
@@ -144,7 +146,8 @@ final class WidgetPreviewTests: XCTestCase {
         let reply = await RemotePreview.$current.withValue(remote) { await run(widget, ["preview", "demo", Self.document]) }
         XCTAssertEqual(pictures.map(\.lastPathComponent), [oldFile.lastPathComponent], "a hub's preview wrote into the guest's home, or swept it")
         let named = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix(PreviewImages.prefix) }
-        XCTAssertEqual(named.count, SurfacePresentation.families.count, reply.text)
+        XCTAssertEqual(named.count, Self.every, reply.text)
+        XCTAssertLessThanOrEqual(Self.every, PreviewImages.most, "more pictures than a hub's call carries")
         for n in named.indices.map({ $0 + 1 }) {
             XCTAssertTrue(named[n - 1].hasPrefix(PreviewImages.recordID(call: call, n: n).name + " | "), named[n - 1])
             let png = try await PreviewImages.fetch(call: call, n: n, from: phone, in: database)
@@ -206,12 +209,16 @@ final class WidgetPreviewTests: XCTestCase {
         }
     }
 
-    /// Mutant: a family the extension offers left out, or a tile saying its tree is its own when
+    /// Mutant: a family an extension offers left out, or a tile saying its tree is its own when
     /// it is the default's.
     func testDrawsTheFamiliesSetWould() async throws {
         let reply = await run(tool(store()), ["preview", "demo", Self.document])
         let lines = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix("\(PreviewFiles.guestHome)/") }
-        XCTAssertEqual(lines.count, SurfacePresentation.families.count, reply.text)
+        XCTAssertEqual(lines.count, Self.every, reply.text)
+        for (line, watch) in zip(lines.suffix(WatchPreview.families.count), WatchPreview.families) {
+            XCTAssertTrue(line.contains("-demo-\(watch.surface)-") && line.contains("the default's tree"), line)
+        }
+        XCTAssertTrue(reply.text.contains(WatchPreview.noCorner + "\n"), reply.text)
         // The answer tells the mind to show the pictures, not only Read them.
         XCTAssertEqual(reply.text.split(separator: "\n").last.map(String.init), WidgetTool.showThem, reply.text)
         for (line, family) in zip(lines, SurfacePresentation.families.map(WidgetFamilyName.init)) {
@@ -228,7 +235,9 @@ final class WidgetPreviewTests: XCTestCase {
         // A document of one family and no default fills that family alone.
         let one = await run(tool(store("one")), ["preview", "one", #"{"families": {"accessoryRectangular": {"kind": "text", "text": "Hi"}}}"#])
         XCTAssertEqual(one.status, ToolReply.ok, one.text)
-        XCTAssertEqual(one.text.split(separator: "\n").filter { $0.hasPrefix("\(PreviewFiles.guestHome)/") }.count, 1, one.text)
+        XCTAssertEqual(one.text.split(separator: "\n").filter { $0.hasPrefix("\(PreviewFiles.guestHome)/") }.count, 2, one.text)
+        XCTAssertTrue(one.text.contains("-one-watchRectangular-"), one.text)
+        XCTAssertFalse(one.text.contains(WatchPreview.noCorner), one.text)
         XCTAssertTrue(one.text.contains("not filled: systemSmall, systemMedium, systemLarge, accessoryCircular, accessoryInline"), one.text)
     }
 
@@ -243,7 +252,7 @@ final class WidgetPreviewTests: XCTestCase {
         let drawn = await run(made, ["preview", "chart", chart])
         XCTAssertTrue(drawn.text.contains("blank: accessoryInline: preview drew nothing\n") && drawn.text.contains(line), drawn.text)
         XCTAssertFalse(drawn.text.contains("would refuse it"), drawn.text)
-        XCTAssertEqual(pictures.count, 5)
+        XCTAssertEqual(pictures.count, Self.every - 2, "the line on the phone and on the watch are the only ones blank")
         let set = await run(made, ["set", "chart", chart])
         XCTAssertTrue(set.text.hasPrefix("set: chart, revision 1\n") && set.text.contains(line), set.text)
         // The reader notes the chart's loss on the line, which alone makes status 6. Words that a bar
@@ -284,7 +293,7 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertEqual(WidgetDocument.read(document).notes, [])
         let reply = await run(tool(store()), ["preview", "measure", document])
         XCTAssertEqual(reply.status, 0, reply.text)
-        XCTAssertEqual(pictures.count, SurfacePresentation.families.count, reply.text)
+        XCTAssertEqual(pictures.count, Self.every, reply.text)
     }
 
     /// A preview is drawn at this phone's sizes, and says what of it does not fit there. Mutants:
