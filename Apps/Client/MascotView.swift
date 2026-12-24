@@ -651,17 +651,20 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
     /// his whole picture and the keyboard's top edge (the screen's foot where there is none), both
     /// as drawn — the presentation layers, in the screen — each run of moving frames with the still
     /// frame before it and the one after, so a suite can hold that he moves with the pane as the
-    /// keyboard carries it, frame by frame, from where he stood to where he stands.
+    /// keyboard carries it, frame by frame, from where he stood to where he stands. A tick that
+    /// lands between a move being laid out and Core Animation committing it samples nothing
+    /// (`CALayer.awaitsCommit`).
     private(set) var trail: [MascotRoam.Report.Drawn] = []
     private var trailMoving = false
     private var still: MascotRoam.Report.Drawn?
 
     private func sample() {
         guard let roam, case .glass = roam.roost, let window else { return }
+        let keyboard = KeyboardProbe.edge()
+        guard !sprite.awaitsCommit, keyboard?.awaitsCommit != true else { return }
         let drawn = sprite.presentation() ?? sprite
         let model = sprite.convert(sprite.bounds, to: nil)
         let shown = drawn.convert(drawn.bounds, to: nil)
-        let keyboard = KeyboardProbe.edge()
         let foot = window.frame.maxY
         let moving = abs(shown.minY - model.minY) > 0.5 || (keyboard.map { abs($0.drawn - $0.model) > 0.5 } ?? false)
         let now = MascotRoam.Report.Drawn(t: clock, top: Double(shown.minY + window.frame.minY),
@@ -855,19 +858,34 @@ final class MascotTrace: @unchecked Sendable {
 #endif
 
 #if DEBUG
+extension CALayer {
+    /// Whether this layer or one it is inside carries an animation Core Animation has not
+    /// committed yet: its `beginTime` is 0 until the commit gives it one. The screen shows nothing
+    /// of the animation until then, and `presentation()` can answer with either end of it, a
+    /// different end for two layers animated together.
+    var awaitsCommit: Bool {
+        var layer: CALayer? = self
+        while let at = layer {
+            if (at.animationKeys() ?? []).contains(where: { at.animation(forKey: $0)?.beginTime == 0 }) { return true }
+            layer = at.superlayer
+        }
+        return false
+    }
+}
+
 /// The keyboard's top edge in the screen, as drawn and as laid out, for the glass's trail: the
 /// container UIKit slides the keyboard in with, in its text-effects window, read off its
-/// presentation layer.
+/// presentation layer; and whether its slide is still to be committed.
 @MainActor
 enum KeyboardProbe {
-    static func edge() -> (drawn: CGFloat, model: CGFloat)? {
+    static func edge() -> (drawn: CGFloat, model: CGFloat, awaitsCommit: Bool)? {
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows {
                 guard let host = find(in: window) else { continue }
                 let drawn = host.layer.presentation() ?? host.layer
                 let shown = drawn.convert(drawn.bounds, to: nil).offsetBy(dx: 0, dy: window.frame.minY)
                 let laid = host.convert(host.bounds, to: nil).offsetBy(dx: 0, dy: window.frame.minY)
-                return (shown.minY, laid.minY)
+                return (shown.minY, laid.minY, host.layer.awaitsCommit)
             }
         }
         return nil

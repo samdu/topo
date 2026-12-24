@@ -680,6 +680,53 @@ final class MascotPlacementTests: XCTestCase {
         XCTAssertFalse(canvas.onGlassStage, "gliding off the glass, still in its stage")
     }
 
+    /// A tick between the pane's move being laid out and Core Animation committing it adds nothing
+    /// to the trail: nothing of the move is drawn yet, and the presentation layers can read either
+    /// end of it. The first tick after the commit adds where he stood and where he is drawn.
+    func testATickBeforeTheMoveIsCommittedSamplesNothing() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let canvas = MascotCanvas(frame: window.bounds)
+        window.addSubview(canvas)
+        let port = MascotGlassPort()
+        canvas.glass = port
+        let stageView = UIView()
+        window.addSubview(stageView)
+        port.view = stageView
+        func lay(_ field: MascotField) throws {
+            stageView.frame = try XCTUnwrap(MascotPerch.glassStage(field, size: Self.size, inset: Look.Composer().perchInset,
+                                                                   reach: Self.reach))
+            canvas.apply(input: MascotState(model: "claude-sonnet-5").input, field: field,
+                         settings: Self.settings(.glass), interval: Self.frame, conditions: seen)
+        }
+        try lay(Self.field())
+        settle(canvas)
+        CATransaction.flush()
+        canvas.step(Self.frame)
+        XCTAssertTrue(canvas.onGlassStage)
+        XCTAssertEqual(canvas.trail, [], "sampled with nothing moving")
+        let stood = Double(stageView.frame.minY)
+
+        // Long enough that no stall of the test's carries it to its end.
+        var laid: Result<Void, Error> = .success(())
+        UIView.animate(withDuration: 600, delay: 0, options: .curveLinear) {
+            laid = Result { try lay(Self.field(keyboard: true)) }
+        }
+        try laid.get()
+        let stands = Double(stageView.frame.minY)
+        XCTAssertLessThan(stands, stood - 100, "the fixture's pane does not rise")
+        canvas.step(Self.frame)
+        XCTAssertEqual(canvas.trail, [], "sampled before the move was committed")
+
+        CATransaction.flush()
+        canvas.step(Self.frame)
+        XCTAssertEqual(canvas.trail.map(\.moving), [false, true])
+        for sample in canvas.trail { XCTAssertEqual(sample.top, stood, accuracy: 20, "\(sample)") }
+    }
+
     /// With no stage from SwiftUI, on the glass the picture is still drawn above the pane only:
     /// nothing of it on the pane, where the well and the field are.
     func testOnTheGlassNothingOfHimIsDrawnOnThePane() throws {
