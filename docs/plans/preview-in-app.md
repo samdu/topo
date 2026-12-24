@@ -9,7 +9,7 @@ This plan is for #987. Previews are one feature, whichever mind is answering, th
     - draw each surface it fills with the extension's own views and wrappers, through `ImageRenderer`;
     - write one PNG per surface into the guest's home, each under a name never used before, and print the paths.
 - The mind reads the PNGs itself and shows them to the person as reply images, `![Lock screen](/home/topo/previews/…png)`, which the chat already draws from the guest (`GuestImages`, `docs/chat.md`).
-- On the hub, the mind asks the phone to draw them (`topo --device iphone activity preview …`):
+- On the hub, the mind asks the phone to draw them (`topo activity preview …` there too):
     - the phone sends each picture back as an `Attachment` record, and the hub puts them in the mind's home;
     - the hub's reply shows them through #989's path (`docs/plans/hub-reply-images.md`, in #990).
 - No new transcript mechanism, no new record type or field, and no Apple step.

@@ -58,8 +58,8 @@ struct ActivityTool: Tool {
                      Stack). A region without one draws the tracker, or Topo's mark; small without one draws
                      the tracker, else lockScreen, else the two compact regions side by side. Text with "date" and "dateStyle": "timer" counts by itself, with no
                      update, so a countdown needs none; a timer that sounds at zero is topo timer, not an activity;
-          "until": ISO 8601, at most 12 h ahead: the activity is taken off then while Topo runs, or when Topo
-                     next comes to the screen, and reads stale past it meanwhile;
+          "until": ISO 8601, at most 12 h ahead: the activity is taken off then while Topo runs, or when iOS
+                     next wakes Topo or it comes to the screen, and reads stale past it meanwhile;
           "tint": a Theme token or #RRGGBB, the activity's background;  "relevance": 0–100, its order.
         Every region shows on a locked phone and on the watch: put nothing private in one.
         No control and no image in an activity.
@@ -375,6 +375,7 @@ struct ActivityTool: Tool {
                 if let note = fitted.note { notes.append(note) }
                 state = fit
             }
+            if !record.ended { state = Self.shown(state ?? record.state, dismissal, now: now()) ?? state }
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the end waited; the sign-out ends it\n") }
             keeper.forget(id)
@@ -389,6 +390,20 @@ struct ActivityTool: Tool {
             return notes.isEmpty ? .ok(text) : .refused(text)
         }
         return reply ?? .failed("topo: no activity \(id) running\n")
+    }
+
+    /// The last state with the `until` its dismissal leaves it, or nil where that is the one it has:
+    /// a resume takes down what is past its `until`, an ended one included, and would take this one
+    /// down before the dismissal asked for.
+    static func shown(_ state: ActivityState, _ dismissal: ActivityDismissal, now: Date) -> ActivityState? {
+        guard let until = state.until else { return nil }
+        var state = state
+        switch dismissal {
+        case .at(let date) where until < date: state.until = date
+        case .standard where until <= now: state.until = nil
+        default: return nil
+        }
+        return state
     }
 
     // MARK: Words
@@ -422,34 +437,6 @@ struct ActivityTool: Tool {
         notes.isEmpty ? "" : notes.map { "note: \($0)\n" }.joined()
     }
 
-    static func example(now: Date) -> String {
-        examples(now: now).map { "\($0.label):\n\($0.json)" }.joined(separator: "\n")
-    }
-
-    static func examples(now: Date) -> [(label: String, json: String)] {
-        let soon = ToolDates.write(now.addingTimeInterval(25 * 60), in: TimeZone(identifier: "UTC")!)
-        let tracker = """
-        {"version": 1, "tint": "primary", "until": "\(soon)",
-         "tracker": {"title": "macOS update on buddybox",
-                     "steps": [{"label": "Check for update", "state": "done", "note": "26.1 → 26.2 available"},
-                               {"label": "Download", "state": "running"}, "Install and restart", "Verify versions"],
-                     "current": 1, "eta": \(Int(now.timeIntervalSince1970) + 1500)}}
-        """
-        let polled = """
-        {"version": 1, "poll": "https://pane.example.ts.net/decisions/progress/b36e250e", "until": "\(soon)"}
-        """
-        let timer = """
-        {"version": 1, "until": "\(soon)", "families": {
-          "lockScreen": {"kind": "hstack", "children": [
-            {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 28, "colour": "primary"},
-            {"kind": "vstack", "alignment": "leading", "children": [
-              {"kind": "text", "text": "Tea", "style": "headline"},
-              {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "title2", "design": "rounded"}]}]},
-          "islandExpanded": {"kind": "text", "text": "Tea", "date": "\(soon)", "dateStyle": "timer", "style": "title3"},
-          "islandCompactLeading": {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 14, "colour": "primary"},
-          "islandCompactTrailing": {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "caption"},
-          "islandMinimal": {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 14, "colour": "primary"}}}
-        """
-        return [("a tracker given whole", tracker), ("a tracker polled from the pane", polled), ("a countdown, which needs no update and makes no sound (topo timer sounds)", timer)]
-    }
+    static func example(now: Date) -> String { ActivityExamples.text(now: now) }
+    static func examples(now: Date) -> [(label: String, json: String)] { ActivityExamples.all(now: now) }
 }

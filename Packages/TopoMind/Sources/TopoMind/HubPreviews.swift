@@ -2,8 +2,8 @@ import Foundation
 import TopoCore
 import TopoTools
 
-/// A widget's or a Live Activity's preview on the hub (`topo widget preview`, `topo --device NAME
-/// activity preview`): the phone draws the pictures, since the views are the phone's and the Mac has none (`docs/plans/preview-in-app.md`, §5). A call to the phone
+/// A widget's or a Live Activity's preview on the hub (`topo widget preview`, `topo activity preview`,
+/// and either after `topo --device NAME`): the phone draws the pictures, since the views are the phone's and the Mac has none (`docs/plans/preview-in-app.md`, §5). A call to the phone
 /// (`RemoteCall`) runs its own `preview`, which saves each picture as an `Attachment`
 /// record named for the call (`PreviewImages`); this fetches each by an ID made from the call's own
 /// id, takes it only when the record is named for the call and was saved by the phone the call
