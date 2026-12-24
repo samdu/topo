@@ -192,7 +192,9 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertFalse(unread.approximate.contains { $0.contains("does not list this iPad") }, "\(unread.approximate)")
         // One placed there is laid out at the size WidgetKit draws it at.
         let placed = pad(834, 1210).drawing([.systemExtraLarge: [CGSize(width: 700, height: 330)]])
-        XCTAssertEqual(try tiles(shared, on: placed).first { $0.surface == "systemExtraLarge" }?.size, CGSize(width: 700, height: 330))
+        let kept = try XCTUnwrap(try tiles(shared, on: placed).first { $0.surface == "systemExtraLarge" })
+        XCTAssertEqual(kept.size, CGSize(width: 700, height: 330))
+        XCTAssertTrue(kept.notes.contains("the size this iPad draws it at"), "\(kept.notes)")
     }
 
     /// A widget's words are laid out at the phone's text size. Mutant: the frame's text size left
@@ -427,11 +429,12 @@ final class WidgetFitTests: XCTestCase {
           {"kind": "text", "text": "London", "clock": "Europe/London", "format": "HH:mm"},
           {"kind": "text", "text": "A sentence far too long to sit on one line of a widget", "lines": 1}]}}}
         """#)
-        var documents = try WidgetPreview.referenceFamilies.map { try WidgetSnapshotTests.fixture($0.family) }
+        let families = WidgetPreview.families(on: WidgetPreview.Phone.reference)
+        var documents = try families.map { try WidgetSnapshotTests.fixture($0.family) }
         documents.append(baseline)
         let images: (String) -> Data? = { $0 == "photo" ? WidgetSnapshotTests.photo : nil }
         for document in documents {
-            for (family, size, _) in WidgetPreview.referenceFamilies {
+            for (family, size, _) in families {
                 guard let surface = SurfaceProvider.surface(document: document, slot: "fit", family: family, at: now, images: images) else { continue }
                 let recorder = WidgetFitRecorder()
                 let probed = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }.environment(\.widgetFit, recorder)

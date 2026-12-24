@@ -106,7 +106,7 @@ enum WidgetPreview {
     static func ownSize(_ family: WidgetFamilyName, on phone: Phone) -> [String] {
         guard let own = phone.own[family] else { return [] }
         let others = own.dropFirst().map { "\(PreviewSheet.points($0.width))×\(PreviewSheet.points($0.height))" }
-        return ["the size this phone draws it at" + (others.isEmpty ? "" : ", the smallest; also \(others.joined(separator: ", ")) pt")]
+        return ["the size this \(phone.isPad ? "iPad" : "phone") draws it at" + (others.isEmpty ? "" : ", the smallest; also \(others.joined(separator: ", ")) pt")]
     }
 
     /// What a widget is laid out by on this phone: its screen, in points, whose row of the table
