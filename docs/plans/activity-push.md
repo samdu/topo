@@ -4,7 +4,7 @@ This plan is for #1135 (an activity is updated and ended while Topo is suspended
 
 **The proposal in one line:** the hub writes each update to a CloudKit record named for the activity, a silent push wakes the phone, and the phone runs the update through its own `topo activity`. A phone alone does the same catching up on the background refresh it already has.
 
-**What it cannot promise:** when an update shows, or that it does. Apple does not guarantee a silent push and asks for no more than two or three an hour. A wake that comes while the activity is up brings it to the latest state, whatever was missed on the way. If none comes before the activity is over, that state is never shown (*A post nobody applied in time*). *How reliable a silent push is* has the detail and the route if that is not enough.
+**What it cannot promise:** when an update shows, or that it does. Apple does not guarantee a silent push and asks for no more than two or three an hour. Each wake has the phone read the newest post, and one it cannot read or finish waits for the next wake. If none succeeds before the activity is over, its last state is never shown (*A post nobody applied in time*). *How reliable a silent push is* has the detail and the route if that is not enough.
 
 **What it needs from the owner before it is built or merged:** nothing. No schema deploy, no key, no entitlement.
 
@@ -59,7 +59,7 @@ Each entry is pinned to the test that is to catch it, written with the slice.
 | A phone on an older build | Not woken | Woken; reads its own slot, finds nothing new |
 | What the phone does with it | A reader and a writer of its own | Runs `topo activity`, which judges it, gates it and answers |
 
-The record is `activity-post/<activity id>`. ActivityKit's id is a UUID, so it names one activity on one device, and the hub need not know which.
+The record is `activity-post/<activity id>`. ActivityKit's id is "a unique identifier for a Live Activity" ([id](https://developer.apple.com/documentation/activitykit/activity/id)), so the hub need not know which device runs it.
 
 | Field | In a post |
 |---|---|
@@ -74,10 +74,10 @@ The record is `activity-post/<activity id>`. ActivityKit's id is a UUID, so it n
 
 ### What sharing the type does to calls
 
-The PM's ruling (2026-12-24) is to build on `ToolCall` on three conditions. What the code says of each:
+The PM's ruling (2026-12-24) is to build on `ToolCall` on three conditions. The first rests on code that is on main. The other two rest partly on #1135's, and hold once its pins pass:
 
 - **A phone on an older build is not harmed. Holds.** It does not refuse a post; it never reads one. The push has it fetch its own mailbox, `tool-call/<device>`, by name (`RemoteCalls.serve`). The one thing that lists the type is the hub's own sweep of old posts, which takes only names beginning `activity-post/`. A post handed to `RemoteCall`'s reader is no call either, since the record's name must be its target's mailbox. The post stays unapplied, and the hub says so. Pin: `RemoteCallRunnerTests.testAPostIsNotRunAsACall`.
-- **A post reaches nothing off the allowlist. Holds.** A post is read only as `activity update` or `activity end` of the activity it is named for, which is less than `RemoteCallRunner.allowed` gives `activity`, and the tool comes from the table that list filters. Pin: Review Focus 8.
+- **A post reaches nothing off the allowlist. Holds, by #1135's reader.** A post is read only as `activity update` or `activity end` of the activity it is named for, which is less than `RemoteCallRunner.allowed` gives `activity`, and the tool comes from the table that list filters. Pin: Review Focus 8.
 - **Posts do not hold up calls or raise the alert. Holds for the records, not wholly for the pushes.**
     - A call is refused as `busy` only by its own mailbox, which a post never touches, and the phone's pass runs beside its check for calls, not ahead of it. A post saves no `Alert`. Pin: `ActivityPostTests.aPostLeavesTheMailboxAndTheAlertAlone`.
     - A post's push is the calls' own subscription, so one that replaces a held call's push still has the phone read its mailbox.
@@ -87,10 +87,12 @@ The PM's ruling (2026-12-24) is to build on `ToolCall` on three conditions. What
 
 ActivityKit ends an activity after eight hours and takes it off the lock screen within four more, and the person can remove it sooner. If every push was dropped until then, the final state has nowhere to be drawn:
 
-- **Ended and still on the lock screen:** the phone's next pass finds the post, the tool refuses it as no activity running, and the post is marked with that. The lock screen keeps what it last showed, marked stale if it had an `until`.
+- **Ended and still on the lock screen:** a waiting update, or an end with a document or the default dismissal, is refused by the tool as no activity running, and marked so. A waiting end with `--dismiss now` or a date and no document takes the activity off the lock screen, as the tool does today. Neither draws the final state.
 - **Gone from the phone:** the post is never read. The hub's next post, for any activity, deletes it once it is 12 hours old.
 
-Either way nothing is shown late or drawn on another activity, and the hub never said it was shown: its answer was that the post was saved and not taken. The final state is not lost with it where it matters, since the mind has it, and `topo notify` sends it as a visible notification, which does not depend on the activity.
+A post is only ever applied to its own activity, and the hub never said the state was shown: its answer was that the post was saved and not taken. Where a mind posted it, that answer is the mind's cue to tell the person another way, and `topo notify` does not depend on the activity. Where #1136's watcher posted it there is no mind behind it: nothing else is sent, and the card reads stale until the phone wakes or the system takes it down. That is the feature's limit, and `topo help activity` says so.
+
+A post can also be over the budget on the phone alone: the hub judges a document without the activity's own attributes, which the phone counts. The phone refuses it, the lock screen keeps what it had, and the mark carries the reason.
 
 ### Why not the call the hub makes today
 
@@ -111,8 +113,8 @@ Either way nothing is shown late or drawn on another activity, and the hub never
 
 1. Nothing running, or no login: return.
 2. Fetch the post of each activity by name, in one request, under an 8-second bound.
-3. Run each waiting one through `ActivityTool` under the login, and mark it with the answer. One for an activity already over is marked with the tool's refusal. A date that was ahead when it was posted and has passed since, an `until` or a `--dismiss`, ends the activity now rather than being refused.
-4. End what is past its `until`, as a return to the screen does. After the posts, since one may have moved it, and no later than 8 seconds into the pass when iCloud does not answer.
+3. Run each waiting one through `ActivityTool` under the login, and mark it with the answer. One for an activity that is over and still shown goes to the tool too (*A post nobody applied in time*). A date that was ahead when it was posted and has passed since, an `until` or a `--dismiss`, ends the activity now rather than being refused.
+4. Run the keeper's `resume`, as a return to the screen does: end what is past its `until`, and stand the polls and the `until` waits of the rest, which run while the process does and stop when it is suspended. After the posts, since one may have moved it, and no later than 8 seconds into the pass when iCloud does not answer.
 
 The whole pass has 20 seconds of the system's 30, however many posts there are; what is left waits for the next wake.
 
