@@ -11,6 +11,8 @@ struct ActivityRecord: Equatable, Sendable {
     var state: ActivityState
     /// Ended by the app or the person, and still shown until the system takes it down.
     var ended: Bool
+    /// When the system marks what it shows as stale.
+    var stale: Date?
 }
 
 /// What a start or an update hands the system: the state, when it goes stale, how prominent.
@@ -60,7 +62,8 @@ final class ActivityKitHost: ActivityHost {
     func running() -> [ActivityRecord] {
         Activity<TopoActivityAttributes>.activities.map { activity in
             ActivityRecord(id: activity.id, attributes: activity.attributes, state: activity.content.state,
-                           ended: activity.activityState == .ended || activity.activityState == .dismissed)
+                           ended: activity.activityState == .ended || activity.activityState == .dismissed,
+                           stale: activity.content.staleDate)
         }
     }
 
@@ -122,24 +125,10 @@ final class ActivityKitHost: ActivityHost {
     }
 }
 
-/// Fetches a tracker's JSON from where `poll` names, through `URLFetch`: one request on an
-/// ephemeral session under an absolute deadline, no redirect followed, the body read no further
-/// than the cap. The URL, the body and why a fetch failed go nowhere: not a log line, not an answer.
-protocol TrackerFetcher: Sendable {
-    /// The body of a 2xx within the cap, or nil.
-    func fetch(_ url: URL) async -> Data?
-}
-
-struct URLTrackerFetcher: TrackerFetcher {
-    static let deadline: Duration = .seconds(10)
-    static let cap = 64 * 1024
-
-    var deadline = URLTrackerFetcher.deadline
-    var cap = URLTrackerFetcher.cap
-
-    func fetch(_ url: URL) async -> Data? {
-        try? await URLFetch(deadline: deadline, cap: cap).get(url).get()
-    }
+/// Set while a hub's post is run through `topo activity` (`ActivityWakes`). Read by the tool alone:
+/// a task the run starts, an activity's poll among them, inherits it for as long as it lives.
+enum ActivityPosting {
+    @TaskLocal static var current = false
 }
 
 /// Keeps the activities while Topo runs: polls each one's tracker and updates it, ends it when its
@@ -152,6 +141,9 @@ final class ActivityKeeper {
     nonisolated static let interval: Duration = .seconds(20)
     /// How long a polled activity reads as current past its last update.
     nonisolated static let staleAfter: TimeInterval = 60
+    /// How long one a hub's post brought a tracker does: the hub posts what changed, minutes apart, and says
+    /// nothing while a long step runs, so only a longer silence is a hub gone away.
+    nonisolated static let staleAfterPost: TimeInterval = 30 * 60
 
     let host: ActivityHost
     let fetcher: TrackerFetcher
@@ -176,6 +168,10 @@ final class ActivityKeeper {
     /// A sleep that ran out while Topo was suspended returns at the wake the post's own push gives.
     /// Without it the wait ends the activity itself.
     var atUntil: (@MainActor () async -> Void)?
+    /// Told after an activity is kept, which every start, update and resume does, after each round of
+    /// its poll, and after it is ended: what a hub is asked to watch follows it
+    /// (`ActivityWatchRequests`), and a request that failed is made again by the next.
+    var onMoved: (@MainActor () -> Void)?
     /// The gate every change to an activity passes, one at a time: an update, an end, a resume's
     /// or a sign-out's. Each reads the activity again inside it, so none acts on what the host
     /// held before another's call to it returned, and none of them overtakes another in the host.
@@ -201,14 +197,16 @@ final class ActivityKeeper {
     }
 
     /// The stale date a notice carries: `until`, and for a polled activity no later than
-    /// `staleAfter` from now.
-    func staleDate(until: Date?, polled: Bool) -> Date? {
-        let fromPoll = polled ? now().addingTimeInterval(Self.staleAfter) : nil
+    /// `staleAfter` from now, or `staleAfterPost` for a hub's post. `held`, the one it has, is not
+    /// brought forward: Topo polls for some seconds after a post wakes it, and is then suspended.
+    func staleDate(until: Date?, polled: Bool, held: Date? = nil, posted: Bool = false) -> Date? {
+        let after = posted ? Self.staleAfterPost : Self.staleAfter
+        let fromPoll = polled ? max(now().addingTimeInterval(after), held ?? .distantPast) : nil
         return [until, fromPoll].compactMap { $0 }.min()
     }
 
-    func notice(_ state: ActivityState, polled: Bool) -> ActivityNotice {
-        ActivityNotice(state: state, stale: staleDate(until: state.until, polled: polled), relevance: state.relevance)
+    func notice(_ state: ActivityState, polled: Bool, held: Date? = nil, posted: Bool = false) -> ActivityNotice {
+        ActivityNotice(state: state, stale: staleDate(until: state.until, polled: polled, held: held, posted: posted), relevance: state.relevance)
     }
 
     /// The tasks standing: what a suite counts after `endAll`.
@@ -238,6 +236,7 @@ final class ActivityKeeper {
     @discardableResult
     func end(_ id: String, _ state: ActivityState?, dismissal: ActivityDismissal) async -> Bool {
         if dismissal == .now { takenDown.insert(id) }
+        defer { onMoved?() }
         return await host.end(id, state, dismissal: dismissal)
     }
 
@@ -289,6 +288,7 @@ final class ActivityKeeper {
     /// `until`. Called after a start and after an update, since an update may move `until`.
     func keep(_ id: String) {
         guard let record = host.running().first(where: { $0.id == id }), !record.ended else { return }
+        defer { onMoved?() }
         if let url = record.attributes.poll, polls[id] == nil {
             polls[id] = Task { [weak self] in await self?.poll(id, url) }
         }
@@ -352,53 +352,69 @@ final class ActivityKeeper {
         return until > now() ? .at(until) : .now
     }
 
+    /// Every polled activity's source fetched once, now: what a background refresh gives a phone
+    /// with no hub, whose polls stop when Topo is suspended.
+    func fetchOnce() async {
+        let polled = host.running().compactMap { record in record.ended ? nil : record.attributes.poll.map { (record.id, $0) } }
+        await withTaskGroup(of: Void.self) { group in
+            for (id, url) in polled { group.addTask { _ = await self.round(id, url) } }
+        }
+    }
+
     private func poll(_ id: String, _ url: URL) async {
         while !Task.isCancelled {
             try? await sleep(Self.interval)
             guard !Task.isCancelled else { return }
-            guard host.running().contains(where: { $0.id == id && !$0.ended }) else {
-                forget(id)
-                return
+            let goesOn = await round(id, url)
+            onMoved?()
+            guard goesOn else { return }
+        }
+    }
+
+    /// One fetch and what it changes. False when the activity needs no more of them.
+    private func round(_ id: String, _ url: URL) async -> Bool {
+        guard host.running().contains(where: { $0.id == id && !$0.ended }) else {
+            forget(id)
+            return false
+        }
+        let epoch = login.epoch
+        let revision = revision(id)
+        let fetched = await fetcher.fetch(url)
+        guard !Task.isCancelled, epoch.isCurrent else {
+            forget(id)
+            return false
+        }
+        guard let data = fetched, let tracker = ProgressTracker.read(data, now: now()).tracker else {
+            log.info("activity \(id) poll gave no tracker")
+            return true
+        }
+        enum Round { case kept, gone, finished }
+        // Read again at the gate: the activity may be ended, updated, or the login's gone.
+        let round = await changing(id) { record -> Round in
+            guard !Task.isCancelled, epoch.isCurrent else { return .gone }
+            // An update of the tool's since the fetch began has passed the gate before this
+            // round, or is the host's now: this round is left to the next, which reads it.
+            guard revision == self.revision(id) else { return .kept }
+            var state = record.state
+            state.card = TrackerCard(tracker)
+            guard let fitted = ActivityPayload.fit(state, with: record.attributes).state else {
+                log.info("activity \(id) poll gave a tracker over the payload budget")
+                return .kept
             }
-            let epoch = login.epoch
-            let revision = revision(id)
-            let fetched = await fetcher.fetch(url)
-            guard !Task.isCancelled, epoch.isCurrent else {
-                forget(id)
-                return
+            if tracker.isRunning {
+                // Every fetch that answers moves the stale date, whether or not the card moved:
+                // a step longer than a minute is not a tracker gone quiet.
+                await host.update(id, notice(fitted, polled: true, held: record.stale))
+                return .kept
             }
-            guard let data = fetched, let tracker = ProgressTracker.read(data, now: now()).tracker else {
-                log.info("activity \(id) poll gave no tracker")
-                continue
-            }
-            enum Round { case kept, gone, finished }
-            // Read again at the gate: the activity may be ended, updated, or the login's gone.
-            let round = await changing(id) { record -> Round in
-                guard !Task.isCancelled, epoch.isCurrent else { return .gone }
-                // An update of the tool's since the fetch began has passed the gate before this
-                // round, or is the host's now: this round is left to the next, which reads it.
-                guard revision == self.revision(id) else { return .kept }
-                var state = record.state
-                state.card = TrackerCard(tracker)
-                guard let fitted = ActivityPayload.fit(state, with: record.attributes).state else {
-                    log.info("activity \(id) poll gave a tracker over the payload budget")
-                    return .kept
-                }
-                if tracker.isRunning {
-                    // Every fetch that answers moves the stale date, whether or not the card moved:
-                    // a step longer than a minute is not a tracker gone quiet.
-                    await host.update(id, notice(fitted, polled: true))
-                    return .kept
-                }
-                forget(id)
-                await end(id, fitted, dismissal: finished(fitted))
-                return .finished
-            }
-            switch round {
-            case .kept?: continue
-            case .finished?: log.info("activity \(id) ended with its tracker"); return
-            case .gone?, nil: forget(id); return
-            }
+            forget(id)
+            await end(id, fitted, dismissal: finished(fitted))
+            return .finished
+        }
+        switch round {
+        case .kept?: return true
+        case .finished?: log.info("activity \(id) ended with its tracker"); return false
+        case .gone?, nil: forget(id); return false
         }
     }
 }
