@@ -209,7 +209,9 @@ public enum GuestTools {
     )"
     fetched=$?
     answer="${answer%.}"
-    kill "$writer" 2>/dev/null
+    # SIGKILL: the EXIT trap has bash catch SIGTERM, and a writer just forked still has that
+    # handler, so a SIGTERM before its exec is swallowed and the wait lasts the writer's 110 s.
+    kill -KILL "$writer" 2>/dev/null
     wait "$writer" 2>/dev/null
     if [ "$fetched" != 0 ]; then
         case "$answer" in
