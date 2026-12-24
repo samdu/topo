@@ -71,6 +71,7 @@
 		126DE91ED57B15E561D63B1F /* MapKitMapsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA6104E3CC23FD8C69FEFDF7 /* MapKitMapsTests.swift */; };
 		14491A8B7D4D53EE590E7B59 /* ThreadSamplerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DE7A29E3291CEC2355F49CB /* ThreadSamplerTests.swift */; };
 		144C15F97CE2AD264E3F349D /* SimulatorSignInTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 386F9E351D4A93FFBC3E2490 /* SimulatorSignInTests.swift */; };
+		14B63F1EB87A894AB74ABCC6 /* systemExtraLarge.json in Resources */ = {isa = PBXBuildFile; fileRef = 969DB449607B5A84A6D7BC7E /* systemExtraLarge.json */; };
 		1507F14F0D3D71F0A3D8DCD3 /* NoticeButtons.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDB8DED91A7A54479C7C00EE /* NoticeButtons.swift */; };
 		152BE6C3FA2F39AB2311F718 /* accessoryRectangular-dark.png in Resources */ = {isa = PBXBuildFile; fileRef = 52E1D82FD07A2B981E7CF050 /* accessoryRectangular-dark.png */; };
 		15379415C6F4FC595ACDA7E2 /* womble.js in Resources */ = {isa = PBXBuildFile; fileRef = 5FA3798B7F6069020E5A4DA0 /* womble.js */; };
@@ -801,6 +802,7 @@
 		F009A2290679ADEB835A97AE /* Dictation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18DEE83593874ABE4660BB2D /* Dictation.swift */; };
 		F0BA3D90910C9AD803840F86 /* TopoCore in Frameworks */ = {isa = PBXBuildFile; productRef = 3F87D19718887EBA98EA56FA /* TopoCore */; };
 		F0BC0FEDB5082153DF7C623F /* ScreenSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = E23900C549F79062FA7DB56B /* ScreenSampler.swift */; };
+		F0BF0A7464F42FDE6594F4A9 /* systemExtraLarge.json in Resources */ = {isa = PBXBuildFile; fileRef = 969DB449607B5A84A6D7BC7E /* systemExtraLarge.json */; };
 		F0E3735FB1184C474A985C4B /* ViewerRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF5484D41029680680F3D4D4 /* ViewerRootView.swift */; };
 		F0E52B331AF892D1BA265ABE /* ActivityPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33F3C0FFA34ECB01A40AD59A /* ActivityPresentation.swift */; };
 		F0FA4363EEBF5E551B6D571E /* licence-mit-nom.txt in Resources */ = {isa = PBXBuildFile; fileRef = 858B4313326A782140396AD3 /* licence-mit-nom.txt */; };
@@ -1277,6 +1279,7 @@
 		92C808A89F2FD3CA7D08AB81 /* MemoryBrakeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryBrakeTests.swift; sourceTree = "<group>"; };
 		94DA9AB030655FE57E305922 /* TopoCloudKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopoCloudKit.swift; sourceTree = "<group>"; };
 		9595FA9BE88E06B2220A262C /* MascotCrossingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MascotCrossingTests.swift; sourceTree = "<group>"; };
+		969DB449607B5A84A6D7BC7E /* systemExtraLarge.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = systemExtraLarge.json; sourceTree = "<group>"; };
 		96CB2E5CB9CB248FD7D8ABC9 /* RecordRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordRouteTests.swift; sourceTree = "<group>"; };
 		97C54B7B9BC536CF0E22E7A6 /* WidgetTaps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetTaps.swift; sourceTree = "<group>"; };
 		9801627AE0B35D7A607D7634 /* AccountAlert.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountAlert.swift; sourceTree = "<group>"; };
@@ -1736,6 +1739,7 @@
 				1FBDF863613C6427982D813B /* accessoryCircular.json */,
 				588781B8314DD6D53044210F /* accessoryInline.json */,
 				C3A55F344E7F7783741D58B4 /* accessoryRectangular.json */,
+				969DB449607B5A84A6D7BC7E /* systemExtraLarge.json */,
 				DEB56D7DF3C5A859477E8F6B /* systemLarge.json */,
 				40B37AD5D7C8EE55A947EE6E /* systemMedium.json */,
 				C404AE7F18179442D89B4B50 /* systemSmall.json */,
@@ -3063,6 +3067,7 @@
 				8894FED4ACCAE7A74DFB79BD /* licence-libarchive-xxhash.txt in Resources */,
 				F0FA4363EEBF5E551B6D571E /* licence-mit-nom.txt in Resources */,
 				04DE19F82F096AD6241DF10D /* swim-js.json in Resources */,
+				14B63F1EB87A894AB74ABCC6 /* systemExtraLarge.json in Resources */,
 				73C32173CE9A5C77C5FD3E1D /* systemLarge-dark.png in Resources */,
 				B650B323C06D6D4EFA8D3C24 /* systemLarge-light.png in Resources */,
 				38F810AC2EF777EFFB0E6085 /* systemLarge.json in Resources */,
@@ -3148,6 +3153,7 @@
 				77877FC67766FC00F446FC85 /* licence-mit-nom.txt in Resources */,
 				B16823C950B580D616761BB3 /* purple-elephants.wav in Resources */,
 				7BDA9DB9966A795F063C0FB0 /* smartturn-mel-chirp.bin in Resources */,
+				F0BF0A7464F42FDE6594F4A9 /* systemExtraLarge.json in Resources */,
 				E90E02B7E69E6EDFB83B8BA6 /* systemLarge.json in Resources */,
 				E80B5826F6CF3D408D7D7B05 /* systemMedium.json in Resources */,
 				68EFF6B437CBB2B98EF9D3D7 /* systemSmall.json in Resources */,
