@@ -235,7 +235,7 @@ Hours are an engineer's, excluding suite wall time.
 2. **`topo widget preview` on the phone, and the sheet it draws on** (built first, ahead of the activity's: the owner's need is a widget seen without leaving the app).
     - `PreviewSheet`: canvases, tiles, captions, appearance, made for any surface, so the activity's preview hands it its regions with nothing reworked.
     - The files and their removal, and help.
-    - Every family the phone's extension declares that the document fills, and the slot's images. The watch's families are left for slice 3 (their sizes are still to be read from Apple's specifications).
+    - Every family the phone's extension declares that the document fills, and the slot's images. The watch's families are slice 3's.
     - Review Focus 2, 3 (`tilesAreThePresentation`), 4, 5, 6, 7, 8, 9 and 10, each for the widget.
     - Device boxes, on a development build with the hub switched off:
         - *ask Topo to preview a widget in the chat: the pictures appear in the chat, and nothing changes on the Home Screen or Lock Screen;*
@@ -257,7 +257,7 @@ Hours are an engineer's, excluding suite wall time.
         - *switch the hub on, so Topo answers from the Mac, and ask it in the phone's chat to preview the same widget: the pictures appear in the chat and look the same as the ones from slice 2's first box, and nothing changes on the Home Screen or Lock Screen;*
         - *leave the phone locked on a table for ten minutes while the engineer's script asks the hub for 20 previews: nothing to do but leave it.* The issue records the numbers.
 
-**What is left once slices 2 and 4's widget half merge:** slice 3 with slice 4's activity half, and the hub check issue. The two answers in §7 are this plan's recommendations, not yet the owner's: slice 4 is built on the first and Things on the second, and either is revised by changing those slices alone.
+**What is left once slices 3 and 4 merge:** the hub check issue (#1104). The two answers in §7 are this plan's recommendations, not yet the owner's: slice 4 is built on the first and Things on the second, and either is revised by changing those slices alone.
 
 **About 29 h in five PRs,** plus #989's 19 h before slice 4. With a Codex round each and three device rounds (about 3 h each), the two together come to about 55 h. The feature is reported done only when slice 4's two halves have merged and the hub check issue's boxes pass.
 
