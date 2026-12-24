@@ -42,8 +42,8 @@ struct ActivityTool: Tool {
                      Stack). A region without one draws the tracker, or Topo's mark; small without one draws
                      the tracker, else lockScreen, else the two compact regions side by side. Text with "date" and "dateStyle": "timer" counts by itself, with no
                      update, so a countdown needs none; a timer that sounds at zero is topo timer, not an activity;
-          "until": ISO 8601, at most 12 h ahead: the activity is taken off then while Topo runs, or when Topo
-                     next comes to the screen, and reads stale past it meanwhile;
+          "until": ISO 8601, at most 12 h ahead: the activity is taken off then while Topo runs, or when iOS
+                     next wakes Topo or it comes to the screen, and reads stale past it meanwhile;
           "tint": a Theme token or #RRGGBB, the activity's background;  "relevance": 0–100, its order.
         Every region shows on a locked phone and on the watch: put nothing private in one.
         No control and no image in an activity.

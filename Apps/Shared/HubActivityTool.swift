@@ -79,6 +79,13 @@ struct HubActivityTool: Tool {
 
     private static let badDismiss = ToolReply.usage("topo: --dismiss takes now, default or an ISO 8601 date and time still ahead\n")
 
+    /// Nothing here can tell a phone asleep from one that will never read the post.
+    static let unanswered = """
+    saved, and not taken by the phone yet: it is when iOS next wakes Topo, or when Topo is opened. It never is if \
+    the activity is already gone, the id is another's, or the phone's Topo is too old to read it: topo activity asks the phone
+
+    """
+
     private enum Judged {
         case document(String, notes: [String])
         case answered(ToolReply)
@@ -111,7 +118,8 @@ struct HubActivityTool: Tool {
     }
 
     private func post(_ ask: ActivityPost.Ask, for id: String, notes: [String]) async -> ToolReply {
-        guard UUID(uuidString: id) != nil else {
+        // An id as ActivityKit writes one, kept to what a record's name holds; its form is the system's.
+        guard (1...64).contains(id.count), id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else {
             return .usage("topo: \(id) is not an activity's id; topo activity lists them, and start prints one\n")
         }
         let posted: ActivityPost
@@ -129,7 +137,7 @@ struct HubActivityTool: Tool {
         let answer = await ActivityPosts.answer(to: posted, within: wait, interval: interval, in: database)
         Perf.mark("hub.activity.posted applied=\(answer != nil) \(answer?.evidence ?? "")")
         guard let answer else {
-            let text = "saved for the phone, which has not taken it yet: it does when iOS next wakes Topo, or when Topo is opened\n" + Self.lines(notes)
+            let text = Self.unanswered + Self.lines(notes)
             return notes.isEmpty ? .ok(text) : .refused(text)
         }
         let status = Int32(answer.status ?? Int64(ToolReply.failed))

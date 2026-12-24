@@ -253,7 +253,7 @@ final class ActivityKeeper {
         }
     }
 
-    /// At launch and on every return to the screen: ends what is past its `until`, an ended one
+    /// At launch, on every return to the screen and at every wake behind it (`ActivityWakes`): ends what is past its `until`, an ended one
     /// still shown included, and keeps the rest, since a process that was ended kept nothing.
     /// Each is judged as the host holds it at its turn at the gate, not as it was listed: an
     /// update may have moved its `until`, or something else ended it, meanwhile. Two returns at

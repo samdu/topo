@@ -20,8 +20,10 @@ import UIKit
 final class ActivityWakes {
     static let shared = ActivityWakes()
     nonisolated static let key = "zone.hexagon.topo.activity-posts"
-    /// Each request's bound, of the 30 seconds the system gives a wake.
+    /// Each request's bound, and the bound on starting another post, of the 30 seconds the system
+    /// gives a wake: a post begun at the last moment still has its mark's request within them.
     nonisolated static let bound: TimeInterval = 8
+    nonisolated static let budget: Duration = .seconds(20)
 
     private let keeper: ActivityKeeper
     private let login: LoginLife
@@ -86,7 +88,10 @@ final class ActivityWakes {
         var applied = false
         if let tool = tools?.tool(named: "activity"), let database = database?.answering(within: Self.bound) {
             prune(to: ids)
+            let clock = ContinuousClock(), deadline = clock.now + Self.budget
             for post in (try? await ActivityPosts.waiting(for: ids, in: database)) ?? [] {
+                // What is left waits for the next wake.
+                guard clock.now < deadline else { break }
                 if await apply(post, with: tool, under: epoch, via: via, in: database) { applied = true }
             }
         }
