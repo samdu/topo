@@ -29,7 +29,8 @@ final class HubActivityToolTests: XCTestCase {
     }
 
     func testThePhonesAnswerIsTheHubs() async throws {
-        let asking = Task { await tool(wait: 5).run(["end", id, "--dismiss", "now"]) }
+        let tool = tool(wait: 5), arguments = ["end", id, "--dismiss", "now"]
+        let asking = Task { await tool.run(arguments) }
         var post: ActivityPost?
         for _ in 0..<500 where post == nil {
             post = try await waiting()

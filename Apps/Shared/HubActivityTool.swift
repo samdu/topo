@@ -32,8 +32,8 @@ struct HubActivityTool: Tool {
 
         An update and an end are saved to iCloud, and the phone applies them when iOS wakes Topo, locked or not.
         The answer is the phone's when it comes within \(Int(wait)) s, and otherwise says it is saved. iOS
-        promises no wake and allows a few an hour. One that comes brings the activity to the latest state; steps
-        posted close together may not all be seen, so post a change and not every tick; and with none before the
+        promises no wake and allows a few an hour. At each the phone reads the newest post; steps posted
+        close together may not all be seen, so post a change and not every tick; and with no wake before the
         activity is over, the last is never shown. A Topo swiped away takes them only when it is next opened.
         For news the person must have, send topo notify too.
         An update over one the phone has not taken yet joins it; nothing follows an end.
