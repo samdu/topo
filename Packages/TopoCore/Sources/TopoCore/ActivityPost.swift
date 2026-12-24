@@ -23,7 +23,8 @@ public struct ActivityPost: Sendable, Equatable {
         /// `end ID [--dismiss WORD] [JSON]`.
         case end(dismiss: String?, json: String?)
 
-        var json: String? {
+        /// The document it carries.
+        public var json: String? {
             switch self {
             case .update(let json): json
             case .end(_, let json): json
@@ -215,13 +216,20 @@ public enum ActivityPosts {
         }
     }
 
-    /// Deletes the posts of activities the system can no longer be showing.
+    /// Deletes what is left of activities the system can no longer be showing: their posts, and the
+    /// requests to watch them.
     public static func sweep(in database: any ZoneDatabase, now: Date = Date()) async {
         guard let all = try? await database.records(ofType: RemoteCall.recordType) else { return }
-        let over = all.filter {
-            $0.id.name.hasPrefix(ActivityPost.prefix) && ($0.date("askedAt") ?? .distantPast).addingTimeInterval(ActivityPost.life) < now
-        }
+        let over = expired(in: all, at: now)
         guard !over.isEmpty else { return }
-        try? await database.delete(over.map(\.id))
+        try? await database.delete(over)
+    }
+
+    /// The posts and the watch requests among `records` whose time has passed, and no call.
+    public static func expired(in records: [Record], at now: Date) -> [RecordID] {
+        records.filter { record in
+            [ActivityPost.prefix, ActivityWatch.prefix].contains { record.id.name.hasPrefix($0) }
+                && (record.date("expiresAt") ?? .distantPast) < now
+        }.map(\.id)
     }
 }
