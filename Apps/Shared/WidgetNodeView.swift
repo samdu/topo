@@ -289,7 +289,8 @@ struct WidgetNodeView: View {
                 .clipShape(RoundedRectangle(cornerRadius: image.corner))
                 .privacySensitive(isPrivate)
                 .modifier(Placeholder(on: hidden))
-            if let fit {
+            if let fit, image.width == nil, image.height == nil {
+                // A sized image holds its box, so it is never left no room and has no probe.
                 // The priority is the stack's to read, so it is the probe's, as it is the image's.
                 WidgetFitBox(told: { [path] in fit.image(.init(path: path, name: image.name, has: $0)) }) { drawn }.layoutPriority(-1)
             } else {

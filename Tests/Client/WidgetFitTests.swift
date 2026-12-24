@@ -76,12 +76,15 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertEqual(lines, ["layout: systemSmall: the image photo (at 0.1) is left no room"])
     }
 
-    /// A sized image holds its box (#1070), so one wider than the family is said as the tree's, and
-    /// one that fits is not said, however little room is left. Mutant: the size not drawn.
+    /// A sized image holds its box (#1070), so one that does not fit is said as the tree's,
+    /// and none is said to be left no room. Mutants: the size not drawn; a sized image probed.
     func testASizedImageWiderThanTheFamilyIsSaid() async throws {
         let lines = try await advice(Self.small(#"{"kind": "image", "name": "photo", "width": 300, "height": 12}"#))
         XCTAssertEqual(lines, ["layout: systemSmall: the tree needs 300×12 pt and has 138×138 pt inside the widget's margins; what is past the widget's edge is cut off"])
-        same(try await advice(Self.small(Self.bar(126) + #", {"kind": "image", "name": "photo", "width": 12, "height": 12}"#, spacing: 0)), [])
+        let under = Self.small(Self.bar(138) + #", {"kind": "image", "name": "photo", "width": 12, "height": 12}"#, spacing: 0)
+        same(try await advice(under), ["layout: systemSmall: the tree needs 138×150 pt and has 138×138 pt inside the widget's margins; it runs into the margins the system keeps clear"])
+        // A thin one is as thin as it was asked to be, not left no room.
+        same(try await advice(Self.small(#"{"kind": "image", "name": "photo", "width": 40, "height": 0.5}"#)), [])
     }
 
     /// Mutant: every phone laid out at the reference phone's sizes.

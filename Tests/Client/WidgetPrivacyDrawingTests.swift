@@ -69,10 +69,13 @@ final class WidgetPrivacyDrawingTests: XCTestCase {
         chart.series = [.init(points: [.init(x: 0, y: 0.2), .init(x: 1, y: 0.9)])]
         chart.markers = [.init(at: .init(x: 1, y: 0.9), text: "now")]
         chart.x.labels = [.init(at: 0, text: "06"), .init(at: 1, text: "24")]
+        var sized = WidgetNode.Image(name: "photo")
+        sized.height = 40
         return [
             .text(.init(text: "72 bpm", style: .largeTitle)),
             .glyph(.init(symbol: "heart.fill", size: 48)),
             .image(.init(name: "photo")),
+            .image(sized),
             .gauge(.init(value: 0.8, label: "HR")),
             .progress(.init(value: 0.8)),
             .progress(.init(value: 0.8, thickness: 12)),

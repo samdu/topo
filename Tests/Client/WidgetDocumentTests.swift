@@ -1250,12 +1250,17 @@ final class WidgetDocumentTests: XCTestCase {
         let again = WidgetDocument.read(reading.document.text, from: .store)
         XCTAssertEqual(again.notes, [])
         XCTAssertEqual(again.document.families, reading.document.families)
-        for (field, why) in [(#""width": 0.4"#, "width is 0.4"), (#""width": 401"#, "width is 401.0"), (#""height": "tall""#, "height is not a length in points")] {
+        for (field, why) in [(#""width": 0.4"#, "width is 0.4"), (#""width": 401"#, "width is 401.0"),
+                             (#""height": 0.4"#, "height is 0.4"), (#""height": 401"#, "height is 401.0"), (#""height": "tall""#, "height is not a length in points")] {
             let reading = read(#"{"kind": "image", "name": "a", \#(field)}"#)
             XCTAssertEqual(reading.notes.count, 1, "\(reading.notes)")
             XCTAssertTrue(reading.notes[0].contains(why), "\(reading.notes)")
             XCTAssertEqual(try tree(reading), .image(.init(name: "a")), field)
         }
+        // An image refused for its name, or past the four, is its one note, its sides not said to be unknown.
+        XCTAssertEqual(read(#"{"kind": "vstack", "children": [{"kind": "text", "text": "x"}, {"kind": "image", "name": "../x", "height": 12}]}"#).notes.count, 1)
+        let five = (0..<5).map { #"{"kind": "image", "name": "i\#($0)", "width": 12, "height": 12}"# }.joined(separator: ", ")
+        XCTAssertEqual(read(#"{"kind": "vstack", "children": [\#(five)]}"#).notes.count, 1)
     }
 
     /// A control and its label fit the node budget together, the label drawn from the id counted.

@@ -148,7 +148,7 @@ struct WidgetDocument: Equatable, Sendable {
     static let nodeLimit = 64
     static let depthLimit = 6
     static let imageLimit = 4
-    /// An image's `width` and `height`, in points: a shape's sides' bounds.
+    /// A shape's or an image's `width` and `height`, in points.
     static let sides: ClosedRange<Double> = 0.5...400
     static let controlLimit = 6
     static let slotLimit = 12
@@ -2453,6 +2453,7 @@ final class WidgetReader {
         }
         guard let name = fields.string("name"), WidgetDocument.isName(name) else {
             fields.note("name", "is not the name of an image topo widget image put in this slot, and the image was dropped")
+            fields.skip(["fit", "corner", "width", "height"])
             return nil
         }
         guard images < WidgetDocument.imageLimit else {
@@ -2507,8 +2508,8 @@ final class WidgetReader {
 
     private func shape(_ fields: Fields) -> WidgetNode.Shape {
         var shape = WidgetNode.Shape(form: fields.named("shape", WidgetNode.Shape.Form.self) ?? .rectangle, colour: fields.colour("colour"))
-        shape.width = fields.number("width", in: 0.5...400, "a length in points between 0.5 and 400")
-        shape.height = fields.number("height", in: 0.5...400, "a length in points between 0.5 and 400")
+        shape.width = fields.number("width", in: WidgetDocument.sides, "a length in points between 0.5 and 400")
+        shape.height = fields.number("height", in: WidgetDocument.sides, "a length in points between 0.5 and 400")
         if let corner = fields.number("corner", in: 0...32, "a length in points between 0 and 32") {
             if shape.form == .rectangle { shape.corner = corner }
             else { fields.note("corner", "is a rectangle's, and a capsule's ends are round already, so it was not read") }

@@ -542,6 +542,7 @@ final class WidgetSnapshotTests: XCTestCase {
             return try imageInk(.stack(.init(axis: .hstack, children: [.image(image)])), matching: red)
         }
         for (box, size) in [(try drawn(height: 12), CGSize(width: 24, height: 12)), (try drawn(width: 30), CGSize(width: 30, height: 15)),
+                            (try drawn(width: 30, fit: .fill), CGSize(width: 30, height: 15)),
                             (try drawn(width: 30, height: 30), CGSize(width: 30, height: 15)),
                             (try drawn(width: 30, height: 30, fit: .fill), CGSize(width: 30, height: 30)),
                             (try drawn(height: 12, fit: .fill), CGSize(width: 24, height: 12))] {
@@ -566,7 +567,7 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     /// #1070: in a row aligned `firstTextBaseline`, a sized image's bottom is on the words' baseline
-    /// (the foot of "HH", which has no descender), as a glyph's is; centred, as by default, it is
+    /// (the foot of "HH", which has no descender), the picture filling its box; centred, as by default, it is
     /// points above it.
     func testASizedImageSitsOnTheWordsBaseline() throws {
         let red: (UInt8, UInt8, UInt8) -> Bool = { $0 > 200 && $1 < 60 && $2 < 60 }

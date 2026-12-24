@@ -577,8 +577,9 @@ struct WidgetSlotEdits: Sendable {
     An image is {"kind": "image", "name": …, "fit": "fit"|"fill", "corner": …, "width": …, "height": …}. With a
     "width" or "height" (0.5 to 400 points) it is drawn that size and fixed, as a glyph is; one side alone keeps
     the picture's proportions (a 3:1 logo given "height": 12 is 36 × 12). In an hstack aligned firstTextBaseline
-    its bottom sits on the words' baseline. A side is fixed, as a shape's is, so a long logo wider than the family pushes
-    what is beside it off the widget. With neither, it takes the room it is given and gives it up first.
+    its box's bottom sits on the words' baseline (given both sides, "fit" may leave room under the picture in it).
+    A side is fixed, as a shape's is, so a long logo wider than the family pushes what is beside it off
+    the widget. With neither, it takes the room it is given and gives it up first.
     A text's "date" (ISO 8601) is drawn by its "dateStyle": relative, timer, time, date or minutes. minutes is
     the whole minutes until it, rounded down, a bare number counting down by itself with no set, then 0, or
     the text's "past" ("gone", say) once it has come. A number a text: three departures are three texts. The watch's Smart
