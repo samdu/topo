@@ -150,6 +150,22 @@ final class RemoteCallRunnerTests: XCTestCase {
         }
     }
 
+    /// A post for an activity shares a call's type and its push (`ActivityPost`). Mutant: the runner
+    /// reading the type rather than its own mailbox, so a push for a post runs it as a call.
+    func testAPostIsNotRunAsACall() async throws {
+        let login = LoginLife()
+        let database = InMemoryRecordDatabase()
+        let tool = HeldTool("activity")
+        let runner = RemoteCallRunner(login: login, device: phone)
+        runner.install(tools: [tool], database: database)
+        runner.follow(signedIn: true)
+        _ = try await ActivityPosts.post(.update(json: "{}"), for: "A1", from: hub, in: database)
+        await runner.check(via: "push")
+        XCTAssertFalse(tool.entered)
+        let waiting = try await ActivityPosts.waiting(for: ["A1"], in: database)
+        XCTAssertEqual(waiting.count, 1)
+    }
+
     /// Review Focus 10 of docs/plans/preview-in-app.md. Mutant: `RemoteCallRunner` running the
     /// call without `RemotePreview`, so a Mac's `widget preview` draws into the phone's guest.
     func testPreviewWritesNoHomeFile() async throws {

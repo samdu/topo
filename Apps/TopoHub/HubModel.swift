@@ -111,6 +111,8 @@ final class HubModel {
                                      clearPasteboard: { NSPasteboard.general.clearContents() })
     /// The sources the mind has asked to be watched, run and told to it in batches (`InboxService`).
     private var inbox: InboxService?
+    /// The person's polled Live Activities, watched while a phone's Topo is suspended (`ActivityWatcher`).
+    private var activityWatch: Task<Void, Never>?
     private var nudgeKeySaved = false
     /// The kind of the last failure to save the key's record, while it is not saved.
     private(set) var nudgeKeyFailure: String?
@@ -485,12 +487,15 @@ final class HubModel {
                     UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
                 })
             }
+            let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
+                UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
+            })
             let service = try ToolService(tools: [
                 CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
-                DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
-                    UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
-                }),
+                phoneCalls,
+                // The person's Live Activities: started by a call to the phone, moved by posts.
+                HubActivityTool(hub: device, database: database, phone: { await phoneCalls.run(["iphone"] + $0) }),
                 AlertTool(hub: device, database: database),
                 DevicesTool(devices: everyDevice),
                 InboxTool(hear: { [weak self] text in await self?.hubMind?.hear(text) ?? false }),
@@ -526,6 +531,12 @@ final class HubModel {
                 deliver: { [weak self] text, nonce in await self?.hubMind?.hear(text, nonce: nonce) ?? false })
             await watching.start()
             inbox = watching
+            if let zone = database as? any ZoneDatabase {
+                let watcher = ActivityWatcher(hub: device, database: zone, holds: { [weak self] in
+                    await self?.hubMind?.snapshot().holds ?? false
+                })
+                activityWatch = Task.detached { await watcher.run() }
+            }
         }
         if hubMind == nil {
             makeMind(endpoint: endpoints.first)

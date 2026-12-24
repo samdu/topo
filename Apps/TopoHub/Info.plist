@@ -24,6 +24,11 @@
 	<false/>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Topo reads your notes in the Notes app when you ask about them. It changes none.</string>
 	<key>NSBonjourServices</key>
