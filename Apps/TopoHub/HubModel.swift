@@ -485,12 +485,15 @@ final class HubModel {
                     UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
                 })
             }
+            let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
+                UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
+            })
             let service = try ToolService(tools: [
                 CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
-                DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
-                    UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
-                }),
+                phoneCalls,
+                // The person's Live Activities: started by a call to the phone, moved by posts.
+                HubActivityTool(hub: device, database: database, phone: { await phoneCalls.run(["iphone"] + $0) }),
                 AlertTool(hub: device, database: database),
                 DevicesTool(devices: everyDevice),
                 InboxTool(hear: { [weak self] text in await self?.hubMind?.hear(text) ?? false }),

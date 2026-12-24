@@ -159,7 +159,8 @@ private struct Tapped {
 /// only once its nonce is on the line or in the log, and `Harness.willSend(_:nonce:)` does
 /// nothing for a nonce already there, so a drain run twice (before a removal, after a crash) is
 /// one turn. A harness that has not read the log reads it first, since before it the harness
-/// cannot know what the log holds. A cue carries no words: they are the slot's document's.
+/// cannot know what the log holds. The words are the slot's document's, but for
+/// an activity's tap, whose cue kept them (`SurfaceStore.Cue.words`).
 @MainActor
 final class WidgetCues {
     let harness: Harness
@@ -204,6 +205,14 @@ final class WidgetCues {
             func record(_ status: String) {
                 try? store.appendTap(SurfaceStore.Tap(time: cue.time, slot: cue.slot, id: cue.id, revision: cue.revision,
                                                      kind: "turn", status: status))
+            }
+            // An activity's was judged as it was tapped, and its words kept then.
+            if let words = cue.words {
+                guard harness.willSend(words, nonce: cue.nonce) else { continue }
+                record("cued")
+                try? store.removeCue(nonce: cue.nonce)
+                queued = true
+                continue
             }
             // The words are the document's at the revision the tap was drawn from, the app's
             // default included: a tap on an old timeline, or on a control the document does not

@@ -202,11 +202,10 @@ struct SurfaceStore: Sendable {
         try coordinatedWrite(url(slot: ActivitySlot.stored(slot))) { _ in document.map { Data($0.text.utf8) } }
     }
 
-    /// Takes away the buttons of every activity not in `shown`, but for one a tap still waits on.
+    /// Takes away the buttons of every activity not in `shown`.
     func removeButtons(except shown: Set<String>) throws {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        let waiting = Set(cues().map(\.slot))
-        for name in names.filter({ $0.hasSuffix(".json") }).map({ String($0.dropLast(5)) }) where !waiting.contains(name) {
+        for name in names.filter({ $0.hasSuffix(".json") }).map({ String($0.dropLast(5)) }) {
             guard let slot = ActivitySlot.slot(stored: name), !shown.contains(slot) else { continue }
             try coordinatedWrite(url(slot: name)) { _ in nil }
         }
@@ -644,7 +643,7 @@ struct SurfaceStore: Sendable {
     // MARK: Cues
 
     /// A `turn` tap, recorded by the cue intent under a nonce minted there. It names the control
-    /// and carries no words: the turn's words are the slot's document's at that revision
+    /// and takes no words from the tap: the turn's words are the slot's document's at that revision
     /// (`WidgetDocument.turn`), so nothing that can open a `topo://` URL can put words of its own
     /// in the person's name.
     struct Cue: Codable, Equatable, Sendable {
@@ -658,6 +657,9 @@ struct SurfaceStore: Sendable {
         /// A toggle's new state as the app resolved it from the stored one, written before the
         /// toggle is set, so a drain after a crash sets and says the same state.
         var resolved: Bool?
+        /// What a Live Activity's button says, read from its document as the tap was recorded, since
+        /// the activity may be ended or its button changed before the drain. Nil for any other.
+        var words: String?
     }
 
     func appendCue(_ cue: Cue) throws {
@@ -666,9 +668,14 @@ struct SurfaceStore: Sendable {
 
     /// A turn control's tap, kept only when the slot's document is at the cue's revision now: a
     /// tap on a widget still drawn after a sign-out, or on an old timeline, is not kept for a
-    /// drain, which could be the next login's. Answers whether it was kept.
+    /// drain, which could be the next login's. An activity's is kept with its words (`Cue.words`).
+    /// Answers whether it was kept.
     func recordCue(_ cue: Cue) throws -> Bool {
         guard heldRevision(slot: cue.slot) == cue.revision else { return false }
+        var cue = cue
+        if ActivitySlot.slot(stored: cue.slot) != nil {
+            cue.words = read(slot: cue.slot)?.document.turn(slot: cue.slot, control: cue.id, turningOn: nil)
+        }
         try appendCue(cue)
         return true
     }

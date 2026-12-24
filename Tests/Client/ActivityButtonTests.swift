@@ -166,14 +166,6 @@ final class ActivityButtonTests: XCTestCase {
         XCTAssertTrue(try store.recordCue(WidgetCueIntent(slot: slot, control: "go", revision: before.revision).cue()))
     }
 
-    /// The last document an activity ends with draws no button: a turn already tapped still has its words.
-    func testAnEndWithNoButtonLeavesWhatATapNeeds() async throws {
-        _ = await run(["start", "tea", document(turn)])
-        _ = await run(["end", "A1", #"{"families": {"lockScreen": {"kind": "text", "text": "Done"}}}"#])
-        XCTAssertNil(host.records[0].state.revision)
-        XCTAssertNotNil(store.read(slot: slot))
-    }
-
     func testWithNowhereToKeepTheButtonsNothingStarts() async throws {
         let tool = tool(store: nil)
         let reply = await ToolCall.$context.withValue(login.epoch) { await tool.run(["start", "tea", document(turn)]) }
@@ -210,12 +202,7 @@ final class ActivityButtonTests: XCTestCase {
         _ = await run(["start", "job", document(turn)])
         XCTAssertNotNil(store.read(slot: slot), "a running activity's buttons were taken")
         host.records.removeAll { $0.attributes.slot == "tea" }
-        let cue = WidgetCueIntent(slot: slot, control: "go", revision: try XCTUnwrap(store.heldRevision(slot: slot))).cue()
-        XCTAssertTrue(try store.recordCue(cue))
         _ = await run(["start", "two", document(turn)])
-        XCTAssertNotNil(store.read(slot: slot), "a tap still waiting lost its words")
-        try store.removeCue(nonce: cue.nonce)
-        _ = await run(["start", "three", document(turn)])
         XCTAssertNil(store.read(slot: slot))
         XCTAssertNotNil(store.read(slot: ActivitySlot.stored("job")))
     }
@@ -240,6 +227,35 @@ final class ActivityButtonTests: XCTestCase {
         XCTAssertEqual(harness.owed.map(\.text), ["activity tea: poured"])
         XCTAssertEqual(store.cues(), [])
         XCTAssertEqual(reloads, [], "an activity's tap asked for the widgets again")
+    }
+
+    /// The tap that opens Topo also has it apply what a hub posted, which may take the button away
+    /// before the cue is drained; the slot may be started again before it, too.
+    func testATurnTappedBeforeItsButtonIsTakenAwayIsSentOnce() async throws {
+        for (index, last) in [#"{"families": {"lockScreen": {"kind": "text", "text": "Done"}}}"#, document(#"{"kind": "turn", "say": "again"}"#)].enumerated() {
+            _ = await run(["start", "tea", document(turn)])
+            let id = host.records[index].id
+            let cue = WidgetCueIntent(slot: slot, control: "go", revision: try revision(index)).cue()
+            XCTAssertTrue(try store.recordCue(cue))
+            _ = await run(["update", id, last])
+            XCTAssertFalse(try store.recordCue(WidgetCueIntent(slot: slot, control: "go", revision: cue.revision).cue()), "an old drawing's tap was kept")
+            _ = await run(["end", id])
+            let harness = harness(), store = store
+            let cues = WidgetCues(harness: harness, store: { store }, reloader: reloader, changed: { _, _ in })
+            await cues.drain()
+            await cues.drain()
+            XCTAssertEqual(harness.owed.map(\.text), ["activity tea: poured"])
+            XCTAssertEqual(store.cues(), [])
+        }
+        XCTAssertEqual(store.taps().map(\.status), ["cued", "cued"])
+    }
+
+    /// An open button's intent carries no revision a document has, so it leaves no cue.
+    func testAnOpenButtonsTapLeavesNoCue() async throws {
+        _ = await run(["start", "tea", document(#"{"kind": "open"}"#)])
+        XCTAssertGreaterThan(try revision(), 0)
+        XCTAssertFalse(try store.recordCue(WidgetCueIntent(slot: slot, control: "go", revision: 0).cue()))
+        XCTAssertEqual(store.cues(), [])
     }
 
     func testARunTapRunsOnceAndAnOldDrawingsRunsNothing() async throws {
