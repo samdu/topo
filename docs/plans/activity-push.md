@@ -1,0 +1,174 @@
+# A Live Activity that moves while Topo is suspended
+
+This plan is for #1135 (an activity is updated and ended while Topo is suspended) and #1136 (the hub watches an activity's source and pushes each change), both sub-issues of #529.
+
+**The proposal in one line:** the hub writes each update to a CloudKit record named for the activity, a silent push wakes the phone, and the phone runs the update through its own `topo activity`. A phone alone does the same catching up on the background refresh it already has.
+
+**What it cannot promise:** when. Apple does not guarantee a silent push and asks for no more than two or three an hour. The last state gets there; the steps on the way may not. *How reliable a silent push is* has the detail and the route if that is not enough.
+
+**What it needs from the owner before it is built or merged:** nothing. No schema deploy, no key, no entitlement.
+
+## Global Constraints
+
+- **#1135, *Done*:** "an activity on a phone with Topo suspended steps and ends from the hub."
+- **#1136, *Done*:** "a node reboot shows its states on the lock screen and ends at Ready with Topo not running."
+- **CLAUDE.md, *Invariants*:**
+    - "CloudKit is truth, sockets are speed."
+    - A feature that holds work under a login "registers its teardown with `LoginLife.onEnd` … and guards a completion that lands after an await with the epoch it took before".
+- **`docs/hub.md`, *Invariants*:** "`RemoteCallRunner.allowed` is the whole of what a Mac may run on a phone".
+- **`docs/process.md`, *Both sides*:** "Every feature works both through the hub and on a phone alone".
+- **ActivityKit:**
+    - The attributes and the state together stay within 4 KB; Topo judges them at 4,000 bytes (`ActivityPayload`).
+    - "You can update or end a Live Activity from your app while it runs in the background" ([Displaying live data with Live Activities](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities)).
+    - An app starts one only in the foreground, unless through a `LiveActivityIntent` ([request](https://developer.apple.com/documentation/activitykit/activity/request(attributes:content:pushtype:))).
+    - "A Live Activity can be active for up to eight hours", then stays on the lock screen for up to four more.
+- **Silent pushes** ([Pushing background updates to your App](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app)):
+    - "the system doesn't guarantee their delivery"
+    - "don't try to send more than two or three per hour"
+    - "When the system receives a new background notification, it discards the older notification and only holds the newest one."
+    - "If something force quits or kills the app, the system discards the held notification."
+    - "Your app has 30 seconds to perform any tasks".
+- **CloudKit's pushes** ([CKQuerySubscription](https://developer.apple.com/documentation/cloudkit/ckquerysubscription)): "Because the system coalesces notifications, don't rely on them for specific changes."
+- **The repo is public:** no person, host or mesh address in code, help or docs.
+
+## Review Focus
+
+Each entry is pinned to the test that catches it.
+
+1. **A push for one thing swallows the push for another.** The system holds only the newest silent push, so an activity's push followed by a widget's reaches Topo as the widget's alone. Every wake applies the activities' posts, whichever subscription it names. Pin: `ActivityPostsTests.anyWakeApplies`, over each kind of push and the background refresh.
+2. **An update lost under a later one.** Two posts before the phone wakes are one record. The hub merges a post over one not yet applied, field by field as an update stands over a state, so the phone applies both at once. Pin: `ActivityPostTests.aPostOverAWaitingOneKeepsBoth`.
+3. **An old field brought back.** Once the phone has applied a post, the next starts from its own document alone, so it cannot undo what the phone's own mind changed since. Pin: `ActivityPostTests.aPostAfterAnAppliedOneStartsAfresh`.
+4. **A post that lands while the phone is applying the one before.** The phone marks a post applied by a compare-and-set on what it read. A conflict means a newer post, which it applies next. Pin: `ActivityPostsTests.aNewerPostIsAppliedToo`.
+5. **A post applied twice.** The phone keeps the last post it applied to each activity, so one whose mark never reached iCloud is marked and not run again. Pin: `ActivityPostsTests.anUnmarkedPostRunsOnce`.
+6. **An end undone.** Nothing is posted over a waiting end; the hub says the activity is ending. Pin: `ActivityPostTests.nothingFollowsAnEnd`.
+7. **A post that acts after its login.** The pass takes the login's epoch first, the tool runs under it (`ToolCall.context`), and nothing is marked after it has ended. Pin: `ActivityPostsTests.aSignOutMidPass`, with `SigningOut.midFlight`.
+8. **A record that runs something else.** Any writer of the private database can write a post. The phone runs only `activity update` and `activity end`, on the activity the record is named for. Pin: `ActivityPostsTests.onlyUpdateAndEndOfItsOwn`.
+9. **The phone's own mark costing a push.** The mark sets `sequence` to 0, outside the subscription's `sequence > 0`. Pin: `ActivityPostTests.theMarkIsOutsideThePredicate`. That CloudKit sends nothing for it is read on a device.
+10. **A wake with nothing running costing a read.** Posts are fetched by name for the activities the phone is running, so with none there is no request. Pin: `ActivityPostsTests.noActivityNoRead`.
+
+## The record: a `ToolCall`, not a new type
+
+#529 weighs a new `Tracker` record. The shape is right, the new type is not needed. A post is a call to one of the phone's tools that waits for the phone however long it takes, and `ToolCall` has every field that wants. It has been in Production since 2026-12-02, and every signed-in phone already has its silent subscription, `tool-call-moved` (`sequence > 0`, on creation and update).
+
+| | A new `Tracker` type | A `ToolCall` under its own name |
+|---|---|---|
+| Production deploy | Yes, permanent, before a release | No |
+| Subscription | A new one, saved by a new build | The one there is |
+| A phone on an older build | Not woken | Woken; reads its own slot, finds nothing new |
+| What the phone does with it | A reader and a writer of its own | Runs `topo activity`, which judges it, gates it and answers |
+
+The record is `activity-post/<activity id>`. ActivityKit's id is a UUID, so it names one activity on one device, and the hub need not know which.
+
+| Field | In a post |
+|---|---|
+| `call` | the post's own id, new each time |
+| `target` | `activity` |
+| `caller` | the hub's device id |
+| `argv` | `activity update ID JSON`, or `activity end ID [--dismiss …] [JSON]` |
+| `state` | `asked`; the phone writes `done` |
+| `askedAt`, `expiresAt` | when it was posted, and 12 hours on, past any activity's life |
+| `sequence` | 1; the phone's mark writes 0 |
+| `status`, `text`, `evidence` | the phone's answer, its tool's own, and what woke it |
+
+Nothing lists `ToolCall` records, and a device's mailbox is fetched by its own name, so no reader takes a post for a call.
+
+### Why not the call the hub makes today
+
+`topo --device iphone activity update ID JSON` already runs on a phone the push wakes in time. It is a conversation: it is cancelled after 45 seconds, it shows an alert on every device after 6, and a second call waits for the first. A lock screen wants the opposite: no alert, no deadline, and the latest state replacing the one before. The call stays, for an answer now.
+
+## #1135: posts
+
+**On the hub**, `topo activity`:
+
+- `update ID JSON` and `end ID [--dismiss …] [JSON]` judge the document with the phone's own reader (`ActivityDocument`, compiled for the Mac), so a bad field is noted at once with the phone's words and status. Then they write the post and wait about ten seconds for the phone's mark. The answer is the phone's own, or that the update is saved and the phone takes it when iOS next wakes Topo. It never says that the lock screen has changed when it has not heard so.
+- `start` and the listing are calls to the phone, as `--device` makes them, since only the phone can do either. A start still needs Topo on the screen.
+- `example` is printed on the Mac.
+- A post over 12 hours old is deleted at the next post.
+
+**On the phone**, one pass, `ActivityPosts.apply`:
+
+1. Nothing running, or no login: return.
+2. End what is past its `until`, as a return to the screen does.
+3. Fetch the post of each activity by name, together, under an 8-second bound.
+4. Run each waiting one through `ActivityTool` under the login, and mark it with the answer. One for an activity already over is marked with the tool's refusal.
+
+It runs on every silent push, whichever it is, beside that push's own work and not after it, since the 30 seconds are shared. It also runs on the background refresh and when Topo comes to the front.
+
+A final post followed by `topo notify` is the hub's strongest finish: that notification is a visible one, which CloudKit sends at high priority, and it carries the wake too. The help says so.
+
+## #1136: the hub watches the source
+
+- **Which activities.** The hub watches any activity with a `poll`, whichever mind started it. The phone writes a watch request at the start and at a change of `until`: a `ToolCall` named `activity-watch/<activity id>`, with the URL and the `until` in `argv` and `sequence` 0, so it pushes to nobody. The hub finds it in the zone's changes, which it reads for every turn. A sign-out or an end deletes it.
+- **What it does.** The hub fetches the URL every 20 seconds with the phone's own fetcher and posts through #1135 when the tracker says something new: a step, a state, a note or an estimate. A fetch that only repeats the last one posts nothing.
+- **Spending the pushes.** The first change after a quiet spell and the end are posted at once. Others wait until two minutes after the last post and go as one. This is a starting figure, set from what the device check measures.
+- **The end.** A finished tracker, or `until`, is posted as an end. A source the hub cannot reach changes nothing, and the card goes on reading "updated N ago".
+- **While Topo is on the screen** the phone polls for itself, and a post that says what the card says already changes nothing.
+- **Restart.** The requests are records, so a hub that restarts picks them up. With the mind off, the hub does not watch.
+- **Privacy.** The URL is in a record in the person's private database, as a polled widget's is. It is in no log line.
+
+Its pins: a repeat posts nothing; changes inside the spacing are one post; the end is not held back; a restarted hub resumes; a deleted request stops the fetching.
+
+## What a phone alone gets
+
+No hub means nothing writes a record while Topo is suspended, and iOS gives a suspended app no timer. What it does give is the background refresh Topo already asks for (`zone.hexagon.topo.surfaces`, 30 minutes on), at a time iOS picks. On it:
+
+- **#1135:** an activity past its `until` is ended, rather than standing until Topo is opened.
+- **#1136:** a polled activity's source is fetched once, the card updated, and the activity ended if the source is finished.
+
+So a phone alone moves at most about twice an hour, as often as iOS grants the refresh, never step by step, and not at all with Background App Refresh off or Topo swiped away. A countdown needs none of this: it counts by itself. The help says all of it, so the mind can tell the person what to expect.
+
+`BGContinuedProcessingTask` is not used: it is for work a person starts and watches, and it shows a Live Activity of the system's own beside Topo's.
+
+## How reliable a silent push is
+
+| Topo is | What happens |
+|---|---|
+| On the screen | Applied in a second or two |
+| Suspended, a push or two an hour | Usually delivered, not guaranteed; iOS may hold it |
+| Suspended, a burst | Held or dropped; only the newest is kept, and it carries the latest state |
+| Ended by iOS for memory | Launched by the push |
+| Swiped away by the person | Nothing until Topo is opened |
+| Background App Refresh off, or Low Power Mode | Expect nothing until Topo is opened |
+
+Apple's pages above give the holding, the dropping and the lack of a guarantee. The swiped-away row is what `docs/hub.md` records. "Usually", and the last row, are expectations that no page or run here has settled; the device check is for them.
+
+For #1136 this matters. A node reboot passes through its states in minutes, which is a burst. The likely result is the first change and the end, with some of the middle missing. **"Shows its states" may therefore not be met by this route**, and the check decides it rather than this plan.
+
+### If that is not enough: APNs
+
+An ActivityKit push updates the lock screen with no wake of Topo at all. At priority 5 it "doesn't count toward the budget" ([ActivityKit push notifications](https://developer.apple.com/documentation/activitykit/starting-and-updating-live-activities-with-activitykit-push-notifications)). It needs an APNs signing key.
+
+- The key signs for every app of the developer's team, so it cannot ship inside a hub other people install: anyone could take it out and push to every Topo.
+- So it is either a relay the owner runs, which every person's activity text would pass through, or a key put by hand into the owner's own hub, which nobody else would have.
+- Either one changes only the last step. The hub's watching, its spacing and its merging stay as they are.
+
+The recommendation is to build the record, measure it, and bring this to the owner only with the figures.
+
+## What needs the owner
+
+| Step | When | Blocks |
+|---|---|---|
+| A CloudKit Production schema deploy | Not needed: `ToolCall` and all its fields are deployed | Nothing |
+| An APNs key | Not needed for this route | Nothing |
+| An entitlement, App ID or profile | Not needed: `aps-environment`, `remote-notification` and `fetch` are there | Nothing |
+| A hub release and a TestFlight build | After each merge; a development phone and a released hub share no records | The device check, not the merge |
+| The device check below | After that release | Calling #1135 or #1136 done |
+| The APNs choice | Only if the check falls short | Nothing in this plan |
+
+## Slices
+
+1. **#1135**, one PR: the post in TopoCore, the hub's `topo activity`, the phone's pass, `until` on the refresh, the help, and `docs/widgets.md`, `docs/hub.md` and `docs/cloudkit.md`.
+2. **#1136**, one PR on top of it: the watch request, the hub's watcher, and the phone's one fetch on the refresh.
+
+## Proof
+
+**The suites** hold everything in *Review Focus*, against the in-memory database and `FakeActivityHost`. No suite delivers a push or suspends an app.
+
+**The simulator** shows a post applied with Topo on the screen. It is not evidence about delivery.
+
+**The device check**, an issue of its own after the release, on a locked phone with Topo not swiped away:
+
+- Start an activity, lock the phone, wait ten minutes, and have the hub update it, then end it. Record how long each took. Repeat three times.
+- Post five updates a minute apart. Record which were seen, and whether the last was.
+- Reboot a node with its tracker polled. Record which states the lock screen showed, and whether it ended at Ready.
+- With the hub off, start an activity with an `until` 20 minutes ahead and lock the phone. Record when it was taken off.
