@@ -423,8 +423,11 @@ pair() {
   pairs=$((pairs + 1))
   dir="$scratch/pair-$pairs"
   mkdir -p "$dir"
-  (cd "$real" && git ls-files -z -- project.yml .github/workflows/pr-validate.yaml 'Packages/*/Package.swift' "$pins" | xargs -0 tar cf -) \
-    | (cd "$dir" && tar xf -) || { fail "pair, $name: the fixture could not be made"; return; }
+  # The archive is a file, not a pipe between the two tars: the reading tar stops at the end-of-archive
+  # marker and closes the pipe, and a writer still flushing the padding after it fails with "Write
+  # error", which pipefail makes the pair's.
+  { (cd "$real" && git ls-files -z -- project.yml .github/workflows/pr-validate.yaml 'Packages/*/Package.swift' "$pins" | tar cf "$dir.tar" --null -T -) \
+    && tar xf "$dir.tar" -C "$dir"; } || { fail "pair, $name: the fixture could not be made"; return; }
   git -C "$dir" init -q -b scratch
   git -C "$dir" config core.hooksPath /dev/null
   git -C "$dir" -c user.name=t -c user.email=t@t add -A
