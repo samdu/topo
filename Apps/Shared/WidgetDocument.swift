@@ -142,6 +142,13 @@ struct WidgetDocument: Equatable, Sendable {
         return nil
     }
 
+    /// The URL a tap on control `id` opens, from this document, `wholeTap` being the whole widget's
+    /// own tap. Nil when the document has no `url` action by that id.
+    func url(control id: String) -> URL? {
+        guard case .url(let text)? = id == Self.wholeTap ? tap : controls[id]?.action else { return nil }
+        return URL(string: text)
+    }
+
     // MARK: Budgets
 
     static let byteLimit = 16 * 1024
@@ -1785,8 +1792,9 @@ final class WidgetReader {
             if let date = date(until) { document.until = date } else { note("until", Self.notADate) }
         }
         if !polled, let tap = root["tap"] {
-            // The whole widget's tap is a URL the system opens, which carries no intent.
-            document.tap = action(tap, "tap", allowing: ["turn", "open"])
+            // The whole widget's tap is a URL the system hands Topo, which carries no intent: a
+            // turn's and a URL's name the slot, and the app reads the rest from its document.
+            document.tap = action(tap, "tap", allowing: ["turn", "open", "url"])
         }
         if let relevance = root["relevance"] {
             if let number = finite(relevance), (0...1).contains(number) { document.relevance = number }
@@ -2759,7 +2767,7 @@ final class WidgetReader {
             nodes += 1
         }
         let allowing: Set<String> = switch kind {
-        case .link: ["turn", "open"]
+        case .link: ["turn", "open", "url"]
         case .button: ["turn", "open", "run", "request", "url"]
         case .toggle: ["turn", "open", "run", "request"]
         }

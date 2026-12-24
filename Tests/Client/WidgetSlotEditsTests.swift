@@ -192,6 +192,18 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(rewrite.status, ToolReply.ok, rewrite.text)
     }
 
+    /// A whole widget's `tap` and a link that open a URL are taken without a word by the set the
+    /// phone's tool and the hub's share, and are in the document the slot's record carries.
+    func testATapThatOpensAURLIsSetWithNoNote() async {
+        let text = #"{"version": 1, "tap": {"kind": "url", "url": "https://example.com/dashboard"}, "families": {"systemMedium": {"kind": "link", "id": "more", "label": "More", "action": {"kind": "url", "url": "https://example.com/more"}}}}"#
+        let reply = await edits(Told()).set("demo", text) { _ in .ok }
+        XCTAssertEqual(reply.text, "set: demo, revision 1\n")
+        XCTAssertEqual(reply.status, ToolReply.ok)
+        let kept = store.read(slot: "demo")?.document
+        XCTAssertEqual(kept?.tap, .url("https://example.com/dashboard"))
+        XCTAssertEqual(kept?.controls["more"]?.action, .url("https://example.com/more"))
+    }
+
     /// #1041: a clock in a zone this system does not know is refused at the set with the zone
     /// named, as the phone's tool and the hub's both answer it (they share this set), and the rest
     /// of the slot is written; a known zone is taken without a word.
