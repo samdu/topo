@@ -95,6 +95,7 @@ struct StalledRecordDatabase: ZoneDatabase {
     func query(_ query: RecordQuery) async throws -> [Record] { try await Self.never() }
     func records(ofType type: String) async throws -> [Record] { try await Self.never() }
     func delete(_ ids: [RecordID]) async throws { try await Self.never() }
+    func delete(_ ids: [RecordID], within seconds: TimeInterval) async throws { try await Bounded(seconds: seconds).ranOut() }
     func changes(ofType type: String, since token: Data?) async throws -> RecordChanges { try await Self.never() }
     func answering(within seconds: TimeInterval) -> any RecordDatabase { Bounded(seconds: seconds) }
 

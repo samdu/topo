@@ -42,6 +42,18 @@ final class ActivityWakesTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    /// A keeper whose source answers with `answers`, and an activity polled from it.
+    private func polled(_ answers: [String?], updated: Double = 1_793_580_060) throws -> (id: String, fetcher: FakeTrackerFetcher) {
+        let fetcher = FakeTrackerFetcher(answers)
+        keeper = ActivityKeeper(host: host, fetcher: fetcher, sleep: { [clock] in try await clock!.sleep($0) },
+                                now: { [clock] in clock!.date }, login: login)
+        var card = TrackerCard(try XCTUnwrap(ProgressTracker.read(Data(TrackerFixtures.wiki.utf8)).tracker))
+        card.updated = Date(timeIntervalSince1970: updated)
+        let id = try host.start(TopoActivityAttributes(slot: "job", poll: URL(string: "https://h/progress/x"), started: clock.date),
+                                ActivityNotice(state: ActivityState(card: card), stale: clock.date, relevance: nil))
+        return (id, fetcher)
+    }
+
     private func wakes(over store: (any RecordDatabase)? = nil) -> ActivityWakes {
         let wakes = ActivityWakes(keeper: keeper, login: login, defaults: defaults, now: { [clock] in clock!.date },
                                   instant: { [budget] in budget.now }, signedIn: { [unowned self] in signedIn })
@@ -315,6 +327,52 @@ final class ActivityWakesTests: XCTestCase {
         await wakes().pass(via: "push")
         XCTAssertEqual(host.updates, 2, "what was left did not wait for the next wake")
         for id in ids { let kept = await record(id); XCTAssertNotNil(kept) }
+    }
+
+    /// What a phone with no hub gets. Mutants: no fetch on the refresh; one at every push, which has
+    /// the hub's word already; a finished source not ending the activity.
+    func testARefreshFetchesEachSourceOnce() async throws {
+        let done = TrackerFixtures.tracker(steps: [("a", "done")], state: "done", ended: true)
+        let (id, fetcher) = try polled([TrackerFixtures.tracker(steps: [("a", "running")]), done])
+        let wakes = wakes(over: RefusesFetches(inner: database))
+        await wakes.pass(via: "push")
+        XCTAssertEqual(fetcher.fetched.count, 0)
+        await wakes.pass(via: "refresh")
+        XCTAssertEqual(fetcher.fetched.count, 1)
+        XCTAssertEqual(host.records[0].state.card?.title, "A tracker")
+        await wakes.pass(via: "refresh")
+        guard case .end(id, .some, .standard)? = host.ends.first else { return XCTFail("\(host.ends)") }
+        XCTAssertEqual(keeper.tasks, 0)
+    }
+
+    /// Mutants: a post's stale date a poll's own minute; the poll that runs on after the wake
+    /// bringing it forward, or inheriting it for good.
+    func testAPostedCardReadsCurrentForHalfAnHour() async throws {
+        let (id, fetcher) = try polled(Array(repeating: TrackerFixtures.wiki, count: 3))
+        try await post(.update(json: #"{"tracker": \#(TrackerFixtures.wiki)}"#), for: id)
+        await wakes().pass(via: "push")
+        let given = clock.date.addingTimeInterval(1800)
+        XCTAssertEqual(host.records[0].stale, given)
+        for _ in 0..<500 where clock.sleepers == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        clock.advance(20)
+        for _ in 0..<500 where host.updates < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertGreaterThanOrEqual(host.updates, 2)
+        XCTAssertEqual(host.records[0].stale, given)
+        keeper.forget(id)
+    }
+
+    /// Topo polled the source itself while the post waited. Mutant: the older card put back.
+    func testAPostOlderThanWhatThePhoneReadChangesNoCard() async throws {
+        let older = TrackerFixtures.tracker(steps: [("a", "running")])
+        for (updated, title) in [(1_793_580_200.0, "macOS update on buddybox"), (1_793_580_050, "A tracker")] {
+            let (id, _) = try polled([], updated: updated)
+            try await post(.update(json: #"{"relevance": 7, "tracker": \#(older)}"#), for: id)
+            await wakes().pass(via: "push")
+            let state = host.records.first { $0.id == id }?.state
+            XCTAssertEqual(state?.card?.title, title)
+            XCTAssertEqual(state?.relevance, 7, "the rest of the post stands")
+            keeper.forget(id)
+        }
     }
 
     /// Mutant: a date that has passed since the post handed to the tool, which refuses it and leaves

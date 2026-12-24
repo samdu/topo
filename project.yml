@@ -807,6 +807,10 @@ targets:
         SUEnableAutomaticChecks: true
         SUAutomaticallyUpdate: true
         SUScheduledCheckInterval: 3600
+        # A polled Live Activity's source may be plain `http` on the home network, which the phone
+        # reads and the hub reads for it (Apps/Shared/ActivityWatcher.swift).
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         NSBonjourServices: [_topo._tcp]
         NSLocalNetworkUsageDescription: Topo Hub finds your other devices on this network and answers when they check it is here.
         ITSAppUsesNonExemptEncryption: false

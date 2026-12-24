@@ -92,9 +92,7 @@ struct ActivityDocument: Equatable, Sendable {
             reader.append(notes: reading.notes)
         }
         if let raw = root["poll"] {
-            if let text = raw as? String, text.count <= pollLimit, let url = URL(string: text),
-               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-               let host = url.host, !host.isEmpty {
+            if let url = (raw as? String).flatMap(pollURL) {
                 document.poll = url
             } else {
                 reader.note("poll", "is not an http or https URL with a host, of at most \(pollLimit) characters")
@@ -125,6 +123,13 @@ struct ActivityDocument: Equatable, Sendable {
                            notes: reader.notes)
         }
         return Reading(document: document, state: .read, notes: reader.notes)
+    }
+
+    /// `text` as a source a tracker is fetched from, by the phone or by a hub that watches for it.
+    static func pollURL(_ text: String) -> URL? {
+        guard text.count <= pollLimit, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), let host = url.host, !host.isEmpty else { return nil }
+        return url
     }
 
     static func regions(_ trees: Any, _ reader: WidgetReader) -> [ActivityRegion: WidgetNode] {

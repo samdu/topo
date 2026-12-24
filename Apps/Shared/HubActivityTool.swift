@@ -43,6 +43,8 @@ struct HubActivityTool: Tool {
         not taken yet. An end is posted whatever its document: one that cannot be drawn is left out, with a note.
         A button is tapped on the phone and runs there, on the phone's own topo: a turn it sends is a message like
         any other, and a run names what topo --device iphone help lists.
+        An activity started with a "poll" needs no update from you: while this Mac runs the mind it fetches the
+        source every \(Int(ActivityWatcher.interval.components.seconds)) s and posts what changes, and its end, by the same rules. The source must answer this Mac.
         For the document itself: topo --device iphone help activity.
         """
     }
