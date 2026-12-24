@@ -19,7 +19,7 @@ final class ActivityWakesTests: XCTestCase {
     private var signedIn = true
     /// The passes made, held as the app holds its one: the keeper has it weakly.
     private var made: [ActivityWakes] = []
-    private var instant = ContinuousClock.now
+    private let budget = FakeInstant()
     private let suite = "ActivityWakesTests"
     private let hub = DeviceID("mac-test")
 
@@ -39,7 +39,7 @@ final class ActivityWakesTests: XCTestCase {
 
     private func wakes(over store: (any RecordDatabase)? = nil) -> ActivityWakes {
         let wakes = ActivityWakes(keeper: keeper, login: login, defaults: defaults, now: { [clock] in clock!.date },
-                                  instant: { [unowned self] in instant }, signedIn: { [unowned self] in signedIn })
+                                  instant: { [budget] in budget.now }, signedIn: { [unowned self] in signedIn })
         let tool = ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: FakeTrackerFetcher([]),
                                 now: { [clock] in clock!.date })
         wakes.install(tools: ToolTable([tool]), database: store ?? database)
@@ -293,15 +293,13 @@ final class ActivityWakesTests: XCTestCase {
     func testAPassStartsNothingPastItsBudget() async throws {
         let ids = [try started(), try started()]
         for id in ids { try await post(.update(json: #"{"relevance": 1}"#), for: id) }
-        host.wait = { [unowned self] in await spend() }
+        host.wait = { [budget] in budget.advance(.seconds(21)) }
         await wakes().pass(via: "push")
         XCTAssertEqual(host.updates, 1)
         await wakes().pass(via: "push")
         XCTAssertEqual(host.updates, 2, "what was left did not wait for the next wake")
         for id in ids { let kept = await record(id); XCTAssertNotNil(kept) }
     }
-
-    private func spend() { instant += .seconds(21) }
 
     /// Mutant: a date that has passed since the post handed to the tool, which refuses it and leaves
     /// the activity up.
@@ -317,6 +315,14 @@ final class ActivityWakesTests: XCTestCase {
         await wakes().pass(via: "push")
         XCTAssertEqual(host.ends.last, .end(id: other, state: nil, dismissal: .now))
     }
+}
+
+/// The time a pass's budget is counted in, moved by the test.
+private final class FakeInstant: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant = ContinuousClock.now
+    var now: ContinuousClock.Instant { lock.withLock { instant } }
+    func advance(_ duration: Duration) { lock.withLock { instant += duration } }
 }
 
 @MainActor private final class Finished { var done = false }
