@@ -39,12 +39,13 @@ Each entry is pinned to the test that catches it.
 2. **An update lost under a later one.** Two posts before the phone wakes are one record. The hub merges a post over one not yet applied, field by field as an update stands over a state, so the phone applies both at once. Pin: `ActivityPostTests.aPostOverAWaitingOneKeepsBoth`.
 3. **An old field brought back.** Once the phone has applied a post, the next starts from its own document alone, so it cannot undo what the phone's own mind changed since. Pin: `ActivityPostTests.aPostAfterAnAppliedOneStartsAfresh`.
 4. **A post that lands while the phone is applying the one before.** The phone marks a post applied by a compare-and-set on what it read. A conflict means a newer post, which it applies next. Pin: `ActivityPostsTests.aNewerPostIsAppliedToo`.
-5. **A post applied twice.** The phone keeps the last post it applied to each activity, so one whose mark never reached iCloud is marked and not run again. Pin: `ActivityPostsTests.anUnmarkedPostRunsOnce`.
+5. **A post applied twice.** The phone keeps on disk the last post it applied to each activity, cleared at a login's end (`LoginLife.onEnd`), so one whose mark never reached iCloud is marked and not run again. Pin: `ActivityPostsTests.anUnmarkedPostRunsOnce`.
 6. **An end undone.** Nothing is posted over a waiting end; the hub says the activity is ending. Pin: `ActivityPostTests.nothingFollowsAnEnd`.
 7. **A post that acts after its login.** The pass takes the login's epoch first, the tool runs under it (`ToolCall.context`), and nothing is marked after it has ended. Pin: `ActivityPostsTests.aSignOutMidPass`, with `SigningOut.midFlight`.
-8. **A record that runs something else.** Any writer of the private database can write a post. The phone runs only `activity update` and `activity end`, on the activity the record is named for. Pin: `ActivityPostsTests.onlyUpdateAndEndOfItsOwn`.
-9. **The phone's own mark costing a push.** The mark sets `sequence` to 0, outside the subscription's `sequence > 0`. Pin: `ActivityPostTests.theMarkIsOutsideThePredicate`. That CloudKit sends nothing for it is read on a device.
+8. **A record that runs something else.** Any writer of the private database can write a post. The phone runs only `activity update` and `activity end`, on the activity the record is named for, and takes the tool from the table `RemoteCallRunner.allowed` filters, so that list stays the whole of what a Mac may run. Pin: `ActivityPostsTests.onlyUpdateAndEndOfItsOwn`.
+9. **The phone's own mark costing a push.** The mark sets `sequence` to 0, outside the subscription's `sequence > 0`. Pin: `ActivityPostTests.theMarkIsOutsideThePredicate`. That CloudKit sends nothing for it is read on a device. If it does push, the phone stops writing the mark and the hub loses the phone's answer; nothing else changes.
 10. **A wake with nothing running costing a read.** Posts are fetched by name for the activities the phone is running, so with none there is no request. Pin: `ActivityPostsTests.noActivityNoRead`.
+11. **A field Production does not have.** Development makes a stray field at its first save and Production refuses the save, so a slip would show only after a release. Pin: `ActivityPostTests.onlyDeployedFields`: a post, its mark and a watch request carry no field outside the `ToolCall` row of `docs/cloudkit.md`.
 
 ## The record: a `ToolCall`, not a new type
 
@@ -80,17 +81,19 @@ Nothing lists `ToolCall` records, and a device's mailbox is fetched by its own n
 
 **On the hub**, `topo activity`:
 
-- `update ID JSON` and `end ID [--dismiss …] [JSON]` judge the document with the phone's own reader (`ActivityDocument`, compiled for the Mac), so a bad field is noted at once with the phone's words and status. Then they write the post and wait about ten seconds for the phone's mark. The answer is the phone's own, or that the update is saved and the phone takes it when iOS next wakes Topo. It never says that the lock screen has changed when it has not heard so.
+- `update ID JSON` and `end ID [--dismiss …] [JSON]` judge the document with the phone's own reader (`ActivityDocument`, which is iOS-only today and is compiled for the Mac too), so a bad field is noted at once with the phone's words and status. Then they write the post and wait about ten seconds for the phone's mark. The answer is the phone's own, or that the update is saved and the phone takes it when iOS next wakes Topo. It never says that the lock screen has changed when it has not heard so.
 - `start` and the listing are calls to the phone, as `--device` makes them, since only the phone can do either. A start still needs Topo on the screen.
 - `example` is printed on the Mac.
 - A post over 12 hours old is deleted at the next post.
 
+**Where the code lives**, since the hub's app has no tests: the record, the merge and the wait are `ActivityPost` in TopoCore, with its suite there. The judging is in `Apps/Shared`, tested by the phone's suite. The hub's tool is a thin file over the two. #1138 wants a hub `topo activity preview`: whichever lands second adds its form to the same tool.
+
 **On the phone**, one pass, `ActivityPosts.apply`:
 
 1. Nothing running, or no login: return.
-2. End what is past its `until`, as a return to the screen does.
-3. Fetch the post of each activity by name, together, under an 8-second bound.
-4. Run each waiting one through `ActivityTool` under the login, and mark it with the answer. One for an activity already over is marked with the tool's refusal.
+2. Fetch the post of each activity by name, together, under an 8-second bound.
+3. Run each waiting one through `ActivityTool` under the login, and mark it with the answer. One for an activity already over is marked with the tool's refusal. A date that was ahead when it was posted and has passed since, an `until` or a `--dismiss`, ends the activity now rather than being refused.
+4. End what is past its `until`, as a return to the screen does. After the posts, since one may have moved it.
 
 It runs on every silent push, whichever it is, beside that push's own work and not after it, since the 30 seconds are shared. It also runs on the background refresh and when Topo comes to the front.
 
@@ -103,6 +106,7 @@ A final post followed by `topo notify` is the hub's strongest finish: that notif
 - **Spending the pushes.** The first change after a quiet spell and the end are posted at once. Others wait until two minutes after the last post and go as one. This is a starting figure, set from what the device check measures.
 - **The end.** A finished tracker, or `until`, is posted as an end. A source the hub cannot reach changes nothing, and the card goes on reading "updated N ago".
 - **While Topo is on the screen** the phone polls for itself, and a post that says what the card says already changes nothing.
+- **When the card reads stale.** A polled activity goes stale 60 seconds after its last update, which with these gaps would be nearly always. One updated by a post goes stale 30 minutes after it, or at its `until`: a hub that has gone away still shows, and a long step does not read as a fault. The figure is set again from the device check.
 - **Restart.** The requests are records, so a hub that restarts picks them up. With the mind off, the hub does not watch.
 - **Privacy.** The URL is in a record in the person's private database, as a polled widget's is. It is in no log line.
 
@@ -110,7 +114,7 @@ Its pins: a repeat posts nothing; changes inside the spacing are one post; the e
 
 ## What a phone alone gets
 
-No hub means nothing writes a record while Topo is suspended, and iOS gives a suspended app no timer. What it does give is the background refresh Topo already asks for (`zone.hexagon.topo.surfaces`, 30 minutes on), at a time iOS picks. On it:
+No hub means nothing writes a record while Topo is suspended, and iOS gives a suspended app no timer. What it does give is the background refresh Topo already asks for (`zone.hexagon.topo.surfaces`, 30 minutes on), at a time iOS picks: "the system doesn't guarantee launching the task at the specified date, but only that it won't begin sooner" ([earliestBeginDate](https://developer.apple.com/documentation/backgroundtasks/bgtaskrequest/earliestbegindate)). On it:
 
 - **#1135:** an activity past its `until` is ended, rather than standing until Topo is opened.
 - **#1136:** a polled activity's source is fetched once, the card updated, and the activity ended if the source is finished.
