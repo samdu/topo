@@ -185,6 +185,11 @@ final class WidgetFitTests: XCTestCase {
             XCTAssertEqual(tile.size, size)
             XCTAssertEqual(tile.approximate.contains { $0.contains("does not list this iPad") }, estimated, "\(tile.approximate)")
         }
+        // An iPad whose screen was never read takes the smallest, and is not said to be unlisted.
+        let unread = try XCTUnwrap(try tiles(shared, on: pad(0, 0)).first { $0.surface == "systemExtraLarge" })
+        XCTAssertEqual(unread.size, CGSize(width: 634.5, height: 305.5))
+        XCTAssertTrue(unread.approximate.contains { $0.contains("has not been read yet") }, "\(unread.approximate)")
+        XCTAssertFalse(unread.approximate.contains { $0.contains("does not list this iPad") }, "\(unread.approximate)")
         // One placed there is laid out at the size WidgetKit draws it at.
         let placed = pad(834, 1210).drawing([.systemExtraLarge: [CGSize(width: 700, height: 330)]])
         XCTAssertEqual(try tiles(shared, on: placed).first { $0.surface == "systemExtraLarge" }?.size, CGSize(width: 700, height: 330))

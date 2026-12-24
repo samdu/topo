@@ -73,6 +73,9 @@ final class WidgetPreviewTests: XCTestCase {
         return await ToolCall.$context.withValue(epoch) { await tool.run(arguments) }
     }
 
+    /// The families an iPhone previews of a document that gives the extra large no tree of its own.
+    static let phoneFamilies = SurfacePresentation.families.map(WidgetFamilyName.init).filter { $0 != .systemExtraLarge }
+
     private var pictures: [URL] {
         let folder = home.appendingPathComponent(PreviewFiles.folder)
         return ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).sorted { $0.path < $1.path }
@@ -81,9 +84,6 @@ final class WidgetPreviewTests: XCTestCase {
     /// Every family, a control `set` refuses (a tool the table lacks), one it cannot check and
     /// that asks for unlock, and a request to the home network, which `set` asks local network
     /// access for.
-    /// The families an iPhone previews of a document that gives the extra large no tree of its own.
-    static let phoneFamilies = SurfacePresentation.families.map(WidgetFamilyName.init).filter { $0 != .systemExtraLarge }
-
     static let document = #"""
     {"families": {
       "systemSmall": {"kind": "vstack", "children": [

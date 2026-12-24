@@ -1,15 +1,23 @@
 {"version": 1, "families": {"systemExtraLarge": {"kind": "hstack", "spacing": 20, "children": [
   {"kind": "vstack", "alignment": "leading", "spacing": 10, "children": [
     {"kind": "hstack", "spacing": 10, "children": [
+      {"kind": "shape", "shape": "capsule", "colour": "secondary", "width": 6, "height": 60},
       {"kind": "topo", "pose": "calendar"},
-      {"kind": "text", "text": "Sunday", "style": "title", "weight": "semibold", "design": "serif"}
+      {"kind": "text", "text": "Sunday", "style": "title", "weight": "semibold", "design": "serif"},
+      {"kind": "image", "name": "photo", "fit": "fill", "corner": 12}
     ]},
+    {"kind": "divider"},
     {"kind": "text", "text": "Three things today", "style": "headline", "colour": "secondary"},
-    {"kind": "text", "text": "Groceries after work", "style": "body"},
+    {"kind": "zstack", "alignment": "bottomTrailing", "children": [
+      {"kind": "text", "text": "Groceries after work", "style": "body"},
+      {"kind": "glyph", "symbol": "cart.fill", "size": 24, "colour": "highlight"}
+    ]},
     {"kind": "progress", "value": 0.6, "colour": "primary", "thickness": 10, "track": "border"},
     {"kind": "hstack", "spacing": 10, "children": [
       {"kind": "button", "id": "scene", "label": [{"kind": "glyph", "symbol": "moon"}, "Night"], "action": {"kind": "run", "topo": ["home", "scene", "9A0B"]}},
-      {"kind": "toggle", "id": "fan", "label": "Fan", "on": true, "action": {"kind": "turn", "say": "the fan"}}
+      {"kind": "toggle", "id": "fan", "label": "Fan", "on": true, "action": {"kind": "turn", "say": "the fan"}},
+      {"kind": "spacer"},
+      {"kind": "link", "id": "app", "label": "Open", "action": {"kind": "open"}}
     ]}
   ]},
   {"kind": "vstack", "spacing": 10, "children": [
@@ -17,7 +25,6 @@
      "series": [{"points": [[0, 52], [6, 50], [12, 66], [18, 64], [24, 54]], "colour": "highlight", "width": 3}],
      "x": {"labels": [{"at": 0, "text": "00"}, {"at": 12, "text": "12"}, {"at": 24, "text": "24"}]},
      "y": {"min": 40, "max": 80}},
-    {"kind": "gauge", "value": 0.55, "style": "linear", "label": "Week", "colour": "primary"},
-    {"kind": "image", "name": "photo", "fit": "fill", "corner": 12}
+    {"kind": "gauge", "value": 0.55, "style": "linear", "label": "Week", "colour": "primary"}
   ]}
 ]}}}

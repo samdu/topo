@@ -1875,9 +1875,10 @@ final class WidgetReader {
     }
 
     /// The families whose trees a Home Screen draws: its own, and `default` where the document
-    /// leaves one of those out.
+    /// leaves one of an iPhone's out. The extra large left out is not counted: it is an iPad's, and
+    /// few documents write it, so the advice would be said of nearly every `default`.
     private func drawnOnHomeScreen(_ document: WidgetDocument) -> [WidgetFamilyName] {
-        let left = WidgetFamilyName.homeScreen.contains { document.families[$0] == nil }
+        let left = WidgetFamilyName.homeScreen.contains { $0 != .systemExtraLarge && document.families[$0] == nil }
         return WidgetFamilyName.homeScreen + (left ? [.default] : [])
     }
 

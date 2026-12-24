@@ -97,7 +97,7 @@ final class PresentationInsetTests: XCTestCase {
                           bottom: CGFloat(height - 1 - bottom), trailing: CGFloat(width - 1 - right))
     }
 
-    /// Within half a point: every inset is whole and every size offered is whole.
+    /// Within half a point: every inset is whole, and every size offered but the extra large's, which is in half points.
     static func assertEqual(_ measured: EdgeInsets, _ expected: EdgeInsets, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
         for (side, got, want) in [("top", measured.top, expected.top), ("leading", measured.leading, expected.leading),
                                   ("bottom", measured.bottom, expected.bottom), ("trailing", measured.trailing, expected.trailing)] {

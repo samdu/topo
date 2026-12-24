@@ -244,6 +244,7 @@ enum WidgetPreview {
         guard family == .systemExtraLarge else { return listed(phone.screen) ? [] : [unlisted(families(on: phone.screen))] }
         let screen = padRow(on: phone).screen
         guard screen != upright(phone.screen) else { return [] }
+        guard phone.screen != .zero else { return ["its size, the smallest iPad's, since this iPad's screen has not been read yet"] }
         return ["its size, an estimate until a Topo widget of this size is placed: a \(Int(screen.width))×\(Int(screen.height)) pt screen's size, since Apple's table does not list this iPad"]
     }
 

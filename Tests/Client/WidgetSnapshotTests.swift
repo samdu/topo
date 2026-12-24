@@ -427,7 +427,7 @@ final class WidgetSnapshotTests: XCTestCase {
     func testTheHomeScreenFixturesHoldEveryKind() throws {
         let every: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart", "topo",
                                   "spacer", "divider", "button", "toggle", "link"]
-        for family in [WidgetFamilyName.systemSmall, .systemMedium, .systemLarge] {
+        for family in WidgetFamilyName.homeScreen {
             var kinds: Set<String> = []
             try XCTUnwrap(Self.fixture(family).tree(for: family)).walk { kinds.insert($0.kind) }
             XCTAssertEqual(kinds.intersection(every), every, "\(family.rawValue) lacks \(every.subtracting(kinds))")
@@ -1008,7 +1008,10 @@ final class WidgetSnapshotTests: XCTestCase {
             let plain = Self.pixels(try Self.render(tree, family: family, size: size, dark: false))
             for id in ids {
                 let marked = Self.pixels(try Self.render(tree, family: family, size: size, dark: false, failed: [id]))
-                XCTAssertGreaterThan(Self.changed(marked, plain), Self.changedTolerance, "\(family.rawValue): \(id) failed and drew no mark")
+                // The mark is one size in points on every family, so it is counted in pixels, against the
+                // tolerance's count on the large: its share of the wider extra large is smaller.
+                let area = Double(marked.count / 4), large = 364 * 382 * Double(Self.scale * Self.scale)
+                XCTAssertGreaterThan(Self.changed(marked, plain) * area, Self.changedTolerance * min(area, large), "\(family.rawValue): \(id) failed and drew no mark")
             }
         }
     }
