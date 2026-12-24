@@ -1,4 +1,5 @@
 import Foundation
+import TopoAuth
 import TopoCore
 
 /// Keeps the zone's watch requests (`ActivityWatch`) to the polled activities running here, so a hub
