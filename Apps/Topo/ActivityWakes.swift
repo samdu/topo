@@ -20,8 +20,8 @@ import UIKit
 final class ActivityWakes {
     static let shared = ActivityWakes()
     nonisolated static let key = "zone.hexagon.topo.activity-posts"
-    /// Each request's bound, and the bound on starting another post, of the 30 seconds the system
-    /// gives a wake: a post begun at the last moment still has its mark's request within them.
+    /// Each request's bound, and how long a pass goes on starting requests, of the 30 seconds the
+    /// system gives a wake: what is left waits for the next one.
     nonisolated static let bound: TimeInterval = 8
     nonisolated static let budget: Duration = .seconds(20)
 
@@ -68,11 +68,12 @@ final class ActivityWakes {
             return await running.value
         }
         let task = Task { @MainActor in
+            let deadline = ContinuousClock.now + Self.budget
             var applied = false
             repeat {
                 again = false
-                if await once(via: via) { applied = true }
-            } while again
+                if await once(via: via, by: deadline) { applied = true }
+            } while again && ContinuousClock.now < deadline
             running = nil
             return applied
         }
@@ -80,7 +81,7 @@ final class ActivityWakes {
         return await task.value
     }
 
-    private func once(via: String) async -> Bool {
+    private func once(via: String, by deadline: ContinuousClock.Instant) async -> Bool {
         let epoch = login.epoch
         guard signedIn(), epoch.isCurrent else { return false }
         let ids = keeper.host.running().map(\.id)
@@ -88,11 +89,8 @@ final class ActivityWakes {
         var applied = false
         if let tool = tools?.tool(named: "activity"), let database = database?.answering(within: Self.bound) {
             prune(to: ids)
-            let clock = ContinuousClock(), deadline = clock.now + Self.budget
             for post in (try? await ActivityPosts.waiting(for: ids, in: database)) ?? [] {
-                // What is left waits for the next wake.
-                guard clock.now < deadline else { break }
-                if await apply(post, with: tool, under: epoch, via: via, in: database) { applied = true }
+                if await apply(post, with: tool, under: epoch, via: via, by: deadline, in: database) { applied = true }
             }
         }
         guard signedIn(), epoch.isCurrent else { return applied }
@@ -102,10 +100,10 @@ final class ActivityWakes {
 
     /// Runs the post, and any that took its place meanwhile, marking each with the tool's answer.
     private func apply(_ first: ActivityPost, with tool: any Tool, under epoch: LoginLife.Epoch, via: String,
-                       in database: any RecordDatabase) async -> Bool {
+                       by deadline: ContinuousClock.Instant, in database: any RecordDatabase) async -> Bool {
         var post = first, ran = false
         for _ in 0..<4 {
-            guard epoch.isCurrent else { return ran }
+            guard epoch.isCurrent, ContinuousClock.now < deadline else { return ran }
             let answer: Kept
             if let kept = kept[post.activity], kept.post == post.id {
                 answer = kept
@@ -123,6 +121,7 @@ final class ActivityWakes {
             let evidence = "via=\(via) app=\(app) after=\(Int(now().timeIntervalSince(post.postedAt)))s"
             guard let marked = try? await ActivityPosts.mark(post, status: Int64(answer.status), text: answer.text, evidence: evidence,
                                                              in: database), !marked,
+                  ContinuousClock.now < deadline,
                   let next = try? await ActivityPosts.waiting(for: [post.activity], in: database).first else { return ran }
             post = next
         }
