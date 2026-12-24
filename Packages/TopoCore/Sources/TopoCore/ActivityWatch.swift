@@ -70,9 +70,12 @@ public struct ActivityWatch: Sendable, Equatable {
     }
 
     /// Writes this over whatever request the activity has: the phone that runs it is its one writer.
-    public func save(in database: any RecordDatabase) async throws {
+    /// Over one that is there it takes two requests, and `mayAsk` is put before each: refused, it
+    /// throws `contended`.
+    public func save(in database: any RecordDatabase, mayAsk: @Sendable () async -> Bool = { true }) async throws {
         var tag: String?
         for _ in 0..<ActivityPosts.tries {
+            guard await mayAsk() else { break }
             do {
                 _ = try await database.save(record(changeTag: tag))
                 return

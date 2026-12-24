@@ -88,7 +88,7 @@ final class ActivityWatchRequests {
             written[record.id] = Written(until: record.state.until, saved: false)
             let watch = ActivityWatch(activity: record.id, caller: device, url: poll.absoluteString, until: record.state.until,
                                       shown: record.state.card?.text, started: record.attributes.started, askedAt: now())
-            guard (try? await watch.save(in: database.answering(within: Self.bound))) != nil else {
+            guard (try? await watch.save(in: database.answering(within: Self.bound), mayAsk: { await self.mayAsk() })) != nil else {
                 // Its login ended while it was out: it may be there, and is deleted.
                 if !epoch.isCurrent { again = true }
                 return

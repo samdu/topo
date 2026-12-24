@@ -141,7 +141,7 @@ final class ActivityKeeper {
     nonisolated static let interval: Duration = .seconds(20)
     /// How long a polled activity reads as current past its last update.
     nonisolated static let staleAfter: TimeInterval = 60
-    /// How long one a hub's post updated does: the hub posts what changed, minutes apart, and says
+    /// How long one a hub's post brought a tracker does: the hub posts what changed, minutes apart, and says
     /// nothing while a long step runs, so only a longer silence is a hub gone away.
     nonisolated static let staleAfterPost: TimeInterval = 30 * 60
 

@@ -111,9 +111,10 @@ final class ActivityWakes {
         // Whatever the posts came to, and signed in or not: it judges the login itself.
         await keeper.resume()
         // After the posts, which may have ended one, and only while the budget holds the whole fetch.
-        if refresh {
+        // One it does not hold is left to the next wake.
+        if refresh, signedIn(), has(URLTrackerFetcher.deadline) {
             refresh = false
-            if signedIn(), has(URLTrackerFetcher.deadline) { await keeper.fetchOnce() }
+            await keeper.fetchOnce()
         }
         await watches?.sync()
         return applied

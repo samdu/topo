@@ -248,7 +248,9 @@ struct ActivityTool: Tool {
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the update waited; nothing changed\n") }
             keeper.touch(id)
-            let updated = await host().update(id, keeper.notice(state, polled: polled, held: record.stale, posted: posted))
+            let updated = await host().update(id, keeper.notice(state, polled: polled, held: record.stale,
+                                                                       // Only news from the source: a wake that carries nothing says nothing of it.
+                                                                       posted: posted && reading.document.tracker != nil))
             guard updated else { return .failed("topo: no activity \(id) running\n") }
             // Kept only while the login that updated it stands: after an `endAll` nothing is restarted.
             if epoch.isCurrent { keeper.keep(id) }

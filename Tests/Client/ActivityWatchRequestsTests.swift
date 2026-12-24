@@ -137,6 +137,24 @@ final class ActivityWatchRequestsTests: XCTestCase {
         _ = try started()
         await requests.sync()
         XCTAssertEqual(store.requests, 5)
+        // One rewritten is two requests, the first refused for the record that is there. Mutant: the
+        // budget asked once a record.
+        for index in 0..<2 { host.records[index].state.until = clock.date.addingTimeInterval(3600) }
+        await wakes.pass(via: "push")
+        XCTAssertEqual(store.requests, 7)
+        let written = await request(host.records[0].id), left = await request(host.records[1].id)
+        XCTAssertNotNil(written?.until)
+        XCTAssertNil(left?.until)
+    }
+
+    /// Mutant: a wake that carries nothing giving a card half an hour of reading current, though the hub
+    /// never reached its source.
+    func testAWakeThatCarriesNothingDoesNotFreshenTheCard() async throws {
+        let id = try started()
+        _ = try await ActivityPosts.post(ActivityWatcher.wake, for: id, from: DeviceID("mac-test"), in: database, now: clock.date)
+        await wakes(requests()).pass(via: "push")
+        XCTAssertEqual(host.updates, 1)
+        XCTAssertEqual(host.records[0].stale, clock.date.addingTimeInterval(ActivityKeeper.staleAfter))
     }
 
     /// Topo stays in front, so no wake comes. Mutant: a poll's round telling nobody.
