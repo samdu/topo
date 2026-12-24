@@ -60,9 +60,11 @@ final class ActivityWatcherTests: XCTestCase {
     }
 
     func testAStepAStateANoteAndAnEstimateAreEachNews() async throws {
-        for (index, changed) in [Self.at(step: 1), Self.at(step: 0, state: "failed"), Self.at(step: 0, note: "2 pods"), Self.at(step: 0, eta: 1_793_590_000)].enumerated() {
+        let eta = 1_793_590_000.0
+        for (index, changed) in [Self.at(step: 1, eta: eta), Self.at(step: 0, eta: eta, state: "failed"), Self.at(step: 0, note: "2 pods", eta: eta),
+                                 Self.at(step: 0, eta: eta + 120), Self.at(step: 0, eta: eta - 120), Self.at(step: 0)].enumerated() {
             let id = "activity-\(index)"
-            try await ask(id, shown: Self.at(step: 0))
+            try await ask(id, shown: Self.at(step: 0, eta: eta))
             source.answer = changed
             await round()
             let found = await post(id)
@@ -142,7 +144,9 @@ final class ActivityWatcherTests: XCTestCase {
         guard case .end(nil, .some)? = await post("no-until")?.ask else { return XCTFail("an end with no until takes the system's dismissal") }
     }
 
-    /// Mutant: a source out of reach holding the end its `until` asks for, or saying anything before it.
+    /// Mutants: a source out of reach holding the wake its `until` asks for, or saying anything before
+    /// it; an end posted, which takes off an activity whose later `until` never reached the request;
+    /// the wake posted at every look, or the source of one that is over fetched on.
     func testASourceOutOfReachChangesNothingUntilTheUntil() async throws {
         try await ask(until: 60)
         source.answer = nil
@@ -151,8 +155,50 @@ final class ActivityWatcherTests: XCTestCase {
         XCTAssertNil(none)
         clock.advance(61)
         await round()
-        let end = await post()
-        XCTAssertEqual(end?.ask, .end(dismiss: "now", json: nil))
+        let woken = await post(), fetches = source.fetched.count
+        XCTAssertEqual(woken?.ask, ActivityWatcher.wake)
+        try await apply(woken)
+        clock.advance(300)
+        await round()
+        let count = await posts()
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(source.fetched.count, fetches)
+        // The phone knew of a later one, and says so now.
+        clock.advance(1)
+        try await ask(until: 600)
+        await round()
+        XCTAssertEqual(source.fetched.count, fetches + 1)
+    }
+
+    /// The other way about: the phone's own word after a post's. Mutant: any post taken for the later.
+    func testARequestsUntilAfterAPostIsTheLaterWord() async throws {
+        let soon = ToolDates.write(clock.date.addingTimeInterval(60))
+        let moved = try await ActivityPosts.post(.update(json: #"{"until": "\#(soon)"}"#), for: id, from: hub, in: database, now: clock.date)
+        try await apply(moved)
+        clock.advance(10)
+        try await ask(until: 3600)
+        source.answer = TrackerFixtures.wiki
+        clock.advance(300)
+        await round()
+        let found = await post()
+        XCTAssertEqual(found?.id, moved.id)
+        XCTAssertEqual(source.fetched.count, 1)
+    }
+
+    /// A later `until` posted while the sources were being fetched. Mutant: the wake put over it.
+    func testAnUntilPostedDuringTheFetchStands() async throws {
+        try await ask(until: 60)
+        clock.advance(55)
+        let later = ToolDates.write(clock.date.addingTimeInterval(3600))
+        source.during = { [database, clock, hub, id] in
+            clock.advance(10)
+            _ = try? await ActivityPosts.post(.update(json: #"{"until": "\#(later)"}"#), for: id, from: hub, in: database, now: clock.date)
+        }
+        await round()
+        let found = await post()
+        let until = found?.ask.json.flatMap { ActivityDocument.read($0, now: clock.date, update: true).document.until }
+        XCTAssertEqual(found?.isEnd, false)
+        XCTAssertEqual(until, clock.date.addingTimeInterval(3590))
     }
 
     /// Mutant: the request's `until` gone by though the mind has posted a later one, waiting or
@@ -174,7 +220,7 @@ final class ActivityWatcherTests: XCTestCase {
         clock.advance(3600)
         await round()
         found = await post()
-        XCTAssertEqual(found?.isEnd, true)
+        XCTAssertEqual(found?.ask, ActivityWatcher.wake)
     }
 
     /// Mutants: a restarted hub saying again what it posted, applied or not; or taking its first fetch
@@ -232,6 +278,19 @@ final class ActivityWatcherTests: XCTestCase {
         XCTAssertEqual(source.fetched.count, 0)
     }
 
+    /// Mutant: the request deleted though its end was never saved, so the activity is left up.
+    func testAnEndThatWasNotSavedKeepsTheRequest() async throws {
+        try await ask(shown: Self.at(step: 0))
+        source.answer = Self.at(step: 3, state: "done")
+        await round(over: RefusesPosts(inner: database))
+        let kept = await requested()
+        XCTAssertTrue(kept)
+        await round()
+        let found = await post(), left = await requested()
+        XCTAssertEqual(found?.isEnd, true)
+        XCTAssertFalse(left)
+    }
+
     /// Mutant: a change whose save failed taken as said.
     func testASaveThatFailedIsMadeAgain() async throws {
         try await ask(shown: Self.at(step: 0))
@@ -262,8 +321,12 @@ private final class Source: TrackerFetcher, @unchecked Sendable {
     private var asked: [URL] = []
     var answer: String? { get { lock.withLock { said } } set { lock.withLock { said = newValue } } }
     var fetched: [URL] { lock.withLock { asked } }
+    /// What happens while a fetch is out.
+    var during: (@Sendable () async -> Void)? { get { lock.withLock { meanwhile } } set { lock.withLock { meanwhile = newValue } } }
+    private var meanwhile: (@Sendable () async -> Void)?
     func fetch(_ url: URL) async -> Data? {
-        lock.withLock {
+        await during?()
+        return lock.withLock {
             asked.append(url)
             return said.map { Data($0.utf8) }
         }

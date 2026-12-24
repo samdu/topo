@@ -11,8 +11,8 @@ import UIKit
 /// hub the second is all there is, on the refresh.
 ///
 /// Every wake, whichever subscription it names: the system holds only the newest silent push, so an
-/// activity's may have been replaced by a widget's. With no activity here, and no answer
-/// still to mark, nothing is asked of iCloud.
+/// activity's may have been replaced by a widget's. With no activity here, no answer still to
+/// mark and no watch request to take back, nothing is asked of iCloud.
 ///
 /// A post is run once. Its answer is kept on disk by activity until the record is marked with it, so
 /// a mark that did not reach iCloud is tried again at the next wake, whether or not the activity is
@@ -69,6 +69,10 @@ final class ActivityWakes {
         deadline = instant()
         self.signedIn = signedIn
         login.onEnd { defaults.removeObject(forKey: Self.key) }
+        watches?.mayAsk = { [weak self] in
+            guard let self, running != nil else { return true }
+            return has(.seconds(Self.bound))
+        }
     }
 
     /// `tools`: what a Mac may ask of this phone (`RemoteCallRunner.table`), a post's tool among them.
@@ -106,12 +110,12 @@ final class ActivityWakes {
         let applied = await posts()
         // Whatever the posts came to, and signed in or not: it judges the login itself.
         await keeper.resume()
-        // After the posts, which may have ended one. Each only while the budget holds the whole of it.
+        // After the posts, which may have ended one, and only while the budget holds the whole fetch.
         if refresh {
             refresh = false
             if signedIn(), has(URLTrackerFetcher.deadline) { await keeper.fetchOnce() }
         }
-        if has(.seconds(ActivityWatchRequests.bound)) { await watches?.sync() }
+        await watches?.sync()
         return applied
     }
 

@@ -7,8 +7,8 @@ import TopoCore
 ///
 /// `sync` compares what runs with what this phone has written, kept on disk by activity, and saves
 /// or deletes the difference; with none it asks nothing of iCloud. The keeper asks for it whenever
-/// an activity is kept or ended, and so does every pass (`ActivityWakes`) and a login's end, so a
-/// save or a delete that failed is made again at the next of them.
+/// an activity is kept, polled or ended, and so does every pass (`ActivityWakes`) and a login's end,
+/// so a save or a delete that failed is made again at the next of them.
 ///
 /// Under no login nothing is wanted, so a sign-out's own `sync` deletes every request. One is noted
 /// on disk before its save begins, so one whose answer never came, or came after the login ended, is
@@ -25,6 +25,9 @@ final class ActivityWatchRequests {
     private let defaults: UserDefaults
     private let now: () -> Date
     private let signedIn: @MainActor () -> Bool
+    /// Whether a request may start now: a wake's time is the system's, and a pass spends it
+    /// (`ActivityWakes`). What is refused waits for the next `sync`.
+    var mayAsk: @MainActor () -> Bool = { true }
     private var database: (any ZoneDatabase)?
     private var running: Task<Void, Never>?
     private var again = false
@@ -73,14 +76,15 @@ final class ActivityWatchRequests {
         guard let database else { return }
         let epoch = login.epoch
         let wanted = signedIn() && epoch.isCurrent ? keeper.host.running().filter { !$0.ended && $0.attributes.poll != nil } : []
-        let over = Set(written.keys).subtracting(wanted.map(\.id))
-        if !over.isEmpty {
-            guard (try? await database.delete(over.map(ActivityWatch.recordID(for:)), within: Self.bound)) != nil else { return }
-            for id in over { written[id] = nil }
+        // One at a time, so one already gone (the hub deletes them too) cannot fail another's.
+        for id in Set(written.keys).subtracting(wanted.map(\.id)) {
+            guard mayAsk(), (try? await database.delete([ActivityWatch.recordID(for: id)], within: Self.bound)) != nil else { return }
+            written[id] = nil
         }
         for record in wanted {
             guard let poll = record.attributes.poll, written[record.id] != Written(until: record.state.until, saved: true) else { continue }
             guard epoch.isCurrent else { return again = true }
+            guard mayAsk() else { return }
             written[record.id] = Written(until: record.state.until, saved: false)
             let watch = ActivityWatch(activity: record.id, caller: device, url: poll.absoluteString, until: record.state.until,
                                       shown: record.state.card?.text, started: record.attributes.started, askedAt: now())

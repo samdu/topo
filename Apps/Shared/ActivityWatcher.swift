@@ -25,6 +25,11 @@ struct ActivityWatcher: Sendable {
     /// How long iCloud is given to answer each save and delete.
     static let bound: TimeInterval = 8
 
+    /// What an `until` that has come is posted as: nothing but the push, for the phone ends an
+    /// activity past its `until` at any wake (`ActivityKeeper.resume`). The phone has the last word
+    /// on when that is, since a later `until` may not have reached the request; an end would not ask it.
+    static let wake = ActivityPost.Ask.update(json: "{}")
+
     let hub: DeviceID
     let database: any ZoneDatabase
     /// Whether this hub is the person's mind now: it holds the lease.
@@ -56,14 +61,17 @@ struct ActivityWatcher: Sendable {
         watches.removeAll { posts[$0.activity]?.isEnd ?? false }
         guard !watches.isEmpty else { return }
 
-        let trackers = await fetched(watches)
+        let looked = now()
+        let trackers = await fetched(watches.filter { watch in
+            Self.until(of: watch, after: posts[watch.activity]).map { $0 > looked } ?? true
+        })
         let moment = now()
         let last = posts.values.map(\.postedAt).max()
         // A post dated ahead is another clock's, and nothing waits on it.
         let waits = last.map { (0..<Self.spacing).contains(moment.timeIntervalSince($0)) } ?? false
         for watch in watches {
             let step = Self.step(for: watch, after: posts[watch.activity], tracker: trackers[watch.activity], now: moment)
-            guard let ask = step, !waits || ask.isEnd else { continue }
+            guard let ask = step, !waits || ask.isEnd || ask == Self.wake else { continue }
             do {
                 _ = try await ActivityPosts.post(ask, for: watch.activity, from: hub, in: database.answering(within: Self.bound), now: moment)
                 Perf.mark("hub.activity.watched end=\(ask.isEnd)")
@@ -79,8 +87,8 @@ struct ActivityWatcher: Sendable {
 
     /// A delete that fails is made again next round, which finds the record still there.
     private func delete(_ ids: Set<RecordID>) async {
-        guard !ids.isEmpty else { return }
-        try? await database.delete(Array(ids), within: Self.bound)
+        // Apart, so one already gone cannot fail another's.
+        for id in ids { try? await database.delete([id], within: Self.bound) }
     }
 
     private func fetched(_ watches: [ActivityWatch]) async -> [String: ProgressTracker] {
@@ -98,15 +106,26 @@ struct ActivityWatcher: Sendable {
         }
     }
 
-    /// What there is to post for one activity: its end, its card when that says something new, or
-    /// nothing. A source that gave no tracker says nothing, and leaves the `until` standing.
+    /// The post's document, read as of its posting: an `until` that has come since was good then.
+    private static func document(_ post: ActivityPost?) -> ActivityDocument? {
+        post.flatMap { post in post.ask.json.map { ActivityDocument.read($0, now: post.postedAt, update: true).document } }
+    }
+
+    /// Whether the post is the later word of the two, as one the phone has yet to take always is.
+    private static func isNewer(_ post: ActivityPost?, than watch: ActivityWatch) -> Bool {
+        post.map { !$0.applied || $0.postedAt >= watch.askedAt } ?? false
+    }
+
+    static func until(of watch: ActivityWatch, after post: ActivityPost?) -> Date? {
+        (isNewer(post, than: watch) ? document(post)?.until : nil) ?? watch.until
+    }
+
+    /// What there is to post for one activity: its end, its card when that says something new, the
+    /// wake its `until` asks for, once, or nothing. A source that gave no tracker says nothing, and
+    /// leaves the `until` standing.
     static func step(for watch: ActivityWatch, after post: ActivityPost?, tracker: ProgressTracker?, now: Date) -> ActivityPost.Ask? {
-        // Read as of its posting: an `until` that has come since was good then.
-        let posted = post.flatMap { post in post.ask.json.map { ActivityDocument.read($0, now: post.postedAt, update: true).document } }
-        // The later word of the two, and a post the phone has yet to take is always that.
-        let newer = post.map { !$0.applied || $0.postedAt >= watch.askedAt } ?? false
-        let until = (newer ? posted?.until : nil) ?? watch.until
-        if let until, until <= now { return .end(dismiss: "now", json: nil) }
+        let posted = document(post), newer = isNewer(post, than: watch), until = Self.until(of: watch, after: post)
+        if let until, until <= now { return post.map { $0.postedAt >= until } ?? false ? nil : wake }
         guard let tracker else { return nil }
         guard tracker.isRunning else {
             // As the phone ends one itself (`ActivityKeeper.finished`).

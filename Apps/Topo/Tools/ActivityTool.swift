@@ -35,12 +35,12 @@ struct ActivityTool: Tool {
                      drawn as a segmented bar with the step in focus, its note and the estimate;
           "poll": an http(s) URL answering that JSON (GET /progress/<id>), fetched at the start (a tracker
                      given beside it is set aside, and nothing starts if the fetch fails) and every
-                     \(Int(ActivityKeeper.interval.components.seconds)) s while Topo runs — in front or holding background time. While it is
-                     suspended a hub that is the mind fetches it instead, so it must answer the hub too, and
-                     posts each change: the first at once, the rest no more than one post every \(Int(ActivityWatcher.spacing / 60)) minutes,
-                     the end at once. iOS promises no wake to take a post, so steps may be missed, and the last one too.
+                     \(Int(ActivityKeeper.interval.components.seconds)) s while Topo runs — in front or holding background time. A hub that is
+                     the mind fetches it too, so it must answer the hub, and posts what changes, for a Topo that is
+                     suspended: at once when it has posted for no activity in the last \(Int(ActivityWatcher.spacing / 60)) minutes, else when they
+                     are up, and an end at once. iOS promises no wake to take a post, so steps may be missed, and the last one too.
                      With no hub it is fetched once at each background refresh, twice an hour at most and when iOS
-                     chooses. Between, the activity reads "updated N ago" rather than moving;
+                     chooses. An activity nothing has moved for a minute, or for \(Int(ActivityKeeper.staleAfterPost / 60)) after a hub's post, reads "updated N ago";
           "families": a node tree per region, in topo widget's grammar: lockScreen, islandExpanded,
                      islandCompactLeading, islandCompactTrailing, islandMinimal, and small (the watch's Smart
                      Stack). A region without one draws the tracker, or Topo's mark; small without one draws

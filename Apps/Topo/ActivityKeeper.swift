@@ -168,8 +168,9 @@ final class ActivityKeeper {
     /// A sleep that ran out while Topo was suspended returns at the wake the post's own push gives.
     /// Without it the wait ends the activity itself.
     var atUntil: (@MainActor () async -> Void)?
-    /// Told after an activity is kept, which every start, update and resume does, and after one is
-    /// ended: what a hub is asked to watch follows it (`ActivityWatchRequests`).
+    /// Told after an activity is kept, which every start, update and resume does, after each round of
+    /// its poll, and after it is ended: what a hub is asked to watch follows it
+    /// (`ActivityWatchRequests`), and a request that failed is made again by the next.
     var onMoved: (@MainActor () -> Void)?
     /// The gate every change to an activity passes, one at a time: an update, an end, a resume's
     /// or a sign-out's. Each reads the activity again inside it, so none acts on what the host
@@ -364,6 +365,7 @@ final class ActivityKeeper {
         while !Task.isCancelled {
             try? await sleep(Self.interval)
             guard !Task.isCancelled, await round(id, url) else { return }
+            onMoved?()
         }
     }
 

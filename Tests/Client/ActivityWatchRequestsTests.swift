@@ -102,15 +102,67 @@ final class ActivityWatchRequestsTests: XCTestCase {
         XCTAssertEqual(store.requests, 1)
     }
 
-    /// The person's own swipe, which tells nobody: the next wake finds it.
-    func testOneThePersonTookOffIsDeletedAtTheNextSync() async throws {
+    private func wakes(_ requests: ActivityWatchRequests, instant: @escaping () -> ContinuousClock.Instant = { .now }) -> ActivityWakes {
+        let wakes = ActivityWakes(keeper: keeper, watches: requests, login: login, defaults: defaults, now: { [clock] in clock!.date },
+                                  instant: instant, signedIn: { true })
+        wakes.install(tools: ToolTable([tool()]), database: database)
+        return wakes
+    }
+
+    /// The person's own swipe, which tells nobody: the next wake finds it. Mutant: a pass that does
+    /// not look, so the hub fetches on for twelve hours.
+    func testOneThePersonTookOffIsDeletedAtTheNextWake() async throws {
         let requests = requests()
         let id = try started()
         await requests.sync()
         host.records = []
-        await requests.sync()
+        await wakes(requests).pass(via: "push")
         let left = await request(id)
         XCTAssertNil(left)
+    }
+
+    /// Each request here takes 7 s. Mutant: the budget asked of the first alone, so a wake with several
+    /// outlasts the system's 30 s; or what was left forgotten.
+    func testAWakeStartsNoRequestItsBudgetDoesNotHold() async throws {
+        let requests = requests(), start = ContinuousClock.now
+        for _ in 0..<4 { _ = try started() }
+        store.wait = { [store] in store!.elapsed += 7 }
+        let wakes = wakes(requests, instant: { [store] in start + .seconds(store!.elapsed) })
+        await wakes.pass(via: "push")
+        XCTAssertEqual(store.requests, 2)
+        await wakes.pass(via: "push")
+        XCTAssertEqual(store.requests, 4)
+        // With no pass running the time is Topo's own.
+        store.elapsed += 1000
+        _ = try started()
+        await requests.sync()
+        XCTAssertEqual(store.requests, 5)
+    }
+
+    /// Topo stays in front, so no wake comes. Mutant: a poll's round telling nobody.
+    func testAFailedSaveIsMadeAgainWhileTopoRuns() async throws {
+        requests()
+        let id = try started()
+        store.refuses = true
+        keeper.keep(id)
+        try await eventually("the start asked for nothing") { store.requests == 1 }
+        store.refuses = false
+        try await eventually("no poll stands") { clock.sleepers == 1 }
+        clock.advance(20)
+        try await eventually("the save was not made again") { await request(id) != nil }
+    }
+
+    /// The hub's wake at an old `until`, in the phone's hands. Mutant: the wake ending an activity whose
+    /// own `until` is ahead, or leaving up one whose `until` has come.
+    func testAHubsWakeLeavesTheUntilToThePhone() async throws {
+        let requests = requests(), hub = DeviceID("mac-test")
+        for (ahead, ends) in [(3600.0, 0), (-1, 1)] {
+            let id = try host.start(TopoActivityAttributes(slot: "until", poll: URL(string: "https://h/progress/x"), started: clock.date),
+                                    ActivityNotice(state: ActivityState(until: clock.date.addingTimeInterval(ahead)), stale: nil, relevance: nil))
+            _ = try await ActivityPosts.post(ActivityWatcher.wake, for: id, from: hub, in: database, now: clock.date)
+            await wakes(requests).pass(via: "push")
+            XCTAssertEqual(host.ends.count, ends)
+        }
     }
 
     /// Mutant: a save or a delete that failed noted as made.
@@ -144,6 +196,21 @@ final class ActivityWatchRequestsTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: ActivityWatchRequests.key))
     }
 
+    /// The keeper's own teardown ends the activities, and may still be at it. Mutant: what runs taken as
+    /// wanted whoever's login it is.
+    func testALoginsEndWantsNothingHoweverMuchStillRuns() async throws {
+        let ended = LoginLife()
+        let requests = ActivityWatchRequests(keeper: keeper, login: ended, device: DeviceID("ios-test"), defaults: defaults,
+                                             now: { [clock] in clock!.date }, signedIn: { true })
+        requests.install(database: store)
+        let id = try started()
+        await requests.sync()
+        await SigningOut.now(ended)
+        XCTAssertFalse(host.records[0].ended)
+        let left = await request(id)
+        XCTAssertNil(left)
+    }
+
     /// Mutant: a save that lands after the sign-out's own look kept, since nothing noted it.
     func testASaveInFlightAcrossASignOutIsDeleted() async throws {
         let requests = requests()
@@ -175,6 +242,9 @@ private final class Store: ZoneDatabase, @unchecked Sendable {
     var refuses: Bool { get { lock.withLock { state.refuses } } set { lock.withLock { state.refuses = newValue } } }
     var wait: (@Sendable () async -> Void)? { get { lock.withLock { state.wait } } set { lock.withLock { state.wait = newValue } } }
     var requests: Int { lock.withLock { state.requests } }
+    /// Seconds the test says its requests have taken.
+    var elapsed: Int { get { lock.withLock { taken } } set { lock.withLock { taken = newValue } } }
+    private var taken = 0
 
     private func asked() async throws {
         let (refused, wait) = lock.withLock { state.requests += 1; return (state.refuses, state.wait) }
