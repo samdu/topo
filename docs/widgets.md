@@ -101,7 +101,7 @@ The hub's `topo widget preview` has the phone draw the pictures, since the widge
 
 An iPad draws the person's slots while it is signed in (*The phone's copy*); one that is a viewer holds none, and its widgets of every size say to sign in.
 
-**Tests**: `WidgetFitTests.testTheExtraLargeIsLaidOutForAnIPad` (an iPhone's check and tile at the smallest iPad's size and said so, nothing of a default there, an iPad's at its own screen's row, the row below for one not listed and the size kept for one placed), `WidgetToolTests.testAHubsSetIsCheckedByThePhone` (a tree set from the hub and from the phone kept by each with the same advice) `WidgetDocumentTests.testTheExtraLargeNeverDrawsTheLarge` and `WidgetSnapshotTests` (its fixture, and Topo's own default there).
+**Tests**: `WidgetFitTests.testTheExtraLargeIsLaidOutForAnIPad` (an iPhone's check and tile at the smallest iPad's size and said so, nothing of a default there, an iPad's at its own screen's row, the row below for one not listed and the size kept for one placed), `WidgetToolTests.testAHubsSetIsCheckedByThePhone` (a tree set from the hub and from the phone kept by each with the same advice), `WidgetDocumentTests.testTheExtraLargeNeverDrawsTheLarge` (a document with only `systemLarge` has no tree for it) and `WidgetSnapshotTests` (its fixture, and Topo's own default there).
 
 ## The layout check
 
