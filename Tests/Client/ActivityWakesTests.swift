@@ -94,7 +94,11 @@ final class ActivityWakesTests: XCTestCase {
         XCTAssertEqual(gate.held, 1, "a push nobody owns ran no pass")
         PushWake.install { await woken.wait() }
         defer { PushWake.remove() }
-        let turn: [AnyHashable: Any] = ["ck": ["ce": 2, "cd": ["sid": TurnPush.subscriptionID]]]
+        // Shaped as CloudKit sends a query subscription's silent push (`HubPushKindTests`).
+        let query: [String: Any] = ["dbs": 1, "fo": 1, "rid": "turn/ios-1/2", "zid": "Topo", "zoid": "_defaultOwner", "sid": TurnPush.subscriptionID]
+        let turn: [AnyHashable: Any] = ["aps": ["content-available": 1],
+                                        "ck": ["ce": 2, "cid": CloudKitRecordDatabase.containerIdentifier,
+                                               "nid": "6e7a2b4c-0000-0000-0000-000000000000", "qry": query]]
         XCTAssertTrue(TurnPush.isOurs(turn))
         let finished = Finished()
         let owned = Task {
