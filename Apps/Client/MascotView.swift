@@ -860,8 +860,9 @@ final class MascotTrace: @unchecked Sendable {
 #if DEBUG
 extension CALayer {
     /// Whether this layer or one it is inside carries an animation Core Animation has not
-    /// committed yet: its `beginTime` is 0 until the commit gives it one. The screen shows nothing
-    /// of the animation until then, and `presentation()` can answer with either end of it, a
+    /// committed yet: its `beginTime` is 0 until the commit gives it one, unless it was added with
+    /// one of its own, as neither the keyboard's nor the pane's is. The screen shows nothing of the
+    /// animation until then, and `presentation()` can answer with either end of it, a
     /// different end for two layers animated together.
     var awaitsCommit: Bool {
         var layer: CALayer? = self

@@ -693,12 +693,16 @@ final class MascotPlacementTests: XCTestCase {
         window.addSubview(canvas)
         let port = MascotGlassPort()
         canvas.glass = port
+        // The pane's move is animated on a view the stage is inside, as SwiftUI's is.
+        let carrier = UIView()
+        window.addSubview(carrier)
         let stageView = UIView()
-        window.addSubview(stageView)
+        carrier.addSubview(stageView)
         port.view = stageView
         func lay(_ field: MascotField) throws {
-            stageView.frame = try XCTUnwrap(MascotPerch.glassStage(field, size: Self.size, inset: Look.Composer().perchInset,
-                                                                   reach: Self.reach))
+            carrier.frame = try XCTUnwrap(MascotPerch.glassStage(field, size: Self.size, inset: Look.Composer().perchInset,
+                                                                 reach: Self.reach))
+            stageView.frame = carrier.bounds
             canvas.apply(input: MascotState(model: "claude-sonnet-5").input, field: field,
                          settings: Self.settings(.glass), interval: Self.frame, conditions: seen)
         }
@@ -708,7 +712,7 @@ final class MascotPlacementTests: XCTestCase {
         canvas.step(Self.frame)
         XCTAssertTrue(canvas.onGlassStage)
         XCTAssertEqual(canvas.trail, [], "sampled with nothing moving")
-        let stood = Double(stageView.frame.minY)
+        let stood = Double(carrier.frame.minY)
 
         // Long enough that no stall of the test's carries it to its end.
         var laid: Result<Void, Error> = .success(())
@@ -716,7 +720,7 @@ final class MascotPlacementTests: XCTestCase {
             laid = Result { try lay(Self.field(keyboard: true)) }
         }
         try laid.get()
-        let stands = Double(stageView.frame.minY)
+        let stands = Double(carrier.frame.minY)
         XCTAssertLessThan(stands, stood - 100, "the fixture's pane does not rise")
         canvas.step(Self.frame)
         XCTAssertEqual(canvas.trail, [], "sampled before the move was committed")
