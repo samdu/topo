@@ -8,7 +8,7 @@ Swift and SwiftUI. `Topo.xcodeproj` holds the client (`Topo`, `TopoWatch` and `T
 
 - Womble (`Womble/`) is a project of its own because it targets iOS 15: UIKit, completion handlers, no concurrency, no scenes. It reads the same CloudKit records without depending on TopoCore.
 - Only the iOS target can sign in. A device's role (primary, viewer, limb) is decided at first launch from the CloudKit records.
-- An unsigned hub has no iCloud entitlement and runs against the in-memory database, as does a hub given `TOPO_STORE=memory`. The iPhone app built with `CODE_SIGNING_ALLOWED=NO` crashes at launch in `CKContainer`, so never pass that flag to a build whose tests will run.
+- An unsigned hub has no iCloud entitlement and runs against the in-memory database, as does a hub given `TOPO_STORE=memory`. The iPhone app built with `CODE_SIGNING_ALLOWED=NO` crashes in `CKContainer` when it launches on CloudKit, as the unit tests' host does, so never pass that flag to a build whose tests will run.
 - The phone and watch targets build as two apps, the public Topo and Topo Test, by four settings in `project.yml` (`docs/install.md`, *Topo Test*).
 - Nothing in `TopoProxy` is between Claude Code and Anthropic: it holds the guest's DNS forwarder and HTTP/1.1 reader and, as `TopoTools`, the tool service the phone and the hub both serve.
 - `TopoMascot` is copied unchanged from samdu/experiments, and PhononTTS's `Phonon.swift` is vendored unchanged from Gradium's package.
