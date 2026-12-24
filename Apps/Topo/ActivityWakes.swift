@@ -11,7 +11,8 @@ import UIKit
 /// hub the second is all there is, on the refresh.
 ///
 /// Every wake, whichever subscription it names: the system holds only the newest silent push, so an
-/// activity's may have been replaced by a widget's. With no activity here nothing is asked of iCloud.
+/// activity's may have been replaced by a widget's. With no activity here, and no answer
+/// still to mark, nothing is asked of iCloud.
 ///
 /// A post is run once. Its answer is kept on disk by activity until the record is marked with it, so
 /// a mark that did not reach iCloud is tried again at the next wake, whether or not the activity is
@@ -31,6 +32,8 @@ final class ActivityWakes {
     private let signedIn: @MainActor () -> Bool
     private let defaults: UserDefaults
     private let now: () -> Date
+    /// The time the budget is counted in, which runs on while Topo is suspended.
+    private let instant: () -> ContinuousClock.Instant
     private var tools: ToolTable?
     private var database: (any RecordDatabase)?
     private var running: Task<Bool, Never>?
@@ -38,7 +41,7 @@ final class ActivityWakes {
     /// The newest caller's name, and until when a pass starts requests: both the newest wake's, since
     /// a pass suspended half way goes on in a later one.
     private var via = ""
-    private var deadline = ContinuousClock.now
+    private var deadline: ContinuousClock.Instant
     private let log = TopoLog(.activity)
 
     /// An answer kept for a post: its id, and the tool's status and words.
@@ -50,11 +53,14 @@ final class ActivityWakes {
     }
 
     init(keeper: ActivityKeeper = .shared, login: LoginLife = .shared, defaults: UserDefaults = .standard,
-         now: @escaping () -> Date = { Date() }, signedIn: @escaping @MainActor () -> Bool = { LoginCache.standard.isSignedIn }) {
+         now: @escaping () -> Date = { Date() }, instant: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
+         signedIn: @escaping @MainActor () -> Bool = { LoginCache.standard.isSignedIn }) {
         self.keeper = keeper
         self.login = login
         self.defaults = defaults
         self.now = now
+        self.instant = instant
+        deadline = instant()
         self.signedIn = signedIn
         login.onEnd { defaults.removeObject(forKey: Self.key) }
     }
@@ -71,7 +77,7 @@ final class ActivityWakes {
     @discardableResult
     func pass(via: String) async -> Bool {
         self.via = via
-        deadline = ContinuousClock.now + Self.budget
+        deadline = instant() + Self.budget
         if let running {
             again = true
             return await running.value
@@ -98,7 +104,7 @@ final class ActivityWakes {
 
     private func posts() async -> Bool {
         let epoch = login.epoch
-        guard signedIn(), epoch.isCurrent, ContinuousClock.now < deadline,
+        guard signedIn(), epoch.isCurrent, instant() < deadline,
               let tool = tools?.tool(named: "activity"), let database = database?.answering(within: Self.bound) else { return false }
         let ids = Set(keeper.host.running().map(\.id)).union(kept.keys)
         guard !ids.isEmpty, let waiting = try? await ActivityPosts.waiting(for: Array(ids), in: database),
@@ -115,7 +121,7 @@ final class ActivityWakes {
                        in database: any RecordDatabase) async -> Bool {
         var post = first, ran = false
         for _ in 0..<4 {
-            guard epoch.isCurrent, ContinuousClock.now < deadline else { return ran }
+            guard epoch.isCurrent, instant() < deadline else { return ran }
             let answer: Kept
             if let kept = kept[post.activity], kept.post == post.id {
                 answer = kept
@@ -135,7 +141,7 @@ final class ActivityWakes {
                                                              in: database), epoch.isCurrent else { return ran }
             // The mark is there, or a newer post is: either way this answer is done with.
             kept[post.activity] = nil
-            guard !marked, ContinuousClock.now < deadline,
+            guard !marked, instant() < deadline,
                   let next = try? await ActivityPosts.waiting(for: [post.activity], in: database).first else { return ran }
             post = next
         }

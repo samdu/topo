@@ -19,6 +19,7 @@ final class ActivityWakesTests: XCTestCase {
     private var signedIn = true
     /// The passes made, held as the app holds its one: the keeper has it weakly.
     private var made: [ActivityWakes] = []
+    private var instant = ContinuousClock.now
     private let suite = "ActivityWakesTests"
     private let hub = DeviceID("mac-test")
 
@@ -38,7 +39,7 @@ final class ActivityWakesTests: XCTestCase {
 
     private func wakes(over store: (any RecordDatabase)? = nil) -> ActivityWakes {
         let wakes = ActivityWakes(keeper: keeper, login: login, defaults: defaults, now: { [clock] in clock!.date },
-                                  signedIn: { [unowned self] in signedIn })
+                                  instant: { [unowned self] in instant }, signedIn: { [unowned self] in signedIn })
         let tool = ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: FakeTrackerFetcher([]),
                                 now: { [clock] in clock!.date })
         wakes.install(tools: ToolTable([tool]), database: store ?? database)
@@ -275,6 +276,32 @@ final class ActivityWakesTests: XCTestCase {
         XCTAssertEqual(host.ends.count, 1, "\(host.ends)")
         XCTAssertEqual(host.records[0].state.until, later)
     }
+
+    /// The same for a default dismissal past the `until`, which leaves the last state for the system
+    /// to take down. Mutant: the `until` left on it, so the pass takes it down at once.
+    func testADefaultDismissalPastTheUntilStands() async throws {
+        let id = try started(until: clock.date.addingTimeInterval(60))
+        clock.advance(120)
+        try await post(.end(dismiss: nil, json: nil), for: id)
+        await wakes().pass(via: "push")
+        await wakes().pass(via: "push")
+        XCTAssertEqual(host.ends.count, 1, "\(host.ends)")
+        XCTAssertNil(host.records[0].state.until)
+    }
+
+    /// Mutant: the budget not judged between posts, so a wake with many outlasts the system's 30 s.
+    func testAPassStartsNothingPastItsBudget() async throws {
+        let ids = [try started(), try started()]
+        for id in ids { try await post(.update(json: #"{"relevance": 1}"#), for: id) }
+        host.wait = { [unowned self] in await spend() }
+        await wakes().pass(via: "push")
+        XCTAssertEqual(host.updates, 1)
+        await wakes().pass(via: "push")
+        XCTAssertEqual(host.updates, 2, "what was left did not wait for the next wake")
+        for id in ids { let kept = await record(id); XCTAssertNotNil(kept) }
+    }
+
+    private func spend() { instant += .seconds(21) }
 
     /// Mutant: a date that has passed since the post handed to the tool, which refuses it and leaves
     /// the activity up.
