@@ -2100,6 +2100,42 @@ class Loopback(unittest.TestCase):
         self.assertEqual(found.returncode, 1, found.stdout + found.stderr)
 
 
+class Standstill:
+    """Whether a pass has stopped, judged by its calls and not by how long it
+    has run: a pass starts some forty processes, and a Mac short of CPU can take
+    seconds over each, so its whole time says how busy the Mac is. QUIET is the
+    longest a pass may go without a call; CALLS is far past what any pass makes,
+    for one that calls for ever."""
+    QUIET, CALLS = 60, 2000
+
+    def __init__(self):
+        self.count, self.since = None, None
+
+    def look(self, count, now):
+        """Why the pass is stuck, having made `count` calls by `now`, or None."""
+        if count != self.count:
+            self.count, self.since = count, now
+        if count > self.CALLS:
+            return f"made over {self.CALLS} calls"
+        if now - self.since > self.QUIET:
+            return f"made no call for {self.QUIET} s"
+        return None
+
+
+class StandstillTests(unittest.TestCase):
+    def test_a_slow_pass_that_goes_on_calling_is_not_stuck_and_a_silent_one_is(self):
+        stuck = Standstill()
+        for n in range(40):   # each call just inside QUIET: far longer than QUIET in all
+            self.assertIsNone(stuck.look(n, n * (Standstill.QUIET - 1)))
+        last = 39 * (Standstill.QUIET - 1)
+        self.assertIsNone(stuck.look(39, last + Standstill.QUIET))
+        self.assertIn("made no call for", stuck.look(39, last + Standstill.QUIET + 1))
+
+    def test_a_pass_that_calls_for_ever_is_stuck(self):
+        self.assertIsNone(Standstill().look(Standstill.CALLS, 0))
+        self.assertIn("made over", Standstill().look(Standstill.CALLS + 1, 0))
+
+
 class WholePass(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -2152,18 +2188,49 @@ class WholePass(unittest.TestCase):
             os.remove(self.log + ".world")
         before = self.calls()
         argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--verbose", *extra]
-        if kill_after is None:
-            p = subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=60)
-            return p, self.calls()[len(before):]
-        # The pass is sent `signal` once its log shows `marker`.
-        marker, sig = kill_after
         child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.time() + 30
-        while marker not in self.calls()[len(before):] and time.time() < deadline and child.poll() is None:
-            time.sleep(0.1)
-        child.send_signal(sig)
-        out, err = child.communicate(timeout=60)
+        done = None
+        if kill_after is not None:   # the pass is sent `signal` once its log shows `marker`
+            marker, sig = kill_after
+            done = self.followed(child, len(before), marker)
+            if done is None:
+                child.send_signal(sig)
+        out, err = done or self.followed(child, len(before))
         return subprocess.CompletedProcess(argv, child.returncode, out, err), self.calls()[len(before):]
+
+    def followed(self, child, before, marker=None, stuck=None):
+        """What the pass wrote, once it has ended, or None as soon as its calls
+        show `marker`. A pass at a `Standstill` is killed, and fails with where it stood."""
+        stuck = stuck or Standstill()
+        while True:
+            try:
+                return child.communicate(timeout=0.1)
+            except subprocess.TimeoutExpired as ex:
+                said = (ex.stderr or b"").decode(errors="replace")
+            calls = self.calls()[before:]
+            if marker is not None and marker in calls:
+                return None
+            why = stuck.look(calls.count("\n"), time.monotonic())
+            if why:
+                child.kill()
+                child.wait()
+                child.stdout.close()
+                child.stderr.close()
+                self.fail(f"the pass {why}\nits last calls:\n{calls[-1500:]}\nits stderr:\n{said[-1500:]}")
+
+    def test_a_stuck_pass_is_killed_and_says_where_it_stood(self):
+        class Now(Standstill):
+            def look(self, count, now):
+                return "is stuck" if count else None
+        code = ("import sys, time; print('waiting on it', file=sys.stderr, flush=True); "
+                "open(sys.argv[1], 'a').write('gh the last call\\n'); time.sleep(600)")
+        child = subprocess.Popen([sys.executable, "-c", code, self.log], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(child.kill)
+        with self.assertRaises(AssertionError) as failed:
+            self.followed(child, 0, stuck=Now())
+        self.assertIn("the pass is stuck", str(failed.exception))
+        self.assertIn("gh the last call", str(failed.exception))
+        self.assertIsNotNone(child.returncode)
 
     def state_file(self):
         with open(self.state) as f:
