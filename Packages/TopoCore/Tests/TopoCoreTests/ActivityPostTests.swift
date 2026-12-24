@@ -11,7 +11,9 @@ import TopoCoreTesting
 
     private func json(_ ask: ActivityPost.Ask) throws -> [String: String] {
         let text: String? = switch ask { case .update(let json): json; case .end(_, let json): json }
-        return try #require(try JSONSerialization.jsonObject(with: Data(#require(text).utf8)) as? [String: String])
+        let written = try #require(text)
+        let object = try JSONSerialization.jsonObject(with: Data(written.utf8))
+        return try #require(object as? [String: String])
     }
 
     /// Mutant: a post written over a waiting one whole, so the first update's fields are lost.
