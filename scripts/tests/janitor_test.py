@@ -2111,12 +2111,16 @@ class Standstill:
     def __init__(self):
         self.count, self.since = None, None
 
+    def over(self, count):
+        """Why a pass of `count` calls made too many, ended or not, or None."""
+        return f"made over {self.CALLS} calls" if count > self.CALLS else None
+
     def look(self, count, now):
         """Why the pass is stuck, having made `count` calls by `now`, or None."""
         if count != self.count:
             self.count, self.since = count, now
-        if count > self.CALLS:
-            return f"made over {self.CALLS} calls"
+        if self.over(count):
+            return self.over(count)
         if now - self.since > self.QUIET:
             return f"made no call for {self.QUIET} s"
         return None
@@ -2130,6 +2134,12 @@ class StandstillTests(unittest.TestCase):
         last = 39 * (Standstill.QUIET - 1)
         self.assertIsNone(stuck.look(39, last + Standstill.QUIET))
         self.assertIn("made no call for", stuck.look(39, last + Standstill.QUIET + 1))
+
+    def test_a_pass_that_never_makes_a_call_is_stuck(self):
+        stuck = Standstill()
+        self.assertIsNone(stuck.look(0, 0))
+        self.assertIsNone(stuck.look(0, Standstill.QUIET))
+        self.assertIn("made no call for", stuck.look(0, Standstill.QUIET + 1))
 
     def test_a_pass_that_calls_for_ever_is_stuck(self):
         self.assertIsNone(Standstill().look(Standstill.CALLS, 0))
@@ -2206,15 +2216,23 @@ class WholePass(unittest.TestCase):
         try:
             while True:
                 try:
-                    return child.communicate(timeout=0.1)
-                except subprocess.TimeoutExpired as ex:
-                    said = (ex.stderr or b"").decode(errors="replace")
+                    done = child.communicate(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    done = None
                 calls = self.calls()[before:]
+                count = calls.count("\n")
+                why = stuck.over(count) if done else stuck.look(count, time.monotonic())
+                if why:
+                    child.kill()
+                    try:   # what it had written; a process it left can hold the pipe open
+                        said = (done or child.communicate(timeout=1))[1]
+                    except subprocess.TimeoutExpired as ex:
+                        said = (ex.stderr or b"").decode(errors="replace")
+                    self.fail(f"the pass {why}\nits last calls:\n{calls[-1500:]}\nits stderr:\n{said[-1500:]}")
+                if done:
+                    return done
                 if until is not None and until(calls):
                     return None
-                why = stuck.look(calls.count("\n"), time.monotonic())
-                if why:
-                    self.fail(f"the pass {why}\nits last calls:\n{calls[-1500:]}\nits stderr:\n{said[-1500:]}")
         except BaseException:
             child.kill()
             child.wait()
@@ -2234,7 +2252,22 @@ class WholePass(unittest.TestCase):
             self.followed(child, 0, stuck=Now())
         self.assertIn("the pass is stuck", str(failed.exception))
         self.assertIn("gh the last call", str(failed.exception))
+        self.assertIn("waiting on it", str(failed.exception))
         self.assertIsNotNone(child.returncode)
+
+    def test_too_many_calls_fail_a_pass_that_has_ended_or_shown_what_was_waited_for(self):
+        class Few(Standstill):
+            CALLS = 3
+        code = "import sys, time; open(sys.argv[1], 'a').write('gh a call\\n' * 4); time.sleep(float(sys.argv[2]))"
+        for sleep, until in (("0", None), ("600", lambda calls: "gh a call" in calls)):
+            if os.path.exists(self.log):
+                os.remove(self.log)
+            child = subprocess.Popen([sys.executable, "-c", code, self.log, sleep], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(child.kill)
+            if until is None:
+                child.wait()   # ended before it is first looked at
+            with self.assertRaisesRegex(AssertionError, "made over 3 calls"):
+                self.followed(child, until=until, stuck=Few())
 
     def state_file(self):
         with open(self.state) as f:
