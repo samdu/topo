@@ -544,7 +544,8 @@ enum WidgetColour: Equatable, Sendable {
 /// What a control does when tapped, as the mind wired it: a widget's control, or a control slot's
 /// whole document (`ControlAction`).
 enum WidgetAction: Equatable, Sendable {
-    /// Cue a turn: `widget <slot>: <say>`, or `widget <slot>: tapped <id>` with nothing to say.
+    /// Cue a turn: `widget <slot>: <say>`, or `widget <slot>: tapped <id>` with nothing to say; a
+    /// Live Activity's says `activity <slot>`.
     case turn(say: String?)
     /// Bring the app forward, no turn.
     case open

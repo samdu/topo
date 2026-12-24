@@ -12,9 +12,11 @@ final class ActivityToolTests: XCTestCase {
     private var keeper: ActivityKeeper!
     private var fetcher: TrackerFetcher!
     private var login: LoginLife!
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("activity-tool-\(UUID().uuidString)")
 
     private var bare: ActivityTool {
-        ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: fetcher, now: { [clock] in clock!.date })
+        ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: fetcher, now: { [clock] in clock!.date },
+                     store: { [folder] in SurfaceStore(folder: folder) })
     }
 
     /// The tool as a launch's tool service hands it a call: every call carries the login standing
@@ -28,6 +30,10 @@ final class ActivityToolTests: XCTestCase {
         login = LoginLife()
         keeper = ActivityKeeper(host: host, fetcher: fetcher, sleep: { [clock] in try await clock!.sleep($0) }, now: { [clock] in clock!.date },
                                 login: login)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
     }
 
     private let timer = #"{"version": 1, "until": "2026-11-02T06:00:00Z", "families": {"lockScreen": {"kind": "text", "text": "Tea", "date": "2026-11-02T06:00:00Z", "dateStyle": "timer"}}}"#

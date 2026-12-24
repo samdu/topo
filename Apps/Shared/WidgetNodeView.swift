@@ -456,6 +456,13 @@ struct WidgetNodeView: View {
 #else
         Group {
             switch (control.kind, control.action) {
+            case (.button, .open) where context.borderedButtons:
+                // A Live Activity follows a link in the expanded island alone, so its button opens
+                // Topo by the turn's intent, at a revision no document has, so no cue is kept.
+                Button(intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: 0)) {
+                    label(control)
+                }
+                .modifier(WidgetButtonLook(bordered: true))
             case (_, .open):
                 Link(destination: WidgetURL.open) { label(control) }
             case (.link, .turn):
@@ -839,7 +846,8 @@ enum ChartMarks {
 #if os(iOS)
 /// A Home Screen widget's button: the system's bordered capsule, asked for by name. A button that
 /// names no style is WidgetKit's capsule on a widget and bare words where a preview or the layout
-/// check draws it, 14 points shorter. A Lock Screen button keeps the system's own look.
+/// check draws it, 14 points shorter. A Lock Screen widget's button keeps the system's own look, and a Live Activity's
+/// is bordered.
 private struct WidgetButtonLook: ViewModifier {
     let bordered: Bool
 

@@ -146,6 +146,32 @@ final class ActivityButtonTests: XCTestCase {
         XCTAssertGreaterThan(try revision(), first)
         _ = await run(["update", "A1", #"{"families": {"lockScreen": {"kind": "text", "text": "Done"}}}"#])
         XCTAssertNil(host.records[0].state.revision)
+        XCTAssertNil(store.read(slot: slot), "a withdrawn button's call was kept")
+    }
+
+    /// The host refuses a start (Topo is not on the screen): the ended activity still shown in the
+    /// slot keeps its buttons, and a slot that had none is left with none.
+    func testARefusedStartLeavesTheSlotsButtonsAsTheyWere() async throws {
+        _ = await run(["start", "tea", document(turn)])
+        let before = try XCTUnwrap(store.read(slot: slot)?.document)
+        _ = await run(["end", "A1"])
+        host.refusal = .notOnScreen
+        for json in [document(#"{"kind": "turn", "say": "again"}"#), #"{"families": {"lockScreen": {"kind": "text", "text": "Tea"}}}"#] {
+            let reply = await run(["start", "tea", json])
+            XCTAssertNotEqual(reply.status, ToolReply.ok)
+            XCTAssertEqual(store.read(slot: slot)?.document, before)
+        }
+        _ = await run(["start", "job", document(turn)])
+        XCTAssertNil(store.read(slot: ActivitySlot.stored("job")))
+        XCTAssertTrue(try store.recordCue(WidgetCueIntent(slot: slot, control: "go", revision: before.revision).cue()))
+    }
+
+    /// The last document an activity ends with draws no button: a turn already tapped still has its words.
+    func testAnEndWithNoButtonLeavesWhatATapNeeds() async throws {
+        _ = await run(["start", "tea", document(turn)])
+        _ = await run(["end", "A1", #"{"families": {"lockScreen": {"kind": "text", "text": "Done"}}}"#])
+        XCTAssertNil(host.records[0].state.revision)
+        XCTAssertNotNil(store.read(slot: slot))
     }
 
     func testWithNowhereToKeepTheButtonsNothingStarts() async throws {
@@ -244,6 +270,14 @@ final class ActivityButtonTests: XCTestCase {
         XCTAssertGreaterThan(try revision(1), old)
         _ = await actions([notify]).tap(slot: slot, control: "go", revision: old, turningOn: nil, unlocked: false, inFront: false)
         XCTAssertEqual(notify.calls, [])
+        // Nor once it is started with no button, and then given the same one.
+        let second = try revision(1)
+        _ = await run(["end", "A2"])
+        _ = await run(["start", "tea", #"{"families": {"lockScreen": {"kind": "text", "text": "Tea"}}}"#])
+        _ = await actions([notify]).tap(slot: slot, control: "go", revision: second, turningOn: nil, unlocked: false, inFront: false)
+        XCTAssertEqual(notify.calls, [], "a button of an ended activity ran under one that has none")
+        _ = await run(["update", "A3", document(runs("notify", "one"))])
+        XCTAssertGreaterThan(try revision(2), second)
     }
 
     func testASensitiveRunWaitsForTheUnlock() async throws {
@@ -265,10 +299,11 @@ final class ActivityButtonTests: XCTestCase {
         let stale = host.records[0].stale
         XCTAssertNotNil(stale)
         let actions = actions([notify])
+        host.records[0].stale = stale?.addingTimeInterval(-45)
         notify.reply = .failed("no\n")
         _ = await actions.tap(slot: slot, control: "go", revision: try revision(), turningOn: nil, unlocked: false, inFront: false)
         XCTAssertEqual(host.records[0].state.failed, ["go"])
-        XCTAssertEqual(host.records[0].stale, stale, "a tap moved the stale date")
+        XCTAssertEqual(host.records[0].stale, stale?.addingTimeInterval(-45), "a tap moved the stale date")
         notify.reply = .ok("done\n")
         _ = await actions.tap(slot: slot, control: "go", revision: try revision(), turningOn: nil, unlocked: false, inFront: false)
         XCTAssertNil(host.records[0].state.failed)

@@ -180,15 +180,26 @@ struct SurfaceStore: Sendable {
     /// revision their taps carry: the one they have, when nothing a tap does has changed, so a tap
     /// made as an update of the words lands is not stale, and otherwise the next. A `starting`
     /// activity's is always the next, so one that ended in the slot and is still shown runs
-    /// nothing of it.
-    func writeButtons(_ document: WidgetDocument, activity slot: String, starting: Bool) throws -> Int {
+    /// nothing of it. With no `document`, an activity that draws no button, the slot's is taken
+    /// away and there is no revision: a tap on an earlier drawing finds nothing to run.
+    func writeButtons(_ document: WidgetDocument?, activity slot: String, starting: Bool) throws -> Int? {
         let name = ActivitySlot.stored(slot)
         let held = read(slot: name)?.document
+        guard let document else {
+            if held != nil { try coordinatedWrite(url(slot: name)) { _ in nil } }
+            return nil
+        }
         if !starting, let held, held.families == document.families { return held.revision }
         var kept = document
         kept.revision = try nextRevision(slot: name, above: held?.revision ?? 0)
         try coordinatedWrite(url(slot: name)) { _ in Data(kept.text.utf8) }
         return kept.revision
+    }
+
+    /// Puts back what the slot's buttons did before a start the system refused, at the revision they
+    /// had, so an activity that ended there and is still shown keeps its taps.
+    func restoreButtons(_ document: WidgetDocument?, activity slot: String) throws {
+        try coordinatedWrite(url(slot: ActivitySlot.stored(slot))) { _ in document.map { Data($0.text.utf8) } }
     }
 
     /// Takes away the buttons of every activity not in `shown`, but for one a tap still waits on.

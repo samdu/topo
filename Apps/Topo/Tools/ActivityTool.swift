@@ -56,7 +56,7 @@ struct ActivityTool: Tool {
           activity SLOT: …), open, a run of any topo call with no turn, a request or a url; topo help widget has
           each one's fields and what asks for Face ID or the passcode on a locked phone. A button that ends or
           updates its own activity names the ID start prints, so give it in an update after the start.
-          An update that changes what a button does makes a tap on the old drawing do nothing (stale in taps).
+          A tap on a drawing from before an update that changed what the button does runs and sends nothing.
         No toggle, link or image in an activity, and the watch draws no button.
         Budgets: \(ActivityDocument.payloadLimit) bytes for the state with the attributes (a long tracker keeps its steps and
         loses their labels), text \(WidgetDocument.accessoryTextLimit) characters, \(WidgetDocument.nodeLimit) nodes.
@@ -157,19 +157,34 @@ struct ActivityTool: Tool {
     /// `state` with what its buttons do kept for their taps, under the revision it then carries, or
     /// nil when they could not be kept. Called as the last step before the host is asked, with no
     /// hop between, so no tap finds one without the other. `document` is what the call carried: an
-    /// update with no `families` leaves the buttons and their revision standing.
+    /// update with no `families` leaves the buttons and their revision standing. An `ending` one that
+    /// draws no button leaves what was kept, as an end with no document does: a turn already tapped
+    /// is still to be sent.
     @MainActor
-    private func keeping(_ state: ActivityState, of document: ActivityDocument, slot: String, starting: Bool) -> ActivityState? {
+    private func keeping(_ state: ActivityState, of document: ActivityDocument, slot: String, starting: Bool = false,
+                         ending: Bool = false) -> ActivityState? {
         guard starting || document.familiesGiven else { return state }
         var state = state
-        guard let taps = state.layout.map(ActivityLayout.read)?.taps else {
+        let taps = state.layout.map(ActivityLayout.read)?.taps
+        let revision: Int?
+        if taps == nil, ending {
             state.revision = nil
             state.failed = nil
             return state
         }
-        guard let revision = try? store()?.writeButtons(taps, activity: slot, starting: starting) else { return nil }
-        if state.revision != revision { state.failed = nil }
+        do { revision = try store()?.writeButtons(taps, activity: slot, starting: starting) } catch { return nil }
+        guard taps == nil || revision != nil else { return nil }
+        if revision == nil || state.revision != revision { state.failed = nil }
         state.revision = revision
+        return state
+    }
+
+    /// `state` as the payload's budget judges it: one that draws a button with no revision yet has
+    /// the longest a revision is given, so the one `keeping` puts in takes it over nothing.
+    private static func weighed(_ state: ActivityState) -> ActivityState {
+        guard state.revision == nil, state.layout.map(ActivityLayout.read)?.taps != nil else { return state }
+        var state = state
+        state.revision = 999_999_999
         return state
     }
 
@@ -211,7 +226,9 @@ struct ActivityTool: Tool {
         case .ready(let ready): prepared = ready
         }
         let notes = prepared.notes
-        try? store()?.removeButtons(except: Set(host().running().map(\.attributes.slot)))
+        let store = store()
+        try? store?.removeButtons(except: Set(host().running().map(\.attributes.slot)))
+        let before = store?.read(slot: ActivitySlot.stored(slot))?.document
         guard let state = keeping(prepared.state, of: prepared.document, slot: slot, starting: true) else {
             return Self.unkept("nothing started")
         }
@@ -223,6 +240,8 @@ struct ActivityTool: Tool {
             let text = "started \(id) for slot \(slot)\n" + Self.notes(notes) + Self.lines(prepared.said)
             return notes.isEmpty ? .ok(text) : .refused(text)
         case .failure(let error):
+            // Nothing has suspended since the buttons were written, so no tap has met the new ones.
+            try? store?.restoreButtons(before, activity: slot)
             return Self.refused(error)
         }
     }
@@ -238,7 +257,8 @@ struct ActivityTool: Tool {
 
     struct Prepared {
         let attributes: TopoActivityAttributes
-        /// The state as fitted, which is what is sent and drawn.
+        /// The state as fitted, which is what is sent and drawn, but for the revision its buttons are
+        /// then kept under (`keeping`).
         let state: ActivityState
         let notes: [String]
         /// The document the state is of, its buttons judged, and what was said of them.
@@ -278,7 +298,7 @@ struct ActivityTool: Tool {
             tracker = got
         }
         let attributes = TopoActivityAttributes(slot: slot, poll: document.poll, started: started ?? now())
-        let asked = ActivityState(document, tracker: tracker)
+        let asked = Self.weighed(ActivityState(document, tracker: tracker))
         let fitted = ActivityPayload.fit(asked, with: attributes)
         guard let state = fitted.state else {
             return .answered(Self.overBudget(fitted.note, notes, "nothing started"))
@@ -304,7 +324,7 @@ struct ActivityTool: Tool {
         // Merged over the state the host holds when the gate opens, not as it was before the
         // wait, so a poll's round that passed first keeps its card.
         let reply = await keeper.changing(id) { record -> ToolReply in
-            let asked = ActivityState(document, tracker: document.tracker, over: record.state)
+            let asked = Self.weighed(ActivityState(document, tracker: document.tracker, over: record.state))
             let fitted = ActivityPayload.fit(asked, with: record.attributes)
             guard let fit = fitted.state else {
                 return Self.overBudget(fitted.note, notes, "nothing changed")
@@ -312,7 +332,7 @@ struct ActivityTool: Tool {
             if let note = fitted.note { notes.append(note) }
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the update waited; nothing changed\n") }
-            guard let state = keeping(fit, of: document, slot: record.attributes.slot, starting: false) else {
+            guard let state = keeping(fit, of: document, slot: record.attributes.slot) else {
                 return Self.unkept("nothing changed")
             }
             keeper.touch(id)
@@ -370,7 +390,7 @@ struct ActivityTool: Tool {
             var notes = last?.notes ?? []
             if let document = last?.document {
                 if document.poll != nil { notes.append(Self.pollStands) }
-                let asked = ActivityState(document, tracker: document.tracker, over: record.state)
+                let asked = Self.weighed(ActivityState(document, tracker: document.tracker, over: record.state))
                 let fitted = ActivityPayload.fit(asked, with: record.attributes)
                 guard let fit = fitted.state else {
                     return Self.overBudget(fitted.note, notes, "nothing ended")
@@ -381,7 +401,7 @@ struct ActivityTool: Tool {
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the end waited; the sign-out ends it\n") }
             if let document = last?.document, let fit = state {
-                guard let kept = keeping(fit, of: document, slot: record.attributes.slot, starting: false) else {
+                guard let kept = keeping(fit, of: document, slot: record.attributes.slot, ending: true) else {
                     return Self.unkept("nothing ended")
                 }
                 state = kept
