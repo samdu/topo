@@ -209,6 +209,27 @@ final class ActivityWatcherTests: XCTestCase {
         XCTAssertTrue(left)
     }
 
+    /// Mutant: the lease not asked after again once the request has the later `until`, so a hub that lost
+    /// it meanwhile posts.
+    func testALeaseLostAsTheUntilIsMovedPostsNothing() async throws {
+        try await ask(until: 60, shown: Self.at(step: 0))
+        clock.advance(10)
+        let later = clock.date.addingTimeInterval(3600)
+        let moved = try await ActivityPosts.post(.update(json: #"{"until": "\#(ToolDates.write(later))"}"#), for: id, from: hub, in: database, now: clock.date)
+        try await apply(moved)
+        source.answer = Self.at(step: 1)
+        clock.advance(300)
+        let lease = HeldLease(), requestID = ActivityWatch.recordID(for: id)
+        await ActivityWatcher(hub: hub, database: database, holds: { [database] in
+            // Gone as soon as the request says the later one.
+            if await database.current(requestID).flatMap(ActivityWatch.init(record:))?.until == later { lease.held = false }
+            return lease.held
+        }, fetcher: source, now: { [clock] in clock.date }).round()
+        let request = await database.current(requestID).flatMap(ActivityWatch.init(record:)), found = await post()
+        XCTAssertEqual(request?.until, later)
+        XCTAssertEqual(found?.id, moved.id)
+    }
+
     /// Mutant: a card the phone cut to the system's budget taken as other news than the whole one, which
     /// is then posted, cut and written back for ever.
     func testACardWithoutItsLabelsIsNoNews() async throws {

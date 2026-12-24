@@ -80,6 +80,7 @@ struct ActivityWatcher: Sendable {
             if let until = Self.until(of: watch, after: posts[watch.activity]), until != watch.until {
                 guard let request = requests[id],
                       (try? await ActivityWatch.move(request, until: until, in: database.answering(within: Self.bound))) == true else { continue }
+                guard await holds() else { return }
             }
             do {
                 _ = try await ActivityPosts.post(ask, for: watch.activity, from: hub, in: database.answering(within: Self.bound), now: moment)

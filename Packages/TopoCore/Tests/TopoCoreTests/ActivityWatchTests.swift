@@ -59,7 +59,7 @@ import TopoCoreTesting
     }
 
     /// The hub's one write to a request. Mutants: it made over what the phone has written since; the
-    /// rest of the request lost.
+    /// rest of the request lost; one the phone has deleted put back, which nothing would delete again.
     @Test func aMovedUntilStandsOnlyOverTheRecordRead() async throws {
         let database = InMemoryRecordDatabase(), later = at.addingTimeInterval(99)
         try await watch(until: at, shown: "{}").save(in: database)
@@ -70,5 +70,8 @@ import TopoCoreTesting
         #expect(moved.int("sequence") == 0)
         #expect(try await ActivityWatch.move(read, until: at, in: database) == false)
         #expect(await database.current(ActivityWatch.recordID(for: id)).flatMap(ActivityWatch.init(record:))?.until == later)
+        try await database.delete([ActivityWatch.recordID(for: id)])
+        #expect(try await ActivityWatch.move(moved, until: at, in: database) == false)
+        #expect(await database.current(ActivityWatch.recordID(for: id)) == nil)
     }
 }
