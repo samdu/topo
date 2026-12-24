@@ -290,21 +290,19 @@ final class ActivityWakesTests: XCTestCase {
 
 @MainActor private final class Finished { var done = false }
 
-struct Refused: Error {}
-
 /// The store with every save refused, as one whose network goes after the read.
 actor RefusesSaves: ForwardingDatabase {
     let inner: InMemoryRecordDatabase
     nonisolated var base: any RecordDatabase { inner }
     init(inner: InMemoryRecordDatabase) { self.inner = inner }
-    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] { throw Refused() }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
 }
 
 private actor RefusesFetches: ForwardingDatabase {
     let inner: InMemoryRecordDatabase
     nonisolated var base: any RecordDatabase { inner }
     init(inner: InMemoryRecordDatabase) { self.inner = inner }
-    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] { throw Refused() }
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
 }
 
 private actor CountsFetches: ForwardingDatabase {
