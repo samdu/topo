@@ -483,15 +483,15 @@ final class GuestToolScriptTests: XCTestCase {
     }
 
     /// `topo` answers when the call has failed though its FIFO's writer takes no SIGTERM: bash
-    /// swallows one that reaches a writer between its fork and its exec. The stand-in `timeout`
+    /// swallows one that reaches a writer between its fork and its exec. The stand-in `busybox`
     /// ignores it, and the stand-in `wget` fails once that is so.
     func testTopoEndsAWriterThatTakesNoSigterm() async throws {
         let environment = try await startedGitHub(token: "gho_x")
         let exit = try await shell("""
         d="$(mktemp -d)"; export READY="$d/ready"
-        printf '%s\n' '#!/bin/bash' "trap '' TERM" ': > "$READY"' 'shift' 'exec "$@"' > "$d/timeout"
+        printf '%s\n' '#!/bin/bash' "trap '' TERM" ': > "$READY"' 'shift 2' 'exec "$@"' > "$d/busybox"
         printf '%s\n' '#!/bin/bash' 'while [ ! -e "$READY" ]; do sleep 0.01; done' 'exit 1' > "$d/wget"
-        chmod +x "$d/timeout" "$d/wget"
+        chmod +x "$d/busybox" "$d/wget"
         PATH="$d:$PATH" topo github token; echo "status=$?"
         rm -rf "$d"
         """, environment)
