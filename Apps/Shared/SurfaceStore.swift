@@ -673,9 +673,8 @@ struct SurfaceStore: Sendable {
     func recordCue(_ cue: Cue) throws -> Bool {
         guard heldRevision(slot: cue.slot) == cue.revision else { return false }
         var cue = cue
-        if ActivitySlot.slot(stored: cue.slot) != nil {
-            cue.words = read(slot: cue.slot)?.document.turn(slot: cue.slot, control: cue.id, turningOn: nil)
-        }
+        cue.words = ActivitySlot.slot(stored: cue.slot) == nil ? nil
+            : read(slot: cue.slot)?.document.turn(slot: cue.slot, control: cue.id, turningOn: nil)
         try appendCue(cue)
         return true
     }

@@ -250,6 +250,31 @@ final class ActivityButtonTests: XCTestCase {
         XCTAssertEqual(store.taps().map(\.status), ["cued", "cued"])
     }
 
+    /// Words in a cue are the store's own reading of an activity's button, whoever hands them in, and
+    /// go with the login they were tapped under.
+    func testACuesWordsAreTheStoresAndItsLogins() async throws {
+        _ = await run(["start", "tea", document(turn)])
+        var cue = WidgetCueIntent(slot: slot, control: "go", revision: try revision()).cue()
+        cue.words = "activity tea: something else"
+        XCTAssertTrue(try store.recordCue(cue))
+        XCTAssertEqual(store.cues().map(\.words), ["activity tea: poured"])
+        let kept = try XCTUnwrap(store.cues().first)
+        let url = try XCTUnwrap(URL(string: "topo://cue?slot=\(slot)&control=go&revision=\(cue.revision)&words=mine"))
+        XCTAssertNil(try XCTUnwrap(WidgetURL.cue(from: url)).words)
+
+        try store.removeEverything()
+        XCTAssertEqual(store.cues(), [], "a sign-out left a tap")
+        // One that reached the file all the same, and one for a widget's slot.
+        var widgets = kept
+        (widgets.nonce, widgets.slot, widgets.revision) = ("w", "main", 1_000)
+        try store.appendCue(kept)
+        try store.appendCue(widgets)
+        let harness = harness(), store = store
+        await WidgetCues(harness: harness, store: { store }, reloader: reloader, changed: { _, _ in }).drain()
+        XCTAssertEqual(harness.owed.map(\.text), [], "an earlier login's tap was sent")
+        XCTAssertEqual(store.cues(), [])
+    }
+
     /// An open button's intent carries no revision a document has, so it leaves no cue.
     func testAnOpenButtonsTapLeavesNoCue() async throws {
         _ = await run(["start", "tea", document(#"{"kind": "open"}"#)])

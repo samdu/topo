@@ -206,8 +206,9 @@ final class WidgetCues {
                 try? store.appendTap(SurfaceStore.Tap(time: cue.time, slot: cue.slot, id: cue.id, revision: cue.revision,
                                                      kind: "turn", status: status))
             }
-            // An activity's was judged as it was tapped, and its words kept then.
-            if let words = cue.words {
+            // An activity's was judged as it was tapped, and its words kept then. A login's end takes
+            // the cues with the documents; one of an earlier login found here all the same is dropped below.
+            if let words = cue.words, ActivitySlot.slot(stored: cue.slot) != nil, !store.isEarlierLogin(cue.revision) {
                 guard harness.willSend(words, nonce: cue.nonce) else { continue }
                 record("cued")
                 try? store.removeCue(nonce: cue.nonce)
