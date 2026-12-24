@@ -193,7 +193,7 @@ final class WidgetSlotEditsTests: XCTestCase {
     }
 
     /// A whole widget's `tap` and a link that open a URL are taken without a word by the set the
-    /// phone's tool and the hub's share, and are in the document the slot's record carries.
+    /// phone's tool and the hub's share, and are in the slot's kept document.
     func testATapThatOpensAURLIsSetWithNoNote() async {
         let text = #"{"version": 1, "tap": {"kind": "url", "url": "https://example.com/dashboard"}, "families": {"systemMedium": {"kind": "link", "id": "more", "label": "More", "action": {"kind": "url", "url": "https://example.com/more"}}}}"#
         let reply = await edits(Told()).set("demo", text) { _ in .ok }

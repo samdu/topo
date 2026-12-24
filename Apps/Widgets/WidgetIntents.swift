@@ -280,10 +280,11 @@ struct WidgetUnlockedRunIntent: LiveActivityIntent {
 }
 #endif
 
-/// The URLs the widgets hand Topo (the scheme is the identity's, `topo-test` in Topo Test), for a
-/// `link` and the whole widget's `tap`, which carry a URL and no intent: `topo://open`,
-/// `topo://cue?…` for a turn, and `topo://open?…` for a `url` action. The last two name a slot, a
-/// control and a revision, never the words or the address, which are the slot's document's.
+/// The URLs the widgets hand Topo (the scheme is the identity's, `topo-test` in Topo Test):
+/// `topo://open` for any control that opens Topo, and for a `link` or the whole widget's `tap`,
+/// which carry a URL and no intent, `topo://cue?…` for a turn and `topo://open?…` for a `url`.
+/// The last two name a slot, a control and a revision, never the words or the address, which are
+/// the slot's document's.
 enum WidgetURL {
     static let scheme = TopoIdentity.current.scheme
     static let open = URL(string: "\(scheme)://open")!

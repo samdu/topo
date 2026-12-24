@@ -39,8 +39,8 @@ struct WidgetDocument: Equatable, Sendable {
     var tint: WidgetColour?
     /// Past this the slot draws the app's default rather than a stale day.
     var until: Date?
-    /// What a tap anywhere on the widget does, where no control takes it: a turn or opening
-    /// Topo, since the whole widget's tap is a URL and hands on no intent.
+    /// What a tap anywhere on the widget does that no control takes: a turn, opening Topo or
+    /// opening a URL. Never a run or a request: the whole widget hands on a URL, not an intent.
     var tap: WidgetAction?
     /// How relevant the Smart Stack should take it to be, 0 to 1, until a step says otherwise.
     var relevance: Double?
@@ -110,7 +110,7 @@ struct WidgetDocument: Equatable, Sendable {
         return family == .accessoryInline ? cut.inlined().0 : cut
     }
 
-    /// The id a whole widget's tap is cued under, which no control's id can be.
+    /// The id a whole widget's tap goes by in a cue or a `topo://` URL, which no control's id can be.
     static let wholeTap = "_tap"
 
 

@@ -38,7 +38,7 @@ final class WidgetTaps: WidgetTapHandler {
     /// said in the log, without the URL.
     static func openInFront(_ url: URL) async {
         if await !UIApplication.shared.open(url) {
-            TopoLog(.cloud).notice("widget: the system did not open a tap's URL")
+            TopoLog(.tools).notice("widget: the system did not open a tap's URL")
         }
     }
 
@@ -189,17 +189,23 @@ final class WidgetCues {
         self.opener = opener
     }
 
-    /// A `topo://` URL a widget handed on. `topo://open?…` opens the address the store's document
-    /// holds for the control it names, at its revision, and nothing otherwise; an address of
-    /// Topo's own scheme is not followed, since it could name itself. A `topo://cue` URL, which a `link` hands on in place of an intent: recorded as the intent
+    /// A `topo://` URL a widget handed on, which any page may open too.
+    ///
+    /// `topo://open?…` opens the address the store's document holds for the control it names, at
+    /// its revision, and nothing otherwise; an address of Topo's own scheme is not followed, since
+    /// it could name itself.
+    ///
+    /// `topo://cue?…`, which a `link` hands on in place of an intent, is recorded as the intent
     /// records its cue, then drained, if it names a turn of a document the store holds now at its
-    /// revision. Any page may open one, and one opened signed out, when the store holds nothing,
-    /// is not kept for the next login's drain.
+    /// revision. One opened signed out, when the store holds nothing, is not kept for the next
+    /// login's drain.
     func open(_ url: URL) async {
         if let named = WidgetURL.opened(from: url) {
             guard let document = store()?.read(slot: named.slot)?.document, document.revision == named.revision,
                   let target = document.url(control: named.control), target.scheme?.lowercased() != WidgetURL.scheme else {
-                // Drawn from a layout since replaced, perhaps: the widgets are drawn again.
+                // Drawn from a layout since replaced, perhaps: the widgets are drawn again. The log
+                // says so without the slot or the control, which any page could have written.
+                TopoLog(.tools).notice("widget: a tap's URL opened nothing: no url action to follow at that slot, control and revision")
                 reloader.reload()
                 return
             }

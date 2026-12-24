@@ -30,11 +30,13 @@ final class WidgetCueTests: XCTestCase {
     private var owedSaves: [String] = []
     /// The addresses a `topo://open?…` URL had opened.
     private var opened: [String] = []
+    /// How often the widgets were asked to be drawn again.
+    private var reloads = 0
 
     private func cues(_ harness: Harness) -> WidgetCues {
         let store = store
         return WidgetCues(harness: harness, store: { store },
-                          reloader: SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, schedule: { _, _ in }),
+                          reloader: SurfaceReloader(reloadKind: { [unowned self] _ in reloads += 1 }, reloadEverything: {}, schedule: { $1() }),
                           changed: { [unowned self] slot, control in owedSaves.append("\(slot)/\(control)") },
                           opener: { [unowned self] in opened.append($0.absoluteString) })
     }
@@ -219,6 +221,17 @@ final class WidgetCueTests: XCTestCase {
         XCTAssertEqual(opened, [Self.page, "https://example.com/more"])
         XCTAssertEqual(harness.owed.count, 0)
         XCTAssertEqual(store.cues(), [])
+        XCTAssertEqual(reloads, 0)
+    }
+
+    /// Each action the whole widget's `tap` can hold hands on its own URL, and no other has one.
+    func testTheWholeWidgetsURLIsItsActions() {
+        func whole(_ action: WidgetAction) -> String? { WidgetURL.whole(action, slot: "demo", revision: 4)?.absoluteString }
+        XCTAssertEqual(whole(.open), "topo://open")
+        XCTAssertEqual(whole(.turn(say: "hi")), "topo://cue?slot=demo&control=_tap&revision=4")
+        XCTAssertEqual(whole(.url(Self.page)), "topo://open?slot=demo&control=_tap&revision=4")
+        XCTAssertNil(whole(.run(["notify", "hi"])))
+        XCTAssertNil(whole(.request(.one(.init(method: "GET", url: Self.page)))))
     }
 
     /// A polled slot's drawing keeps the set document's tap, which is where the address is read.
@@ -258,6 +271,9 @@ final class WidgetCueTests: XCTestCase {
 
         await cues(harness).open(try XCTUnwrap(URL(string: "topo://open?slot=demo&control=_tap&revision=\(revision)&url=https://evil.example")))
         XCTAssertEqual(opened, [Self.page], "the URL's own address was opened")
+        let before = reloads
+        await cues(harness).open(WidgetURL.opening(slot: "demo", control: WidgetDocument.wholeTap, revision: revision - 1))
+        XCTAssertEqual(reloads, before + 1, "a stale widget was not drawn again")
         // A widget still drawn after a sign-out opens nothing, nor does it in the next login.
         try store.removeEverything()
         let old = WidgetURL.opening(slot: "demo", control: WidgetDocument.wholeTap, revision: revision)
