@@ -475,13 +475,15 @@ enum WidgetRelevant: Equatable, Sendable {
 /// takes. `accessoryCorner` is the watch's alone.
 enum WidgetFamilyName: String, CaseIterable, Sendable {
     case systemSmall, systemMedium, systemLarge
+    /// An iPad's alone: an iPhone's Home Screen offers no widget of this size.
+    case systemExtraLarge
     case accessoryCircular, accessoryRectangular, accessoryInline, accessoryCorner
     case `default`
 
     /// A family drawn on a lock screen or a watch face, where the phone may be locked.
     var isAccessory: Bool { rawValue.hasPrefix("accessory") }
     /// The Home Screen's families.
-    static let homeScreen: [WidgetFamilyName] = [.systemSmall, .systemMedium, .systemLarge]
+    static let homeScreen: [WidgetFamilyName] = [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge]
 
     /// A family drawn on a lock screen or a watch face, and on its behalf `default`'s tree when
     /// it draws there.

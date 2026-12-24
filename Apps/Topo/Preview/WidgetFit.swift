@@ -40,10 +40,10 @@ enum WidgetFit {
     /// a chart, a gauge or a picture draws nothing there and is whole everywhere else.
     static func check(_ document: WidgetDocument, slot: String, at now: Date, on phone: WidgetPreview.Phone,
                       images: (String) -> Data?) async -> WidgetSlotEdits.LaidOut? {
-        let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
         var made = WidgetSlotEdits.LaidOut(), drawn = false
         var defaults: (used: Int, empty: Int) = (0, 0)
-        for (family, size, _) in WidgetPreview.families(on: phone) where offered.contains(family) {
+        for (family, size, _) in WidgetPreview.families(of: document, on: phone) {
+            let pad = WidgetPreview.elsewhere(family, on: phone)
             var found: [String] = [], said: Set<String> = [], last: WidgetNode?
             var inks: [(at: Date, ink: Ink)] = []
             // A step changes the tree alone, never the document's tint, so one ground does for all.
@@ -79,12 +79,12 @@ enum WidgetFit {
                     found.append((moment == now ? "" : "from \(ToolDates.write(moment)), ") + fault.words)
                 }
             }
-            made.advice += capped(found, family: family)
+            made.advice += capped(found, family: family, onPad: pad)
             guard !inks.isEmpty else { continue }
             let own = document.families[family] != nil, empty = !inks.contains { $0.ink != .none }
             if !own { defaults = (defaults.used + 1, defaults.empty + (empty ? 1 : 0)) }
             if own, empty { made.empty.append("the \(family.rawValue) tree draws nothing") }
-            made.blank += capped(blank(inks, family: family, own: own, now: now), family: family).map { .init(family: family.rawValue, line: $0) }
+            made.blank += capped(blank(inks, family: family, own: own, now: now), family: family, onPad: pad).map { .init(family: family.rawValue, line: $0) }
         }
         if defaults.used > 0, defaults.empty == defaults.used { made.empty.append("the default tree draws nothing in any family that uses it") }
         return made
@@ -112,10 +112,11 @@ enum WidgetFit {
         }
     }
 
-    /// `found` as `family`'s lines, at most `linesPerFamily` and a count of the rest.
-    static func capped(_ found: [String], family: WidgetFamilyName) -> [String] {
+    /// `found` as `family`'s lines, at most `linesPerFamily` and a count of the rest; `onPad` where
+    /// a phone laid the family out for an iPad, whose size it does not know.
+    static func capped(_ found: [String], family: WidgetFamilyName, onPad: Bool = false) -> [String] {
         let kept = found.count > linesPerFamily ? Array(found.prefix(linesPerFamily)) + ["and \(found.count - linesPerFamily) more"] : found
-        return kept.map { "layout: \(family.rawValue): \($0)" }
+        return kept.map { "layout: \(family.rawValue): \(onPad ? "at the smallest iPad's size, " : "")\($0)" }
     }
 
     /// What `recorder` was told of `family` that does not fit, the tree first and then its nodes in

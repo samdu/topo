@@ -16,6 +16,7 @@ enum WidgetPreview {
     /// What the caption calls each family, in the order the pictures are drawn.
     static let titles: [(family: WidgetFamilyName, title: String)] = [
         (.systemSmall, "Home Screen, small"), (.systemMedium, "Home Screen, medium"), (.systemLarge, "Home Screen, large"),
+        (.systemExtraLarge, "iPad Home Screen, extra large"),
         (.accessoryCircular, "Lock Screen, circular"), (.accessoryRectangular, "Lock Screen, rectangular"),
         (.accessoryInline, "Lock Screen, inline"),
     ]
@@ -35,28 +36,70 @@ enum WidgetPreview {
         row(360, 780, [(155, 155), (329, 155), (329, 345), (72, 72), (157, 72), (225, 26)]),
     ]
 
+    /// The extra-large widget's size on each iPad screen, in points, portrait: the same page's iPad
+    /// table, at the size it calls Canvas, which the system lays a widget out at before scaling it
+    /// down for the Home Screen.
+    static let padSizes: [(screen: CGSize, extraLarge: CGSize)] = [
+        pad(744, 1133, 634.5, 305.5), pad(768, 1024, 634.5, 305.5), pad(810, 1080, 669, 320.5), pad(820, 1180, 715.5, 342),
+        pad(834, 1112, 682, 327.5), pad(834, 1194, 715.5, 342), pad(954, 1373, 726, 350), pad(970, 1389, 726, 350),
+        pad(1024, 1366, 795, 378.5), pad(1192, 1590, 860, 412),
+    ]
+
+    private static func pad(_ width: CGFloat, _ height: CGFloat, _ wide: CGFloat, _ high: CGFloat) -> (screen: CGSize, extraLarge: CGSize) {
+        (CGSize(width: width, height: height), CGSize(width: wide, height: high))
+    }
+
+    /// The row an extra-large widget is laid out at on `phone`: on an iPad, its screen's, or for one
+    /// the table does not list, the widest listed no wider and no taller; on an iPhone, which has no
+    /// such widget and cannot know the person's iPad, the smallest, so what fits it fits them all.
+    static func padRow(on phone: Phone) -> (screen: CGSize, extraLarge: CGSize) {
+        guard phone.isPad else { return padSizes[0] }
+        let screen = upright(phone.screen)
+        return padSizes.filter { $0.screen.width <= screen.width && $0.screen.height <= screen.height }
+            .max { ($0.screen.width, $0.screen.height) < ($1.screen.width, $1.screen.height) } ?? padSizes[0]
+    }
+
+    private static func upright(_ screen: CGSize) -> CGSize {
+        CGSize(width: min(screen.width, screen.height), height: max(screen.width, screen.height))
+    }
+
     private static func row(_ width: CGFloat, _ height: CGFloat, _ sizes: [(CGFloat, CGFloat)]) -> (screen: CGSize, sizes: [CGSize]) {
         (CGSize(width: width, height: height), sizes.map { CGSize(width: $0.0, height: $0.1) })
     }
 
-    /// Each family's size on a phone whose screen is `screen` points, either way up, and what the
+    /// Each iPhone family's size on a phone whose screen is `screen` points, either way up, and what the
     /// caption calls it: the table's row for that screen, or for one it does not list, the row of
     /// the widest screen listed no wider and no taller than it, and the smallest row past them
     /// all, so a tile is never drawn larger than the table has it on a smaller screen.
     static func families(on screen: CGSize) -> [(family: WidgetFamilyName, size: CGSize, title: String)] {
-        let upright = CGSize(width: min(screen.width, screen.height), height: max(screen.width, screen.height))
-        let row = sizes.first { $0.screen == upright }
-            ?? sizes.filter { $0.screen.width <= upright.width && $0.screen.height <= upright.height }
+        let held = upright(screen)
+        let row = sizes.first { $0.screen == held }
+            ?? sizes.filter { $0.screen.width <= held.width && $0.screen.height <= held.height }
                 .max { ($0.screen.width, $0.screen.height) < ($1.screen.width, $1.screen.height) }
             ?? sizes.min { $0.sizes[0].width < $1.sizes[0].width }!
-        return zip(titles, row.sizes).map { ($0.family, $1, $0.title) }
+        return zip(titles.filter { $0.family != .systemExtraLarge }, row.sizes).map { ($0.family, $1, $0.title) }
     }
 
     /// Each family's size on `phone`: the one WidgetKit draws it at, the smallest where there is more
     /// than one, so what fits the tile fits them all; the table's for a family no widget is placed in.
     static func families(on phone: Phone) -> [(family: WidgetFamilyName, size: CGSize, title: String)] {
-        families(on: phone.screen).map { ($0.family, phone.own[$0.family]?.first ?? $0.size, $0.title) }
+        let table = families(on: phone.screen)
+        return titles.map { family, title in
+            let listed = table.first { $0.family == family }?.size ?? padRow(on: phone).extraLarge
+            return (family, phone.own[family]?.first ?? listed, title)
+        }
     }
+
+    /// The families of `document` a preview draws and the layout check lays out on `phone`: those the
+    /// extension offers, the extra large on an iPhone only where the document gives it a tree of its
+    /// own, since no widget of an iPhone's draws it.
+    static func families(of document: WidgetDocument, on phone: Phone) -> [(family: WidgetFamilyName, size: CGSize, title: String)] {
+        let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
+        return families(on: phone).filter { offered.contains($0.family) && (!elsewhere($0.family, on: phone) || document.families[$0.family] != nil) }
+    }
+
+    /// Whether `family` is one another device draws and `phone` does not: an iPad's, on an iPhone.
+    static func elsewhere(_ family: WidgetFamilyName, on phone: Phone) -> Bool { family == .systemExtraLarge && !phone.isPad }
 
     /// What a caption says of `family`'s size where this phone has drawn it: that it is the phone's
     /// own, and the others it draws the family at.
@@ -74,6 +117,8 @@ enum WidgetPreview {
         /// The sizes WidgetKit draws each family at here, the smallest first, as the extension kept
         /// them (`SurfaceStore.drawnSizes`): a family it has drawn is laid out at its own.
         var own: [WidgetFamilyName: [CGSize]] = [:]
+        /// Whether this is an iPad, whose Home Screen has the extra-large widget.
+        var isPad = false
 
         /// This phone with the sizes its widgets are drawn at.
         func drawing(_ own: [WidgetFamilyName: [CGSize]]) -> Phone {
@@ -89,7 +134,8 @@ enum WidgetPreview {
         /// app in the background) the screen last read, and the text size it is set to.
         @MainActor static var current: Phone {
             let read = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size
-            return Phone(screen: remembered(read), typeSize: DynamicTypeSize(UIApplication.shared.preferredContentSizeCategory) ?? .large)
+            return Phone(screen: remembered(read), typeSize: DynamicTypeSize(UIApplication.shared.preferredContentSizeCategory) ?? .large,
+                         isPad: UIDevice.current.userInterfaceIdiom == .pad)
         }
 
         /// `read` kept in `defaults` for a later call with no screen to read; with none read
@@ -167,11 +213,9 @@ enum WidgetPreview {
     /// size, its images read by `images`, and the families it does not fill.
     static func tiles(_ document: WidgetDocument, slot: String, at now: Date, on phone: Phone, appearance: PreviewSheet.Appearance,
                       images: (String) -> Data?) -> (tiles: [PreviewSheet.Tile], unfilled: [WidgetFamilyName]) {
-        let offered = Set(SurfacePresentation.families.map(WidgetFamilyName.init))
         var tiles: [PreviewSheet.Tile] = []
         var unfilled: [WidgetFamilyName] = []
-        let row = families(on: phone)
-        for (family, size, title) in row where offered.contains(family) {
+        for (family, size, title) in families(of: document, on: phone) {
             guard let surface = SurfaceProvider.surface(document: document, slot: slot, family: family, at: now, images: images),
                   case .drawn(let node, _, _, _) = surface else {
                 unfilled.append(family)
@@ -182,13 +226,25 @@ enum WidgetPreview {
             tiles.append(PreviewSheet.Tile(
                 surface: family.rawValue, title: title, size: size, appearance: appearance,
                 approximate: approximate(family, node: node)
-                    + (phone.own[family] != nil || listed(phone.screen) ? [] : [unlisted(families(on: phone.screen))]),
+                    + estimate(family, on: phone),
                 notes: [own ? "its own tree" : "the default's tree"] + ownSize(family, on: phone),
                 view: AnyView(view(drawn, family: family, size: size, appearance: appearance, typeSize: phone.typeSize)),
                 ground: AnyView(frame(Color.clear, surface: drawn, family: family, size: size, appearance: appearance,
                                       typeSize: phone.typeSize))))
         }
         return (tiles, unfilled)
+    }
+
+    /// What a caption says of `family`'s size where it is not known to be the one it is drawn at.
+    static func estimate(_ family: WidgetFamilyName, on phone: Phone) -> [String] {
+        if elsewhere(family, on: phone) {
+            return ["its size, the smallest iPad's: an iPad draws this widget and this phone does not, a larger iPad with more room"]
+        }
+        guard phone.own[family] == nil else { return [] }
+        guard family == .systemExtraLarge else { return listed(phone.screen) ? [] : [unlisted(families(on: phone.screen))] }
+        let screen = padRow(on: phone).screen
+        guard screen != upright(phone.screen) else { return [] }
+        return ["its size, an estimate until a Topo widget of this size is placed: a \(Int(screen.width))×\(Int(screen.height)) pt screen's size, since Apple's table does not list this iPad"]
     }
 
     /// What a caption says of a phone Apple's table does not list: whose sizes it is drawn at.
@@ -200,9 +256,9 @@ enum WidgetPreview {
     /// The names of the images the tiles of `document` draw at `date` that `images` has no
     /// picture for, in order: the trees the tiles draw (`tree(for:at:)`, as `tiles` draws them
     /// through `SurfaceProvider`), a family's own or the default's.
-    static func missingImages(_ document: WidgetDocument, at date: Date, images: (String) -> Data?) -> [String] {
+    static func missingImages(_ document: WidgetDocument, at date: Date, on phone: Phone = .reference, images: (String) -> Data?) -> [String] {
         var names: [String] = []
-        for (family, _) in titles {
+        for (family, _, _) in families(of: document, on: phone) {
             document.tree(for: family, at: date)?.walk { node in
                 if case .image(let image) = node, !names.contains(image.name), images(image.name) == nil { names.append(image.name) }
             }

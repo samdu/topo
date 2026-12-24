@@ -81,6 +81,9 @@ final class WidgetPreviewTests: XCTestCase {
     /// Every family, a control `set` refuses (a tool the table lacks), one it cannot check and
     /// that asks for unlock, and a request to the home network, which `set` asks local network
     /// access for.
+    /// The families an iPhone previews of a document that gives the extra large no tree of its own.
+    static let phoneFamilies = SurfacePresentation.families.map(WidgetFamilyName.init).filter { $0 != .systemExtraLarge }
+
     static let document = #"""
     {"families": {
       "systemSmall": {"kind": "vstack", "children": [
@@ -144,7 +147,7 @@ final class WidgetPreviewTests: XCTestCase {
         let reply = await RemotePreview.$current.withValue(remote) { await run(widget, ["preview", "demo", Self.document]) }
         XCTAssertEqual(pictures.map(\.lastPathComponent), [oldFile.lastPathComponent], "a hub's preview wrote into the guest's home, or swept it")
         let named = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix(PreviewImages.prefix) }
-        XCTAssertEqual(named.count, SurfacePresentation.families.count, reply.text)
+        XCTAssertEqual(named.count, Self.phoneFamilies.count, reply.text)
         for n in named.indices.map({ $0 + 1 }) {
             XCTAssertTrue(named[n - 1].hasPrefix(PreviewImages.recordID(call: call, n: n).name + " | "), named[n - 1])
             let png = try await PreviewImages.fetch(call: call, n: n, from: phone, in: database)
@@ -211,10 +214,10 @@ final class WidgetPreviewTests: XCTestCase {
     func testDrawsTheFamiliesSetWould() async throws {
         let reply = await run(tool(store()), ["preview", "demo", Self.document])
         let lines = reply.text.split(separator: "\n").map(String.init).filter { $0.hasPrefix("\(PreviewFiles.guestHome)/") }
-        XCTAssertEqual(lines.count, SurfacePresentation.families.count, reply.text)
+        XCTAssertEqual(lines.count, Self.phoneFamilies.count, reply.text)
         // The answer tells the mind to show the pictures, not only Read them.
         XCTAssertEqual(reply.text.split(separator: "\n").last.map(String.init), WidgetTool.showThem, reply.text)
-        for (line, family) in zip(lines, SurfacePresentation.families.map(WidgetFamilyName.init)) {
+        for (line, family) in zip(lines, Self.phoneFamilies) {
             XCTAssertTrue(line.contains("-demo-\(family.rawValue)-"), line)
             XCTAssertTrue(line.contains(family == .systemSmall ? "its own tree" : "the default's tree"), line)
         }
@@ -284,7 +287,7 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertEqual(WidgetDocument.read(document).notes, [])
         let reply = await run(tool(store()), ["preview", "measure", document])
         XCTAssertEqual(reply.status, 0, reply.text)
-        XCTAssertEqual(pictures.count, SurfacePresentation.families.count, reply.text)
+        XCTAssertEqual(pictures.count, Self.phoneFamilies.count, reply.text)
     }
 
     /// A preview is drawn at this phone's sizes, and says what of it does not fit there. Mutants:

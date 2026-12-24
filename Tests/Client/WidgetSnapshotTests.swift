@@ -28,6 +28,7 @@ final class WidgetSnapshotTests: XCTestCase {
         (.systemSmall, CGSize(width: 170, height: 170)),
         (.systemMedium, CGSize(width: 364, height: 170)),
         (.systemLarge, CGSize(width: 364, height: 382)),
+        (.systemExtraLarge, CGSize(width: 634.5, height: 305.5)),
         (.accessoryCircular, CGSize(width: 76, height: 76)),
         (.accessoryRectangular, CGSize(width: 172, height: 76)),
         (.accessoryInline, CGSize(width: 257, height: 26)),
