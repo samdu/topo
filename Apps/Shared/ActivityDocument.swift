@@ -1,6 +1,7 @@
-#if os(iOS)
+// The phone's, and the hub's, which judges a document before it posts one (`HubActivityTool`).
+#if os(iOS) || os(macOS)
 import Foundation
-#if canImport(ActivityKit)
+#if os(iOS) && canImport(ActivityKit)
 import ActivityKit
 #endif
 
@@ -270,7 +271,7 @@ struct ActivityState: Codable, Hashable, Sendable {
     }
 }
 
-#if canImport(ActivityKit)
+#if os(iOS) && canImport(ActivityKit)
 /// What does not change for an activity's life: the slot the mind named it by, where its tracker
 /// is polled from, and when it began.
 struct TopoActivityAttributes: ActivityAttributes, Hashable {

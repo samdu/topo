@@ -65,9 +65,20 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UN
     /// which syncs the folder, and `SurfacePush` to the person's slots (`PhoneSurfaces`). The first
     /// two reach nothing when no screen has installed their handler; the last fetches only while
     /// signed in. None ever reaches another's.
+    ///
+    /// Beside whichever it is, what a hub posted for a running activity is applied (`ActivityWakes`):
+    /// the system holds only the newest silent push, so an activity's may have been replaced by
+    /// this one. Beside and not after, since the system gives the whole wake 30 seconds.
     @MainActor
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        let posts = Task { await ActivityWakes.shared.pass(via: "push") }
+        let result = await handle(userInfo)
+        return await posts.value ? .newData : result
+    }
+
+    @MainActor
+    private func handle(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
         if TurnPush.isOurs(userInfo) {
             guard let handler = PushWake.handler else { return .noData }
             await handler()
