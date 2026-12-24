@@ -179,6 +179,17 @@ final class ActivityWakesTests: XCTestCase {
         XCTAssertFalse(host.records[0].ended)
     }
 
+    /// A wake stands the waits of what it leaves up, as a return to the screen does: a process iOS
+    /// launched for the push has none. Mutant: the pass ending what is past and keeping nothing.
+    func testAWakeKeepsWhatIsStillUp() async throws {
+        let id = try started(until: clock.date.addingTimeInterval(60))
+        await wakes().pass(via: "push")
+        XCTAssertEqual(host.ends, [])
+        // The wait begins in a task of its own, so the clock is moved until it has been met.
+        for _ in 0..<500 where host.ends.isEmpty { clock.advance(61); try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(host.ends, [.end(id: id, state: nil, dismissal: .now)])
+    }
+
     /// Mutant: a date that has passed since the post handed to the tool, which refuses it and leaves
     /// the activity up.
     func testADatePassedSinceThePostIsMetNow() async throws {
