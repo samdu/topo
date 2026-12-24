@@ -149,4 +149,71 @@ final class RemoteCallRunnerTests: XCTestCase {
             }
         }
     }
+
+    /// Review Focus 10 of docs/plans/preview-in-app.md. Mutant: `RemoteCallRunner` running the
+    /// call without `RemotePreview`, so a Mac's `widget preview` draws into the phone's guest.
+    func testPreviewWritesNoHomeFile() async throws {
+        let login = LoginLife()
+        let database = InMemoryRecordDatabase()
+        let widget = PreviewProbe()
+        let runner = RemoteCallRunner(login: login, device: phone)
+        runner.install(tools: [widget], database: database)
+        runner.follow(signedIn: true)
+        let asking = try await ask(["widget", "preview", "demo", "{}"], in: database)
+        await runner.check(via: "push")
+        let answered = try await asking.value
+        XCTAssertEqual(answered.state, .done)
+        XCTAssertEqual(answered.status, 0, answered.text ?? "")
+        XCTAssertEqual(widget.seen, [answered.id], "the preview was not handed the call's records")
+        // The probe saved its picture through the destination: the call's record, the phone's.
+        let saved = try await PreviewImages.fetch(call: answered.id, n: 1, from: phone, in: database)
+        XCTAssertEqual(saved, PreviewProbe.picture)
+    }
+
+    /// Review Focus 10. The guest's own `topo` reaches the tools through the tool service, which
+    /// never sets `RemotePreview`, whatever the arguments: no call of the guest's writes a record.
+    /// Mutant: the tool service setting `RemotePreview` for a call of the guest's.
+    func testGuestCannotAskForRecords() async throws {
+        let widget = PreviewProbe()
+        let service = try ToolService(tools: [widget])
+        let port = try await service.start()
+        let token = await service.token
+        for arguments in [["widget", "preview", "demo", "{}"],
+                          ["widget", "preview", "demo", "{}", "--call", "0badf00d"],
+                          ["widget", "preview", "demo", "{}", "--records", PreviewImages.prefix + "0badf00d-1"]] {
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(ToolService.path)")!)
+            request.httpMethod = "POST"
+            request.httpBody = ToolRequest.body(token: token, arguments)
+            _ = try await URLSession.shared.data(for: request)
+        }
+        await service.stop()
+        XCTAssertEqual(widget.calls, 3, "the guest's calls did not reach the tool")
+        XCTAssertEqual(widget.seen, [], "a guest's call was handed a records destination")
+    }
+}
+
+/// A `widget` that says whether its call was handed a records destination, and saves one picture
+/// through it as the phone's preview does.
+private final class PreviewProbe: Tool, @unchecked Sendable {
+    static let picture = Data([0x89, 0x50, 0x4e, 0x47])
+    let name = "widget"
+    let summary = "a probe"
+    let usage = "anything"
+    private let lock = NSLock()
+    private var _seen: [String] = []
+    private var _calls = 0
+    var seen: [String] { lock.withLock { _seen } }
+    var calls: Int { lock.withLock { _calls } }
+
+    func run(_ arguments: [String]) async -> ToolReply {
+        lock.withLock { _calls += 1 }
+        guard let remote = RemotePreview.current else { return .ok("home\n") }
+        lock.withLock { _seen.append(remote.call) }
+        do {
+            try await remote.save(1, Self.picture)
+        } catch {
+            return .failed("unsaved\n")
+        }
+        return .ok(PreviewImages.recordID(call: remote.call, n: 1).name + "\n")
+    }
 }

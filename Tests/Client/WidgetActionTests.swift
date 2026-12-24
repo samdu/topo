@@ -474,6 +474,44 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertNil(SurfaceProvider.timeline(slot: "plain", family: .systemSmall, now: Date(), store: store).entries.first?.relevance)
     }
 
+    /// Each entry's score is its own moment's, a step's that only scores included, and is offered to
+    /// the stack until the next change, `until`, or `scoreHold` where neither is ahead.
+    func testAnEntryCarriesItsMomentsScoreForAsLongAsItHolds() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ minutes: Double) -> String { WidgetReader.dates.string(from: now + minutes * 60) }
+        func document(_ until: String) -> String {
+            #"""
+            {"relevance": 0.2, \#(until)"families": {"systemSmall": {"kind": "text", "id": "t", "text": "a"}}, "timeline": [
+              {"at": "\#(at(-10))", "relevance": 0.4}, {"at": "\#(at(10))", "relevance": 0.9},
+              {"at": "\#(at(20))", "set": {"t": {"text": "b"}}}, {"at": "\#(at(30))", "relevance": 0.1}]}
+            """#
+        }
+        func told(_ timeline: Timeline<SurfaceEntry>) -> [String] {
+            timeline.entries.map { entry in
+                "\(Int(entry.date.timeIntervalSince(now) / 60)): " + (entry.relevance.map { String(format: "%.1f for %.0f", $0.score, $0.duration / 60) } ?? "none")
+            }
+        }
+        XCTAssertEqual(told(try timeline(document(""), now: now)), ["0: 0.4 for 10", "10: 0.9 for 20", "20: 0.9 for 10", "30: 0.1 for 1440"])
+        // A step that only draws keeps the document's own score.
+        XCTAssertEqual(told(try timeline(#"{"relevance": 0.5, "families": {"systemSmall": {"kind": "text", "id": "t", "text": "a"}}, "timeline": [{"at": "\#(at(10))", "set": {"t": {"text": "b"}}}]}"#, now: now)),
+                       ["0: 0.5 for 1440", "10: 0.5 for 1440"])
+        // `until`'s entry draws the default, which scores nothing here.
+        XCTAssertEqual(told(try timeline(document(#""until": "\#(at(45))", "#), now: now)),
+                       ["0: 0.4 for 10", "10: 0.9 for 20", "20: 0.9 for 10", "30: 0.1 for 15", "45: none"])
+    }
+
+    /// A fetched document's drawing has no steps, so the set document's own score holds and its
+    /// steps' do not; until one is fetched the set document is drawn, and its steps score it.
+    func testAPolledDrawingTakesNoStepsScore() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let set = WidgetDocument.read(#"{"relevance": 0.3, "families": {"systemSmall": {"kind": "divider"}}, "timeline": [{"at": "\#(WidgetReader.dates.string(from: now))", "relevance": 1}]}"#).document
+        XCTAssertEqual(set.relevance(at: now), 1)
+        let polled = WidgetDocument.read(#"{"families": {"systemSmall": {"kind": "divider"}}}"#, from: .mind, polled: true).document
+        XCTAssertEqual(SurfaceProvider.drawing(polled, over: set).relevance(at: now), 0.3)
+        let unfetched = try timeline(#"{"poll": {"url": "https://example.com/n"}, "relevance": 0.2, "families": {"systemSmall": {"kind": "divider"}}, "timeline": [{"at": "\#(WidgetReader.dates.string(from: now + 600))", "relevance": 0.9}]}"#, now: now)
+        XCTAssertEqual(unfetched.entries.map { $0.relevance?.score }, [0.2, 0.9])
+    }
+
     /// A running mark is an entry every step, each drawing the caret at its own moment, up to the
     /// window's end; a document with none is one entry, read again only when the app reloads it.
     func testARunningMarkMovesTheCaretWithNoReload() throws {
@@ -621,12 +659,14 @@ final class WidgetActionTests: XCTestCase {
 
     /// The issue's large dashboard (#1015): two bars with running marks, two bus times counted in
     /// `minutes` and the house weather chart, 85 entries uncut, which the phone refused. Its
-    /// timeline keeps to `entryLimit`, whose heaviest case fits chronod's ceiling, with every
-    /// minute of both buses, and is asked again at the last entry kept, so the caret goes on.
+    /// timeline keeps to `entryLimit`, with every minute of both buses, and is asked again at the
+    /// last entry kept, so the caret goes on. The reader takes it whole: its estimated archive
+    /// (2.4 MB measured on the simulator at 32 entries) is within the budget with room for images.
     func testALargeDashboardsTimelineFitsChronodsArchive() throws {
-        XCTAssertLessThanOrEqual(SurfaceProvider.entryLimit * SurfaceProvider.heaviestEntry, SurfaceProvider.archiveLimit)
         let reading = WidgetDocument.read(Self.dashboard)
         XCTAssertEqual(reading.notes, [])
+        let large = try XCTUnwrap(reading.document.families[.systemLarge])
+        XCTAssertLessThanOrEqual(WidgetArchive.estimate(large) + WidgetArchive.imageBudget, WidgetArchive.budget)
         try store.write(reading.document, slot: "dash")
         let now = try XCTUnwrap(WidgetReader.dates.date(from: "2026-12-18T06:50:30Z"))
         let timeline = SurfaceProvider.timeline(slot: "dash", family: .systemLarge, now: now, store: store)
@@ -657,6 +697,73 @@ final class WidgetActionTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(expected.last), times[5], "no time is gone within the entries")
         XCTAssertEqual(made.entries.dropFirst().map { Int($0.date.timeIntervalSince(now).rounded()) }, Array(expected))
         XCTAssertEqual(made.policy, .after(try XCTUnwrap(made.entries.last).date))
+    }
+
+    /// The words of the one text a timeline's entry draws, in whatever stack holds it.
+    private func words(_ entry: SurfaceEntry) -> String {
+        guard case .drawn(let node, _, _, _) = entry.surface else { return "not drawn" }
+        var found: [String] = []
+        node.walk { if case .text(let text) = $0, text.id == "t" { found.append(text.text) } }
+        return found.joined(separator: "|")
+    }
+
+    /// Every entry draws the step that holds at its own moment, a caret's and `until`'s included:
+    /// the step already come at now, each later step from its own entry, which the timeline makes
+    /// beside the caret's, and the default past `until`.
+    func testEveryEntryDrawsTheStepAtItsMoment() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let dates = WidgetReader.dates
+        func at(_ minutes: Double) -> String { dates.string(from: now + minutes * 60) }
+        let text = #"""
+        {"until": "\#(at(50))", "families": {"systemSmall": {"kind": "vstack", "children": [
+          {"kind": "text", "id": "t", "text": "base"},
+          {"kind": "progress", "value": 0.4, "mark": {"from": "\#(at(-60))", "to": "\#(at(120))"}}]}},
+         "timeline": [{"at": "\#(at(-10))", "set": {"t": {"text": "a"}}},
+                      {"at": "\#(at(12))", "set": {"t": {"text": "b"}}},
+                      {"at": "\#(at(31))", "set": {"t": {"text": "c"}}},
+                      {"at": "\#(at(49.5))", "set": {"t": {"text": "d"}}}]}
+        """#
+        try store.write(WidgetDocument.read(text).document, slot: "demo")
+        let timeline = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: now, store: store)
+        let minutes = timeline.entries.map { $0.date.timeIntervalSince(now) / 60 }
+        XCTAssertEqual(minutes, [0, 5, 10, 12, 15, 20, 25, 30, 31, 35, 40, 45, 49.5, 50])
+        for entry in timeline.entries.dropLast() {
+            let at = entry.date.timeIntervalSince(now) / 60
+            let expected = at >= 49.5 ? "d" : at >= 31 ? "c" : at >= 12 ? "b" : "a"
+            XCTAssertEqual(words(entry), expected, "at \(at) minutes")
+            guard case .drawn(_, let context, _, _) = entry.surface else { return XCTFail("not drawn") }
+            XCTAssertEqual(context.now, entry.date)
+        }
+        XCTAssertFalse(["base", "a", "b", "c", "d"].contains(words(try XCTUnwrap(timeline.entries.last))), "the slot's tree was drawn past until")
+    }
+
+    /// Steps past what one timeline holds are cut from the latest, the provider asked again at the
+    /// last kept, and the timeline then made draws each later step at its own moment.
+    func testStepsPastTheTimelineAreDrawnAfterAReload() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let steps = (1...40).map { #"{"at": "\#(WidgetReader.dates.string(from: now + Double($0) * 1800))", "set": {"t": {"text": "s\#($0)"}}}"# }
+        let text = #"{"families": {"systemSmall": {"kind": "text", "id": "t", "text": "base"}}, "timeline": [\#(steps.joined(separator: ", "))]}"#
+        let made = try timeline(text, now: now)
+        XCTAssertEqual(made.entries.count, SurfaceProvider.entryLimit)
+        let last = try XCTUnwrap(made.entries.last)
+        XCTAssertEqual(made.policy, .after(last.date))
+        XCTAssertEqual(made.entries.map(words), ["base"] + (1...31).map { "s\($0)" })
+        let again = SurfaceProvider.timeline(slot: "demo", family: .systemSmall, now: last.date, store: store)
+        XCTAssertEqual(again.entries.map(words), (31...40).map { "s\($0)" })
+        XCTAssertEqual(again.policy, .never, "nothing moves after the last step")
+    }
+
+    /// A toggle's tap writes its slot's document again, and the steps and their ids stand in it.
+    func testAToggleTapKeepsTheTimeline() async throws {
+        let home = CountingTool("home")
+        let text = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "toggle", "id": "go", "label": "Go", "action": {"kind": "run", "topo": ["home", "set", "LAMP", "power"]}}, {"kind": "text", "id": "t", "text": "base"}]}}, "timeline": [{"at": "2030-06-15T12:00:00Z", "set": {"t": {"text": "later"}}}]}"#
+        let reading = WidgetDocument.read(text)
+        XCTAssertEqual(reading.notes, [])
+        let revision = try store.write(reading.document, slot: "demo")
+        await actions([home]).run(slot: "demo", control: "go", revision: revision, turningOn: true)
+        let kept = try XCTUnwrap(store.read(slot: "demo")?.document)
+        XCTAssertEqual(kept.controls["go"]?.on, true)
+        XCTAssertEqual(kept.steps, reading.document.steps)
     }
 
     /// A control's runs land in the order its taps were handled, whichever call is quicker, and a

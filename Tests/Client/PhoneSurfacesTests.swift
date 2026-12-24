@@ -359,6 +359,44 @@ final class PhoneSurfacesTests: XCTestCase {
         XCTAssertEqual(saved.runner, "phone-1")
     }
 
+    /// The hub's `topo widget poll`, its edits wired to the writes as `HubWidgetTool.make` wires
+    /// them: the poll alone is laid on the record's document as the phone's newer write left it,
+    /// and the phone's follower keeps it, so the phone's extension fetches what the hub's mind set.
+    func testTheHubsPollIsLaidOnTheRecordAndThePhoneFollowsIt() async throws {
+        try await saves("news", "the hub's")
+        let hub = SurfaceStore(folder: folder.appendingPathComponent("hub", isDirectory: true))
+        let records = SurfaceRecords(database: database)
+        let writes = SurfaceWrites(records: { records }, runner: Self.hub, ensureZone: {},
+                                   compose: { slot, owed, read in hub.target(slot: slot, owed: owed, over: read) },
+                                   owed: [:], keep: { _ in }, saved: { slot, revision in try? hub.noteRevision(revision, slot: slot) })
+        let reads = try await records.all()
+        XCTAssertTrue(hub.follow(all: reads, me: Self.hub, owes: { _ in false }))
+        await cache().fetch()
+        try phoneSets("news", "the phone's")
+        await sync.flush()
+
+        let edits = WidgetSlotEdits(store: hub,
+                                    expect: { slots, owed in try await MainActor.run { for slot in slots { try writes.expect(owed, slot: slot) } } },
+                                    changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
+                                    layout: .skipped)
+        let reply = await edits.poll("news", .init(url: "https://example.com/n", every: "30"))
+        XCTAssertEqual(reply.text, "poll: news, https://example.com/n every 30 min\n")
+        await writes.flush()
+        let found = try await record("news")
+        let saved = try XCTUnwrap(found)
+        XCTAssertEqual(saved.runner, Self.hub)
+        var expected = WidgetDocument.read(Self.document("the phone's"), from: .store).document
+        expected.poll = WidgetPoll(url: "https://example.com/n", every: 30)
+        let laid = WidgetDocument.read(saved.document, from: .store).document
+        expected.revision = laid.revision
+        XCTAssertEqual(laid, expected, "the poll was not laid on the phone's newer document")
+
+        await cache().fetch()
+        XCTAssertEqual(store.read(slot: "news")?.document.poll, WidgetPoll(url: "https://example.com/n", every: 30))
+        XCTAssertEqual(WidgetSlotEdits.lines(slot: "news", store: hub, behind: nil).last,
+                       "  poll result unavailable: phone not reachable; topo --device iphone widget lists it")
+    }
+
     /// A toggle tapped on an older copy while another device's newer design is on the record: the
     /// state goes on the newer design, which the fetch then brings.
     func testATapOnAnOlderCopyKeepsTheRecordsNewerDesign() async throws {
@@ -396,7 +434,7 @@ final class PhoneSurfacesTests: XCTestCase {
     func testTheSlotLimitCountsTheHubsSlots() async throws {
         for index in 0..<WidgetDocument.slotLimit { try await saves("hub-\(index)", "slot \(index)") }
         await cache().fetch()
-        let reply = await Self.set(WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }), "one-more", "one more")
+        let reply = await Self.set(WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }, layout: .skipped), "one-more", "one more")
         XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
         XCTAssertNil(store.read(slot: "one-more"))
     }

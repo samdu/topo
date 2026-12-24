@@ -3408,7 +3408,7 @@ class WholePass(unittest.TestCase):
             "gh issue close 44 --repo samdu/topo --reason completed --comment Closed by the janitor's triage as fixed on main by 75af080 (The badge stays green (#44)). main has the fix"])
         self.assertNotIn("gh issue view 46", calls, "a triaged issue is not read")
         self.assertNotIn("gh issue view 47", calls, "nor one with a comment")
-        self.assertIn("--model claude-sonnet-5-5 --effort medium --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
+        self.assertIn("--model claude-sonnet-5-6 --effort medium --tools  --strict-mcp-config", calls, "Sonnet, with no tools")
         self.assertIn("SECRET-MARKER", self.asked(), "the body reaches the model")
         text = Bridge.received[-1]["body"]["text"]
         self.assertNotIn("SECRET-MARKER", text, "and no report")

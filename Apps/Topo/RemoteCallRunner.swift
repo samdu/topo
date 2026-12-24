@@ -68,11 +68,19 @@ final class RemoteCallRunner {
     }
 
     /// Runs a claimed call's tool as a task a login's end can cancel.
-    private func run(_ argv: [String], table: ToolTable, under epoch: LoginLife.Epoch) async -> ToolReply {
+    /// A preview's pictures go to records named for the call (`RemotePreview`), never into the
+    /// guest's home.
+    private func run(_ call: RemoteCall, table: ToolTable, under epoch: LoginLife.Epoch, database: any RecordDatabase) async -> ToolReply {
+        let device = device, id = call.id
+        let preview = RemotePreview(call: id, save: { n, png in
+            try await PreviewImages.save(call: id, n: n, data: png, by: device, to: database)
+        })
         let work = Task {
-            await ToolCall.$context.withValue(epoch) {
-                await ToolService.bounded(argv, table: table, until: .now + ToolService.defaultBound,
-                                          bound: ToolService.defaultBound)
+            await RemotePreview.$current.withValue(preview) {
+                await ToolCall.$context.withValue(epoch) {
+                    await ToolService.bounded(call.argv, table: table, until: .now + ToolService.defaultBound,
+                                              bound: ToolService.defaultBound)
+                }
             }
         }
         running = work
@@ -100,13 +108,13 @@ final class RemoteCallRunner {
             let how = "via=\(via) app=\(state == .active ? "active" : state == .background ? "background" : "inactive")"
             let ran = await RemoteCalls.serve(device, in: database.answering(within: 8), evidence: { call in
                 "\(how) claimed=\(Int(Date().timeIntervalSince(call.askedAt) * 1000))ms"
-            }, run: { argv in
+            }, run: { call in
                 // The slot's read and the claim were awaited: a sign-out since runs nothing.
                 guard await self.underLogin, await epoch.isCurrent else {
                     return (Int64(ToolReply.refused), "topo: signed out on that device\n")
                 }
-                Perf.mark("remote.call \(argv.first ?? "")")
-                let reply = await self.run(argv, table: table, under: epoch)
+                Perf.mark("remote.call \(call.argv.first ?? "")")
+                let reply = await self.run(call, table: table, under: epoch, database: database)
                 guard await epoch.isCurrent else { return (Int64(ToolReply.refused), "topo: signed out on that device while the call ran\n") }
                 return (Int64(reply.status), reply.text)
             })

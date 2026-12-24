@@ -1,5 +1,6 @@
 import Foundation
 import TopoCore
+import TopoMind
 import TopoTools
 
 /// `topo widget` on the hub: the mind on this Mac writing the person's widgets. The hub keeps a
@@ -21,6 +22,9 @@ struct HubWidgetTool: Tool {
     let writes: SurfaceWrites
     /// The device id the hub saves as: provenance alone.
     let runner: String
+    /// `widget preview`, drawn on the phone, and the layout check a `set` asks of it (`HubPreviews`);
+    /// nil where there is no phone to ask.
+    var previews: HubPreviews? = nil
 
     /// The tool over `store`, its writes owed in `_owed.json` beside the slots, before the write
     /// they are owed for, and tried again five minutes after any pass that left something owed.
@@ -56,17 +60,30 @@ struct HubWidgetTool: Tool {
         topo widget                              every slot the person has, whichever device wrote it: its families, until,
                                                  what the reader said of it here, and whether its record is behind
         topo widget set SLOT JSON                write a slot's document, replacing what it held (status 6 with the notes
-                                                 when part of it was refused and the rest kept, 2 when none of it could be read)
+                                                 when part of it was refused and the rest kept, 2 when none of it could be read);
+                                                 the phone is asked what does not fit, for \(Int(HubPreviews.checkClaim)) s before set goes on without it
+                                                 and says unchecked: layout:. One whose tree draws nothing in any family that uses
+                                                 it is not written (6, "nothing was written"), unless it has a poll
+        topo widget set SLOT JSON --poll URL [--every MINUTES]
+                                                 the same, the slot drawing what URL answers, fetched by the phone
+        topo widget poll SLOT URL [--every MINUTES]
+                                                 the slot draws what URL answers, its document kept for tap and until
+        topo widget poll SLOT off                the slot draws its own document again
         topo widget image SLOT NAME PATH         copy a PNG, JPEG or HEIC at the full path PATH on this Mac into the slot,
                                                  for an image node named NAME: at most \(WidgetSlotEdits.imageBytes / 1024) KB, \(WidgetSlotEdits.imagePixels) px on its long side,
                                                  \(WidgetDocument.imageLimit) a slot
         topo widget clear [SLOT]                 remove a slot, or every one; a placed widget showing it draws the default
+        topo widget preview SLOT JSON [--appearance light|dark]
+                                                 draw the document as set would keep it, on the phone, one picture a family,
+                                                 into previews/ here: each picture's path and caption, and what set would say.
+                                                 Nothing is set. Read the pictures to check the layout and show the person the
+                                                 ones that matter in your reply as ![caption](path); set it once it looks right
         topo widget example                      a document with every node kind: the quickest way to the shape
 
-        Each slot is saved to iCloud and the phone and the watch draw it from there: nothing is asked of
-        the phone. A slot is the person's whichever device wrote it, so this Mac writes over what the
+        Each slot is saved to iCloud and the phone and the watch draw it from there. A slot is the person's whichever device wrote it, so this Mac writes over what the
         phone wrote and the phone over what this Mac wrote, the later write standing; a toggle tapped on
         the phone keeps its state in the slot. Taps are the phone's: topo --device iphone widget taps.
+        A poll is fetched by the phone, which keeps how each fetch went: topo --device iphone widget.
 
         \(WidgetSlotEdits.guide)
         """
@@ -80,20 +97,32 @@ struct HubWidgetTool: Tool {
             let whole = await follow()
             let listing = await list()
             return whole ? .ok(listing) : .failed("topo: \(Self.unread), so this is this Mac's copy as last read:\n" + listing)
-        case ("set", 3):
+        case ("set", _), ("poll", _):
+            guard let call = WidgetSlotEdits.Call(arguments) else {
+                return .usage("topo: widget \(arguments[0]) takes \(arguments[0] == "set" ? "SLOT JSON [--poll URL [--every MINUTES]]" : "SLOT URL [--every MINUTES], or SLOT off")\n\n\(usage)\n")
+            }
             let whole = await follow()
             guard !Task.isCancelled else { return PhoneTool.late }
-            // A new slot is judged against the limit, over the person's slots: not over a copy the
-            // records could not be read into.
-            if !whole, !store.slots().contains(arguments[1]) { return .failed("topo: \(Self.unread), so the limit cannot be judged; nothing was written\n") }
-            let reply = await edits.set(arguments[1], arguments[2]) { Self.judge($0) }
-            return await sent(reply, slots: [arguments[1]])
+            switch call {
+            case .set(let slot, let text, let poll):
+                // A new slot is judged against the limit, over the person's slots: not over a copy
+                // the records could not be read into.
+                if !whole, !store.slots().contains(slot) { return .failed("topo: \(Self.unread), so the limit cannot be judged; nothing was written\n") }
+                let reply = await edits.set(slot, text, poll: poll) { Self.judge($0) }
+                return await sent(reply, slots: [slot])
+            case .poll(let slot, let poll):
+                let reply = await edits.poll(slot, poll)
+                return await sent(reply, slots: [slot])
+            }
         case ("image", 4):
             await follow()
             guard !Task.isCancelled else { return PhoneTool.late }
             let (slot, name, path) = (arguments[1], arguments[2], arguments[3])
             let reply = await edits.image(slot: slot, name: name) { try Self.png(atMacPath: path) }
             return await sent(reply, slots: [slot])
+        case ("preview", 3), ("preview", 5):
+            guard let previews else { return .failed("topo: this Mac cannot reach a phone to draw on; nothing was drawn\n") }
+            return await previews.preview(Array(arguments.dropFirst()))
         case ("clear", 1), ("clear", 2):
             let whole = await follow()
             guard !Task.isCancelled else { return PhoneTool.late }
@@ -107,7 +136,7 @@ struct HubWidgetTool: Tool {
             let reply = await edits.clear(slot)
             return await sent(reply, slots: slots)
         default:
-            return .usage("topo: widget takes nothing, set, image, clear or example\n\n\(usage)\n")
+            return .usage("topo: widget takes nothing, set, preview, poll, image, clear or example\n\n\(usage)\n")
         }
     }
 
@@ -116,6 +145,8 @@ struct HubWidgetTool: Tool {
         return WidgetSlotEdits(store: store,
                                expect: { slots, owed in try await MainActor.run { for slot in slots { try writes.expect(owed, slot: slot) } } },
                                changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
+                               // The widget's views are the phone's, so a `set`'s layout check is asked of it.
+                               layout: previews.map { .ask($0.check) } ?? .unchecked(WidgetSlotEdits.onAMac),
                                unexpect: { slots in await MainActor.run { for slot in slots { writes.unexpect(slot: slot) } } })
     }
 

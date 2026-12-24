@@ -42,6 +42,7 @@ rules="$(ruby -ryaml -e '
 # tested.
 expected=(
   '.github/workflows/pr-validate.yaml read'
+  '.github/workflows/redraft.yaml scripts'
   '.github/* none'
   'Apps/TopoHub/* others'
   'Apps/TopoHubAgent/* others'
@@ -109,6 +110,8 @@ expected=(
   'scripts/tests/hub-release-test.sh scripts'
   'scripts/hub-mind.sh scripts'
   'scripts/tests/hub-mind-test.sh scripts'
+  'scripts/hub-preview-measure.sh topo_unit scripts'
+  'scripts/tests/hub-preview-measure-test.sh scripts'
   'scripts/review-verdicts.sh scripts'
   'scripts/tests/review-verdict-test.sh scripts'
   'scripts/review-lib.sh scripts'
@@ -204,6 +207,8 @@ done
 # Nothing: documentation, the other workflows, tooling no suite covers.
 selects false false false "documentation and root markdown" $'docs/design.md\nREADME.md\nCLAUDE.md\nDesign/README.md\n'
 selects false false false "the automerge workflow" $'.github/workflows/automerge.yaml\n'
+# Its script runs in review-prompt-test.sh, which `scripts` runs.
+selects false false false "the redraft workflow" $'.github/workflows/redraft.yaml\n' true
 selects false false false "agent hooks and the plan review and TestFlight configuration" $'.claude/settings.json\nscripts/plan-review.sh\nDistribution/ExportOptions.plist\n'
 
 # `others` alone: what only the hub, watch, TV, Womble and TopoMind compile.

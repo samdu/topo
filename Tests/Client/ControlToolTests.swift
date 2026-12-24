@@ -338,7 +338,7 @@ final class ControlToolTests: XCTestCase {
         let controls = await tool.run(["taps"])
         XCTAssertTrue(controls.text.contains("toggle-1"), controls.text)
         XCTAssertFalse(controls.text.contains("demo"), controls.text)
-        let widgets = await WidgetTool(judge: WidgetRunJudge(), store: { [store] in store }).run(["taps"])
+        let widgets = await WidgetTool(judge: WidgetRunJudge(), store: { [store] in store }, placed: { [] }, canvas: { .chat(screenWidth: 393, scale: 3) }).run(["taps"])
         XCTAssertTrue(widgets.text.contains("demo"), widgets.text)
         XCTAssertFalse(widgets.text.contains("control"), widgets.text)
     }
@@ -362,7 +362,7 @@ final class ControlToolTests: XCTestCase {
     }
 
     func testHelpListsControlFromTheTable() async throws {
-        let table = ToolTable([try await tool(), WidgetTool(judge: WidgetRunJudge())])
+        let table = ToolTable([try await tool(), WidgetTool(judge: WidgetRunJudge(), placed: { [] }, canvas: { .chat(screenWidth: 393, scale: 3) })])
         XCTAssertTrue(table.help.contains("control"))
         let help = await table.run(["help", "control"])
         for word in ["button-1", "toggle-6", "Topo Button", "Topo Toggle", "${secret:NAME}", "up to three times", "POST",

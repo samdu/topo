@@ -25,6 +25,8 @@ final class WidgetToolTests: XCTestCase {
     private var reloads: [String] = []
     private var scheduled: [@MainActor () -> Void] = []
     private var made = 0
+    /// The hosts the tool asked local network access for.
+    private var askedLocal: [URL] = []
     /// The records the tool's writes reach, in memory.
     private var records: InMemoryRecordDatabase!
     private var sync: SurfaceSync!
@@ -82,7 +84,7 @@ final class WidgetToolTests: XCTestCase {
                                  NamedTool(name: "timer"), NamedTool(name: "look"), NamedTool(name: "control")]
         return WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { tools }),
                           store: { store }, reloader: { reloader }, sync: { sync }, home: { home }, placed: { [("systemSmall", "demo")] },
-                          askLocal: { _ in })
+                          askLocal: { _ in }, canvas: { .chat(screenWidth: 393, scale: 3) })
     }
 
     private static func document(_ controls: String) -> String {
@@ -141,6 +143,74 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertEqual(good.status, ToolReply.ok, good.text)
         XCTAssertEqual(action("lamp"), .run(["home", "set", House.lampID, "power", "on"]))
         XCTAssertFalse(good.text.contains("unchecked"), good.text)
+    }
+
+    /// The layout check's advice at `set`, kept in the slot's notes (docs/widgets.md, *The layout
+    /// check*). Mutant: the phone's slot edits made with no check (`.skipped`).
+    func testSetSaysWhatDoesNotFit() async throws {
+        var tool = try await tool(loaded: false)
+        tool.phone = { .reference }
+        let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 200}]}}}"#
+        let reply = await tool.run(["set", "demo", tall])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let line = "advice: layout: systemSmall: the tree needs 138×200 pt and has 138×138 pt inside the widget's margins; what is past the widget's edge is cut off"
+        XCTAssertTrue(reply.text.contains(line), reply.text)
+        XCTAssertTrue(store.notes(slot: "demo").contains(line), store.notes(slot: "demo").joined(separator: "\n"))
+    }
+
+    /// `set` on the phone does not write a document whose tree draws nothing anywhere: the slot
+    /// keeps what it held, and nothing is reloaded or owed. Mutants: the refusal downgraded to
+    /// advice; the check's empty trees not told.
+    func testSetRefusesATreeThatDrawsNothing() async throws {
+        var tool = try await tool(loaded: false)
+        tool.phone = { .reference }
+        let kept = await tool.run(["set", "demo", #"{"families": {"systemSmall": {"kind": "text", "text": "Kept"}}}"#])
+        XCTAssertEqual(kept.status, ToolReply.ok, kept.text)
+        let before = (try Data(contentsOf: store.url(slot: "demo")), store.notes(slot: "demo"), reloads, scheduled.count)
+        for (slot, there) in [("demo", true), ("new", false)] {
+            let reply = await tool.run(["set", slot, #"{"families": {"systemSmall": {"kind": "vstack", "children": []}}}"#])
+            XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+            XCTAssertEqual(reply.text, "topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\n")
+            XCTAssertEqual(store.slots().contains(slot), there)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.url(slot: "demo")), before.0)
+        XCTAssertEqual(store.notes(slot: "demo"), before.1)
+        XCTAssertEqual(reloads, before.2)
+        XCTAssertEqual(scheduled.count, before.3)
+    }
+
+    /// A hub's `set`, its layout check a call this phone's `RemoteCallRunner` takes: what the
+    /// phone's own `set` says of the layout, and the same refusal of an empty tree, with nothing
+    /// written on the phone. Mutants: `widget` not a tool a hub may ask for; the hub's `set` not
+    /// taking what the phone found; the empty trees left out of the answer; `check` writing the slot.
+    func testAHubsSetIsCheckedByThePhone() async throws {
+        var phone = try await tool(loaded: false)
+        phone.phone = { .reference }
+        let database = InMemoryRecordDatabase(), device = DeviceID("ios-test")
+        let runner = RemoteCallRunner(login: LoginLife(), device: device)
+        runner.install(tools: [phone], database: database)
+        runner.follow(signedIn: true)
+        let serving = Task { while !Task.isCancelled { await runner.check(via: "push"); try? await Task.sleep(for: .milliseconds(20)) } }
+        defer { serving.cancel() }
+        let hub = SurfaceStore(folder: folder.appendingPathComponent("Hub"))
+        let edits = WidgetSlotEdits(store: hub, expect: { _, _ in }, changed: { _, _ in }, layout: .ask { slot, text in
+            guard let answer = try? await RemoteCalls.call(["widget", "check", slot, text], on: device, from: DeviceID("mac-test"),
+                                                           in: database, interval: 0.05) else { return .unasked("no answer") }
+            return .answered(status: Int32(answer.status ?? -1), text: answer.text ?? "")
+        })
+        let empty = #"{"families": {"systemSmall": {"kind": "vstack", "children": []}}}"#
+        let refused = await edits.set("demo", empty) { @Sendable _ in .ok }
+        XCTAssertEqual(refused.status, ToolReply.refused, refused.text)
+        XCTAssertEqual(refused.text, "topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\n")
+        XCTAssertEqual(hub.slots(), [])
+        let tall = #"{"families": {"systemSmall": {"kind": "shape", "shape": "rectangle", "height": 200}, "default": {"kind": "gauge", "value": 3, "min": 0, "max": 9}}}"#
+        let there = await edits.set("demo", tall) { @Sendable _ in .ok }
+        XCTAssertEqual(store.slots(), [], "the check wrote on the phone")
+        XCTAssertEqual(reloads, [])
+        let here = await phone.run(["set", "demo", tall])
+        XCTAssertTrue(there.text.contains("advice: layout: systemSmall: the tree needs") && there.text.contains("advice: layout: accessoryInline: "), there.text)
+        XCTAssertEqual(there.text, here.text)
+        XCTAssertEqual(hub.notes(slot: "demo"), store.notes(slot: "demo"))
     }
 
     func testRunActionUncheckedWithoutHome() async throws {
@@ -233,6 +303,44 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertEqual(written.document.revision, 1)
     }
 
+    /// The phone's mind sets a slot's poll both ways, `set --poll` and `poll`, the listing says
+    /// it with how its fetch went, the record carries it, a host that may be on the home network
+    /// asks for local network access as a request's does, and `poll SLOT off` takes it away.
+    func testAPollIsSetBothWaysListedAndSaved() async throws {
+        var tool = try await tool(loaded: true)
+        tool.askLocal = { [unowned self] in askedLocal.append($0) }
+        let text = #"{"families": {"systemSmall": {"kind": "text", "text": "hi"}}}"#
+        let set = await tool.run(["set", "demo", text, "--poll", "https://example.com/news.json", "--every", "30"])
+        XCTAssertEqual(set.status, ToolReply.ok, set.text)
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: "https://example.com/news.json", every: 30))
+        let listed = await tool.run([])
+        XCTAssertTrue(listed.text.contains("  poll: https://example.com/news.json every 30 min\n  not fetched yet; drawing the set document\n"), listed.text)
+        await sync.flush()
+        let current = await records.current(SurfaceRecord.id(slot: "demo"))
+        let saved = try XCTUnwrap(SurfaceRecord(XCTUnwrap(current)))
+        XCTAssertEqual(WidgetDocument.read(saved.document, from: .store).document.poll?.url, "https://example.com/news.json")
+        XCTAssertEqual(askedLocal, [URL(string: "https://example.com/news.json")!], "a host name may be on the home network")
+
+        let poll = await tool.run(["poll", "demo", "https://192.168.1.20/board.json"])
+        XCTAssertEqual(poll.status, ToolReply.ok, poll.text)
+        XCTAssertEqual(poll.text, "poll: demo, https://192.168.1.20/board.json every 15 min\n")
+        XCTAssertEqual(askedLocal.last, URL(string: "https://192.168.1.20/board.json")!)
+        let count = askedLocal.count
+        _ = await tool.run(["poll", "demo", "https://8.8.8.8/board.json"])
+        XCTAssertEqual(askedLocal.count, count, "a public address asked for local network access")
+        await sync.flush()
+        let polled = await records.current(SurfaceRecord.id(slot: "demo"))
+        let again = try XCTUnwrap(SurfaceRecord(XCTUnwrap(polled)))
+        XCTAssertEqual(WidgetDocument.read(again.document, from: .store).document.poll?.url, "https://8.8.8.8/board.json")
+
+        let off = await tool.run(["poll", "demo", "off"])
+        XCTAssertEqual(off.text, "poll: demo, off\n")
+        XCTAssertNil(store.read(slot: "demo")?.document.poll)
+        let usage = await tool.run(["poll", "demo"])
+        XCTAssertEqual(usage.status, ToolReply.usage)
+        XCTAssertTrue(usage.text.hasPrefix("topo: widget poll takes SLOT URL [--every MINUTES], or SLOT off\n"), usage.text)
+    }
+
     func testAPartialDocumentIsStatusSixWithWhatWasKeptWritten() async throws {
         let tool = try await tool(loaded: true)
         let text = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "text", "text": "kept"}, {"kind": "marquee"}]}}}"#
@@ -263,7 +371,7 @@ final class WidgetToolTests: XCTestCase {
         let reading = WidgetDocument.read(WidgetTool.example)
         XCTAssertEqual(reading.notes, [])
         var kinds: Set<String> = []
-        reading.document.tree(for: .systemMedium)?.walk { kinds.insert($0.kind) }
+        for tree in reading.document.families.values { tree.walk { kinds.insert($0.kind) } }
         XCTAssertEqual(kinds, ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart", "topo",
                                "spacer", "divider", "button", "toggle", "link"])
     }

@@ -60,11 +60,12 @@ Each entry is pinned to the test that catches it, in the slice named.
 1. **Preview and live judging differently.**
     - `start` and `preview` share one preparation (`ActivityTool.prepare`: read, poll, `ActivityPayload.fit`), and the pictures are drawn from the fitted state.
     - `SLOT` is required, so the attributes the budget counts are the start's. `started` is encoded at its longest, so a preview is never judged more leniently than the start that follows it.
-    - Pin: `ActivityPreviewTests.previewsWhatStartWouldSend` (slice 2). It runs each of `ActivityTool.examples`, the labels-dropped tracker of `ActivityDocumentTests` and an over-budget document through both. It asserts that the drawn state is the fitted one (no labels) and that the two refusals match.
+    - Pin: `ActivityPreviewTests.previewsWhatStartWouldSend` (slice 3). It runs each of `ActivityTool.examples`, the labels-dropped tracker of `ActivityDocumentTests` and an over-budget document through both. It asserts that the drawn state is the fitted one (no labels) and that the two refusals match.
 2. **The widget's judging.**
-    - `widget preview` runs `set`'s whole judging (`WidgetSlotEdits`): the slot's name, `_default` refused, `slotLimit`, a refused `run` rewritten to `open` with `unlock` set. It draws the document as `set` would keep it.
+    - `widget preview` runs `set`'s whole judging (`WidgetSlotEdits`): the slot's name, `_default` refused, `slotLimit`, a refused `run` rewritten to `open` with its `unlock` cleared. It draws the document as `set` would keep it.
     - The families drawn are those the extension declares (`SurfacePresentation.families`) for which `tree(for:)` gives a tree. Each tile says whether its tree is the family's own or the `default`'s.
-    - Pin: `WidgetPreviewTests.judgesAsSet` and `.drawsTheFamiliesSetWould` (slice 3).
+    - The images said to be missing are those of the trees drawn at the preview's moment (`tree(for:at:)`).
+    - Pin: `WidgetPreviewTests.judgesAsSet`, `.drawsTheFamiliesSetWould` and `.missingImagesAreTheDrawnTrees` (slice 2).
 3. **Preview and live drawing differently.**
     - Every layout wrapper the extensions put round a region or a slot, and the background colour, move into `Apps/Shared`, and both the extensions and the preview call them. The wrappers are the lock screen's `.padding()`, the expanded island's `.padding(.horizontal, 4)` and the small family's `smallInset`.
     - Pin: `PresentationInsetTests` (slice 1) measures each wrapper rather than comparing pictures. It draws a rectangle that fills whatever room it is given in each region and family through the shared presentation, measures how far its ink stands from each edge, and checks that against the insets the extension draws at slice 1's base: `.padding()` on the lock screen, 4 on each side of the expanded island, and `smallInset`. Reference images re-recorded in the same PR could not catch a lost wrapper; a measured inset does.
@@ -73,23 +74,23 @@ Each entry is pinned to the test that catches it, in the slice named.
 4. **A preview that does something.**
     - A preview starts no activity and reserves no slot (`ActivityKeeper.reserve`). A preview waiting on a poll never makes a `start` fail with "starting".
     - It writes no slot, record (beyond slice 4's own) or app-group file, calls no `SurfaceWrites.expect`, reloads no timeline, asks for no local network access, makes no cue and runs no control.
-    - Pin: `ActivityPreviewTests.previewTouchesNothing` and `WidgetPreviewTests.previewTouchesNothing`, over the fake host, the keeper, `SurfaceStore`, `SurfaceWrites` and the reloader (slices 2, 3).
+    - Pin: `ActivityPreviewTests.previewTouchesNothing` and `WidgetPreviewTests.previewTouchesNothing`, over the fake host, the keeper, `SurfaceStore`, `SurfaceWrites` and the reloader (slices 3, 2).
 5. **A preview under an ended login.**
-    - Both tools take the call's mark (`ToolCall.context`). `WidgetTool` takes none today **(code)**, and the preview gains it.
+    - Both tools take the call's mark (`ToolCall.context`). `WidgetTool`'s preview takes it.
     - The mark is judged after the last await, the render's and the PNG encode's included, before the first file is written.
-    - Pin: `ActivityPreviewTests.endedLoginWritesNothing` and `WidgetPreviewTests.endedLoginWritesNothing`, ending the login inside the poll and inside the encode (slices 2, 3).
+    - Pin: `ActivityPreviewTests.endedLoginWritesNothing` and `WidgetPreviewTests.endedLoginWritesNothing`, ending the login inside the poll and inside the encode (slices 3, 2).
 6. **The files.**
     - Each picture is written through `HomeFile` under `previews/`, named `<UTC to the second>-<slot>-<surface>-<8 random hex>.png`, never over a file already there. A name already taken is drawn again rather than answered with the old path, as `topo photos` does **(code)**.
-    - The tool removes only names of that pattern, one by one with no link followed, never by `HomeFile.clear`, which is only for a folder that holds nothing but the app's own **(code)**. It removes them at the login's end (`LoginLife.onEnd`, as the screen's copies go) and after 7 days.
+    - The tool removes only names of that pattern, one by one with no link followed, never by `HomeFile.clear`, which is only for a folder that holds nothing but the app's own **(code)**. It removes them at the login's end (`LoginLife.onEnd`) and after 7 days.
     - Pin: `PreviewFileTests.twoPreviewsInOneSecondAreTwoFiles`, `.removesOnlyItsOwn` (a guest file of another name left alone) and `.goesWithTheLogin` (slice 2).
-7. **A picture the person cannot read.** Each surface is its own image, drawn on a canvas as wide as the chat's column at that surface's true size, so the column's fit draws it at 1:1. A tile taller than `imageMaxHeight` is the one exception: `systemLarge` is drawn smaller and its caption says so. Pin: `PreviewSheetTests.canvasIsTheColumn` for every surface (slice 2).
+7. **A picture the person cannot read.** Each surface is its own image, drawn on a canvas as wide as the chat's column at that surface's true size, so the column's fit draws it at 1:1. A tile that does not fit is drawn smaller and its caption says by how much: `systemLarge`, taller than `imageMaxHeight`, and on a 393-point phone `systemMedium` too, since the reply column there is 291 points (the screen less the transcript's 16-point margins and the 70 kept beside Topo's replies) **(code)**. The canvas is laid out by the look the chat wears (`Look.worn`), not the compiled one. Pin: `PreviewSheetTests.canvasIsTheColumn` for every surface and a worn look (slice 2).
 8. **A blank picture.** A tile with no ink is "preview drew nothing" for its surface, not a file. Pin: `PreviewSheetTests.blankIsAFailure`, with an empty node tree drawn off screen (slice 2).
 9. **A picture that reads as the real thing.** Every image carries its surface's name, its size in points, its appearance (light or dark) and the word *approximate* where §4 says so. Pin: `PreviewSheetTests.everyTileIsLabelled`, which reads the sheet's layout, not its pixels (slice 2).
 10. **A preview asked for from the hub.**
     - Until slice 4, `RemoteCallRunner` refuses `activity preview` and `widget preview`.
     - From slice 4, a remote call's preview writes nothing into the guest's home. It saves each picture as an `Attachment` record named `preview-image/<call>-<n>` (n from 1 to at most 12), create-only, under the call's mark judged after the render. The call's text answer names the records.
-    - The phone knows a call is remote because `RemoteCallRunner` hands the tool a records destination in-process, on a field of the call that the tool service never sets. There is no argument the guest's own `topo` could pass to ask for record writes.
-    - Pins: `RemoteCallRunnerTests.previewIsRefused` (slices 2, 3), then `.previewWritesNoHomeFile` and `.guestCannotAskForRecords` (slice 4).
+    - The phone knows a call is remote because `RemoteCallRunner` hands the tool a records destination in-process, as a task-local (`RemotePreview.current`) that only it sets and the tool service never does. There is no argument the guest's own `topo` could pass to ask for record writes.
+    - Pins: `RemoteCallRunnerTests.previewIsRefused` (slices 2, 3), then `RemoteCallRunnerTests.previewWritesNoHomeFile` and `WidgetPreviewTests.argumentsCannotAskForRecords` (slice 4).
 11. **The hub taking a picture that is not its call's.**
     - The hub fetches `preview-image/<call>-<n>` by ID. It takes a record only when the record's `name` is the call's id and `n`, and its `device` is the phone the call named.
     - It writes each with `MindAttachments.place`'s walk, then deletes the record by ID.
@@ -115,7 +116,7 @@ The images cover every region or family the document fills, plus the fallback a 
 | Island compact leading, trailing | each within 52.33 × 36.67 (a ceiling; 62.33 wide on a 430-pt phone), drawn as a pair either side of a black pill | yes, pill approximate | `ActivityRegionView.compactBound` **(code)** |
 | Island minimal | within 45 × 36.67 | yes | `minimalBound` **(code)** |
 | Watch small (Smart Stack) | 165 × 72.5 (41 mm), 184 × 80.5 (45 mm) | yes, approximate (below) | #971's `WatchRenderTests.sizes` **(code)** |
-| `systemSmall`, `systemMedium`, `systemLarge` | 170², 364 × 170, 364 × 382 | yes; large drawn at 320/382 | `WidgetSnapshotTests.families` **(code)** |
+| `systemSmall`, `systemMedium`, `systemLarge` | 170², 364 × 170, 364 × 382 | yes; on a 393-point phone medium drawn at about 73% and large at about 64% | `WidgetSnapshotTests.families` **(code)** |
 | `accessoryCircular`, `accessoryRectangular`, `accessoryInline` | 76², 172 × 76, 257 × 26 | yes, colour approximate | `WidgetSnapshotTests.families` **(code)** |
 | Watch `accessoryRectangular`, `accessoryCircular`, `accessoryInline` | per 41/45 mm | yes, approximate (below) | sizes **(guess)**, read from Apple's specifications in slice 3 |
 | Watch `accessoryCorner` | — | **no**: its curved label is the watch face's, so the image says "not drawable here" | **(code: a watch-only family)** |
@@ -169,7 +170,8 @@ The images cover every region or family the document fills, plus the fallback a 
 **What is checked how, in slice 2's Proof:**
 
 - **By the suite:** the tiles, the canvas and the files.
-- **On the simulator, in a signed-in run:** that the guest's Claude Code Read shows it a PNG **(guess)**. The same run checks a render made with the app in the background **(guess)**.
+- **On the simulator, in the guest of a simulator of its own** (`simulator-run.sh --guest-turn`, which carries the login the preview needs; never the shared signed-in simulator, which a run shuts down): that the preview draws there and the resident Claude Code's Read shows it each PNG **(guess)**.
+- **In slice 4's measurement:** that a render made with the app in the background matches the foreground's (§5), since a hub's preview is where a render runs in a background wake.
 - **On the device:** that the picture matches the live surface (the device box).
 
 ## 5. The surface
@@ -210,14 +212,15 @@ The preview is stateless: the mind holds the document, as it does for `set` toda
     - SF Symbols, `Gauge`'s accessory styles and `Text`'s timer styles may draw differently too **(guess)**.
     - It is a second rendering path to keep in step with the first, which is the drift #987 asks to rule out.
 
-**What slice 4 measures before it is built:**
+**What the hub check measures** (on the hub release and the TestFlight build they share, since a development hub would need the owner's word; `scripts/hub-preview-measure.sh`):
 
 - Over 20 previews from the hub while the phone lies locked, it records:
     - the time from the call to the paths printed, median and slowest;
+    - how many were answered with a picture missing, empty or unreadable, which count as failed;
     - how many were never taken;
     - how many were taken and not answered.
 - It checks that a background wake's render matches the foreground's byte for byte.
-- If more than one in ten fail, or the median passes 30 s, the Mac render is put to the owner as the alternative, with those numbers.
+- If more than one in ten fail, or the median passes 30 s, the Mac render is filed as an issue for the owner, with those numbers, rather than slice 4 reworked.
 
 ## 6. Slices
 
@@ -229,25 +232,34 @@ Hours are an engineer's, excluding suite wall time.
     - The snapshot suites draw through the shared presentation.
     - No behaviour change. Review Focus 3. No device box.
     - Waits on #971 merging, since it moves the same code.
-2. **`topo activity preview`** (about 9 h).
-    - `PreviewSheet`: canvases, tiles, captions, appearance.
+2. **`topo widget preview` on the phone, and the sheet it draws on** (built first, ahead of the activity's: the owner's need is a widget seen without leaving the app).
+    - `PreviewSheet`: canvases, tiles, captions, appearance, made for any surface, so the activity's preview hands it its regions with nothing reworked.
     - The files and their removal, and help.
-    - Review Focus 1, 3, 4, 5, 6, 7, 8, 9, 10.
-    - Device box: *the tea example and a tracker, previewed in the chat and then started: the lock screen, the island and the watch's Smart Stack look like the pictures, apart from what each picture says is approximate.*
-3. **`topo widget preview`** (about 6 h).
-    - Every family the extension declares that the document fills, the slot's images, and the watch's families.
-    - Review Focus 2, 4, 5, 10.
-    - Device box: *a widget previewed in the chat and then set: a home-screen widget, a lock-screen rectangular one and a watch complication look like the pictures, apart from what each says is approximate.*
-4. **The hub's half** (about 9 h, after #989's two slices).
+    - Every family the phone's extension declares that the document fills, and the slot's images. The watch's families are left for slice 3 (their sizes are still to be read from Apple's specifications).
+    - Review Focus 2, 3 (`tilesAreThePresentation`), 4, 5, 6, 7, 8, 9 and 10, each for the widget.
+    - Device boxes, on a development build with the hub switched off:
+        - *ask Topo to preview a widget in the chat: the pictures appear in the chat, and nothing changes on the Home Screen or Lock Screen;*
+        - *then ask Topo to set that widget live: the medium Home Screen widget looks like its picture in the chat, which names the widget family it shows;*
+        - *the Lock Screen rectangular widget looks like its picture in the chat.*
+    - It merges with slice 4's widget half, not before: a feature works on the phone and from the hub together (the owner, 2026-12-18: "This needs to work on the phone and from the Mac").
+3. **`topo activity preview`, and the watch's widget families** (about 7 h).
+    - Tiles for the activity's regions on slice 2's sheet, through `ActivityPresentation` and `ActivityTool.prepare`, and its files under slice 2's names.
+    - The watch's widget families, drawn with `WidgetContext.topoAsMark`.
+    - Review Focus 1, 3, 4, 5 and 10, each for the activity.
+    - Device box: *the tea example and a tracker, previewed in the chat and then started: the lock screen, the island and the watch's Smart Stack look like the pictures, apart from what each picture says is approximate; and a widget's watch complication looks like its picture.*
+    - Its hub half is slice 4's activity half, in the same PR or merged with it.
+4. **The hub's half**, in two: the widget's (about 8 h, after #989's two slices, next after slice 2 and merged with it), and the activity's (with slice 3).
     - The phone's remote-call path to `Attachment` records.
-    - The hub's `preview` forms placing them in the mind's home, and the sweep.
-    - The measurement above, recorded in the PR.
+    - The hub's `preview` forms placing them in the mind's home, and the sweep, which generalises #989's `ReplyPictures.sweep` to a prefix and a retention rather than writing a second.
+    - The measurement above, as a box of the hub check issue, its script in the PR.
     - Review Focus 10, 11.
-    - Device boxes:
-        - *with the mind on the hub, ask for a widget preview in the phone's chat: the pictures appear, and match the same document previewed with the mind on the phone;*
-        - *leave the phone locked on a table for ten minutes while the engineer's script previews from the hub 20 times: nothing to do but leave it.* The PR records the numbers.
+    - Device boxes, on a hub release and a TestFlight phone build, since a development-signed phone and a released hub share no records (`docs/testflight.md`). They are a check issue of their own, run after the merge on the one release and build that carries the other hub checks waiting on it, and the feature is reported done only when they pass:
+        - *switch the hub on, so Topo answers from the Mac, and ask it in the phone's chat to preview the same widget: the pictures appear in the chat and look the same as the ones from slice 2's first box, and nothing changes on the Home Screen or Lock Screen;*
+        - *leave the phone locked on a table for ten minutes while the engineer's script asks the hub for 20 previews: nothing to do but leave it.* The issue records the numbers.
 
-**About 29 h in four PRs,** plus #989's 19 h before slice 4. With a Codex round each and three device rounds (about 3 h each), the two together come to about 55 h. The feature is reported done only when slice 4 has merged.
+**What is left once slices 2 and 4's widget half merge:** slice 3 with slice 4's activity half, and the hub check issue. The two answers in §7 are this plan's recommendations, not yet the owner's: slice 4 is built on the first and Things on the second, and either is revised by changing those slices alone.
+
+**About 29 h in five PRs,** plus #989's 19 h before slice 4. With a Codex round each and three device rounds (about 3 h each), the two together come to about 55 h. The feature is reported done only when slice 4's two halves have merged and the hub check issue's boxes pass.
 
 **What needs the owner's Apple step:** nothing.
 
@@ -260,7 +272,7 @@ Widgets are settled in (the owner's ruling above).
 
 1. **On the hub, should the phone draw the preview, or the Mac?** Recommendation: the phone.
     - It is the one renderer, so the hub's picture cannot drift from the phone's, and it costs no macOS port.
-    - Its price is that the phone must take the call, which slice 4 measures before it is built.
+    - Its price is that the phone must take the call, which the hub check measures on the hub release and the TestFlight build.
     - If more than one preview in ten fails, the Mac render comes back to you with the numbers.
 2. **In a Thing: wait for Things?** Recommendation: yes. The chat gets previews now. A preview is a file, which is what a Thing would show, and the Thing's own design (#936) decides whether it re-renders live.
 

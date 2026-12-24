@@ -27,7 +27,7 @@ Run what you were given and nothing else. If the command is not one of the above
 
 ## Starting a run
 
-Start every command in a tmux session of its own, so it holds the microphone grant and login keychain a run on buddybox needs (`docs/testing.md`) and outlives you. It takes two Bash calls.
+Start every command in a tmux session of its own, so it holds the microphone grant and login keychain a run on buddybox needs (`docs/testing.md`) and outlives you. It takes two Bash calls. Run from anywhere but buddybox (a cluster pod), every block here and in *Waiting* goes over ssh unchanged, as the input of a quoted heredoc: `ssh buddybox bash -s <<'BUILDBOT_SSH'`, the block, then `BUILDBOT_SSH`. Quoting a block again for ssh breaks its heredocs and its perl.
 
 First, make the run's own directory and take the deadline. `mktemp` picks a name no other run has, even one started in the same second. `<topic>` is built from the PR number's digits and fixed words only: `pr<number>` or `scratch`, a hyphen, then one of `validate`, `hold`, `publish`, `build` or `test`.
 
