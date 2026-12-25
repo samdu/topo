@@ -1,6 +1,6 @@
 import Foundation
 
-/// The pictures a phone draws for a hub's `widget preview` (`docs/widgets.md`, *Previewing from
+/// The pictures a phone draws for a hub's preview of a widget or a Live Activity (`docs/widgets.md`, *Previewing from
 /// the hub*): one `Attachment` record a picture, `preview-image/<call>-<n>` with n from 1, saved
 /// create-only by the phone under the call it answers, fetched by ID by the hub that asked,
 /// placed in its mind's home and deleted. The hub derives every ID from its own call's id and
@@ -9,7 +9,7 @@ import Foundation
 /// an hour on (`retention`).
 public enum PreviewImages {
     public static let prefix = "preview-image/"
-    /// The most pictures one call carries: more than every family the extensions offer.
+    /// The most pictures one call carries: more than the surfaces a widget or an activity fills.
     public static let most = 12
     /// The most one picture may be: a PNG of a tile on the chat's column is far less.
     public static let limit = 8 * 1024 * 1024

@@ -41,7 +41,8 @@ final class ActivityButtonTests: XCTestCase {
 
     private func tool(judging tools: [any Tool] = [], store: SurfaceStore?) -> ActivityTool {
         ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: FakeTrackerFetcher([]),
-                     now: { [clock] in clock!.date }, judge: WidgetRunJudge(tools: { tools }), store: { store })
+                     now: { [clock] in clock!.date }, judge: WidgetRunJudge(tools: { tools }), store: { store },
+                     canvas: { .chat(screenWidth: 393, scale: 1) })
     }
 
     private func run(_ arguments: [String], judging tools: [any Tool] = []) async -> ToolReply {
@@ -190,7 +191,8 @@ final class ActivityButtonTests: XCTestCase {
         let (login, store) = (login!, store)
         let tool = ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: FakeTrackerFetcher([]),
                                 now: { [clock] in clock!.date },
-                                judge: WidgetRunJudge(tools: { await MainActor.run { login.end(); login.began() }; return [] }), store: { store })
+                                judge: WidgetRunJudge(tools: { await MainActor.run { login.end(); login.began() }; return [] }), store: { store },
+                                canvas: { .chat(screenWidth: 393, scale: 1) })
         let reply = await ToolCall.$context.withValue(login.epoch) { await tool.run(["start", "tea", document(runs("notify", "x"))]) }
         XCTAssertEqual(reply.status, ToolReply.failed, reply.text)
         XCTAssertEqual(host.starts, 0)

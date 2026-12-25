@@ -5,8 +5,9 @@ import Foundation
 import TopoCore
 import TopoTools
 
-/// `topo activity` on the hub (`docs/widgets.md`, *From the hub*). A start, the listing and
-/// the taps are calls to the phone, which alone can do them. An update and an end are posts (`ActivityPost`):
+/// `topo activity` on the hub (`docs/widgets.md`, *From the hub*). A start, a preview, the
+/// listing and the taps are calls to the phone, which alone can do them; a preview's pictures come
+/// back as `HubPreviews` places them. An update and an end are posts (`ActivityPost`):
 /// judged here by the phone's own reader, saved for the phone, and applied when iOS next wakes Topo
 /// there, so they need no phone awake and raise no alert.
 struct HubActivityTool: Tool {
@@ -27,6 +28,10 @@ struct HubActivityTool: Tool {
         """
         topo activity                            every activity running on the phone, with its id (asks the phone)
         topo activity start SLOT JSON            start one and print its id: only while Topo is on the phone's screen
+        topo activity preview SLOT JSON [--appearance light|dark]
+                                                 the phone draws what start would send, one PNG a surface, into previews/
+                                                 here: each picture's path and caption, and start's notes; nothing starts,
+                                                 and Topo need not be on the phone's screen
         topo activity update ID JSON             new content: what the document carries replaces, the rest stands
         topo activity end ID [--dismiss now|default|DATE] [JSON]
                                                  end one, with a last document if given
@@ -51,7 +56,7 @@ struct HubActivityTool: Tool {
 
     func run(_ arguments: [String]) async -> ToolReply {
         switch (arguments.first, arguments.count) {
-        case (nil, _), ("start", 3), ("taps", 1...2):
+        case (nil, _), ("start", 3), ("preview", 3), ("preview", 5), ("taps", 1...2):
             return await phone(["activity"] + arguments)
         case ("example", 1):
             return .ok(ActivityExamples.text(now: now()) + "\n")
@@ -87,7 +92,7 @@ struct HubActivityTool: Tool {
             case .document(let json, let notes): return await post(.end(dismiss: dismiss, json: json), for: arguments[1], notes: notes)
             }
         default:
-            return .usage("topo: activity takes nothing, start, update, end, taps or example\n\n\(usage)\n")
+            return .usage("topo: activity takes nothing, start, preview, update, end, taps or example\n\n\(usage)\n")
         }
     }
 

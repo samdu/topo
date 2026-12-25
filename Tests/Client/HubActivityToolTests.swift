@@ -120,10 +120,15 @@ final class HubActivityToolTests: XCTestCase {
         XCTAssertTrue(after.text.contains("nothing follows it"), after.text)
     }
 
-    /// A start, the listing and the taps are the phone's to do.
-    func testAStartAndTheListingAreCalls() async throws {
+    /// A start, a preview, the listing and the taps are the phone's to do. Mutant: a preview's form not passed on.
+    func testAStartAPreviewAndTheListingAreCalls() async throws {
         let start = await tool().run(["start", "job", "{}"])
         XCTAssertEqual(start.text, "phone: activity start job {}\n")
+        // The hub's `DeviceTool`, which takes these, fetches a preview's pictures by this form (`HubPreviews.isPreview`).
+        for preview in [["preview", "job", "{}"], ["preview", "job", "{}", "--appearance", "dark"]] {
+            let reply = await tool().run(preview)
+            XCTAssertEqual(reply.text, "phone: activity " + preview.joined(separator: " ") + "\n")
+        }
         let list = await tool().run([])
         XCTAssertEqual(list.text, "phone: activity\n")
         let taps = await tool().run(["taps", "job"])

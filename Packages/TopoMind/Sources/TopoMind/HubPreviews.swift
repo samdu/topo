@@ -2,13 +2,14 @@ import Foundation
 import TopoCore
 import TopoTools
 
-/// `topo widget preview` on the hub: the phone draws the pictures, since the widget's views are
-/// the phone's and the Mac has none (`docs/plans/preview-in-app.md`, §5). A call to the phone
-/// (`RemoteCall`) runs its own `widget preview`, which saves each picture as an `Attachment`
+/// A widget's or a Live Activity's preview on the hub (`topo widget preview`, `topo activity preview`,
+/// and either after `topo --device NAME`): the phone draws the pictures, since the views are the phone's and the Mac has none (`docs/plans/preview-in-app.md`, §5). A call to the phone
+/// (`RemoteCall`) runs its own `preview`, which saves each picture as an `Attachment`
 /// record named for the call (`PreviewImages`); this fetches each by an ID made from the call's own
 /// id, takes it only when the record is named for the call and was saved by the phone the call
 /// went to, places it in the mind's home under `previews/<call>/` with no link followed
-/// (`MindAttachments.place`), and deletes it. Nothing is set: the phone answers as `set` would judge.
+/// (`MindAttachments.place`), and deletes it. Nothing is set or started: the phone answers as
+/// `set` or `start` would judge.
 ///
 /// The hub's `topo widget set` asks the same phone for its layout check alone (`check`).
 public struct HubPreviews: Sendable {
@@ -43,7 +44,8 @@ public struct HubPreviews: Sendable {
         self.devices = devices
         self.work = work
         self.call = call ?? { argv, phone in
-            try await DeviceCalls.call(argv, on: phone, from: hub, in: database, alertAfter: alertAfter(), alert: "Drawing a widget preview")
+            try await DeviceCalls.call(argv, on: phone, from: hub, in: database, alertAfter: alertAfter(),
+                                       alert: argv.first == "activity" ? "Drawing a Live Activity preview" : "Drawing a widget preview")
         }
         self.checkBound = checkBound
         self.ask = ask ?? { argv, phone in
@@ -86,15 +88,26 @@ public struct HubPreviews: Sendable {
         }
     }
 
-    /// Runs `widget preview` with `arguments` (the slot, the document and any flag) on the phone
-    /// last seen, and answers its words with each record's name replaced by the picture's path.
-    public func preview(_ arguments: [String]) async -> ToolReply {
-        guard let phone = await phone() else {
+    /// The tools whose `preview` draws pictures.
+    static let drawing: Set<String> = ["widget", "activity"]
+
+    /// Whether a call to a device is a preview, whose pictures are this Mac's to fetch.
+    public static func isPreview(_ argv: [String]) -> Bool {
+        argv.count > 1 && argv[1] == "preview" && drawing.contains(argv[0])
+    }
+
+    /// Runs `tool`'s `preview` with `arguments` (the slot, the document and any flag) on `device`,
+    /// or on the phone last seen, and answers its words with each record's name replaced by the
+    /// picture's path.
+    public func preview(_ arguments: [String], of tool: String = "widget", on device: Device? = nil) async -> ToolReply {
+        var target = device
+        if target == nil { target = await self.phone() }
+        guard let phone = target else {
             return .failed("topo: no phone has Topo on this Apple ID, and the preview is drawn on the phone; nothing was drawn\n")
         }
         let answer: RemoteCall
         do {
-            answer = try await call(["widget", "preview"] + arguments, phone.id)
+            answer = try await call([tool, "preview"] + arguments, phone.id)
         } catch {
             return DeviceCalls.failed(error, on: phone.name,
                                       unclaimed: ", so nothing was drawn. It runs at once while Topo is open on the phone.",
@@ -129,7 +142,7 @@ public struct HubPreviews: Sendable {
             placed += 1
         }
         if placed > 0 { lines.append(Self.showThem) }
-        Perf.mark("hub.preview status=\(status) placed=\(placed) \(answer.evidence ?? "")")
+        Perf.mark("hub.preview \(tool) status=\(status) placed=\(placed) \(answer.evidence ?? "")")
         return ToolReply(status: status, text: lines.joined(separator: "\n") + "\n")
     }
 }

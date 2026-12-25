@@ -16,7 +16,7 @@ final class ActivityToolTests: XCTestCase {
 
     private var bare: ActivityTool {
         ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: fetcher, now: { [clock] in clock!.date },
-                     store: { [folder] in SurfaceStore(folder: folder) })
+                     store: { [folder] in SurfaceStore(folder: folder) }, canvas: { .chat(screenWidth: 393, scale: 1) })
     }
 
     /// The tool as a launch's tool service hands it a call: every call carries the login standing

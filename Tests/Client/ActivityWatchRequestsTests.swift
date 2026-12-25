@@ -50,7 +50,7 @@ final class ActivityWatchRequestsTests: XCTestCase {
 
     private func tool() -> ActivityTool {
         ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: FakeTrackerFetcher([TrackerFixtures.wiki]),
-                     now: { [clock] in clock!.date })
+                     now: { [clock] in clock!.date }, canvas: { .chat(screenWidth: 393, scale: 1) })
     }
     private func run(_ arguments: [String]) async -> ToolReply { await ToolCall.$context.withValue(login.epoch) { await tool().run(arguments) } }
 

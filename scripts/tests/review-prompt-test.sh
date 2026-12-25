@@ -49,7 +49,7 @@ script="$here/../review-prompt.sh"
 workflow="${WORKFLOW:-$here/../../.github/workflows/pr-validate.yaml}"
 [ -f "$workflow" ] || { echo "no workflow at $workflow" >&2; exit 2; }
 
-work="$(mktemp -d -t review-prompt-test)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/review-prompt-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

@@ -58,7 +58,8 @@ final class ActivityWakesTests: XCTestCase {
         let wakes = ActivityWakes(keeper: keeper, login: login, defaults: defaults, now: { [clock] in clock!.date },
                                   instant: { [budget] in budget.now }, signedIn: { [unowned self] in signedIn })
         let tool = ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: FakeTrackerFetcher([]),
-                                now: { [clock] in clock!.date }, store: { [folder] in SurfaceStore(folder: folder) })
+                                now: { [clock] in clock!.date }, store: { [folder] in SurfaceStore(folder: folder) },
+                                canvas: { .chat(screenWidth: 393, scale: 1) })
         wakes.install(tools: ToolTable([tool]), database: store ?? database)
         made.append(wakes)
         return wakes

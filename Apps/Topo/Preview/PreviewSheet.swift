@@ -64,6 +64,9 @@ enum PreviewSheet {
         var approximate: [String]
         /// Anything else the caption says of it, before what is approximate.
         var notes: [String] = []
+        /// What the caption says of the size where the tile holds more than one surface or is a
+        /// region's bound; nil says `size`.
+        var measure: String? = nil
         /// The surface as it is drawn, background included, at `size`.
         var view: AnyView
         /// The same surface with nothing drawn on its background: what `view` is when it draws
@@ -88,7 +91,7 @@ enum PreviewSheet {
     /// The caption's lines: the surface, its size, its appearance and the scale it is drawn at
     /// where that is not 1; then its notes and what is approximate.
     static func caption(_ tile: Tile, scale: CGFloat) -> [String] {
-        let size = "\(points(tile.size.width))×\(points(tile.size.height)) pt"
+        let size = tile.measure ?? "\(points(tile.size.width))×\(points(tile.size.height)) pt"
         var first = "\(tile.title) · \(size) · \(tile.appearance.rawValue)"
         if scale < 1 { first += " · drawn at \(Int((scale * 100).rounded(.down)))%" }
         var lines = [first]
