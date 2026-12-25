@@ -74,7 +74,7 @@ struct HubWidgetTool: Tool {
                                                  \(WidgetDocument.imageLimit) a slot
         topo widget clear [SLOT]                 remove a slot, or every one; a placed widget showing it draws the default
         topo widget preview SLOT JSON [--appearance light|dark]
-                                                 draw the document as set would keep it, on the phone, one picture a family,
+                                                 draw the document as set would keep it, on the phone, one picture a family, the watch's too,
                                                  into previews/ here: each picture's path and caption, and what set would say.
                                                  Nothing is set. Read the pictures to check the layout and show the person the
                                                  ones that matter in your reply as ![caption](path); set it once it looks right

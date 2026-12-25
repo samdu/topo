@@ -14,6 +14,17 @@ struct ActivityTool: Tool {
     /// Awaited by a start, an update or an end before it goes to the main actor: a test parks the
     /// call there.
     var parked: @Sendable () async -> Void = {}
+    /// The guest's home on the host, where a preview's pictures go.
+    var home: @Sendable () -> URL = { GuestResident.homeDirectory }
+    /// The appearance a preview draws the lock screen in when the call names none: the phone's own.
+    var appearance: @MainActor @Sendable () -> PreviewSheet.Appearance = { .current }
+    /// What a preview's pictures are drawn into, as `WidgetTool.canvas`, and with no default as it has none.
+    var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas
+    /// This phone's screen and text size, which a preview is laid out at.
+    var phone: @MainActor @Sendable () -> WidgetPreview.Phone = { .current }
+    /// Awaited by a preview once its pictures are drawn and encoded, with the state they drew, before
+    /// the login is judged and the files written: a test reads the state and ends the login there.
+    var rendered: @MainActor @Sendable (ActivityState) async -> Void = { _ in }
 
     let name = "activity"
     let summary = "a Live Activity on the lock screen and in the Dynamic Island: a progress tracker, or a countdown with no sound (a timer that sounds is topo timer)"
@@ -22,6 +33,11 @@ struct ActivityTool: Tool {
         topo activity                            every activity running: id, slot, started, until, what it draws
         topo activity start SLOT JSON            start one (prints its id; status 6 when part or all of the document was
                                                  refused, the output saying what was kept; 2 when none of it could be read)
+        topo activity preview SLOT JSON [--appearance light|dark]
+                                                 draw what start would send, one PNG a surface (the lock screen, the
+                                                 island's three forms, the watch's Smart Stack), into \(PreviewFiles.guestHome)/\(PreviewFiles.folder),
+                                                 and print each path with its caption and start's notes; nothing starts,
+                                                 and it works with Topo not on the screen
         topo activity update ID JSON             new content: what the document carries replaces, the rest stands
         topo activity end ID [--dismiss now|default|DATE] [JSON]
                                                  end one, with a last document if given; default leaves it on the
@@ -55,6 +71,12 @@ struct ActivityTool: Tool {
         loses their labels), text \(WidgetDocument.accessoryTextLimit) characters, \(WidgetDocument.nodeLimit) nodes.
         An activity starts only while Topo is on the screen (status 1 otherwise); the system caps how many run,
         and the person can turn them off for Topo in Settings (status 5).
+
+        Previews: write the document, preview it, Read the PNGs to check the layout, and show the person the ones
+        that matter in your reply as ![caption](path); change it and preview again, then start it with the same
+        document when they say so. The lock screen is drawn in the phone's appearance unless --appearance names
+        one, the island and the watch in dark, as they always are. Each caption names the surface, its size, what
+        it is drawn from and what is approximate. The pictures go after \(Int(PreviewFiles.lasts / 86400)) days and at sign-out.
         """
     }
 
@@ -69,6 +91,15 @@ struct ActivityTool: Tool {
             guard let login = Self.callLogin() else { return Self.noLogin }
             await parked()
             return await start(slot: arguments[1], json: arguments[2], login: login)
+        case ("preview", 3):
+            guard let login = Self.callLogin() else { return Self.noLogin }
+            return await preview(slot: arguments[1], json: arguments[2], appearance: nil, login: login)
+        case ("preview", 5) where arguments[3] == "--appearance":
+            guard let named = PreviewSheet.Appearance(rawValue: arguments[4]) else {
+                return .usage("topo: --appearance takes light or dark\n")
+            }
+            guard let login = Self.callLogin() else { return Self.noLogin }
+            return await preview(slot: arguments[1], json: arguments[2], appearance: named, login: login)
         case ("update", 3):
             guard let login = Self.callLogin() else { return Self.noLogin }
             await parked()
@@ -78,7 +109,7 @@ struct ActivityTool: Tool {
             await parked()
             return await end(Array(arguments.dropFirst()), login: login)
         default:
-            return .usage("topo: activity takes nothing, start, update, end or example\n\n\(usage)\n")
+            return .usage("topo: activity takes nothing, start, preview, update, end or example\n\n\(usage)\n")
         }
     }
 
@@ -217,6 +248,49 @@ struct ActivityTool: Tool {
         }
         if let note = fitted.note { notes.append(note) }
         return .ready(Prepared(attributes: attributes, state: state, notes: notes))
+    }
+
+    // MARK: Previewing
+
+    /// Draws what a start of `slot` with `json` would send, one picture a surface, and answers each
+    /// picture's path with its caption and the notes a start would give. It asks nothing of the
+    /// host or the keeper, so nothing starts and no slot is held; its only writes are the pictures,
+    /// under the login the call carries, judged after the last await (`PreviewPictures.keep`).
+    @MainActor
+    private func preview(slot: String, json: String, appearance named: PreviewSheet.Appearance?, login: LoginLife.Epoch) async -> ToolReply {
+        guard WidgetDocument.isSlot(slot) else {
+            return .usage("topo: a slot is [a-z0-9-], at most 32 characters\n")
+        }
+        guard login.isCurrent else {
+            return .failed("topo: the login has ended; nothing was drawn\n")
+        }
+        let now = now()
+        let prepared: Prepared
+        switch await prepare(slot: slot, json: json, login: login, started: Self.longest(now)) {
+        case .answered(let reply): return reply
+        case .ready(let ready): prepared = ready
+        }
+        let (tiles, advice) = ActivityPreview.tiles(prepared.state, slot: slot, on: phone(), appearance: named ?? appearance())
+        let drawn = PreviewPictures.draw(tiles, on: canvas())
+        await rendered(prepared.state)
+        let paths: [String]
+        switch await drawn.keep(slot: slot, at: now, under: home(), login: login) {
+        case .kept(let made): paths = made
+        case .answered(let reply): return reply
+        }
+        let lines = ["preview: \(slot): nothing was started; start with the same slot and document puts it live, or update ID with the document where the slot already has one"]
+            + drawn.lines(paths) + drawn.missing + advice
+        let said = lines.joined(separator: "\n") + "\n" + Self.notes(prepared.notes)
+            + PreviewPictures.closing.map { $0 + "\n" }.joined()
+        return prepared.notes.isEmpty && drawn.undrawn.isEmpty ? .ok(said) : .refused(said)
+    }
+
+    /// A moment within a millisecond of `date` whose encoding is as long as any start's, so the
+    /// payload budget a preview is judged by (`ActivityPayload.fit`) is never looser than the
+    /// budget of the start that follows it.
+    static func longest(_ date: Date) -> Date {
+        (0..<64).map { date.addingTimeInterval(Double($0) * 1e-6) }
+            .max { "\($0.timeIntervalSince1970)".count < "\($1.timeIntervalSince1970)".count } ?? date
     }
 
     // MARK: Updating

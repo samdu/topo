@@ -132,13 +132,20 @@ enum WidgetPreview {
         var what = family.isAccessory
             ? ["drawn in full colour; the lock screen tints it"]
             : ["the system's corners and margins"]
+        what += moving(node)
+        return what
+    }
+
+    static let asOfNow = "times and carets as at this moment"
+
+    /// What a caption says of a tree that draws a time or a caret, which moves on.
+    static func moving(_ node: WidgetNode) -> [String] {
         var timed = false
         node.walk { each in
-            if case .text(let text) = each, text.date != nil { timed = true }
+            if case .text(let text) = each, text.date != nil || text.clock != nil { timed = true }
             if case .progress(let progress) = each, progress.mark != nil { timed = true }
         }
-        if timed { what.append("times and carets as at this moment") }
-        return what
+        return timed ? [asOfNow] : []
     }
 
     /// The picture's surface for `family`, as `TopoSurface` draws it.

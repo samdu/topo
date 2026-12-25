@@ -9,7 +9,7 @@ This plan is for #987. Previews are one feature, whichever mind is answering, th
     - draw each surface it fills with the extension's own views and wrappers, through `ImageRenderer`;
     - write one PNG per surface into the guest's home, each under a name never used before, and print the paths.
 - The mind reads the PNGs itself and shows them to the person as reply images, `![Lock screen](/home/topo/previews/…png)`, which the chat already draws from the guest (`GuestImages`, `docs/chat.md`).
-- On the hub, the mind asks the phone to draw them (`topo --device iphone activity preview …`):
+- On the hub, the mind asks the phone to draw them (`topo activity preview …` there too):
     - the phone sends each picture back as an `Attachment` record, and the hub puts them in the mind's home;
     - the hub's reply shows them through #989's path (`docs/plans/hub-reply-images.md`, in #990).
 - No new transcript mechanism, no new record type or field, and no Apple step.
@@ -111,14 +111,14 @@ The images cover every region or family the document fills, plus the fallback a 
 
 | Surface | Size, points | Drawable | Source |
 |---|---|---|---|
-| Lock screen activity | 364 wide, its own height up to 160 | yes | width from `WidgetSnapshotTests` **(code)**; ceiling **(guess)** |
-| Island expanded | 364 wide, bottom region only, as the extension declares | yes, shape approximate | region **(code)**, size **(guess)** |
+| Lock screen activity | 408 wide on a 430-point screen and 371 on a 393-point one, its own height from 84 to 160 | yes | Apple's Live Activity specifications **(docs)** |
+| Island expanded | as the lock screen's, bottom region only, as the extension declares | yes, shape approximate | region **(code)**, size **(docs)** |
 | Island compact leading, trailing | each within 52.33 × 36.67 (a ceiling; 62.33 wide on a 430-pt phone), drawn as a pair either side of a black pill | yes, pill approximate | `ActivityRegionView.compactBound` **(code)** |
 | Island minimal | within 45 × 36.67 | yes | `minimalBound` **(code)** |
 | Watch small (Smart Stack) | 165 × 72.5 (41 mm), 184 × 80.5 (45 mm) | yes, approximate (below) | #971's `WatchRenderTests.sizes` **(code)** |
 | `systemSmall`, `systemMedium`, `systemLarge` | 170², 364 × 170, 364 × 382 | yes; on a 393-point phone medium drawn at about 73% and large at about 64% | `WidgetSnapshotTests.families` **(code)** |
 | `accessoryCircular`, `accessoryRectangular`, `accessoryInline` | 76², 172 × 76, 257 × 26 | yes, colour approximate | `WidgetSnapshotTests.families` **(code)** |
-| Watch `accessoryRectangular`, `accessoryCircular`, `accessoryInline` | per 41/45 mm | yes, approximate (below) | sizes **(guess)**, read from Apple's specifications in slice 3 |
+| Watch `accessoryRectangular`, `accessoryCircular`, `accessoryInline` | 171.5 × 73 and 193 × 82; 44.5² and 50²; a line, whose size Apple does not give; 41 and 45 mm in one picture | yes, approximate (below) | Apple's complication specifications **(docs)** |
 | Watch `accessoryCorner` | — | **no**: its curved label is the watch face's, so the image says "not drawable here" | **(code: a watch-only family)** |
 
 ## 3. Reuse: the same code, so they cannot drift
@@ -235,7 +235,7 @@ Hours are an engineer's, excluding suite wall time.
 2. **`topo widget preview` on the phone, and the sheet it draws on** (built first, ahead of the activity's: the owner's need is a widget seen without leaving the app).
     - `PreviewSheet`: canvases, tiles, captions, appearance, made for any surface, so the activity's preview hands it its regions with nothing reworked.
     - The files and their removal, and help.
-    - Every family the phone's extension declares that the document fills, and the slot's images. The watch's families are left for slice 3 (their sizes are still to be read from Apple's specifications).
+    - Every family the phone's extension declares that the document fills, and the slot's images. The watch's families are slice 3's.
     - Review Focus 2, 3 (`tilesAreThePresentation`), 4, 5, 6, 7, 8, 9 and 10, each for the widget.
     - Device boxes, on a development build with the hub switched off:
         - *ask Topo to preview a widget in the chat: the pictures appear in the chat, and nothing changes on the Home Screen or Lock Screen;*
@@ -257,7 +257,7 @@ Hours are an engineer's, excluding suite wall time.
         - *switch the hub on, so Topo answers from the Mac, and ask it in the phone's chat to preview the same widget: the pictures appear in the chat and look the same as the ones from slice 2's first box, and nothing changes on the Home Screen or Lock Screen;*
         - *leave the phone locked on a table for ten minutes while the engineer's script asks the hub for 20 previews: nothing to do but leave it.* The issue records the numbers.
 
-**What is left once slices 2 and 4's widget half merge:** slice 3 with slice 4's activity half, and the hub check issue. The two answers in §7 are this plan's recommendations, not yet the owner's: slice 4 is built on the first and Things on the second, and either is revised by changing those slices alone.
+**What is left once slices 3 and 4 merge:** the hub check issue (#1104). The two answers in §7 are this plan's recommendations, not yet the owner's: slice 4 is built on the first and Things on the second, and either is revised by changing those slices alone.
 
 **About 29 h in five PRs,** plus #989's 19 h before slice 4. With a Codex round each and three device rounds (about 3 h each), the two together come to about 55 h. The feature is reported done only when slice 4's two halves have merged and the hub check issue's boxes pass.
 

@@ -4,7 +4,7 @@ import TopoTools
 
 /// A call from the hub to one of another device's tools (`RemoteCalls.call`): the alert a device
 /// that has not taken it is woken with, and the words for one that failed. `topo --device`
-/// (`DeviceTool`) and the widget preview (`HubPreviews`) both call through it.
+/// (`DeviceTool`) and the previews (`HubPreviews`) both call through it.
 public enum DeviceCalls {
     /// Calls `argv` on `target`. A call still unclaimed `alertAfter` seconds on shows `alert` on the
     /// person's devices, since an app the person swiped away gets no silent push (`docs/hub.md`);
