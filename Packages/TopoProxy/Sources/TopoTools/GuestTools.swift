@@ -190,7 +190,7 @@ public enum GuestTools {
     fifo_dir="$(mktemp -d)" || { echo "topo: no room in /tmp for the call" >&2; exit 3; }
     trap 'rm -rf "$fifo_dir"' EXIT
     mkfifo -m 600 "$fifo_dir/request" || { echo "topo: no room in /tmp for the call" >&2; exit 3; }
-    timeout 110 bash -c '
+    busybox timeout 110 bash -c '
         { set +x; } > /dev/null 2>&1
         exec > "$1" || exit 1; shift
         printf "%s\n" "$TOPO_TOOLS_TOKEN"
@@ -209,7 +209,11 @@ public enum GuestTools {
     )"
     fetched=$?
     answer="${answer%.}"
-    kill "$writer" 2>/dev/null
+    # SIGKILL: the EXIT trap has bash catch SIGTERM, and a writer just forked still has that
+    # handler, so a SIGTERM before its exec is swallowed and the wait lasts the writer's 110 s.
+    # It reaches the writer because BusyBox's timeout runs the program in its own pid; the one
+    # `apk add coreutils` puts on the path stays its parent, and would be killed in its place.
+    kill -KILL "$writer" 2>/dev/null
     wait "$writer" 2>/dev/null
     if [ "$fetched" != 0 ]; then
         case "$answer" in

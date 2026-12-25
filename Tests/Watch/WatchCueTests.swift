@@ -79,7 +79,7 @@ final class WatchCueTests: XCTestCase {
         // Unreachable, so a cue kept would stay in the store to be seen.
         let cues = WatchCues(transcript: unreachable, store: { self.store })
         for url in ["topo://cue?slot=dog&control=feed&revision=2", "topo://cue?slot=dog&control=walk&revision=3",
-                    "topo://open"] {
+                    "topo://open", "topo://open?slot=dog&control=feed&revision=3"] {
             await cues.open(try XCTUnwrap(URL(string: url)))
         }
         XCTAssertTrue(store.cues().isEmpty, "a stale URL was kept as a cue")

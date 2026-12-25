@@ -2100,6 +2100,52 @@ class Loopback(unittest.TestCase):
         self.assertEqual(found.returncode, 1, found.stdout + found.stderr)
 
 
+class Standstill:
+    """Whether a pass has stopped, judged by its calls and not by how long it
+    has run: a pass starts some forty processes, and a Mac short of CPU can take
+    seconds over each, so its whole time says how busy the Mac is. QUIET is the
+    longest a pass may go without a call; CALLS is far past what any pass makes,
+    for one that calls for ever."""
+    QUIET, CALLS = 60, 1000
+
+    def __init__(self):
+        self.count, self.since = None, None
+
+    def over(self, count):
+        """Why a pass of `count` calls made too many, ended or not, or None."""
+        return f"made over {self.CALLS} calls" if count > self.CALLS else None
+
+    def look(self, count, now):
+        """Why the pass is stuck, having made `count` calls by `now`, or None."""
+        if count != self.count:
+            self.count, self.since = count, now
+        if self.over(count):
+            return self.over(count)
+        if now - self.since > self.QUIET:
+            return f"made no call for {self.QUIET} s"
+        return None
+
+
+class StandstillTests(unittest.TestCase):
+    def test_a_slow_pass_that_goes_on_calling_is_not_stuck_and_a_silent_one_is(self):
+        stuck = Standstill()
+        for n in range(40):   # each call just inside QUIET: far longer than QUIET in all
+            self.assertIsNone(stuck.look(n, n * (Standstill.QUIET - 1)))
+        last = 39 * (Standstill.QUIET - 1)
+        self.assertIsNone(stuck.look(39, last + Standstill.QUIET))
+        self.assertIn("made no call for", stuck.look(39, last + Standstill.QUIET + 1))
+
+    def test_a_pass_that_never_makes_a_call_is_stuck(self):
+        stuck = Standstill()
+        self.assertIsNone(stuck.look(0, 0))
+        self.assertIsNone(stuck.look(0, Standstill.QUIET))
+        self.assertIn("made no call for", stuck.look(0, Standstill.QUIET + 1))
+
+    def test_a_pass_that_calls_for_ever_is_stuck(self):
+        self.assertIsNone(Standstill().look(Standstill.CALLS, 0))
+        self.assertIn("made over", Standstill().look(Standstill.CALLS + 1, 0))
+
+
 class WholePass(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -2152,18 +2198,76 @@ class WholePass(unittest.TestCase):
             os.remove(self.log + ".world")
         before = self.calls()
         argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--verbose", *extra]
-        if kill_after is None:
-            p = subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=60)
-            return p, self.calls()[len(before):]
-        # The pass is sent `signal` once its log shows `marker`.
-        marker, sig = kill_after
         child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.time() + 30
-        while marker not in self.calls()[len(before):] and time.time() < deadline and child.poll() is None:
-            time.sleep(0.1)
-        child.send_signal(sig)
-        out, err = child.communicate(timeout=60)
+        done = None
+        if kill_after is not None:   # the pass is sent `signal` once its log shows `marker`
+            marker, sig = kill_after
+            done = self.followed(child, len(before), lambda calls: marker in calls)
+            if done is None:
+                child.send_signal(sig)
+        out, err = done or self.followed(child, len(before))
         return subprocess.CompletedProcess(argv, child.returncode, out, err), self.calls()[len(before):]
+
+    def followed(self, child, before=0, until=None, stuck=None):
+        """What the pass wrote, once it has ended, or None as soon as `until` holds
+        of its calls. A pass at a `Standstill` fails with where it stood, and none
+        is left running by a failure."""
+        stuck = stuck or Standstill()
+        try:
+            while True:
+                try:
+                    done = child.communicate(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    done = None
+                calls = self.calls()[before:]
+                count = calls.count("\n")
+                why = stuck.over(count) if done else stuck.look(count, time.monotonic())
+                if why:
+                    child.kill()
+                    try:   # what it had written; a process it left can hold the pipe open
+                        said = (done or child.communicate(timeout=1))[1]
+                    except subprocess.TimeoutExpired as ex:
+                        said = (ex.stderr or b"").decode(errors="replace")
+                    self.fail(f"the pass {why}\nits last calls:\n{calls[-1500:]}\nits stderr:\n{said[-1500:]}")
+                if done:
+                    return done
+                if until is not None and until(calls):
+                    return None
+        except BaseException:
+            child.kill()
+            child.wait()
+            child.stdout.close()
+            child.stderr.close()
+            raise
+
+    def test_a_stuck_pass_is_killed_and_says_where_it_stood(self):
+        class Now(Standstill):
+            def look(self, count, now):
+                return "is stuck" if count else None
+        code = ("import sys, time; print('waiting on it', file=sys.stderr, flush=True); "
+                "open(sys.argv[1], 'a').write('gh the last call\\n'); time.sleep(600)")
+        child = subprocess.Popen([sys.executable, "-c", code, self.log], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(child.kill)
+        with self.assertRaises(AssertionError) as failed:
+            self.followed(child, 0, stuck=Now())
+        self.assertIn("the pass is stuck", str(failed.exception))
+        self.assertIn("gh the last call", str(failed.exception))
+        self.assertIn("waiting on it", str(failed.exception))
+        self.assertIsNotNone(child.returncode)
+
+    def test_too_many_calls_fail_a_pass_that_has_ended_or_shown_what_was_waited_for(self):
+        class Few(Standstill):
+            CALLS = 3
+        code = "import sys, time; open(sys.argv[1], 'a').write('gh a call\\n' * 4); time.sleep(float(sys.argv[2]))"
+        for sleep, until in (("0", None), ("600", lambda calls: "gh a call" in calls)):
+            if os.path.exists(self.log):
+                os.remove(self.log)
+            child = subprocess.Popen([sys.executable, "-c", code, self.log, sleep], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(child.kill)
+            if until is None:
+                child.wait()   # ended before it is first looked at
+            with self.assertRaisesRegex(AssertionError, "made over 3 calls"):
+                self.followed(child, until=until, stuck=Few())
 
     def state_file(self):
         with open(self.state) as f:
@@ -2673,11 +2777,9 @@ class WholePass(unittest.TestCase):
                 json.dump(self.scripted(pm_down=True), f)
             argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--no-triage"]
             child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            deadline = time.time() + 30
-            while not Bridge.received and time.time() < deadline and child.poll() is None:
-                time.sleep(0.05)
+            self.assertIsNone(self.followed(child, until=lambda calls: Bridge.received), "the pass ended before it sent")
             child.kill()
-            child.communicate(timeout=30)
+            child.communicate()
         finally:
             Bridge.hold.set()
             Bridge.hold = None
@@ -4251,13 +4353,9 @@ class WholePass(unittest.TestCase):
             json.dump(s, f)
         proc = subprocess.Popen([sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo"],
                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        import time
-        deadline = time.time() + 20
-        while time.time() < deadline and "publish-topo" not in self.calls():
-            time.sleep(0.1)
-        self.assertIn("publish-topo", self.calls(), "the publish never started")
+        self.assertIsNone(self.followed(proc, until=lambda calls: "publish-topo" in calls), "the publish never started")
         proc.send_signal(15)
-        out, err = proc.communicate(timeout=20)
+        out, err = self.followed(proc)
         self.assertNotEqual(proc.returncode, -15, "SIGTERM was not turned into an ordinary exit")
         state = self.state_file()
         self.assertEqual((state["pending"], state["undelivered"]), ([], []), "the report was delivered before the process ended: " + err)
