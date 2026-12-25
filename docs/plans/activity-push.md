@@ -103,11 +103,11 @@ A post can also be over the budget on the phone alone: the hub judges a document
 **On the hub**, `topo activity`:
 
 - `update ID JSON` and `end ID [--dismiss …] [JSON]` judge the document with the phone's own reader (`ActivityDocument`, which is iOS-only today and is compiled for the Mac too), so a bad field is noted at once with the phone's words and status. Then they write the post and wait about ten seconds for the phone's mark. The answer is the phone's own, or that the update is saved and the phone takes it when iOS next wakes Topo. An end is posted whatever its document, and one that cannot be drawn is left out with a note. It never says that the lock screen has changed when it has not heard so. A post nobody will read looks the same from the hub: the activity is gone, the id is wrong, or the phone's Topo is older than posts. So the unanswered words name those three beside a phone that is only asleep.
-- `start` and the listing are calls to the phone, as `--device` makes them, since only the phone can do either. A start still needs Topo on the screen.
+- `start`, `preview` and the listing are calls to the phone, as `--device` makes them, since only the phone can do them. A start still needs Topo on the screen.
 - `example` is printed on the Mac.
 - A post over 12 hours old is deleted at the next post.
 
-**Where the code lives**, since the hub's app has no tests: the record, the merge and the wait are `ActivityPost` and `ActivityPosts` in TopoCore, with their suite there. The judging is in `Apps/Shared`, tested by the phone's suite. The hub's tool is a thin file over the two. #1138 wants a hub `topo activity preview`: whichever lands second adds its form to the same tool.
+**Where the code lives**, since the hub's app has no tests: the record, the merge and the wait are `ActivityPost` and `ActivityPosts` in TopoCore, with their suite there. The judging is in `Apps/Shared`, tested by the phone's suite. The hub's tool is a thin file over the two. Its `preview` is a call to the phone too, whose pictures `HubPreviews` places (`docs/plans/preview-in-app.md`, §5).
 
 **On the phone**, one pass, `ActivityWakes.pass`:
 

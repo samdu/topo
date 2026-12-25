@@ -624,8 +624,10 @@ struct WidgetSlotEdits: Sendable {
     {"kind": "run", "topo": [...]} runs any one topo call with no turn, judged at set by its tool's own reader;
     {"kind": "request", "method": "POST", "url": "http://…", "headers": {"Authorization": "${secret:NAME}"}, "body": "…"}
     makes one HTTP request with no turn, as topo control's does (secrets kept with topo control secret set;
-    a toggle's is {"kind": "request", "on": {…}, "off": {…}}); {"kind": "url", "url": "…"} (a button's) opens a
-    URL with Topo in front: a page, an app, or a Shortcut, shortcuts://run-shortcut?name=Play%20Podcasts.
+    a toggle's is {"kind": "request", "on": {…}, "off": {…}}); {"kind": "url", "url": "…"} (a button's or a link's)
+    opens a URL, Topo coming forward first: a page, an app, or a Shortcut, shortcuts://run-shortcut?name=Play%20Podcasts.
+    The document's own "tap" is what a tap anywhere else on the widget does, a turn, open or url:
+    "tap": {"kind": "url", "url": "https://…"} makes the whole widget open a page. On the watch a url opens Topo alone.
     A toggle's run gets on or off appended. A call that needs a permission never asked brings Topo forward to ask.
     "unlock": true on a control asks for Face ID or the passcode before a tap on a locked phone runs it; a request,
     a run of \(WidgetAction.unlockTools.sorted().joined(separator: ", ")),

@@ -482,19 +482,20 @@ final class HubModel {
             // The person's widgets, written from this Mac's mind to the slots' `Surface` records,
             // and anything owed when the hub last ended sent again now.
             var widgets = try hubWidgets()
-            widgets.previews = (database as? any ZoneDatabase).map {
+            let previews = (database as? any ZoneDatabase).map {
                 HubPreviews(hub: device, database: $0, devices: everyDevice, work: mindConfiguration.workingDirectory, alertAfter: {
                     UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
                 })
             }
+            widgets.previews = previews
             let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
                 UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
-            })
+            }, previews: previews)
             let service = try ToolService(tools: [
                 CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
                 phoneCalls,
-                // The person's Live Activities: started by a call to the phone, moved by posts.
+                // The person's Live Activities: started and previewed by a call to the phone, moved by posts.
                 HubActivityTool(hub: device, database: database, phone: { await phoneCalls.run(["iphone"] + $0) }),
                 AlertTool(hub: device, database: database),
                 DevicesTool(devices: everyDevice),

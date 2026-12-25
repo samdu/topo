@@ -139,6 +139,31 @@ import TopoTools
         }
     }
 
+    /// `topo --device NAME activity preview` is the activity's preview on the device named, its
+    /// pictures placed as a widget's are; a start is not a preview. Mutants: the widget's preview
+    /// run for it; the phone last seen asked rather than the one named.
+    @Test func anActivitysPreviewIsDrawnOnTheDeviceNamed() async throws {
+        #expect(HubPreviews.isPreview(["activity", "preview", "tea", "{}"]) && HubPreviews.isPreview(["widget", "preview"]))
+        for argv in [["activity", "start", "preview", "{}"], ["activity"], ["look", "preview"], ["help", "activity"]] {
+            #expect(!HubPreviews.isPreview(argv), "\(argv)")
+        }
+        let database = InMemoryRecordDatabase()
+        let picture = ReplyPicturesTests.png(4, 4)
+        let named = Device(id: Self.other, name: "Old", kind: .phone, publicKey: "", registeredAt: Date(), seenAt: Date(timeIntervalSinceNow: -9000))
+        let hub = HubPreviews(hub: Self.hub, database: database, devices: { [Self.phone, named] }, work: work, call: { argv, target in
+            #expect(argv == ["activity", "preview", "tea", "{}"])
+            #expect(target == named.id)
+            try await PreviewImages.save(call: Self.call, n: 1, data: picture, by: target, to: database)
+            var answered = RemoteCall(id: Self.call, target: target, caller: Self.hub, argv: argv, expiresAt: Date())
+            (answered.state, answered.status, answered.text) = (.done, 0, Self.line(1) + "\n")
+            return answered
+        })
+        let reply = await hub.preview(["tea", "{}"], of: "activity", on: named)
+        #expect(reply.status == 0)
+        #expect(reply.text.hasPrefix("\(HubPreviews.folder)/\(Self.call)/1.png | "), "\(reply.text)")
+        #expect(try Data(contentsOf: work.appending(path: "\(HubPreviews.folder)/\(Self.call)/1.png")) == picture)
+    }
+
     /// Mutant: the device check or the name check taken out of `PreviewImages.fetch`, or the ID
     /// read from the answer's words rather than made from the call's id.
     @Test func takesNoPictureThatIsNotTheCalls() async throws {
