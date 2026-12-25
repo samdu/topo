@@ -76,6 +76,17 @@ final class WidgetFitTests: XCTestCase {
         XCTAssertEqual(lines, ["layout: systemSmall: the image photo (at 0.1) is left no room"])
     }
 
+    /// A sized image holds its box (#1070), so one that does not fit is said as the tree's,
+    /// and none is said to be left no room. Mutants: the size not drawn; a sized image probed.
+    func testASizedImageWiderThanTheFamilyIsSaid() async throws {
+        let lines = try await advice(Self.small(#"{"kind": "image", "name": "photo", "width": 300, "height": 12}"#))
+        XCTAssertEqual(lines, ["layout: systemSmall: the tree needs 300×12 pt and has 138×138 pt inside the widget's margins; what is past the widget's edge is cut off"])
+        let under = Self.small(Self.bar(138) + #", {"kind": "image", "name": "photo", "width": 12, "height": 12}"#, spacing: 0)
+        same(try await advice(under), ["layout: systemSmall: the tree needs 138×150 pt and has 138×138 pt inside the widget's margins; it runs into the margins the system keeps clear"])
+        // A thin one is as thin as it was asked to be, not left no room.
+        same(try await advice(Self.small(#"{"kind": "image", "name": "photo", "width": 40, "height": 0.5}"#)), [])
+    }
+
     /// Mutant: every phone laid out at the reference phone's sizes.
     func testAPhoneIsLaidOutAtItsOwnSizes() async throws {
         let fits = Self.small(Self.bar(120))
@@ -370,6 +381,8 @@ final class WidgetFitTests: XCTestCase {
           {"kind": "hstack", "alignment": "firstTextBaseline", "children": [
             {"kind": "text", "text": "Big", "style": "largeTitle"}, {"kind": "text", "text": "small words that wrap a while", "style": "caption2"}]},
           {"kind": "image", "name": "photo"},
+          {"kind": "hstack", "alignment": "firstTextBaseline", "children": [
+            {"kind": "image", "name": "photo", "height": 12}, {"kind": "text", "text": "Arsenal"}]},
           {"kind": "text", "text": "London", "clock": "Europe/London", "format": "HH:mm"},
           {"kind": "text", "text": "A sentence far too long to sit on one line of a widget", "lines": 1}]}}}
         """#)
