@@ -275,6 +275,30 @@ final class ActivityButtonTests: XCTestCase {
         XCTAssertEqual(store.cues(), [])
     }
 
+    /// Any page can open a `topo://` URL. One naming an activity's button, at its revision, sends
+    /// no turn: the button's tap is its intent.
+    func testACueURLNamingAnActivitysButtonSendsNothing() async throws {
+        _ = await run(["start", "tea", document(turn)])
+        let revision = try revision(), harness = harness(), store = store
+        XCTAssertNotNil(store.read(slot: slot)?.document.turn(slot: slot, control: "go", turningOn: nil))
+        await harness.refresh()
+        await WidgetCues(harness: harness, store: { store }, reloader: reloader, changed: { _, _ in })
+            .open(WidgetURL.cue(slot: slot, control: "go", revision: revision))
+        XCTAssertEqual(harness.owed.map(\.text), [])
+        XCTAssertEqual(store.cues(), [])
+    }
+
+    /// Nor does one open the address an activity's button holds.
+    func testAnOpenURLNamingAnActivitysButtonOpensNothing() async throws {
+        _ = await run(["start", "tea", document(#"{"kind": "url", "url": "https://example.com"}"#)])
+        let revision = try revision(), harness = harness(), store = store
+        XCTAssertNotNil(store.read(slot: slot)?.document.url(control: "go"))
+        var opened: [URL] = []
+        await WidgetCues(harness: harness, store: { store }, reloader: reloader, changed: { _, _ in }, opener: { opened.append($0) })
+            .open(WidgetURL.opening(slot: slot, control: "go", revision: revision))
+        XCTAssertEqual(opened, [])
+    }
+
     /// An open button's intent carries no revision a document has, so it leaves no cue.
     func testAnOpenButtonsTapLeavesNoCue() async throws {
         _ = await run(["start", "tea", document(#"{"kind": "open"}"#)])

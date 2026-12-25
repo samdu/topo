@@ -1,4 +1,5 @@
 import Foundation
+import TopoCore
 import TopoTools
 import UIKit
 
@@ -30,7 +31,15 @@ final class WidgetTaps: WidgetTapHandler {
     }
 
     func open(_ url: URL) async {
-        await UIApplication.shared.open(url)
+        await Self.openInFront(url)
+    }
+
+    /// Opens a `url` action's URL. One the system would not open (no app takes its scheme) is
+    /// said in the log, without the URL.
+    static func openInFront(_ url: URL) async {
+        if await !UIApplication.shared.open(url) {
+            TopoLog(.tools).notice("widget: the system did not open a tap's URL")
+        }
     }
 
     /// A control's tap, as the slot's document at the tap's revision says: a turn's cue recorded
@@ -169,21 +178,48 @@ final class WidgetCues {
     /// The slot's record owed the toggle's state (slot, control), laid on the record as it is:
     /// a toggle's state is part of its document, and the slot is the person's, whoever wrote it.
     let changed: @MainActor (String, String) -> Void
+    /// Opens a `url` action's URL.
+    let opener: @MainActor (URL) async -> Void
 
     init(harness: Harness, store: @escaping @MainActor () -> SurfaceStore? = { SurfaceStore.shared() },
          reloader: SurfaceReloader = .shared,
-         changed: @escaping @MainActor (String, String) -> Void = { SurfaceSync.shared.toggled(slot: $0, control: $1) }) {
+         changed: @escaping @MainActor (String, String) -> Void = { SurfaceSync.shared.toggled(slot: $0, control: $1) },
+         opener: @escaping @MainActor (URL) async -> Void = { await WidgetTaps.openInFront($0) }) {
         self.harness = harness
         self.store = store
         self.reloader = reloader
         self.changed = changed
+        self.opener = opener
     }
 
-    /// A `topo://cue` URL, which a `link` hands on in place of an intent: recorded as the intent
+    /// A `topo://` URL a widget handed on, which any page may open too. One naming a Live
+    /// Activity's buttons (`ActivitySlot`) does nothing: their taps come by an intent alone.
+    ///
+    /// `topo://open?…` opens the address the store's document holds for the control it names, at
+    /// its revision, and nothing otherwise; an address of Topo's own scheme is not followed, since
+    /// it could name itself.
+    ///
+    /// `topo://cue?…`, which a `link` hands on in place of an intent, is recorded as the intent
     /// records its cue, then drained, if it names a turn of a document the store holds now at its
-    /// revision. Any page may open one, and one opened signed out, when the store holds nothing,
-    /// is not kept for the next login's drain.
+    /// revision. One opened signed out, when the store holds nothing, is not kept for the next
+    /// login's drain.
     func open(_ url: URL) async {
+        if let slot = WidgetURL.opened(from: url)?.slot ?? WidgetURL.cue(from: url)?.slot, ActivitySlot.slot(stored: slot) != nil {
+            TopoLog(.tools).notice("widget: a URL naming a Live Activity's button did nothing")
+            return
+        }
+        if let named = WidgetURL.opened(from: url) {
+            guard let document = store()?.read(slot: named.slot)?.document, document.revision == named.revision,
+                  let target = document.url(control: named.control), target.scheme?.lowercased() != WidgetURL.scheme else {
+                // Drawn from a layout since replaced, perhaps: the widgets are drawn again. The log
+                // says so without the slot or the control, which any page could have written.
+                TopoLog(.tools).notice("widget: a tap's URL opened nothing: no url action to follow at that slot, control and revision")
+                reloader.reload()
+                return
+            }
+            await opener(target)
+            return
+        }
         guard let cue = WidgetURL.cue(from: url), let store = store(),
               let document = store.read(slot: cue.slot)?.document, document.revision == cue.revision,
               document.turn(slot: cue.slot, control: cue.id, turningOn: cue.turningOn) != nil else { return }

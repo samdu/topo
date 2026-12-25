@@ -39,8 +39,8 @@ struct WidgetDocument: Equatable, Sendable {
     var tint: WidgetColour?
     /// Past this the slot draws the app's default rather than a stale day.
     var until: Date?
-    /// What a tap anywhere on the widget does, where no control takes it: a turn or opening
-    /// Topo, since the whole widget's tap is a URL and hands on no intent.
+    /// What a tap anywhere on the widget does that no control takes: a turn, opening Topo or
+    /// opening a URL. Never a run or a request: the whole widget hands on a URL, not an intent.
     var tap: WidgetAction?
     /// How relevant the Smart Stack should take it to be, 0 to 1, until a step says otherwise.
     var relevance: Double?
@@ -110,7 +110,7 @@ struct WidgetDocument: Equatable, Sendable {
         return family == .accessoryInline ? cut.inlined().0 : cut
     }
 
-    /// The id a whole widget's tap is cued under, which no control's id can be.
+    /// The id a whole widget's tap goes by in a cue or a `topo://` URL, which no control's id can be.
     static let wholeTap = "_tap"
 
 
@@ -142,6 +142,13 @@ struct WidgetDocument: Equatable, Sendable {
             return "\(from): \(words)"
         }
         return nil
+    }
+
+    /// The URL a tap on control `id` opens, from this document, `wholeTap` being the whole widget's
+    /// own tap. Nil when the document has no `url` action by that id.
+    func url(control id: String) -> URL? {
+        guard case .url(let text)? = id == Self.wholeTap ? tap : controls[id]?.action else { return nil }
+        return URL(string: text)
     }
 
     // MARK: Budgets
@@ -1804,8 +1811,9 @@ final class WidgetReader {
             if let date = date(until) { document.until = date } else { note("until", Self.notADate) }
         }
         if !polled, let tap = root["tap"] {
-            // The whole widget's tap is a URL the system opens, which carries no intent.
-            document.tap = action(tap, "tap", allowing: ["turn", "open"])
+            // The whole widget's tap is a URL the system hands Topo, which carries no intent: a
+            // turn's and a URL's name the slot, and the app reads the rest from its document.
+            document.tap = action(tap, "tap", allowing: ["turn", "open", "url"])
         }
         if let relevance = root["relevance"] {
             if let number = finite(relevance), (0...1).contains(number) { document.relevance = number }
@@ -2780,7 +2788,7 @@ final class WidgetReader {
             nodes += 1
         }
         let allowing: Set<String> = switch kind {
-        case .link: ["turn", "open"]
+        case .link: ["turn", "open", "url"]
         case .button: ["turn", "open", "run", "request", "url"]
         case .toggle: ["turn", "open", "run", "request"]
         }

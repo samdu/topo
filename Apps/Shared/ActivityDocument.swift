@@ -378,7 +378,7 @@ enum ActivityPayload {
                 return (trimmed, "the tracker's labels put the activity over the \(ActivityDocument.payloadLimit) bytes the system holds, so its steps are drawn without them")
             }
         }
-        return (nil, "is \(asked) bytes with the activity's attributes\(full.revision == nil ? "" : " and its buttons' failure marks"), over the \(ActivityDocument.payloadLimit) the system holds")
+        return (nil, "is \(asked) bytes with the activity's attributes\(full.failed == nil ? "" : " and its buttons' failure marks"), over the \(ActivityDocument.payloadLimit) the system holds")
     }
 }
 #endif

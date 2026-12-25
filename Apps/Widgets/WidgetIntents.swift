@@ -281,16 +281,38 @@ struct WidgetUnlockedRunIntent: LiveActivityIntent {
 }
 #endif
 
-/// The URLs the widgets open (the scheme is the identity's, `topo-test` in Topo Test): `topo://open`, and `topo://cue?…` for a `link` whose action is a
-/// turn, since a `Link` hands on a URL and no intent.
+/// The URLs the widgets hand Topo (the scheme is the identity's, `topo-test` in Topo Test):
+/// `topo://open` for any control that opens Topo, and for a `link` or the whole widget's `tap`,
+/// which carry a URL and no intent, `topo://cue?…` for a turn and `topo://open?…` for a `url`.
+/// The last two name a slot, a control and a revision, never the words or the address, which are
+/// the slot's document's.
 enum WidgetURL {
     static let scheme = TopoIdentity.current.scheme
     static let open = URL(string: "\(scheme)://open")!
 
     static func cue(slot: String, control: String, revision: Int) -> URL {
+        naming("cue", slot: slot, control: control, revision: revision)
+    }
+
+    /// For a `url` action: Topo comes forward, and opens the address the document holds.
+    static func opening(slot: String, control: String, revision: Int) -> URL {
+        naming("open", slot: slot, control: control, revision: revision)
+    }
+
+    /// The whole widget's link, for its document's `tap`; nil for an action a link cannot carry.
+    static func whole(_ action: WidgetAction, slot: String, revision: Int) -> URL? {
+        switch action {
+        case .open: open
+        case .turn: cue(slot: slot, control: WidgetDocument.wholeTap, revision: revision)
+        case .url: opening(slot: slot, control: WidgetDocument.wholeTap, revision: revision)
+        case .run, .request: nil
+        }
+    }
+
+    private static func naming(_ host: String, slot: String, control: String, revision: Int) -> URL {
         var parts = URLComponents()
         parts.scheme = scheme
-        parts.host = "cue"
+        parts.host = host
         parts.queryItems = [URLQueryItem(name: "slot", value: slot), URLQueryItem(name: "control", value: control),
                             URLQueryItem(name: "revision", value: String(revision))]
         return parts.url!
@@ -299,12 +321,24 @@ enum WidgetURL {
     /// The cue a `topo://cue` URL carries, under a nonce minted as it is read. Anything else the
     /// URL carries is ignored: the words are the document's.
     static func cue(from url: URL, nonce: String = UUID().uuidString, at time: Date = Date()) -> SurfaceStore.Cue? {
-        guard url.scheme == scheme, url.host == "cue",
+        named("cue", by: url).map {
+            SurfaceStore.Cue(nonce: nonce, slot: $0.slot, id: $0.control, revision: $0.revision, time: time)
+        }
+    }
+
+    /// The control a `topo://open?…` URL names; nil for a bare `topo://open`. An address the URL
+    /// carries is ignored, since any page may open one.
+    static func opened(from url: URL) -> (slot: String, control: String, revision: Int)? {
+        named("open", by: url)
+    }
+
+    private static func named(_ host: String, by url: URL) -> (slot: String, control: String, revision: Int)? {
+        guard url.scheme == scheme, url.host == host,
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
         func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
         guard let slot = value("slot"), let control = value("control"),
               let revision = value("revision").flatMap(Int.init) else { return nil }
-        return SurfaceStore.Cue(nonce: nonce, slot: slot, id: control, revision: revision, time: time)
+        return (slot, control, revision)
     }
 }
 

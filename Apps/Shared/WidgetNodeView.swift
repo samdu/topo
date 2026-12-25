@@ -469,6 +469,10 @@ struct WidgetNodeView: View {
                 Link(destination: WidgetURL.cue(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
+            case (.link, .url):
+                Link(destination: WidgetURL.opening(slot: context.slot, control: control.id, revision: context.revision)) {
+                    label(control)
+                }
             case (.toggle, .turn):
                 Toggle(isOn: control.on, intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                 turningOn: !control.on)) { label(control) }
