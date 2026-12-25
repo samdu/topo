@@ -41,7 +41,7 @@ final class ActivityDocumentTests: XCTestCase {
             {"kind": "button", "id": "go", "label": "Go", "action": {"kind": "open"}},
             {"kind": "toggle", "id": "t", "label": "T", "on": true},
             {"kind": "link", "id": "l", "label": "L"},
-            {"kind": "image", "name": "pic"}]}}}
+            {"kind": "image", "name": "pic", "width": 12, "height": 12}]}}}
         """)
         XCTAssertTrue(reading.readable)
         guard case .stack(let stack)? = reading.document.regions[.lockScreen] else { return XCTFail("no lock screen tree") }
