@@ -373,6 +373,12 @@ is() {  # is <case> <got> <want>; appends $out, which lib.sh's does not
   if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: got '$2', wanted '$3': $out"; fi
 }
 
+# listed <pattern> — whether a process of this Mac has it in its arguments. The listing is read
+# whole and counted, as the script's own `going` does: a grep that left at its first match can end
+# what writes to it with SIGPIPE, which pipefail reads as no match, and a wait on it then runs out
+# its bound with the process there.
+listed() { [ "$(ps -axww -o args= | grep -v grep | grep -c -e "$1")" -gt 0 ]; }
+
 # A documentation change: no suite, pushed, no status.
 scratch docs docs/design.md
 validate
@@ -1731,7 +1737,8 @@ release "$work/host-two/second.hold"; wait "$second"; is "two on a host: the sec
 # A suite a killed run left going there keeps its checkout and its name: the record of its
 # run, and a process with that run's results in its arguments.
 printf 'ghost\nothers\n' > "$there/slots/1/run"
-perl -e 'sleep 120' "$there/logs/ghost" left & ghost=$!
+perl -e 'sleep 600' "$there/logs/ghost" left & ghost=$!
+until_true listed "$there/logs/ghost " || fail "a suite left going on a host: it was never listed"
 # Its results, the oldest there of more than are kept: the runs below prune, and leave them.
 mkdir -p "$there/logs/ghost"; for n in 1 2 3 4 5 6; do mkdir -p "$there/logs/newer-$n"; done
 touch -t 199901010000 "$there/logs/ghost"
@@ -1753,8 +1760,8 @@ is "the suite left going ended: its checkout and name are free there" "$status:$
 # two can be running another copy of this test, whose fork would otherwise be this one's.
 fork_run="forked-$$"
 printf '%s\nothers\n' "$fork_run" > "$there/slots/1/run"
-bash -s -- "$sha" fast others "$fork_run" <<<"perl -e 'sleep 120' & echo \$! > '$work/host-two/forked.child'; wait" & forked=$!
-for _ in $(seq 50); do ps -axww -o args= | grep -q -- "-s -- $sha fast others $fork_run\$" && break; perl -e 'select(undef,undef,undef,0.1)'; done
+bash -s -- "$sha" fast others "$fork_run" <<<"perl -e 'sleep 600' & echo \$! > '$work/host-two/forked.child'; wait" & forked=$!
+until_true listed "-s -- $sha fast others $fork_run\$" || fail "a script killed as its suite starts: its fork was never listed"
 git -C "$same" commit -q --allow-empty -m "beside a fork"
 out="$(cd "$same" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-two/same.record" TOPO_VALIDATE_HOSTS=laptop LOCK_WAIT=5 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
 is "a script killed as its suite starts: one of its name runs here" "$status:$(ran_in "$work/host-two/same.record")" "0:$(here_slot)"
@@ -1899,8 +1906,8 @@ case "$second_out" in *"Slot 2 is held for"*) ok "lent for two: the second hold 
 # Lent for two, slot 2 holding a suite another Mac sent, left going without its script: a
 # second hold does not take that slot.
 mkdir -p "$there/slots/2"; printf 'ghost-%s\nothers\n' "$$" > "$there/slots/2/run"
-perl -e 'sleep 120' "$there/logs/ghost-$$" left & ghost=$!
-until_true eval "ps -axww -o args= | grep -v grep | grep -qF 'logs/ghost-$$'"
+perl -e 'sleep 600' "$there/logs/ghost-$$" left & ghost=$!
+until_true listed "logs/ghost-$$ " || fail "a sent suite left going in slot 2: it was never listed"
 second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
 is "a sent suite left going in slot 2: a second hold does not take it" "$status" 2
 case "$second_out" in *"slot 2: a suite another Mac sent here (run ghost-$$) is still running without its script"*) ok "a sent suite left going in slot 2: it is named" ;; *) fail "a sent suite left going in slot 2: $second_out" ;; esac
