@@ -1181,6 +1181,32 @@ final class WidgetDocumentTests: XCTestCase {
         }
     }
 
+    /// The whole widget's `tap` and a link take a URL, judged as a button's is, and keep it.
+    func testATapAndALinkTakeAURL() throws {
+        func text(_ url: String) -> String {
+            #"{"tap": {"kind": "url", "url": "\#(url)"}, "families": {"systemSmall": {"kind": "link", "id": "go", "label": "Go", "action": {"kind": "url", "url": "\#(url)"}}}}"#
+        }
+        let page = "https://example.com/dashboard/?a=1&b=2"
+        let reading = WidgetDocument.read(text(page))
+        XCTAssertEqual(reading.notes, [])
+        XCTAssertEqual(reading.document.tap, .url(page))
+        XCTAssertEqual(reading.document.controls["go"]?.action, .url(page))
+        XCTAssertEqual(reading.document.url(control: WidgetDocument.wholeTap), URL(string: page))
+        XCTAssertEqual(reading.document.url(control: "go"), URL(string: page))
+        XCTAssertNil(reading.document.url(control: "nope"))
+        XCTAssertNil(reading.document.turn(slot: "s", control: WidgetDocument.wholeTap, turningOn: nil))
+        XCTAssertEqual(WidgetDocument.read(reading.document.text, from: .store).document.tap, .url(page), "the kept copy lost the tap")
+
+        for bad in ["example.com/page", "https://me:pw@example.com"] {
+            let refused = WidgetDocument.read(text(bad))
+            XCTAssertEqual(refused.document.tap, .open, bad)
+            XCTAssertEqual(refused.document.controls["go"]?.action, .open, bad)
+            XCTAssertEqual(refused.notes.filter { $0.hasSuffix("so a tap opens Topo") }.count, 2, "\(refused.notes)")
+        }
+        let run = WidgetDocument.read(#"{"tap": {"kind": "run", "topo": ["notify", "hi"]}, "families": {"systemSmall": {"kind": "text", "text": "a"}}}"#)
+        XCTAssertTrue(run.notes.contains { $0.contains("tap.kind is run, which this takes no run of") }, "\(run.notes)")
+    }
+
     /// A document the mind wrote inside the byte budget is kept and drawn, though its kept copy,
     /// which writes out every text's style and design, is past the budget: 63 texts at their
     /// limit, with slashes.

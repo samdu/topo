@@ -14,6 +14,17 @@ struct ActivityTool: Tool {
     /// Awaited by a start, an update or an end before it goes to the main actor: a test parks the
     /// call there.
     var parked: @Sendable () async -> Void = {}
+    /// The guest's home on the host, where a preview's pictures go.
+    var home: @Sendable () -> URL = { GuestResident.homeDirectory }
+    /// The appearance a preview draws the lock screen in when the call names none: the phone's own.
+    var appearance: @MainActor @Sendable () -> PreviewSheet.Appearance = { .current }
+    /// What a preview's pictures are drawn into, as `WidgetTool.canvas`, and with no default as it has none.
+    var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas
+    /// This phone's screen and text size, which a preview is laid out at.
+    var phone: @MainActor @Sendable () -> WidgetPreview.Phone = { .current }
+    /// Awaited by a preview once its pictures are drawn and encoded, with the state they drew, before
+    /// the login is judged and the files written: a test reads the state and ends the login there.
+    var rendered: @MainActor @Sendable (ActivityState) async -> Void = { _ in }
 
     let name = "activity"
     let summary = "a Live Activity on the lock screen and in the Dynamic Island: a progress tracker, or a countdown with no sound (a timer that sounds is topo timer)"
@@ -22,6 +33,11 @@ struct ActivityTool: Tool {
         topo activity                            every activity running: id, slot, started, until, what it draws
         topo activity start SLOT JSON            start one (prints its id; status 6 when part or all of the document was
                                                  refused, the output saying what was kept; 2 when none of it could be read)
+        topo activity preview SLOT JSON [--appearance light|dark]
+                                                 draw what start would send, one PNG a surface (the lock screen, the
+                                                 island's three forms, the watch's Smart Stack), into \(PreviewFiles.guestHome)/\(PreviewFiles.folder),
+                                                 and print each path with its caption and start's notes; nothing starts,
+                                                 and it works with Topo not on the screen
         topo activity update ID JSON             new content: what the document carries replaces, the rest stands
         topo activity end ID [--dismiss now|default|DATE] [JSON]
                                                  end one, with a last document if given; default leaves it on the
@@ -35,15 +51,19 @@ struct ActivityTool: Tool {
                      drawn as a segmented bar with the step in focus, its note and the estimate;
           "poll": an http(s) URL answering that JSON (GET /progress/<id>), fetched at the start (a tracker
                      given beside it is set aside, and nothing starts if the fetch fails) and every
-                     \(Int(ActivityKeeper.interval.components.seconds)) s while Topo runs — in front or holding background time — and
-                     never while it is suspended: locked away, the activity reads "updated N ago" rather than moving;
+                     \(Int(ActivityKeeper.interval.components.seconds)) s while Topo runs — in front or holding background time. A hub that is
+                     the mind fetches it too, so it must answer the hub, and posts what changes, for a Topo that is
+                     suspended: at once when it has posted for no activity in the last \(Int(ActivityWatcher.spacing / 60)) minutes, else when they
+                     are up, and an end at once. iOS promises no wake to take a post, so steps may be missed, and the last one too.
+                     With no hub it is fetched once at each background refresh, twice an hour at most and when iOS
+                     chooses. An activity nothing has moved for a minute, or for \(Int(ActivityKeeper.staleAfterPost / 60)) after a hub's post that brought a tracker, reads "updated N ago";
           "families": a node tree per region, in topo widget's grammar: lockScreen, islandExpanded,
                      islandCompactLeading, islandCompactTrailing, islandMinimal, and small (the watch's Smart
                      Stack). A region without one draws the tracker, or Topo's mark; small without one draws
                      the tracker, else lockScreen, else the two compact regions side by side. Text with "date" and "dateStyle": "timer" counts by itself, with no
                      update, so a countdown needs none; a timer that sounds at zero is topo timer, not an activity;
-          "until": ISO 8601, at most 12 h ahead: the activity is taken off then while Topo runs, or when Topo
-                     next comes to the screen, and reads stale past it meanwhile;
+          "until": ISO 8601, at most 12 h ahead: the activity is taken off then while Topo runs, or when iOS
+                     next wakes Topo or it comes to the screen, and reads stale past it meanwhile;
           "tint": a Theme token or #RRGGBB, the activity's background;  "relevance": 0–100, its order.
         Every region shows on a locked phone and on the watch: put nothing private in one.
         No control and no image in an activity.
@@ -51,6 +71,12 @@ struct ActivityTool: Tool {
         loses their labels), text \(WidgetDocument.accessoryTextLimit) characters, \(WidgetDocument.nodeLimit) nodes.
         An activity starts only while Topo is on the screen (status 1 otherwise); the system caps how many run,
         and the person can turn them off for Topo in Settings (status 5).
+
+        Previews: write the document, preview it, Read the PNGs to check the layout, and show the person the ones
+        that matter in your reply as ![caption](path); change it and preview again, then start it with the same
+        document when they say so. The lock screen is drawn in the phone's appearance unless --appearance names
+        one, the island and the watch in dark, as they always are. Each caption names the surface, its size, what
+        it is drawn from and what is approximate. The pictures go after \(Int(PreviewFiles.lasts / 86400)) days and at sign-out.
         """
     }
 
@@ -65,6 +91,15 @@ struct ActivityTool: Tool {
             guard let login = Self.callLogin() else { return Self.noLogin }
             await parked()
             return await start(slot: arguments[1], json: arguments[2], login: login)
+        case ("preview", 3):
+            guard let login = Self.callLogin() else { return Self.noLogin }
+            return await preview(slot: arguments[1], json: arguments[2], appearance: nil, login: login)
+        case ("preview", 5) where arguments[3] == "--appearance":
+            guard let named = PreviewSheet.Appearance(rawValue: arguments[4]) else {
+                return .usage("topo: --appearance takes light or dark\n")
+            }
+            guard let login = Self.callLogin() else { return Self.noLogin }
+            return await preview(slot: arguments[1], json: arguments[2], appearance: named, login: login)
         case ("update", 3):
             guard let login = Self.callLogin() else { return Self.noLogin }
             await parked()
@@ -74,7 +109,7 @@ struct ActivityTool: Tool {
             await parked()
             return await end(Array(arguments.dropFirst()), login: login)
         default:
-            return .usage("topo: activity takes nothing, start, update, end or example\n\n\(usage)\n")
+            return .usage("topo: activity takes nothing, start, preview, update, end or example\n\n\(usage)\n")
         }
     }
 
@@ -215,6 +250,49 @@ struct ActivityTool: Tool {
         return .ready(Prepared(attributes: attributes, state: state, notes: notes))
     }
 
+    // MARK: Previewing
+
+    /// Draws what a start of `slot` with `json` would send, one picture a surface, and answers each
+    /// picture's path with its caption and the notes a start would give. It asks nothing of the
+    /// host or the keeper, so nothing starts and no slot is held; its only writes are the pictures,
+    /// under the login the call carries, judged after the last await (`PreviewPictures.keep`).
+    @MainActor
+    private func preview(slot: String, json: String, appearance named: PreviewSheet.Appearance?, login: LoginLife.Epoch) async -> ToolReply {
+        guard WidgetDocument.isSlot(slot) else {
+            return .usage("topo: a slot is [a-z0-9-], at most 32 characters\n")
+        }
+        guard login.isCurrent else {
+            return .failed("topo: the login has ended; nothing was drawn\n")
+        }
+        let now = now()
+        let prepared: Prepared
+        switch await prepare(slot: slot, json: json, login: login, started: Self.longest(now)) {
+        case .answered(let reply): return reply
+        case .ready(let ready): prepared = ready
+        }
+        let (tiles, advice) = ActivityPreview.tiles(prepared.state, slot: slot, on: phone(), appearance: named ?? appearance())
+        let drawn = PreviewPictures.draw(tiles, on: canvas())
+        await rendered(prepared.state)
+        let paths: [String]
+        switch await drawn.keep(slot: slot, at: now, under: home(), login: login) {
+        case .kept(let made): paths = made
+        case .answered(let reply): return reply
+        }
+        let lines = ["preview: \(slot): nothing was started; start with the same slot and document puts it live, or update ID with the document where the slot already has one"]
+            + drawn.lines(paths) + drawn.missing + advice
+        let said = lines.joined(separator: "\n") + "\n" + Self.notes(prepared.notes)
+            + PreviewPictures.closing.map { $0 + "\n" }.joined()
+        return prepared.notes.isEmpty && drawn.undrawn.isEmpty ? .ok(said) : .refused(said)
+    }
+
+    /// A moment within a millisecond of `date` whose encoding is as long as any start's, so the
+    /// payload budget a preview is judged by (`ActivityPayload.fit`) is never looser than the
+    /// budget of the start that follows it.
+    static func longest(_ date: Date) -> Date {
+        (0..<64).map { date.addingTimeInterval(Double($0) * 1e-6) }
+            .max { "\($0.timeIntervalSince1970)".count < "\($1.timeIntervalSince1970)".count } ?? date
+    }
+
     // MARK: Updating
 
     @MainActor
@@ -231,7 +309,11 @@ struct ActivityTool: Tool {
         // Merged over the state the host holds when the gate opens, not as it was before the
         // wait, so a poll's round that passed first keeps its card.
         let reply = await keeper.changing(id) { record -> ToolReply in
-            let asked = ActivityState(reading.document, tracker: reading.document.tracker, over: record.state)
+            let polled = record.attributes.poll != nil, posted = ActivityPosting.current
+            var tracker = reading.document.tracker
+            // A hub's post waited while Topo polled the source itself: what it read since stands.
+            if posted, polled, let given = tracker, let card = record.state.card, given.updated < card.updated { tracker = nil }
+            let asked = ActivityState(reading.document, tracker: tracker, over: record.state)
             let fitted = ActivityPayload.fit(asked, with: record.attributes)
             guard let state = fitted.state else {
                 return Self.overBudget(fitted.note, notes, "nothing changed")
@@ -240,7 +322,9 @@ struct ActivityTool: Tool {
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the update waited; nothing changed\n") }
             keeper.touch(id)
-            let updated = await host().update(id, keeper.notice(state, polled: record.attributes.poll != nil))
+            let updated = await host().update(id, keeper.notice(state, polled: polled, held: record.stale,
+                                                                       // Only news from the source: a wake that carries nothing says nothing of it.
+                                                                       posted: posted && reading.document.tracker != nil))
             guard updated else { return .failed("topo: no activity \(id) running\n") }
             // Kept only while the login that updated it stands: after an `endAll` nothing is restarted.
             if epoch.isCurrent { keeper.keep(id) }
@@ -301,6 +385,7 @@ struct ActivityTool: Tool {
                 if let note = fitted.note { notes.append(note) }
                 state = fit
             }
+            if !record.ended { state = Self.shown(state ?? record.state, dismissal, now: now()) ?? state }
             // A sign-out that moved the epoch while this waited at the gate ends the activity next.
             guard epoch.isCurrent else { return .failed("topo: the login ended while the end waited; the sign-out ends it\n") }
             keeper.forget(id)
@@ -315,6 +400,20 @@ struct ActivityTool: Tool {
             return notes.isEmpty ? .ok(text) : .refused(text)
         }
         return reply ?? .failed("topo: no activity \(id) running\n")
+    }
+
+    /// The last state with the `until` its dismissal leaves it, or nil where that is the one it has:
+    /// a resume takes down what is past its `until`, an ended one included, and would take this one
+    /// down before the dismissal asked for.
+    static func shown(_ state: ActivityState, _ dismissal: ActivityDismissal, now: Date) -> ActivityState? {
+        guard let until = state.until else { return nil }
+        var state = state
+        switch dismissal {
+        case .at(let date) where until < date: state.until = date
+        case .standard where until <= now: state.until = nil
+        default: return nil
+        }
+        return state
     }
 
     // MARK: Words
@@ -348,34 +447,6 @@ struct ActivityTool: Tool {
         notes.isEmpty ? "" : notes.map { "note: \($0)\n" }.joined()
     }
 
-    static func example(now: Date) -> String {
-        examples(now: now).map { "\($0.label):\n\($0.json)" }.joined(separator: "\n")
-    }
-
-    static func examples(now: Date) -> [(label: String, json: String)] {
-        let soon = ToolDates.write(now.addingTimeInterval(25 * 60), in: TimeZone(identifier: "UTC")!)
-        let tracker = """
-        {"version": 1, "tint": "primary", "until": "\(soon)",
-         "tracker": {"title": "macOS update on buddybox",
-                     "steps": [{"label": "Check for update", "state": "done", "note": "26.1 → 26.2 available"},
-                               {"label": "Download", "state": "running"}, "Install and restart", "Verify versions"],
-                     "current": 1, "eta": \(Int(now.timeIntervalSince1970) + 1500)}}
-        """
-        let polled = """
-        {"version": 1, "poll": "https://pane.example.ts.net/decisions/progress/b36e250e", "until": "\(soon)"}
-        """
-        let timer = """
-        {"version": 1, "until": "\(soon)", "families": {
-          "lockScreen": {"kind": "hstack", "children": [
-            {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 28, "colour": "primary"},
-            {"kind": "vstack", "alignment": "leading", "children": [
-              {"kind": "text", "text": "Tea", "style": "headline"},
-              {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "title2", "design": "rounded"}]}]},
-          "islandExpanded": {"kind": "text", "text": "Tea", "date": "\(soon)", "dateStyle": "timer", "style": "title3"},
-          "islandCompactLeading": {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 14, "colour": "primary"},
-          "islandCompactTrailing": {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "caption"},
-          "islandMinimal": {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 14, "colour": "primary"}}}
-        """
-        return [("a tracker given whole", tracker), ("a tracker polled from the pane", polled), ("a countdown, which needs no update and makes no sound (topo timer sounds)", timer)]
-    }
+    static func example(now: Date) -> String { ActivityExamples.text(now: now) }
+    static func examples(now: Date) -> [(label: String, json: String)] { ActivityExamples.all(now: now) }
 }

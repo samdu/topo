@@ -39,7 +39,8 @@ final class RemoteCallRunner {
     static let allowed: Set<String> = ["timer", "notify", "reminders", "calendar", "contacts", "location", "maps",
                                        "home", "activity", "widget", "look", "voice", "log", "perf"]
 
-    private var table: ToolTable?
+    /// The tools a Mac may ask for, and no other: what a post is run through too (`ActivityWakes`).
+    private(set) var table: ToolTable?
     private var database: (any RecordDatabase)?
     private var signedIn = false
     private var checking = false

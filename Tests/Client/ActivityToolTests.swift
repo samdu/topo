@@ -14,7 +14,8 @@ final class ActivityToolTests: XCTestCase {
     private var login: LoginLife!
 
     private var bare: ActivityTool {
-        ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: fetcher, now: { [clock] in clock!.date })
+        ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: fetcher, now: { [clock] in clock!.date },
+                     canvas: { .chat(screenWidth: 393, scale: 1) })
     }
 
     /// The tool as a launch's tool service hands it a call: every call carries the login standing
@@ -619,7 +620,7 @@ final class ActivityToolTests: XCTestCase {
 
     func testHelpSaysWhatItCannotDo() {
         let usage = tool.usage
-        for phrase in ["never while it is suspended", "locked phone", "No control and no image", "only while Topo is on the screen", "Settings"] {
+        for phrase in ["iOS promises no wake", "With no hub it is fetched once at each background refresh", "locked phone", "No control and no image", "only while Topo is on the screen", "Settings"] {
             XCTAssertTrue(usage.contains(phrase), phrase)
         }
     }

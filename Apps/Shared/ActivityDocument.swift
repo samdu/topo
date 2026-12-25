@@ -1,6 +1,7 @@
-#if os(iOS)
+// The phone's, and the hub's, which judges a document before it posts one (`HubActivityTool`).
+#if os(iOS) || os(macOS)
 import Foundation
-#if canImport(ActivityKit)
+#if os(iOS) && canImport(ActivityKit)
 import ActivityKit
 #endif
 
@@ -35,7 +36,7 @@ struct ActivityDocument: Equatable, Sendable {
     var familiesGiven = false
     var tint: WidgetColour?
     /// When the activity is over: its stale date, and the app ends it then while it runs, or at
-    /// its next return to the screen.
+    /// its next wake or return to the screen.
     var until: Date?
     /// How prominent among the activities on the phone, 0 to 100.
     var relevance: Double?
@@ -90,9 +91,7 @@ struct ActivityDocument: Equatable, Sendable {
             reader.append(notes: reading.notes)
         }
         if let raw = root["poll"] {
-            if let text = raw as? String, text.count <= pollLimit, let url = URL(string: text),
-               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-               let host = url.host, !host.isEmpty {
+            if let url = (raw as? String).flatMap(pollURL) {
                 document.poll = url
             } else {
                 reader.note("poll", "is not an http or https URL with a host, of at most \(pollLimit) characters")
@@ -123,6 +122,13 @@ struct ActivityDocument: Equatable, Sendable {
                            notes: reader.notes)
         }
         return Reading(document: document, state: .read, notes: reader.notes)
+    }
+
+    /// `text` as a source a tracker is fetched from, by the phone or by a hub that watches for it.
+    static func pollURL(_ text: String) -> URL? {
+        guard text.count <= pollLimit, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), let host = url.host, !host.isEmpty else { return nil }
+        return url
     }
 
     static func regions(_ trees: Any, _ reader: WidgetReader) -> [ActivityRegion: WidgetNode] {
@@ -270,7 +276,7 @@ struct ActivityState: Codable, Hashable, Sendable {
     }
 }
 
-#if canImport(ActivityKit)
+#if os(iOS) && canImport(ActivityKit)
 /// What does not change for an activity's life: the slot the mind named it by, where its tracker
 /// is polled from, and when it began.
 struct TopoActivityAttributes: ActivityAttributes, Hashable {

@@ -68,6 +68,12 @@ struct WidgetContext: Sendable {
     /// Topo is drawn as the mark, as a watch draws him, since the pixel engine is iOS only: true on
     /// the watch, false elsewhere unless set.
     var topoAsMark = WidgetContext.onWatch
+    /// Each text style's size in points, for a preview of the watch's drawing on the phone, whose
+    /// styles are other sizes; nil, everywhere else, is the system's own.
+    var textSizes: [WidgetNode.Text.Style: CGFloat]?
+    /// How wide a circular gauge is drawn here and how wide the watch's face has it, for the same
+    /// preview: the system draws one at a size of its own, whatever room it is given.
+    var gaugeWidths: (here: CGFloat, watch: CGFloat)?
 
     #if os(watchOS)
     static let onWatch = true
@@ -191,9 +197,14 @@ struct WidgetNodeView: View {
 
     private func styled(_ text: WidgetNode.Text) -> some View {
         drawn(text)
-            .font(.system(Self.styles[text.style] ?? .body, design: Self.designs[text.design] ?? .default)
-                .weight(text.weight.flatMap { Self.weights[$0] } ?? .regular))
+            .font(font(text).weight(text.weight.flatMap { Self.weights[$0] } ?? .regular))
             .foregroundStyle(hidden ? Theme.textMuted : text.colour?.color ?? Theme.text)
+    }
+
+    private func font(_ text: WidgetNode.Text) -> Font {
+        let design = Self.designs[text.design] ?? .default
+        if let size = context.textSizes?[text.style] { return .system(size: size, design: design) }
+        return .system(Self.styles[text.style] ?? .body, design: design)
     }
 
     /// A clock where the system has a text that keeps time by itself: its own words, then the time
@@ -349,8 +360,8 @@ struct WidgetNodeView: View {
         }
         switch gauge.style {
         case .linear: base.gaugeStyle(.linearCapacity).tint(tint)
-        case .circular: base.gaugeStyle(.accessoryCircular).tint(tint).scaledToFit().layoutPriority(-1)
-        case .circularCapacity: base.gaugeStyle(.accessoryCircularCapacity).tint(tint).scaledToFit().layoutPriority(-1)
+        case .circular: base.gaugeStyle(.accessoryCircular).tint(tint).scaledToFit().modifier(GaugeWidth(widths: context.gaugeWidths)).layoutPriority(-1)
+        case .circularCapacity: base.gaugeStyle(.accessoryCircularCapacity).tint(tint).scaledToFit().modifier(GaugeWidth(widths: context.gaugeWidths)).layoutPriority(-1)
         }
     }
 
@@ -514,6 +525,10 @@ struct WidgetNodeView: View {
                 Link(destination: WidgetURL.cue(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
+            case (.link, .url):
+                Link(destination: WidgetURL.opening(slot: context.slot, control: control.id, revision: context.revision)) {
+                    label(control)
+                }
             case (.toggle, .turn):
                 Toggle(isOn: control.on, intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision,
                                                                 turningOn: !control.on)) { label(control) }
@@ -558,6 +573,19 @@ struct Accentable: ViewModifier {
 
     func body(content: Content) -> some View {
         if on { content.widgetAccentable() } else { content }
+    }
+}
+
+/// A circular gauge drawn at a watch's width in a preview, and untouched otherwise.
+private struct GaugeWidth: ViewModifier {
+    let widths: (here: CGFloat, watch: CGFloat)?
+
+    func body(content: Content) -> some View {
+        if let widths, widths.here > 0 {
+            content.scaleEffect(widths.watch / widths.here).frame(width: widths.watch, height: widths.watch)
+        } else {
+            content
+        }
     }
 }
 

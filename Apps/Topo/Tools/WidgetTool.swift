@@ -65,7 +65,7 @@ struct WidgetTool: Tool {
                                                  image node named NAME: at most \(Self.imageBytes / 1024) KB, \(Self.imagePixels) px on its long side,
                                                  \(WidgetDocument.imageLimit) a slot
         topo widget preview SLOT JSON [--appearance light|dark]
-                                                 draw the document as set would keep it, one PNG per family it fills,
+                                                 draw the document as set would keep it, one PNG per family it fills, the watch's too,
                                                  into \(PreviewFiles.guestHome)/\(PreviewFiles.folder), and print each path with its caption and
                                                  what set would say; nothing is set, written to the slot or reloaded
         topo widget check SLOT JSON              what of the document does not fit or draws nothing, as JSON; nothing is set.
@@ -81,6 +81,8 @@ struct WidgetTool: Tool {
         when they say so. Each picture is drawn at its true size where the chat's column allows, in the phone's
         appearance unless --appearance names one, and its caption names the surface, its size, its appearance
         and what is approximate (the system's corners, margins and lock-screen tint; times as at this moment).
+        The watch's circular, rectangular and inline are drawn as on a face, always dark, at 41 and 45 mm in one picture;
+        its corner is not, and shows only on the watch.
         An image node draws the slot's image of that name, or the missing-picture glyph until topo widget image
         puts one there. The pictures go after \(Int(PreviewFiles.lasts / 86400)) days and at sign-out; keep nothing of your own in that folder.
         """
@@ -215,8 +217,9 @@ struct WidgetTool: Tool {
 
     // MARK: Previewing
 
-    /// Draws `text` as `set` would keep it for `slot`, one picture a family it fills, into the
-    /// guest's home, and answers each picture's path with its caption and what `set` would say.
+    /// Draws `text` as `set` would keep it for `slot`, one picture a family it fills on the phone
+    /// and on the watch, into the guest's home, and answers each picture's path with its caption
+    /// and what `set` would say.
     /// It writes no slot, record or file of the app group's, owes nothing, reloads nothing and
     /// asks for no local network access: its only writes are the pictures, made under the login
     /// its call carries (`ToolCall.context`), judged after the last await, before the first is
@@ -239,67 +242,33 @@ struct WidgetTool: Tool {
         let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
         let missing = WidgetPreview.missingImages(document, at: now, images: images)
         let phone = await drawing(store)
-        let drawn = await MainActor.run { () -> (pictures: [(surface: String, png: Data, line: String)], blank: [String], undrawn: [String], unfilled: [WidgetFamilyName]) in
+        let (drawn, unfilled, watched) = await MainActor.run { () -> (PreviewPictures, [WidgetFamilyName], Bool) in
             let appearance = named ?? appearance()
-            let canvas = canvas()
             let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone, appearance: appearance,
                                                         images: images)
-            var pictures: [(surface: String, png: Data, line: String)] = []
-            var blank: [String] = [], undrawn: [String] = []
-            for tile in tiles {
-                switch PreviewSheet.draw(tile, on: canvas) {
-                case .success(let png):
-                    pictures.append((tile.surface, png, PreviewSheet.layout(tile, on: canvas).caption.joined(separator: " | ")))
-                case .failure(.blank):
-                    blank.append(tile.surface)
-                case .failure(.unrendered):
-                    undrawn.append(tile.surface)
-                }
-            }
-            return (pictures, blank, undrawn, unfilled)
+            let watch = WatchPreview.tiles(document, slot: slot, at: now, images: images)
+            return (PreviewPictures.draw(tiles + watch, on: canvas()), unfilled, !watch.isEmpty)
         }
         await rendered()
-        let home = home()
-        let written: PreviewWritten
-        if let remote = RemotePreview.current {
-            // A hub's call: the pictures go to records named for the call, and nothing into the guest's home.
-            written = await remote.keep(drawn.pictures.map(\.png), login: login)
-        } else {
-            written = await MainActor.run {
-                // The login judged with nothing awaited between it and the first write, and a call
-                // the tool service gave up on writes nothing.
-                guard login.isCurrent else { return .ended }
-                guard !Task.isCancelled else { return .givenUp }
-                PreviewFiles.sweep(under: home)
-                do {
-                    return .paths(try PreviewFiles.write(drawn.pictures.map { ($0.surface, $0.png) }, slot: slot, at: now, under: home))
-                } catch let failure as ToolFailure {
-                    return .failed(failure.text)
-                } catch {
-                    return .failed(error.localizedDescription)
-                }
-            }
-        }
         let paths: [String]
-        switch written {
-        case .paths(let made): paths = made
-        case .ended: return .failed("topo: the login this call came from has ended; nothing was drawn\n")
-        case .givenUp: return PhoneTool.late
-        case .failed(let why): return .failed("topo: the pictures could not be written: \(why)\n")
+        switch await drawn.keep(slot: slot, at: now, under: home(), login: login) {
+        case .kept(let made): paths = made
+        case .answered(let reply): return reply
         }
         var lines = ["preview: \(slot): nothing was set; topo widget set \(slot) with the same document puts it live"]
-        lines += zip(paths, drawn.pictures).map { "\($0) | \($1.line)" }
-        if !drawn.unfilled.isEmpty {
-            lines.append("not filled: " + drawn.unfilled.map(\.rawValue).joined(separator: ", ") + " (no tree of their own and no default)")
+        lines += drawn.lines(paths)
+        if !unfilled.isEmpty {
+            lines.append("not filled: " + unfilled.map(\.rawValue).joined(separator: ", ") + " (no tree of their own and no default)")
         }
-        lines += drawn.blank.map { "blank: \($0): preview drew nothing" }
-        lines += drawn.undrawn.map { "blank: \($0): the picture could not be drawn" }
+        if watched { lines.append(WatchPreview.unchecked) }
+        if document.tree(for: .accessoryCorner, at: now) != nil { lines.append(WatchPreview.noCorner) }
+        lines += drawn.missing
         lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }
         // A family said to be blank at this moment is said why, or from when it is not, beside it.
         lines += judged.layout + judged.blank.map(\.line)
         if let refusal = judged.refusal { lines.append("refused: the phone's topo widget set would refuse it: \(refusal)") }
         lines += judging
-        if RemotePreview.current == nil { lines.append(WidgetTool.showThem) }
+        lines += PreviewPictures.closing
         let said = lines.joined(separator: "\n") + "\n"
         return judged.notes.isEmpty && judged.refusal == nil && drawn.undrawn.isEmpty ? .ok(said) : .refused(said)
     }

@@ -111,6 +111,8 @@ final class HubModel {
                                      clearPasteboard: { NSPasteboard.general.clearContents() })
     /// The sources the mind has asked to be watched, run and told to it in batches (`InboxService`).
     private var inbox: InboxService?
+    /// The person's polled Live Activities, watched while a phone's Topo is suspended (`ActivityWatcher`).
+    private var activityWatch: Task<Void, Never>?
     private var nudgeKeySaved = false
     /// The kind of the last failure to save the key's record, while it is not saved.
     private(set) var nudgeKeyFailure: String?
@@ -480,17 +482,21 @@ final class HubModel {
             // The person's widgets, written from this Mac's mind to the slots' `Surface` records,
             // and anything owed when the hub last ended sent again now.
             var widgets = try hubWidgets()
-            widgets.previews = (database as? any ZoneDatabase).map {
+            let previews = (database as? any ZoneDatabase).map {
                 HubPreviews(hub: device, database: $0, devices: everyDevice, work: mindConfiguration.workingDirectory, alertAfter: {
                     UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
                 })
             }
+            widgets.previews = previews
+            let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
+                UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
+            }, previews: previews)
             let service = try ToolService(tools: [
                 CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
-                DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
-                    UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
-                }),
+                phoneCalls,
+                // The person's Live Activities: started and previewed by a call to the phone, moved by posts.
+                HubActivityTool(hub: device, database: database, phone: { await phoneCalls.run(["iphone"] + $0) }),
                 AlertTool(hub: device, database: database),
                 DevicesTool(devices: everyDevice),
                 InboxTool(hear: { [weak self] text in await self?.hubMind?.hear(text) ?? false }),
@@ -526,6 +532,12 @@ final class HubModel {
                 deliver: { [weak self] text, nonce in await self?.hubMind?.hear(text, nonce: nonce) ?? false })
             await watching.start()
             inbox = watching
+            if let zone = database as? any ZoneDatabase {
+                let watcher = ActivityWatcher(hub: device, database: zone, holds: { [weak self] in
+                    await self?.hubMind?.snapshot().holds ?? false
+                })
+                activityWatch = Task.detached { await watcher.run() }
+            }
         }
         if hubMind == nil {
             makeMind(endpoint: endpoints.first)
