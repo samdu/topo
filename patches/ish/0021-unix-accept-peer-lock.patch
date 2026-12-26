@@ -1,21 +1,47 @@
 diff --git a/fs/sock.c b/fs/sock.c
-index 16f979cb..3a836e80 100644
+index 16f979cb..bbe804e9 100644
 --- a/fs/sock.c
 +++ b/fs/sock.c
-@@ -944,6 +944,12 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+@@ -907,6 +907,26 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
+     return err;
+ }
+ 
++// The token connect() writes ahead of the guest's own bytes. It comes a moment
++// after the host's connect, so it is waited for even on a socket that does not
++// block (the host hands the listener's O_NONBLOCK on) and through a signal:
++// left unread, it would reach the guest as data. The wait has an end for a
++// connector that never writes one.
++static bool read_connect_token(int client, uint64_t *token) {
++    for (;;) {
++        ssize_t res = recv(client, token, sizeof(*token), MSG_DONTWAIT);
++        if (res >= 0)
++            return res == sizeof(*token);
++        if (errno == EINTR)
++            continue;
++        if (errno != EAGAIN)
++            return false;
++        struct pollfd p = {.fd = client, .events = POLLIN};
++        if (poll(&p, 1, 5000) == 0)
++            return false;
++    }
++}
++
+ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+     STRACE("accept(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
+     struct fd *sock = sock_getfd(sock_fd);
+@@ -944,6 +964,11 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
          }
      }
  
-+    // The connector's token, read before peer_lock: connect() writes it holding
-+    // that lock, so an accept waiting for it under the lock would wait for good.
++    // Before peer_lock: connect() writes the token holding that lock, so an
++    // accept waiting for it under the lock would wait for good.
 +    uint64_t token;
-+    bool have_token = sock->socket.domain == AF_LOCAL_ &&
-+            read(client, &token, sizeof(token)) == sizeof(token);
++    bool have_token = sock->socket.domain == AF_LOCAL_ && read_connect_token(client, &token);
 +
      fd_t client_f = sock_fd_create(client,
              sock->socket.domain, sock->socket.type, sock->socket.protocol);
      // [T-ish-host-fd-double-close] client is closed already; going on used to
-@@ -955,10 +961,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+@@ -955,10 +980,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
          lock(&peer_lock);
          struct fd *client_fd = f_get(client_f);
          fill_cred(&client_fd->socket.unix_cred);

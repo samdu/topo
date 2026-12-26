@@ -1,10 +1,12 @@
 import XCTest
 import TopoUserland
 
-/// A blocking `accept` on a unix socket in the booted guest under clients that connect at once
-/// (`patches/ish/0021-unix-accept-peer-lock.patch`): every client is served. `connect` writes its
-/// token to the acceptor holding the lock every socket's close takes, so an `accept` that waits for
-/// the token under that lock parks both, and the next close of any socket in the guest after them.
+/// `accept` on a unix socket in the booted guest under clients that connect at once
+/// (`patches/ish/0021-unix-accept-peer-lock.patch`): every client is served and reads back its own
+/// bytes. `connect` writes a token ahead of them, holding the lock every socket's close takes. An
+/// `accept` that waits for it under that lock parks both, and the next close of any socket in the
+/// guest after them; one that does not wait, its listener being non-blocking as an event loop's is,
+/// leaves the token for the guest to read as data.
 final class GuestUnixSocketTests: XCTestCase {
     private let fm = FileManager.default
     private var host: URL?
@@ -17,7 +19,7 @@ final class GuestUnixSocketTests: XCTestCase {
         if let host { try? fm.removeItem(at: host) }
     }
 
-    func testABlockingAcceptServesEveryClientThatConnectsAtOnce() async throws {
+    func testAcceptServesEveryClientThatConnectsAtOnce() async throws {
         // The program is a static aarch64 build of the C beside it (`Tests/Programs/unixaccept.c`),
         // mounted from a copy the guest may execute.
         let program = URL(fileURLWithPath: #filePath)
@@ -33,7 +35,7 @@ final class GuestUnixSocketTests: XCTestCase {
         try Guest.shared.mount(dir, at: point)
 
         let exit = try await Guest.shared.run("\(point)/unixaccept")
-        XCTAssertEqual(exit.output, "every client served\n")
+        XCTAssertEqual(exit.output, "blocking: every client served, polled: every client served\n")
         XCTAssertEqual(exit.status, 0)
     }
 }

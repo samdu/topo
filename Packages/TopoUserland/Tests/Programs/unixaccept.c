@@ -1,8 +1,10 @@
-// A blocking accept(2) on a unix socket under eight clients that connect and
-// close at once, printed as one line for GuestUnixSocketTests
-// (patches/ish/0021-unix-accept-peer-lock.patch). The clients are given twenty
-// seconds: an accept that holds the lock its connector needs leaves both
-// parked, and every client after them.
+// accept(2) on a unix socket under eight clients that connect at once, send four
+// bytes and read them back, printed as one line for GuestUnixSocketTests
+// (patches/ish/0021-unix-accept-peer-lock.patch): first with an accept that
+// blocks, then with a listener that does not, waited on with ppoll as an event
+// loop does. Each has twenty seconds: an accept that holds the lock its
+// connector needs leaves both parked, and every client after them. A client
+// that reads back other bytes than it sent was given the kernel's own.
 //
 // Freestanding and static, so it runs on the bare minirootfs. `unixaccept`
 // beside this file is its build, made with Homebrew's llvm and lld:
@@ -25,9 +27,9 @@ static L sc(L n, L a, L b, L c, L d, L e) {
     return x0;
 }
 
-enum { CLOSE = 57, WRITE = 64, EXIT_GROUP = 94, NANOSLEEP = 101, KILL = 129, SOCKET = 198,
+enum { CLOSE = 57, READ = 63, WRITE = 64, PPOLL = 73, EXIT_GROUP = 94, NANOSLEEP = 101, KILL = 129, SOCKET = 198,
        BIND = 200, LISTEN = 201, ACCEPT = 202, CONNECT = 203, CLONE = 220, WAIT4 = 260 };
-enum { AF_UNIX = 1, SOCK_STREAM = 1, SIGKILL = 9, SIGCHLD = 17, WNOHANG = 1 };
+enum { AF_UNIX = 1, SOCK_STREAM = 1, SOCK_NONBLOCK = 04000, POLLIN = 1, SIGKILL = 9, SIGCHLD = 17, WNOHANG = 1 };
 enum { CLIENTS = 8, ROUNDS = 300 };
 
 static void put(const char *s) { L n = 0; while (s[n]) n++; sc(WRITE, 1, (L)s, n, 0, 0); }
@@ -36,12 +38,30 @@ static void leave(L status) { for (;;) sc(EXIT_GROUP, status, 0, 0, 0, 0); }
 static void nap(L ns) { L t[2] = {0, ns}; sc(NANOSLEEP, (L)t, 0, 0, 0, 0); }
 
 // An abstract name, so nothing is left in the filesystem.
-static const struct { unsigned short family; char path[14]; } name = {AF_UNIX, "\0topo-accept"};
+static struct { unsigned short family; char path[14]; } name = {AF_UNIX, "\0topo-accept"};
+
+// Four bytes, whole; an accepted socket may not block.
+static int take(L fd, char *b) {
+    for (L have = 0; have < 4;) {
+        L n = sc(READ, fd, (L)b + have, 4 - have, 0, 0);
+        if (n == -11) nap(200000);
+        else if (n <= 0) return 0;
+        else have += n;
+    }
+    return 1;
+}
 
 static void serve(L listener) {
     for (;;) {
         L fd = sc(ACCEPT, listener, 0, 0, 0, 0);
-        if (fd >= 0) sc(CLOSE, fd, 0, 0, 0, 0);
+        if (fd == -11) {
+            struct { int fd; short events, revents; } p = {listener, POLLIN, 0};
+            sc(PPOLL, (L)&p, 1, 0, 0, 0);
+        }
+        if (fd < 0) continue;
+        char b[4];
+        if (take(fd, b)) sc(WRITE, fd, (L)b, 4, 0, 0);
+        sc(CLOSE, fd, 0, 0, 0, 0);
     }
 }
 
@@ -51,13 +71,17 @@ static void call(void) {
         if (fd < 0) leave(1);
         // A full backlog refuses on the host: asked again.
         while (sc(CONNECT, fd, (L)&name, sizeof name, 0, 0) < 0) nap(1000000);
+        char b[4] = {0};
+        sc(WRITE, fd, (L)"topo", 4, 0, 0);
+        if (!take(fd, b) || b[0] != 't' || b[1] != 'o' || b[2] != 'p' || b[3] != 'o') leave(1);
         sc(CLOSE, fd, 0, 0, 0, 0);
     }
     leave(0);
 }
 
-void _start(void) {
-    L listener = sc(SOCKET, AF_UNIX, SOCK_STREAM, 0, 0, 0);
+static int round(int flags) {
+    name.path[12] = flags ? '2' : '1';
+    L listener = sc(SOCKET, AF_UNIX, SOCK_STREAM | flags, 0, 0, 0);
     if (listener < 0 || sc(BIND, listener, (L)&name, sizeof name, 0, 0) < 0 || sc(LISTEN, listener, 16, 0, 0, 0) < 0) {
         put("no listener\n");
         leave(2);
@@ -83,6 +107,15 @@ void _start(void) {
     for (int i = 0; i < CLIENTS; i++)
         if (clients[i] > 0) sc(KILL, clients[i], SIGKILL, 0, 0, 0);
     sc(KILL, server, SIGKILL, 0, 0, 0);
-    put(left ? "stuck\n" : failed ? "failed\n" : "every client served\n");
-    leave(left || failed);
+    put(left ? "stuck" : failed ? "wrong bytes" : "every client served");
+    return left || failed;
+}
+
+void _start(void) {
+    put("blocking: ");
+    int bad = round(0);
+    put(", polled: ");
+    bad |= round(SOCK_NONBLOCK);
+    put("\n");
+    leave(bad);
 }

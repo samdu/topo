@@ -1,5 +1,17 @@
+diff --git a/kernel/calls.c b/kernel/calls.c
+index ea36d7dd..cf7e7a56 100644
+--- a/kernel/calls.c
++++ b/kernel/calls.c
+@@ -200,6 +200,7 @@ void handle_interrupt(int interrupt) {
+                         case 64:  // write
+                         case 65:  // readv
+                         case 66:  // writev
++                        case 71:  // sendfile
+                         case 95:  // waitid
+                         case 260: // wait4
+                         case 202: // accept
 diff --git a/kernel/fs.c b/kernel/fs.c
-index 3e6c8a29..128cfbaa 100644
+index 3e6c8a29..a8477ecc 100644
 --- a/kernel/fs.c
 +++ b/kernel/fs.c
 @@ -1325,6 +1325,14 @@ dword_t sys_fsync(fd_t f) {
@@ -29,12 +41,26 @@ index 3e6c8a29..128cfbaa 100644
      size_t remaining = count;
      size_t total = 0;
      char buf[4096];
-@@ -1369,6 +1382,8 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
+@@ -1363,14 +1376,18 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
+                     in->offset += nread;
+             }
+         }
+-        if (nread < 0)
+-            return total > 0 ? (dword_t) total : (dword_t) nread;
+-        if (nread == 0)
++        if (nread < 0 && total == 0)
++            return nread;
++        if (nread <= 0)
              break;
  
          ssize_t nwritten = out->ops->write(out, buf, nread);
 +        if (offset_addr == 0 && nwritten < nread)
 +            sendfile_seek(in, (nwritten > 0 ? nwritten : 0) - nread);
++        if (nwritten < 0 && total == 0)
++            return nwritten;
          if (nwritten < 0)
-             return total > 0 ? (dword_t) total : (dword_t) nwritten;
+-            return total > 0 ? (dword_t) total : (dword_t) nwritten;
++            break;
  
+         total += nwritten;
+         remaining -= nwritten;

@@ -32,8 +32,11 @@ final class GuestSendfileTests: XCTestCase {
         let point = "/opt/sendfile-\(UUID().uuidString.prefix(8))"
         try Guest.shared.mount(dir, at: point)
 
-        let exit = try await Guest.shared.run("\(point)/sendfile")
-        XCTAssertEqual(exit.output, "every byte in order, a pipe refused\n")
-        XCTAssertEqual(exit.status, 0)
+        // The stop lands on a parked write by chance: one run in three loses bytes without the patch.
+        for _ in 1...5 {
+            let exit = try await Guest.shared.run("\(point)/sendfile")
+            XCTAssertEqual(exit.output, "position: every byte in order, offset: every byte in order, pipe: refused\n")
+            XCTAssertEqual(exit.status, 0)
+        }
     }
 }
