@@ -1,0 +1,110 @@
+diff --git a/kernel/calls.c b/kernel/calls.c
+index ea36d7dd..cf7e7a56 100644
+--- a/kernel/calls.c
++++ b/kernel/calls.c
+@@ -200,6 +200,7 @@ void handle_interrupt(int interrupt) {
+                         case 64:  // write
+                         case 65:  // readv
+                         case 66:  // writev
++                        case 71:  // sendfile
+                         case 95:  // waitid
+                         case 260: // wait4
+                         case 202: // accept
+diff --git a/kernel/fs.c b/kernel/fs.c
+index 3e6c8a29..0fb95516 100644
+--- a/kernel/fs.c
++++ b/kernel/fs.c
+@@ -1325,14 +1325,15 @@ dword_t sys_fsync(fd_t f) {
+ dword_t sys_sendfile(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count) {
+     return sys_sendfile64(out_fd, in_fd, offset_addr, count);
+ }
+-dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count) {
+-    STRACE("sendfile64(%d, %d, 0x%x, %d)", out_fd, in_fd, offset_addr, count);
+-    struct fd *in = f_get(in_fd);
+-    if (in == NULL)
+-        return _EBADF;
+-    struct fd *out = f_get(out_fd);
+-    if (out == NULL)
+-        return _EBADF;
++static off_t_ sendfile_seek(struct fd *in, off_t_ by) {
++    if (in->ops->lseek == NULL)
++        return _ESPIPE;
++    lock(&in->lock);
++    off_t_ res = in->ops->lseek(in, by, LSEEK_CUR);
++    unlock(&in->lock);
++    return res;
++}
++static dword_t sendfile_fds(struct fd *out, struct fd *in, addr_t offset_addr, dword_t count) {
+     if (!in->ops->read && !in->ops->pread)
+         return _EINVAL;
+     if (!out->ops->write)
+@@ -1344,6 +1345,11 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
+             return _EFAULT;
+     }
+ 
++    // What is read and then not written is given back by seeking, so an input
++    // that cannot seek is refused, as Linux refuses a pipe.
++    if (offset_addr == 0 && sendfile_seek(in, 0) < 0)
++        return _EINVAL;
++
+     size_t remaining = count;
+     size_t total = 0;
+     char buf[4096];
+@@ -1363,14 +1369,18 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
+                     in->offset += nread;
+             }
+         }
+-        if (nread < 0)
+-            return total > 0 ? (dword_t) total : (dword_t) nread;
+-        if (nread == 0)
++        if (nread < 0 && total == 0)
++            return nread;
++        if (nread <= 0)
+             break;
+ 
+         ssize_t nwritten = out->ops->write(out, buf, nread);
++        if (offset_addr == 0 && nwritten < nread)
++            sendfile_seek(in, (nwritten > 0 ? nwritten : 0) - nread);
++        if (nwritten < 0 && total == 0)
++            return nwritten;
+         if (nwritten < 0)
+-            return total > 0 ? (dword_t) total : (dword_t) nwritten;
++            break;
+ 
+         total += nwritten;
+         remaining -= nwritten;
+@@ -1379,6 +1389,10 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
+ 
+         if (nwritten < nread)
+             break;
++        // A signal that landed between two writes: a slow reader would
++        // otherwise hold off even a SIGKILL until the whole count is sent.
++        if (!realfs_eintr_retry())
++            break;
+     }
+ 
+     if (offset_addr != 0) {
+@@ -1387,6 +1401,23 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
+     }
+     return total;
+ }
++// Both are held for the call: it waits on the output for as long as its reader
++// likes, and another thread's close or exec may let either go meanwhile.
++dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count) {
++    STRACE("sendfile64(%d, %d, 0x%x, %d)", out_fd, in_fd, offset_addr, count);
++    struct fd *in = f_get_retained(in_fd);
++    if (in == NULL)
++        return _EBADF;
++    struct fd *out = f_get_retained(out_fd);
++    if (out == NULL) {
++        fd_close(in);
++        return _EBADF;
++    }
++    dword_t res = sendfile_fds(out, in, offset_addr, count);
++    fd_close(out);
++    fd_close(in);
++    return res;
++}
+ dword_t sys_splice(fd_t UNUSED(in_fd), addr_t UNUSED(in_off_addr), fd_t UNUSED(out_fd), addr_t UNUSED(out_off_addr), dword_t UNUSED(count), dword_t UNUSED(flags)) {
+     return _EINVAL;
+ }

@@ -1,0 +1,95 @@
+diff --git a/fs/sock.c b/fs/sock.c
+index 16f979cb..72b7ad85 100644
+--- a/fs/sock.c
++++ b/fs/sock.c
+@@ -879,6 +879,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+ 
+     if (sock->socket.domain == AF_LOCAL_) {
+         fill_cred(&sock->socket.unix_cred);
++    }
++    // A datagram socket has no accept() to read the token: it would reach the
++    // peer as a datagram, and each further connect() would list the socket again.
++    if (sock->socket.domain == AF_LOCAL_ && sock->socket.type != SOCK_DGRAM_) {
+         assert(sock->socket.unix_peer == NULL);
+         // Send our token to the other end so accept() can set up the peer
+         // pointers; do not wait for it.
+@@ -907,6 +911,27 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
+     return err;
+ }
+ 
++// The token connect() writes ahead of the guest's own bytes. It comes a moment
++// after the host's connect, so it is waited for even on a socket that does not
++// block (the host hands the listener's O_NONBLOCK on) and through a signal:
++// left unread, it would reach the guest as data. The wait has an end for a
++// connector that never writes one, and is made in slices: a suspended app's
++// clock runs on, and what it runs out must not be the whole of the wait.
++static bool read_connect_token(int client, uint64_t *token) {
++    for (int slices = 0;;) {
++        ssize_t res = recv(client, token, sizeof(*token), MSG_DONTWAIT);
++        if (res >= 0)
++            return res == sizeof(*token);
++        if (errno == EINTR)
++            continue;
++        if (errno != EAGAIN)
++            return false;
++        struct pollfd p = {.fd = client, .events = POLLIN};
++        if (poll(&p, 1, 100) == 0 && ++slices > 50)
++            return false;
++    }
++}
++
+ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+     STRACE("accept(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
+     struct fd *sock = sock_getfd(sock_fd);
+@@ -918,6 +943,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+             return _EFAULT;
+     }
+ 
++    // Read now: another thread may close the listener while the token is waited for.
++    int domain = sock->socket.domain, type = sock->socket.type, protocol = sock->socket.protocol;
+     char sockaddr[sockaddr_len];
+     int client;
+     do {
+@@ -944,21 +971,26 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+         }
+     }
+ 
+-    fd_t client_f = sock_fd_create(client,
+-            sock->socket.domain, sock->socket.type, sock->socket.protocol);
++    // Before peer_lock: connect() writes the token holding that lock, so an
++    // accept waiting for it under the lock would wait for good.
++    uint64_t token;
++    bool have_token = domain == AF_LOCAL_ && read_connect_token(client, &token);
++
++    fd_t client_f = sock_fd_create(client, domain, type, protocol);
+     // [T-ish-host-fd-double-close] client is closed already; going on used to
+     // f_get() the negative number below and write through the NULL fd.
+     if (client_f < 0)
+         return client_f;
+ 
+-    if (sock->socket.domain == AF_LOCAL_) {
++    // Taken before peer_lock: another thread's close() holds the table's lock
++    // when sock_close() asks for peer_lock. That thread may have closed this
++    // one already, or put another file in its place.
++    struct fd *client_fd = domain == AF_LOCAL_ ? f_get_retained(client_f) : NULL;
++    if (client_fd != NULL && client_fd->ops == &socket_fdops && client_fd->real_fd == client) {
+         lock(&peer_lock);
+-        struct fd *client_fd = f_get(client_f);
+         fill_cred(&client_fd->socket.unix_cred);
+-        uint64_t token;
+-        ssize_t res = read(client, &token, sizeof(token));
+         struct fd *peer;
+-        if (res == sizeof(token)) {
++        if (have_token) {
+             list_for_each_entry(&unix_pending_connects, peer, socket.unix_pending) {
+                 if (peer->socket.unix_connect_token != token)
+                     continue;
+@@ -972,6 +1004,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+         }
+         unlock(&peer_lock);
+     }
++    if (client_fd != NULL)
++        fd_close(client_fd);
+ 
+     return client_f;
+ }
