@@ -1,6 +1,7 @@
 import Foundation
 import TopoAuth
 import TopoTools
+import TopoUserland
 import XCTest
 
 @testable import Topo
