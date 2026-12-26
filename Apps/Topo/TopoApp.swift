@@ -144,8 +144,10 @@ struct TopoApp: App {
         // first time a hub's lease names an endpoint and the access was never asked for, it is
         // asked for now, the app being in front since the person just sent the turn
         // (`LocalNetworkAccess.askForHub`), and the nudge goes once it is allowed. The turn waits
-        // for none of this: its send was over when the turn was saved. A refusal is kept and never
-        // asked again; the hub then finds the turn by its poll and push.
+        // for none of this: its send was over when the turn was saved. A refusal is kept, and
+        // checked again behind each nudge that has the key and at each foreground, since the person can
+        // allow it in Settings; until a check lands, the nudge goes to the hub's public endpoint
+        // alone, and with none the hub finds the turn by its poll and push.
         let nudgeRecords = AppRecords.database()
         RemoteCallRunner.shared.install(tools: GuestResident.shared.toolTable, database: nudgeRecords)
         // What a hub posted for an activity here, applied at every wake.
@@ -451,7 +453,7 @@ struct TopoApp: App {
                     Task { await PhoneSurfaces.fetches.opened() }
                     // A copy of a still whose ten minutes ran out while Topo was suspended goes now.
                     Task.detached(priority: .utility) { ScreenTool.sweep(under: GuestResident.homeDirectory) }
-                    LocalNetworkAccess.shared.becameActive()
+                    LocalNetworkAccess.shared.becameActive(hub: harness.hubLease?.endpoint.flatMap(HubNudge.hostAndPort))
                     // Back in front, perhaps on another network: a hub not reached lately is tried.
                     HubNudge.Unreached.shared.forget()
                     voice.prepare()

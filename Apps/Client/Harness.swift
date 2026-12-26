@@ -329,7 +329,7 @@ final class Harness {
     private var comings: [String: any HubHeadsUp] = [:]
     /// The hub's lease this device last wrote a limb's turn under (`nudgeHub`), which a heads-up
     /// goes to. Cleared by a sign-out, a demotion, and any turn that does not find a hub holding it.
-    private var hubLease: Lease?
+    private(set) var hubLease: Lease?
     /// A limb's turns this device wrote for a hub to answer, by ref, with each turn's mark, until a
     /// read finds their reply: the reply's arrival is a mark of its own (`turn.limb.reply.shown`).
     private var limbTurns: [TurnRef: String] = [:]
