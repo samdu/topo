@@ -302,7 +302,7 @@ protocol PhononSpeaking: AnyObject, Sendable {
 /// made only once the one before has stopped making samples, its own or a stopped one's, so two
 /// never run at once and a sentence's wait is never another's tail; and the bundle is loaded
 /// again, for a new temperature, only between sentences. Phonon reads its temperature from the
-/// bundle's `bundle.json` when it loads (its runtime has no setter), so a change is written into
+/// bundle's `bundle.json` when it loads, so a change is written into
 /// the store's copy and the bundle loaded again before the next sentence: about a quarter of a
 /// second warm, once, after the setting moved.
 actor PhononVoiceEngine: VoiceEngine {

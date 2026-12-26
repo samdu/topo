@@ -12,8 +12,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-tag=v0.6.0
-sha=1c7e5a77d4f051f064eebe73b39ff1025ee41e1263503d14cabdd927d90514aa
+tag=v0.10.1
+sha=dbea482f72283338c04f590b6586aadd170ae0373e848b286b7379ae2a116c15
 url="${PHONON_CORE_URL:-https://github.com/gradium-ai/xn-ptts/releases/download/$tag/PhononCore.xcframework.zip}"
 dest="$root/Packages/PhononTTS/Frameworks"
 stamp="$dest/.fetched"
