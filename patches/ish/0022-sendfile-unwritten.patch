@@ -1,0 +1,40 @@
+diff --git a/kernel/fs.c b/kernel/fs.c
+index 3e6c8a29..128cfbaa 100644
+--- a/kernel/fs.c
++++ b/kernel/fs.c
+@@ -1325,6 +1325,14 @@ dword_t sys_fsync(fd_t f) {
+ dword_t sys_sendfile(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count) {
+     return sys_sendfile64(out_fd, in_fd, offset_addr, count);
+ }
++static off_t_ sendfile_seek(struct fd *in, off_t_ by) {
++    if (in->ops->lseek == NULL)
++        return _ESPIPE;
++    lock(&in->lock);
++    off_t_ res = in->ops->lseek(in, by, LSEEK_CUR);
++    unlock(&in->lock);
++    return res;
++}
+ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count) {
+     STRACE("sendfile64(%d, %d, 0x%x, %d)", out_fd, in_fd, offset_addr, count);
+     struct fd *in = f_get(in_fd);
+@@ -1344,6 +1352,11 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
+             return _EFAULT;
+     }
+ 
++    // What is read and then not written is given back by seeking, so an input
++    // that cannot seek is refused, as Linux refuses a pipe or a socket.
++    if (offset_addr == 0 && sendfile_seek(in, 0) < 0)
++        return _EINVAL;
++
+     size_t remaining = count;
+     size_t total = 0;
+     char buf[4096];
+@@ -1369,6 +1382,8 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
+             break;
+ 
+         ssize_t nwritten = out->ops->write(out, buf, nread);
++        if (offset_addr == 0 && nwritten < nread)
++            sendfile_seek(in, (nwritten > 0 ? nwritten : 0) - nread);
+         if (nwritten < 0)
+             return total > 0 ? (dword_t) total : (dword_t) nwritten;
+ 

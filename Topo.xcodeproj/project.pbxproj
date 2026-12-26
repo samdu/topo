@@ -691,6 +691,7 @@
 		C46683AB0F3051385E66FCE9 /* SurfaceProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 297C1A9489C88545BA87293C /* SurfaceProvider.swift */; };
 		C47E853635A68FEE83A9C5F4 /* licence-apache-2.0.txt in Resources */ = {isa = PBXBuildFile; fileRef = 3D72844A55F06897475F5B93 /* licence-apache-2.0.txt */; };
 		C4C29C331E4637FB8D17A037 /* TopoCloudKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94DA9AB030655FE57E305922 /* TopoCloudKit.swift */; };
+		C50FD0CFD3BF875FE7483D35 /* GuestSendfileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 738F5AD7CCD549A5FF77001F /* GuestSendfileTests.swift */; };
 		C52EC83871C02A4672A8941F /* EventKitTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = C817334D4EFAECC24FA524E9 /* EventKitTools.swift */; };
 		C5D141FD093286CD2123E766 /* TopoCoreTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 70AA9F21281788848492B29F /* TopoCoreTesting */; };
 		C6533550A01BE60476257107 /* MascotGeometryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1EB8233D6C5D8507C7D34F2 /* MascotGeometryTests.swift */; };
@@ -1258,6 +1259,7 @@
 		72E95D2B23E2FF1B696F524C /* EndpointTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndpointTests.swift; sourceTree = "<group>"; };
 		730E0D422A46A7274090EFB6 /* TopoMascot */ = {isa = PBXFileReference; lastKnownFileType = folder; name = TopoMascot; path = Packages/TopoMascot; sourceTree = SOURCE_ROOT; };
 		738BC8AD7B6AE57B9135A057 /* TopoWatchWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TopoWatchWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		738F5AD7CCD549A5FF77001F /* GuestSendfileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestSendfileTests.swift; sourceTree = "<group>"; };
 		75C7F85A9F199E9F8BCB4EC1 /* SettledSpeechTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettledSpeechTests.swift; sourceTree = "<group>"; };
 		763F7701774B073308C078FE /* TopoShare.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = TopoShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		766030764883BAAC87FAA3B1 /* ChatNoticesRenderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatNoticesRenderTests.swift; sourceTree = "<group>"; };
@@ -1875,6 +1877,7 @@
 				7966985B692A382AB52DFE1A /* GuestPidfdTests.swift */,
 				ADD47684E7A549D7237FC46F /* GuestProcessTests.swift */,
 				E2604AC9B9EE1E884C8D6F72 /* GuestProcLinksTests.swift */,
+				738F5AD7CCD549A5FF77001F /* GuestSendfileTests.swift */,
 				BF01DB91544662EAEF900F1B /* GuestSessionStartHookTests.swift */,
 				9C4CE4B0D0C15774A8A60784 /* GuestSessionTests.swift */,
 				D24B3DDCD3F8FF11D959BF0E /* GuestSignalFrameTests.swift */,
@@ -3555,6 +3558,7 @@
 				563AB75B91F1FE43E9036ABE /* GuestPidfdTests.swift in Sources */,
 				6B124CA7118EDA86DE771108 /* GuestProcLinksTests.swift in Sources */,
 				525CF069E985418F523B38D8 /* GuestProcessTests.swift in Sources */,
+				C50FD0CFD3BF875FE7483D35 /* GuestSendfileTests.swift in Sources */,
 				CE0A07CD7C05E76F7D573789 /* GuestSessionStartHookTests.swift in Sources */,
 				E596F876098F2B54AB0DD7C6 /* GuestSessionTests.swift in Sources */,
 				C3E6347E462D9C75916774DC /* GuestSignalFrameTests.swift in Sources */,
