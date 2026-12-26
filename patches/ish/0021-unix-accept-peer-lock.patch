@@ -1,8 +1,19 @@
 diff --git a/fs/sock.c b/fs/sock.c
-index 16f979cb..bbe804e9 100644
+index 16f979cb..f2963859 100644
 --- a/fs/sock.c
 +++ b/fs/sock.c
-@@ -907,6 +907,26 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
+@@ -879,6 +879,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+ 
+     if (sock->socket.domain == AF_LOCAL_) {
+         fill_cred(&sock->socket.unix_cred);
++    }
++    // A datagram socket has no accept() to read the token: it would reach the
++    // peer as a datagram, and each further connect() would list the socket again.
++    if (sock->socket.domain == AF_LOCAL_ && sock->socket.type != SOCK_DGRAM_) {
+         assert(sock->socket.unix_peer == NULL);
+         // Send our token to the other end so accept() can set up the peer
+         // pointers; do not wait for it.
+@@ -907,6 +911,27 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
      return err;
  }
  
@@ -10,9 +21,10 @@ index 16f979cb..bbe804e9 100644
 +// after the host's connect, so it is waited for even on a socket that does not
 +// block (the host hands the listener's O_NONBLOCK on) and through a signal:
 +// left unread, it would reach the guest as data. The wait has an end for a
-+// connector that never writes one.
++// connector that never writes one, and is made in slices: a suspended app's
++// clock runs on, and what it runs out must not be the whole of the wait.
 +static bool read_connect_token(int client, uint64_t *token) {
-+    for (;;) {
++    for (int slices = 0;;) {
 +        ssize_t res = recv(client, token, sizeof(*token), MSG_DONTWAIT);
 +        if (res >= 0)
 +            return res == sizeof(*token);
@@ -21,7 +33,7 @@ index 16f979cb..bbe804e9 100644
 +        if (errno != EAGAIN)
 +            return false;
 +        struct pollfd p = {.fd = client, .events = POLLIN};
-+        if (poll(&p, 1, 5000) == 0)
++        if (poll(&p, 1, 100) == 0 && ++slices > 50)
 +            return false;
 +    }
 +}
@@ -29,19 +41,34 @@ index 16f979cb..bbe804e9 100644
  int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
      STRACE("accept(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
      struct fd *sock = sock_getfd(sock_fd);
-@@ -944,6 +964,11 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+@@ -918,6 +943,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+             return _EFAULT;
+     }
+ 
++    // Read now: another thread may close the listener during the waits below.
++    int domain = sock->socket.domain, type = sock->socket.type, protocol = sock->socket.protocol;
+     char sockaddr[sockaddr_len];
+     int client;
+     do {
+@@ -944,21 +971,23 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
          }
      }
  
+-    fd_t client_f = sock_fd_create(client,
+-            sock->socket.domain, sock->socket.type, sock->socket.protocol);
 +    // Before peer_lock: connect() writes the token holding that lock, so an
 +    // accept waiting for it under the lock would wait for good.
 +    uint64_t token;
-+    bool have_token = sock->socket.domain == AF_LOCAL_ && read_connect_token(client, &token);
++    bool have_token = domain == AF_LOCAL_ && read_connect_token(client, &token);
 +
-     fd_t client_f = sock_fd_create(client,
-             sock->socket.domain, sock->socket.type, sock->socket.protocol);
++    fd_t client_f = sock_fd_create(client, domain, type, protocol);
      // [T-ish-host-fd-double-close] client is closed already; going on used to
-@@ -955,10 +980,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+     // f_get() the negative number below and write through the NULL fd.
+     if (client_f < 0)
+         return client_f;
+ 
+-    if (sock->socket.domain == AF_LOCAL_) {
++    if (domain == AF_LOCAL_) {
          lock(&peer_lock);
          struct fd *client_fd = f_get(client_f);
          fill_cred(&client_fd->socket.unix_cred);

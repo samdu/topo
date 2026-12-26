@@ -6,7 +6,8 @@ import TopoUserland
 /// bytes. `connect` writes a token ahead of them, holding the lock every socket's close takes. An
 /// `accept` that waits for it under that lock parks both, and the next close of any socket in the
 /// guest after them; one that does not wait, its listener being non-blocking as an event loop's is,
-/// leaves the token for the guest to read as data.
+/// leaves the token for the guest to read as data. A datagram socket, which nothing accepts, is sent
+/// no token, however often it connects.
 final class GuestUnixSocketTests: XCTestCase {
     private let fm = FileManager.default
     private var host: URL?
@@ -35,7 +36,7 @@ final class GuestUnixSocketTests: XCTestCase {
         try Guest.shared.mount(dir, at: point)
 
         let exit = try await Guest.shared.run("\(point)/unixaccept")
-        XCTAssertEqual(exit.output, "blocking: every client served, polled: every client served\n")
+        XCTAssertEqual(exit.output, "datagram: its own bytes, blocking: every client served, polled: every client served\n")
         XCTAssertEqual(exit.status, 0)
     }
 }

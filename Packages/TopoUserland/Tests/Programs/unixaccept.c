@@ -2,7 +2,9 @@
 // bytes and read them back, printed as one line for GuestUnixSocketTests
 // (patches/ish/0021-unix-accept-peer-lock.patch): first with an accept that
 // blocks, then with a listener that does not, waited on with ppoll as an event
-// loop does. Each has twenty seconds: an accept that holds the lock its
+// loop does. Before them, two datagram sockets, one connecting to the other
+// twice, which reads the four bytes sent and nothing ahead of them. Each accept
+// has twenty seconds: an accept that holds the lock its
 // connector needs leaves both parked, and every client after them. A client
 // that reads back other bytes than it sent was given the kernel's own.
 //
@@ -29,7 +31,7 @@ static L sc(L n, L a, L b, L c, L d, L e) {
 
 enum { CLOSE = 57, READ = 63, WRITE = 64, PPOLL = 73, EXIT_GROUP = 94, NANOSLEEP = 101, KILL = 129, SOCKET = 198,
        BIND = 200, LISTEN = 201, ACCEPT = 202, CONNECT = 203, CLONE = 220, WAIT4 = 260 };
-enum { AF_UNIX = 1, SOCK_STREAM = 1, SOCK_NONBLOCK = 04000, POLLIN = 1, SIGKILL = 9, SIGCHLD = 17, WNOHANG = 1 };
+enum { AF_UNIX = 1, SOCK_STREAM = 1, SOCK_DGRAM = 2, SOCK_NONBLOCK = 04000, POLLIN = 1, SIGKILL = 9, SIGCHLD = 17, WNOHANG = 1 };
 enum { CLIENTS = 8, ROUNDS = 300 };
 
 static void put(const char *s) { L n = 0; while (s[n]) n++; sc(WRITE, 1, (L)s, n, 0, 0); }
@@ -111,9 +113,26 @@ static int round(int flags) {
     return left || failed;
 }
 
+// connect(2) again on a datagram socket is a new peer, and writes nothing.
+static int datagrams(void) {
+    name.path[12] = '0';
+    L to = sc(SOCKET, AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, 0, 0), from = sc(SOCKET, AF_UNIX, SOCK_DGRAM, 0, 0, 0);
+    int bad = sc(BIND, to, (L)&name, sizeof name, 0, 0) < 0;
+    for (int i = 0; i < 2; i++) bad |= sc(CONNECT, from, (L)&name, sizeof name, 0, 0) < 0;
+    char b[16] = {0};
+    sc(WRITE, from, (L)"topo", 4, 0, 0);
+    bad |= sc(READ, to, (L)b, sizeof b, 0, 0) != 4 || b[0] != 't' || b[3] != 'o';
+    sc(CLOSE, from, 0, 0, 0, 0);
+    sc(CLOSE, to, 0, 0, 0, 0);
+    put(bad ? "wrong bytes" : "its own bytes");
+    return bad;
+}
+
 void _start(void) {
-    put("blocking: ");
-    int bad = round(0);
+    put("datagram: ");
+    int bad = datagrams();
+    put(", blocking: ");
+    bad |= round(0);
     put(", polled: ");
     bad |= round(SOCK_NONBLOCK);
     put("\n");

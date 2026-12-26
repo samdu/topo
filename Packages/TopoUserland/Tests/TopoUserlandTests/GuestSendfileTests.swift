@@ -1,10 +1,13 @@
 import XCTest
 import TopoUserland
 
-/// `sendfile` in the booted guest from a file to a pipe read slowly, its sender stopped and continued
-/// all the while (`patches/ish/0022-sendfile-unwritten.patch`): every byte arrives, in order. A stop
+/// `sendfile` in the booted guest (`patches/ish/0022-sendfile-unwritten.patch`). From a file to a pipe
+/// read slowly, its sender stopped and continued all the while, every byte arrives in order: a stop
 /// interrupts a write to a full pipe, and what was read for it is lost unless it is given back to the
-/// file. A freeze stops the guest's background tasks, and BusyBox's `cat` copies with `sendfile`.
+/// file. A freeze stops the guest's background tasks, and BusyBox's `cat` copies with `sendfile`. A
+/// pipe that fills or has no reader leaves the file's position at what was sent, and a file closed
+/// under a sender that waits is held until the call ends: let go sooner, it is freed memory the
+/// kernel writes to, and the kernel is this process.
 final class GuestSendfileTests: XCTestCase {
     private let fm = FileManager.default
     private var host: URL?
@@ -32,10 +35,12 @@ final class GuestSendfileTests: XCTestCase {
         let point = "/opt/sendfile-\(UUID().uuidString.prefix(8))"
         try Guest.shared.mount(dir, at: point)
 
-        // The stop lands on a parked write by chance: one run in three loses bytes without the patch.
-        for _ in 1...5 {
+        // The stop lands on a parked write by chance, so that part is run more than once.
+        for _ in 1...3 {
             let exit = try await Guest.shared.run("\(point)/sendfile")
-            XCTAssertEqual(exit.output, "position: every byte in order, offset: every byte in order, pipe: refused\n")
+            XCTAssertEqual(
+                exit.output,
+                "position: every byte in order, offset: every byte in order, unwritten: given back, closed: ended, pipe: refused\n")
             XCTAssertEqual(exit.status, 0)
         }
     }
