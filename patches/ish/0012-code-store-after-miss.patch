@@ -1,3 +1,16 @@
+diff --git a/asbestos/frame.h b/asbestos/frame.h
+index a1f8c397..9b55b9fd 100644
+--- a/asbestos/frame.h
++++ b/asbestos/frame.h
+@@ -9,7 +9,7 @@ struct fiber_frame {
+     struct cpu_state cpu;
+     void *bp;
+     addr_t value_addr;
+-    uint64_t value[4]; // buffer for crosspage crap (must hold up to 32 bytes)
++    uint64_t value[8]; // buffer for crosspage crap (must hold up to 64 bytes, DC ZVA's)
+     struct fiber_block *last_block;
+     uint64_t jit_exit_sp; // host sp value that fiber_exit expects (set by fiber_enter)
+     // ARM64: code-stream pointer (_pc) at the last fiber_exit, so an INT_GPF
 diff --git a/asbestos/guest-arm64/gadgets-aarch64/entry.S b/asbestos/guest-arm64/gadgets-aarch64/entry.S
 index ac11963c..f3219547 100644
 --- a/asbestos/guest-arm64/gadgets-aarch64/entry.S

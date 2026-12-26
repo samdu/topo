@@ -1,0 +1,29 @@
+diff --git a/fs/sock.c b/fs/sock.c
+index 16f979cb..3a836e80 100644
+--- a/fs/sock.c
++++ b/fs/sock.c
+@@ -944,6 +944,12 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+         }
+     }
+ 
++    // The connector's token, read before peer_lock: connect() writes it holding
++    // that lock, so an accept waiting for it under the lock would wait for good.
++    uint64_t token;
++    bool have_token = sock->socket.domain == AF_LOCAL_ &&
++            read(client, &token, sizeof(token)) == sizeof(token);
++
+     fd_t client_f = sock_fd_create(client,
+             sock->socket.domain, sock->socket.type, sock->socket.protocol);
+     // [T-ish-host-fd-double-close] client is closed already; going on used to
+@@ -955,10 +961,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+         lock(&peer_lock);
+         struct fd *client_fd = f_get(client_f);
+         fill_cred(&client_fd->socket.unix_cred);
+-        uint64_t token;
+-        ssize_t res = read(client, &token, sizeof(token));
+         struct fd *peer;
+-        if (res == sizeof(token)) {
++        if (have_token) {
+             list_for_each_entry(&unix_pending_connects, peer, socket.unix_pending) {
+                 if (peer->socket.unix_connect_token != token)
+                     continue;
