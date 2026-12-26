@@ -46,6 +46,10 @@ else
 fi
 ditto -x -k "$work/core.zip" "$work/out"
 [ -d "$work/out/PhononCore.xcframework" ] || { echo "fetch-phonon: the zip holds no PhononCore.xcframework" >&2; exit 1; }
+# The zip dates the headers by their release, and Xcode's compiled module of the last framework here
+# is refused by one with another date ("has been modified since the module file") rather than built
+# again, unless that date is newer than the module. So they are dated now.
+find "$work/out/PhononCore.xcframework" -path '*/Headers/*' -type f -exec touch {} +
 rm -rf "$dest"
 mkdir -p "$dest"
 mv "$work/out/PhononCore.xcframework" "$dest/"
