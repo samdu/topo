@@ -214,7 +214,7 @@ struct GuestLogin: ClaudeLogin {
     }
 
     /// The login's environment: the guest's, the tool service's (for `topo open-url`), the home,
-    /// and `BROWSER` for the login itself. The login's exchange is Claude Code's own, to Claude's
+    /// and for the login itself what `loginVariables` says. The login's exchange is Claude Code's own, to Claude's
     /// hosts, as every request of the resident's is.
     @MainActor
     static func environment(browser: Bool) async throws -> [String: String] {
@@ -222,9 +222,18 @@ struct GuestLogin: ClaudeLogin {
         environment.merge(try await GuestResident.shared.prepareTools(log: GuestResident.log)) { _, new in new }
         environment.merge(GuestResident.developerEnvironment) { _, new in new }
         environment["HOME"] = ClaudeLauncher.home
-        environment["BROWSER"] = browser ? ClaudeLauncher.home + "/" + GuestTools.browserPath : nil
+        environment["BROWSER"] = nil
+        if browser { environment.merge(loginVariables) { _, new in new } }
         return environment
     }
+
+    /// What `claude auth login` is given over the other commands: `BROWSER`, which takes the
+    /// loopback URL to the sheet, and the switch that has the URL it prints name its
+    /// `redirect_uri`, which `pastePage` knows it by.
+    nonisolated static let loginVariables = [
+        "BROWSER": ClaudeLauncher.home + "/" + GuestTools.browserPath,
+        ClaudeLauncher.fullSignInLinkVariable: "1",
+    ]
 }
 
 /// One running `claude auth login`.

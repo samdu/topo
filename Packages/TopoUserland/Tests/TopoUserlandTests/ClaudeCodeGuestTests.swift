@@ -164,8 +164,19 @@ final class ClaudeCodeGuestTests: XCTestCase {
             XCTAssertTrue((0..<128).contains(status ?? -1),
                           "\(name) of the pair ended by a signal: \(pair.output)\n\(said)")
             XCTAssertFalse(said.localizedCaseInsensitiveContains("segmentation fault"), said)
-            // Claude Code 2.1.316's words with no credential; a pin bump may change them.
+            // Claude Code's words with no credential; a pin bump may change them.
             XCTAssertTrue(said.contains("Not logged in"), "\(name) of the pair should reach the auth check: \(said)")
         }
+
+        // The sign-in's paste page: the login prints it once its loopback listener is up and waits
+        // on a code, so it is ended as soon as the link is there. `GuestLogin.pastePage` knows the
+        // link by this `redirect_uri`, which the switch has it carry.
+        let login = try await run("""
+            \(ClaudeLauncher.fullSignInLinkVariable)=1 BROWSER=/bin/true claude auth login --claudeai </dev/null >/tmp/login 2>&1 & l=$!
+            i=0; while [ $i -lt 60 ] && ! grep -q "Paste code" /tmp/login; do sleep 1; i=$((i+1)); done
+            kill $l; wait $l; cat /tmp/login
+            """)
+        XCTAssertTrue(login.output.contains("redirect_uri=https%3A%2F%2Fplatform.claude.com%2F"),
+                      "the login should print its paste page's whole link: \(login.output)")
     }
 }

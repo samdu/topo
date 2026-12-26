@@ -63,6 +63,14 @@ final class GuestLoginTests: XCTestCase {
         XCTAssertNil(GuestLogin.pastePage(in: "visit https://example.com/?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"))
     }
 
+    /// Claude Code prints a short link unless it is asked for the whole one, and a short link says
+    /// nothing of its redirect, so it is not taken for the paste page: the login asks.
+    func testTheLoginAsksForTheWholeLink() {
+        XCTAssertNil(GuestLogin.pastePage(in: "https://claude.ai/oauth/authorize?z-\(String(repeating: "a", count: 43))"))
+        XCTAssertEqual(GuestLogin.loginVariables["CLAUDE_CODE_FULL_SIGN_IN_LINK"], "1")
+        XCTAssertEqual(GuestLogin.loginVariables["BROWSER"], ClaudeLauncher.home + "/" + GuestTools.browserPath)
+    }
+
     /// Exit 0 is signed in, exit 1 is what Claude Code said went wrong, and a login the app ended,
     /// or one ended any other way, is stopped.
     func testWhatALoginsExitSays() {

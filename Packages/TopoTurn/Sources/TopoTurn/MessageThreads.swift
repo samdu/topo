@@ -78,9 +78,9 @@ public enum MessageThreads {
     }
 
     /// What a name has to be about: one of these is in every name `variable(_:)` takes.
-    /// `THREAD` alone is not enough: the pin's other three names with it are about other threads
-    /// (`AUTO_MODE_COMPACT_THREAD_RULE`, `AUTO_MODE_THREAD_ASK_HELD`, `HOOKS_SAME_THREAD`, the last
-    /// of which moves the hooks, the SessionStart hook's included).
+    /// `THREAD` alone is not enough: the pin's other names with it are about other threads
+    /// (`AUTO_MODE_THREAD_ASK_HELD`, `THREAD_CPU_ONE_IN` and `HOOKS_SAME_THREAD` among them, the
+    /// last of which moves the hooks, the SessionStart hook's included).
     public static let meaningParts = ["TETHER", "THREADS", "MESSAGE_THREAD"]
 
     /// Why `word` is no name, for the person or the mind to read.
