@@ -24,7 +24,7 @@ Where: samdu/experiments, `topo-mascot-swift/Sources/TopoMascot` at f7b1742 (and
 Use: `Packages/TopoMascot`, unchanged from the experiment: the engine that draws Topo the octopus on the composer's glass in pixels from the model, the context and what the turn is doing, swimming from place to place, facing the side of the screen he stands on. Its golden frames are digests the JavaScript engine rendered (`oracle/golden.mjs` in the same experiment).
 
 ## FluidAudio
-Licence: Apache-2.0 (text at the end of this file), © FluidInference. Topo builds it with its `NemoTextProcessing` and `Diarizer` traits and without `TTS`, so none of its speech synthesis (Kokoro, Pocket TTS, LuxTTS, Chatterbox and their text frontends) and none of the LuxTTS resources that trait brings, pronunciations FluidInference harvested by running espeak-ng (GPL-3.0, no App Store waiver), is compiled into the app; `scripts/check-built-plist.sh` fails a product that carries a LuxTTS file. Its bundled pieces in what Topo builds, each listed in its `ThirdPartyLicenses/` but for the two ports at the end, which are attributed in their source files: fastcluster (BSD-2-Clause, its own entry below), vbx (Apache-2.0), the NemoTextProcessing xcframework (its own entry below), and ports of localai-org/LocalVQE (Apache-2.0) and of NVIDIA NeMo's Sortformer streaming update (Apache-2.0), in its enhancement and diarizer code, which is compiled into the library though Topo calls none of it. Its `ThirdPartyLicenses/KokoroANE-v3/NOTICE` is kept whole in its own entry below
+Licence: Apache-2.0 (text at the end of this file), © FluidInference. Topo builds it with its `NemoTextProcessing` and `Diarizer` traits and without `TTS`, so none of its speech synthesis (Kokoro, Pocket TTS, LuxTTS, Chatterbox and their text frontends) and none of the LuxTTS resources that trait brings, pronunciations FluidInference harvested by running espeak-ng (GPL-3.0, no App Store waiver), is compiled into the app; `scripts/check-built-plist.sh` fails a product that carries a LuxTTS file. Its bundled pieces in what Topo builds are fastcluster (BSD-2-Clause, its own entry below), vbx (Apache-2.0) and the NemoTextProcessing xcframework (its own entry below), each listed in its `ThirdPartyLicenses/`, and these ports, which only its source files name: of NVIDIA NeMo's CTC word spotter (Apache-2.0, © NVIDIA Corporation), the one of them Topo calls; and, compiled into the library though Topo calls none of it, of localai-org/LocalVQE (Apache-2.0) in its enhancement code, of NVIDIA NeMo's Sortformer streaming update (Apache-2.0) in its diarizer, of torchaudio's `forced_align` (BSD-2-Clause, text at the end of this file, © 2017 Facebook Inc. (Soumith Chintala)) and of the word alignment and audio splitting in Hugging Face transformers' Cohere ASR processors (Apache-2.0, © 2026 Cohere and the HuggingFace Inc. team) in its Cohere decoder, and of FunASR's CIF predictor and FSMN detector (MIT, © 2025 FunASR) in its Paraformer and VAD code. Its `ThirdPartyLicenses/KokoroANE-v3/NOTICE` is kept whole in its own entry below
 Where: https://github.com/FluidInference/FluidAudio, pinned to 0.18.8 (7e73ea3099706a21cf06e478c4440d1e9cdd0830)
 Use: Runs Parakeet on the phone, and Silero's detector beside it. For `Apps/Client/Ear.swift`: loads the CoreML models Topo has downloaded, decodes an utterance, and rescores the transcript against the vocabulary with its CTC keyword spotter. Linked into the iOS app only.
 
@@ -272,7 +272,7 @@ Text: Apache License
    END OF TERMS AND CONDITIONS
 
 ## Licence text: the MIT licence
-Licence: MIT, for simd-adler32, nom, ordered-float and generic-array, whose copyright lines are in the NemoTextProcessing entry, for the eighteen MIT crates in PhononCore, whose copyright lines are in the ptts entry, and for ptts (one of its two choices; © Gradium, as its entry says), whose `LICENSE-MIT` is this text with no copyright line
+Licence: MIT, for simd-adler32, nom, ordered-float and generic-array, whose copyright lines are in the NemoTextProcessing entry, for FunASR, whose copyright line is in the FluidAudio entry, for the eighteen MIT crates in PhononCore, whose copyright lines are in the ptts entry, and for ptts (one of its two choices; © Gradium, as its entry says), whose `LICENSE-MIT` is this text with no copyright line
 Text: Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
 "Software"), to deal in the Software without restriction, including
@@ -495,6 +495,34 @@ Redistribution and use in source and binary forms, with or without modification,
   * Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
   * Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Licence text: torchaudio
+Licence: BSD-2-Clause
+Text: BSD 2-Clause License
+
+Copyright (c) 2017 Facebook Inc. (Soumith Chintala), 
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Licence text: KokoroANE-v3 NOTICE
 Licence: Apache-2.0, the NOTICE FluidAudio's `ThirdPartyLicenses/KokoroANE-v3/` asks distributors to keep, here whole, for the Kokoro generator's native source and STFT stage in FluidAudio, which its `TTS` trait compiles and Topo's build leaves out; its `mattmireles-LICENSE` is the Apache-2.0 text above
