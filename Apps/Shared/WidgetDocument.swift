@@ -486,13 +486,15 @@ enum WidgetRelevant: Equatable, Sendable {
 /// takes. `accessoryCorner` is the watch's alone.
 enum WidgetFamilyName: String, CaseIterable, Sendable {
     case systemSmall, systemMedium, systemLarge
+    /// An iPad's alone: an iPhone's Home Screen offers no widget of this size.
+    case systemExtraLarge
     case accessoryCircular, accessoryRectangular, accessoryInline, accessoryCorner
     case `default`
 
     /// A family drawn on a lock screen or a watch face, where the phone may be locked.
     var isAccessory: Bool { rawValue.hasPrefix("accessory") }
     /// The Home Screen's families.
-    static let homeScreen: [WidgetFamilyName] = [.systemSmall, .systemMedium, .systemLarge]
+    static let homeScreen: [WidgetFamilyName] = [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge]
 
     /// A family drawn on a lock screen or a watch face, and on its behalf `default`'s tree when
     /// it draws there.
@@ -1907,9 +1909,10 @@ final class WidgetReader {
     }
 
     /// The families whose trees a Home Screen draws: its own, and `default` where the document
-    /// leaves one of those out.
+    /// leaves one of an iPhone's out. The extra large left out is not counted: it is an iPad's, and
+    /// few documents write it, so the advice would be said of nearly every `default`.
     private func drawnOnHomeScreen(_ document: WidgetDocument) -> [WidgetFamilyName] {
-        let left = WidgetFamilyName.homeScreen.contains { document.families[$0] == nil }
+        let left = WidgetFamilyName.homeScreen.contains { $0 != .systemExtraLarge && document.families[$0] == nil }
         return WidgetFamilyName.homeScreen + (left ? [.default] : [])
     }
 

@@ -211,6 +211,14 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertTrue(there.text.contains("advice: layout: systemSmall: the tree needs") && there.text.contains("advice: layout: accessoryInline: "), there.text)
         XCTAssertEqual(there.text, here.text)
         XCTAssertEqual(hub.notes(slot: "demo"), store.notes(slot: "demo"))
+        // An extra-large tree, an iPad's, is kept by both and checked by the phone at an iPad's size.
+        let wide = #"{"families": {"systemExtraLarge": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 400}]}}}"#
+        let hubs = await edits.set("wide", wide) { @Sendable _ in .ok }
+        XCTAssertTrue(hubs.text.contains("advice: layout: systemExtraLarge: at the smallest iPad's size, the tree needs"), hubs.text)
+        XCTAssertNotNil(hub.read(slot: "wide")?.document.families[.systemExtraLarge])
+        let phones = await phone.run(["set", "wide", wide])
+        XCTAssertEqual(hubs.text, phones.text)
+        XCTAssertNotNil(store.read(slot: "wide")?.document.families[.systemExtraLarge])
     }
 
     func testRunActionUncheckedWithoutHome() async throws {

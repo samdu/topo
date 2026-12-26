@@ -133,8 +133,12 @@ final class WidgetFitTests: XCTestCase {
         let small = CGSize(width: 158, height: 158), large = CGSize(width: 170, height: 170), day: TimeInterval = 24 * 60 * 60
         XCTAssertEqual(store.drawnSizes(now: now, placed: []), [:])
         SurfaceProvider.keepSize(small, family: .systemSmall, inGallery: true, store: store, now: now)
-        SurfaceProvider.keepSize(CGSize(width: 700, height: 340), family: .systemExtraLarge, inGallery: false, store: store, now: now)
         XCTAssertEqual(store.drawnSizes(now: now, placed: []), [:])
+        // The extra large is a family of its own, never a size of the large's.
+        let wide = CGSize(width: 795, height: 378.5)
+        let pad = SurfaceStore(folder: folder.appendingPathComponent("pad"))
+        SurfaceProvider.keepSize(wide, family: .systemExtraLarge, inGallery: false, store: pad, now: now)
+        XCTAssertEqual(pad.drawnSizes(now: now, placed: []), [.systemExtraLarge: [wide]])
         SurfaceProvider.keepSize(large, family: .systemSmall, inGallery: false, store: store, now: now)
         SurfaceProvider.keepSize(small, family: .systemSmall, inGallery: false, store: store, now: now)
         XCTAssertEqual(store.drawnSizes(now: now, placed: []), [.systemSmall: [small, large]])
@@ -150,6 +154,58 @@ final class WidgetFitTests: XCTestCase {
         // They are in the slots' folder, and go with it at a sign-out.
         try store.removeEverything()
         XCTAssertEqual(store.drawnSizes(now: now, placed: []), [:], "a sign-out left the sizes")
+    }
+
+    /// An iPhone draws no extra-large widget, so it lays out a tree written for one at the smallest
+    /// iPad's size and says so, and says nothing of a default that only an iPad would draw there; an
+    /// iPad lays both out at its own screen's. Mutants: the extra large left out on an iPhone, or
+    /// laid out for every default there; the iPad's screen not read; the size not said.
+    func testTheExtraLargeIsLaidOutForAnIPad() async throws {
+        func tiles(_ json: String, on phone: WidgetPreview.Phone) throws -> [PreviewSheet.Tile] {
+            WidgetPreview.tiles(try document(json), slot: "fit", at: now, on: phone, appearance: .light, images: { _ in nil }).tiles
+        }
+        func lines(_ json: String, on phone: WidgetPreview.Phone) async throws -> [String] {
+            let found = await WidgetFit.check(try document(json), slot: "fit", at: now, on: phone, images: { _ in nil })
+            return try XCTUnwrap(found).advice
+        }
+        func pad(_ width: CGFloat, _ height: CGFloat) -> WidgetPreview.Phone {
+            WidgetPreview.Phone(screen: CGSize(width: width, height: height), typeSize: .large, isPad: true)
+        }
+        // 290 points of the 273.5 inside the smallest iPad's margins, and of a 13-inch one's 346.5.
+        let own = #"{"families": {"systemExtraLarge": {"kind": "vstack", "children": [\#(Self.bar(290))]}}}"#
+        let onPhone = try await lines(own, on: .reference)
+        XCTAssertEqual(onPhone.count, 1, onPhone.joined(separator: "\n"))
+        XCTAssertTrue(onPhone.first?.hasPrefix("layout: systemExtraLarge: at the smallest iPad's size, the tree needs 603×290 pt and has 603×274 pt") == true,
+                      onPhone.joined(separator: "\n"))
+        same(try await lines(own, on: pad(1366, 1024)), [], "a tree that fits this iPad was said not to")
+        let drawn = try tiles(own, on: .reference)
+        XCTAssertEqual(drawn.map(\.surface), ["systemExtraLarge"])
+        XCTAssertEqual(drawn.first?.size, CGSize(width: 634.5, height: 305.5))
+        XCTAssertTrue(drawn.first?.approximate.contains { $0.contains("the smallest iPad's") } == true, "\(drawn.first?.approximate ?? [])")
+
+        let shared = #"{"families": {"default": {"kind": "vstack", "children": [\#(Self.bar(360))]}}}"#
+        same(said(try await lines(shared, on: .reference), .systemExtraLarge), [], "an iPhone spoke of a widget it does not draw")
+        XCTAssertFalse(try tiles(shared, on: .reference).contains { $0.surface == "systemExtraLarge" })
+        let onPad = said(try await lines(shared, on: pad(1024, 1366)), .systemExtraLarge)
+        XCTAssertEqual(onPad.count, 1, onPad.joined(separator: "\n"))
+        XCTAssertTrue(onPad.first?.contains("and has 763×347 pt") == true && onPad.first?.contains("smallest iPad") == false, onPad.joined(separator: "\n"))
+
+        // A listed iPad's size is Apple's; one the table does not list takes the row below it, said so.
+        for (phone, size, estimated) in [(pad(1024, 1366), CGSize(width: 795, height: 378.5), false), (pad(834, 1210), CGSize(width: 715.5, height: 342), true)] {
+            let tile = try XCTUnwrap(try tiles(shared, on: phone).first { $0.surface == "systemExtraLarge" })
+            XCTAssertEqual(tile.size, size)
+            XCTAssertEqual(tile.approximate.contains { $0.contains("does not list this iPad") }, estimated, "\(tile.approximate)")
+        }
+        // An iPad whose screen was never read takes the smallest, and is not said to be unlisted.
+        let unread = try XCTUnwrap(try tiles(shared, on: pad(0, 0)).first { $0.surface == "systemExtraLarge" })
+        XCTAssertEqual(unread.size, CGSize(width: 634.5, height: 305.5))
+        XCTAssertTrue(unread.approximate.contains { $0.contains("has not been read yet") }, "\(unread.approximate)")
+        XCTAssertFalse(unread.approximate.contains { $0.contains("does not list this iPad") }, "\(unread.approximate)")
+        // One placed there is laid out at the size WidgetKit draws it at.
+        let placed = pad(834, 1210).drawing([.systemExtraLarge: [CGSize(width: 700, height: 330)]])
+        let kept = try XCTUnwrap(try tiles(shared, on: placed).first { $0.surface == "systemExtraLarge" })
+        XCTAssertEqual(kept.size, CGSize(width: 700, height: 330))
+        XCTAssertTrue(kept.notes.contains("the size this iPad draws it at"), "\(kept.notes)")
     }
 
     /// A widget's words are laid out at the phone's text size. Mutant: the frame's text size left
@@ -386,11 +442,12 @@ final class WidgetFitTests: XCTestCase {
           {"kind": "text", "text": "London", "clock": "Europe/London", "format": "HH:mm"},
           {"kind": "text", "text": "A sentence far too long to sit on one line of a widget", "lines": 1}]}}}
         """#)
-        var documents = try WidgetPreview.referenceFamilies.map { try WidgetSnapshotTests.fixture($0.family) }
+        let families = WidgetPreview.families(on: WidgetPreview.Phone.reference)
+        var documents = try families.map { try WidgetSnapshotTests.fixture($0.family) }
         documents.append(baseline)
         let images: (String) -> Data? = { $0 == "photo" ? WidgetSnapshotTests.photo : nil }
         for document in documents {
-            for (family, size, _) in WidgetPreview.referenceFamilies {
+            for (family, size, _) in families {
                 guard let surface = SurfaceProvider.surface(document: document, slot: "fit", family: family, at: now, images: images) else { continue }
                 let recorder = WidgetFitRecorder()
                 let probed = WidgetFitRoot(recorder: recorder) { SurfacePresentation(surface: surface) }.environment(\.widgetFit, recorder)

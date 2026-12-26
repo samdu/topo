@@ -571,6 +571,10 @@ struct WidgetSlotEdits: Sendable {
     which slot a placed widget shows; one with none picked shows the default.
     Families: \(WidgetFamilyName.allCases.filter { $0 != .accessoryCorner }.map(\.rawValue).joined(separator: ", ")).
     A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
+    systemExtraLarge is an iPad's alone, wide and short: 634.5×305.5 points on the smallest iPad, 860×412 on the largest.
+    Without its own tree it draws "default", never systemLarge's. An iPad previews it and checks its layout at its own size;
+    an iPhone only when the document gives it a tree, at the smallest iPad's size, which the caption or the advice says.
+    An iPad draws slots only while it is the device signed in to Claude; any other iPad's widgets ask to sign in.
     Lock-screen families (the accessory ones) show on a locked phone.
     "private": true on a text, glyph, image, gauge, progress, shape, chart or stack marks its value the person's:
     where the system redacts a locked phone's widgets, which the person's settings decide (Allow Access When

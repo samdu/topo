@@ -14,6 +14,7 @@ final class TopoWidgetUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// An iPhone's families: the extra large, an iPad's, is wider than the screen this runs on.
     static let families = ["systemSmall", "systemMedium", "systemLarge",
                            "accessoryCircular", "accessoryRectangular", "accessoryInline"]
 

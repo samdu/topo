@@ -111,7 +111,7 @@ final class WidgetDocumentTests: XCTestCase {
     /// are said nothing of.
     func testAPrivateMarkOnAHomeScreenFamilyIsAdvisedOn() throws {
         let marked = #"{"kind": "text", "text": "72 bpm", "private": true}"#
-        for family in ["systemSmall", "systemMedium", "systemLarge"] {
+        for family in ["systemSmall", "systemMedium", "systemLarge", "systemExtraLarge"] {
             let reading = read(marked, family: family)
             XCTAssertEqual(reading.notes, [])
             XCTAssertEqual(reading.advice, ["families.\(family) marks a value private, and draws on the Home Screen, where it is redacted only where the system draws that family locked, by the person's settings"])
@@ -122,7 +122,18 @@ final class WidgetDocumentTests: XCTestCase {
         }
         XCTAssertEqual(read(marked, family: "default").advice.count, 1, "default draws on the Home Screen families left out")
         let covered = WidgetDocument.read(#"{"version": 1, "families": {"default": \#(marked), "systemSmall": {"kind": "divider"}, "systemMedium": {"kind": "divider"}, "systemLarge": {"kind": "divider"}}}"#)
-        XCTAssertEqual(covered.advice, [], "default drawn on no Home Screen family")
+        XCTAssertEqual(covered.advice, [], "default drawn on no Home Screen family of an iPhone's")
+    }
+
+    /// The extra large with no tree of its own draws `default`, and nothing where there is none:
+    /// never `systemLarge`'s. Mutant: `tree(for:)` falling back to the large.
+    func testTheExtraLargeNeverDrawsTheLarge() {
+        let large = read(#"{"kind": "text", "text": "large"}"#, family: "systemLarge").document
+        XCTAssertNil(large.tree(for: .systemExtraLarge))
+        XCTAssertNil(large.tree(for: .systemExtraLarge, at: Date()))
+        let both = WidgetDocument.read(#"{"families": {"default": {"kind": "divider"}, "systemLarge": {"kind": "spacer"}}}"#).document
+        XCTAssertEqual(both.tree(for: .systemExtraLarge), .divider)
+        XCTAssertEqual(both.tree(for: .systemExtraLarge, at: Date()), .divider)
     }
 
     // MARK: The hero (#1074)

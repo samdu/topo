@@ -378,7 +378,8 @@ extension WidgetFamilyName {
         switch family {
         case .systemSmall: self = .systemSmall
         case .systemMedium: self = .systemMedium
-        case .systemLarge, .systemExtraLarge: self = .systemLarge
+        case .systemLarge: self = .systemLarge
+        case .systemExtraLarge: self = .systemExtraLarge
         case .accessoryCircular: self = .accessoryCircular
         case .accessoryRectangular: self = .accessoryRectangular
         case .accessoryInline: self = .accessoryInline

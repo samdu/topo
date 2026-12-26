@@ -64,11 +64,11 @@ struct SurfaceProvider: AppIntentTimelineProvider {
     #if os(iOS)
     /// Keeps the size WidgetKit draws a placed widget at, for the app to lay documents out at
     /// (`SurfaceStore.keepSize`): Apple's table lists no phone newer than itself. The gallery's
-    /// size is not a placed widget's, and the extra large has no family of its own here. A size
-    /// that cannot be written is told again at the next timeline.
+    /// size is not a placed widget's. A size that cannot be written is told again at the next
+    /// timeline.
     static func keepSize(_ size: CGSize, family: WidgetFamily, inGallery: Bool, store: SurfaceStore? = SurfaceStore.shared(), now: Date = Date()) {
         let name = WidgetFamilyName(family)
-        guard !inGallery, family != .systemExtraLarge, name != .default else { return }
+        guard !inGallery, name != .default else { return }
         _ = try? store?.keepSize(size, family: name, now: now)
     }
 

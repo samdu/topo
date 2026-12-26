@@ -31,8 +31,9 @@ final class WidgetPreviewTests: XCTestCase {
     private var onRendered: @MainActor () -> Void = {}
 
     static let canvas = PreviewSheet.Canvas(column: 400, maxHeight: 320, scale: 1)
-    /// How many pictures a document that fills every family makes: the phone's families and the watch's.
-    static let every = SurfacePresentation.families.count + WatchPreview.families.count
+    /// How many pictures an iPhone makes of a document whose `default` fills every family: its own
+    /// families, the extra large only where the document gives it a tree, and the watch's.
+    static let every = phoneFamilies.count + WatchPreview.families.count
 
     override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("widget-preview-\(UUID().uuidString)")
@@ -74,6 +75,9 @@ final class WidgetPreviewTests: XCTestCase {
         let epoch = login.epoch
         return await ToolCall.$context.withValue(epoch) { await tool.run(arguments) }
     }
+
+    /// The families an iPhone previews of a document that gives the extra large no tree of its own.
+    static let phoneFamilies = SurfacePresentation.families.map(WidgetFamilyName.init).filter { $0 != .systemExtraLarge }
 
     private var pictures: [URL] {
         let folder = home.appendingPathComponent(PreviewFiles.folder)
@@ -221,7 +225,7 @@ final class WidgetPreviewTests: XCTestCase {
         XCTAssertTrue(reply.text.contains(WatchPreview.unchecked + "\n" + WatchPreview.noCorner + "\n"), reply.text)
         // The answer tells the mind to show the pictures, not only Read them.
         XCTAssertEqual(reply.text.split(separator: "\n").last.map(String.init), WidgetTool.showThem, reply.text)
-        for (line, family) in zip(lines, SurfacePresentation.families.map(WidgetFamilyName.init)) {
+        for (line, family) in zip(lines, Self.phoneFamilies) {
             XCTAssertTrue(line.contains("-demo-\(family.rawValue)-"), line)
             XCTAssertTrue(line.contains(family == .systemSmall ? "its own tree" : "the default's tree"), line)
         }

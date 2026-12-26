@@ -240,8 +240,8 @@ struct WidgetTool: Tool {
             return .refused(lines.joined(separator: "\n") + "\n")
         }
         let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
-        let missing = WidgetPreview.missingImages(document, at: now, images: images)
         let phone = await drawing(store)
+        let missing = WidgetPreview.missingImages(document, at: now, on: phone, images: images)
         let (drawn, unfilled, watched) = await MainActor.run { () -> (PreviewPictures, [WidgetFamilyName], Bool) in
             let appearance = named ?? appearance()
             let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone, appearance: appearance,
