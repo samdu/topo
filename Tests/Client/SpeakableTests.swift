@@ -197,8 +197,9 @@ final class SpeakableTests: XCTestCase {
 
     /// A bare run of five digits or more is a code, said a digit at a time in words, since Phonon
     /// reads one of five or six as a quantity. One that is part of something else is left as written: a quantity
-    /// with its commas, an amount, a decimal, a measure or a percentage, a name, an address, a path
-    /// or a date; and so are four digits or fewer.
+    /// with its commas, a decimal, a name, an address, a path or a date, and an amount, a measure or a
+    /// percentage of up to six digits; and so are four digits or fewer. A measure or an amount any
+    /// longer is given its commas, and a range that long is said with "to".
     func testABareRunOfFiveDigitsIsACode() {
         check([
             ("Your code is 482913.", "Your code is four eight two nine one three."),
@@ -242,6 +243,8 @@ final class SpeakableTests: XCTestCase {
             ("Take 5–10 minutes.", "Take 5–10 minutes."),
             ("It was 1990–2005.", "It was 1990–2005."),
             ("Order 12345–678–9.", "Order 12345–678–9."),
+            ("Order 12345–678.", "Order 12345–678."),
+            ("Serial 0012345–0012400.", "Serial 0012345–0012400."),
             ("It costs $12345678.50.", "It costs 12,345,678 dollars fifty."),
             ("It is 1987.", "It is 1987."),
             ("Run `echo 12345`.", "Run echo one two three four five."),

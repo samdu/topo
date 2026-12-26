@@ -54,7 +54,7 @@ final class PhononVoiceTests: XCTestCase {
     }
 
     /// A sentence whose call threw takes its instance with it: the next is made by one opened
-    /// afresh, after the failed one is gone, and a sentence that ends or is dropped keeps its own.
+    /// afresh, after the failed one is gone, and a sentence that ends keeps its own.
     func testAFailedSentencesInstanceIsLetGoAndTheNextOpensAnother() async throws {
         let log = SpeakLog(), opened = Opened()
         let engine = PhononVoiceEngine(open: { _ in
@@ -76,6 +76,23 @@ final class PhononVoiceTests: XCTestCase {
         XCTAssertEqual(log.events, ["open", "start first", "end first", "start bad", "end bad", "open",
                                     "start next", "end next", "start last", "end last"])
         XCTAssertEqual(opened.alive, [], "the failed instance was held while the next opened")
+    }
+
+    /// A sentence with nothing to say throws and keeps the instance: a reply that closes on an
+    /// emoji does not load the bundle again.
+    func testASentenceWithNothingToSayKeepsTheInstance() async throws {
+        let log = SpeakLog()
+        let engine = PhononVoiceEngine(open: { _ in
+            log.add("open")
+            return FakePhonon(log: log, chunks: 4, empty: ["🎉"])
+        })
+        try await engine.load(folder: folder, temperature: 0.3)
+        do {
+            for try await _ in try await engine.stream("🎉", temperature: 0.3) {}
+            XCTFail("the empty sentence ended as one that was made")
+        } catch is FakePhonon.NothingToSay {}
+        for try await _ in try await engine.stream("next", temperature: 0.3) {}
+        XCTAssertEqual(log.events, ["open", "start 🎉", "end 🎉", "start next", "end next"])
     }
 
     /// A sentence dropped mid-way stops making samples, and the engine is free for the next.
@@ -264,8 +281,18 @@ final class FakePhonon: PhononSpeaking, @unchecked Sendable {
     let log: SpeakLog
     let chunks: Int
     let fails: Set<String>
+    let empty: Set<String>
     struct Failure: Error {}
-    init(log: SpeakLog, chunks: Int, fails: Set<String> = []) { self.log = log; self.chunks = chunks; self.fails = fails }
+    /// The core's own words for a text with nothing in it to say.
+    struct NothingToSay: Error, CustomStringConvertible {
+        let description = "nothing to synthesize: the text is empty"
+    }
+    init(log: SpeakLog, chunks: Int, fails: Set<String> = [], empty: Set<String> = []) {
+        self.log = log
+        self.chunks = chunks
+        self.fails = fails
+        self.empty = empty
+    }
 
     func say(_ text: String, onAudio: @escaping @Sendable ([Float]) -> Void) async throws {
         log.start(text)
@@ -279,5 +306,6 @@ final class FakePhonon: PhononSpeaking, @unchecked Sendable {
         try? await Task.sleep(for: .milliseconds(5))
         log.end(text)
         if fails.contains(text) { throw Failure() }
+        if empty.contains(text) { throw NothingToSay() }
     }
 }

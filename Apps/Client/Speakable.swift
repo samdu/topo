@@ -47,10 +47,11 @@ import Foundation
 ///   measure, a quantity with commas, a name or a path is left as written, and so is a run of four
 ///   or fewer. A measure of seven digits or more is given its thousands' commas (`4,294,967,296 bytes`),
 ///   since Phonon spells a run that long out whatever follows it.
-/// - Two numbers joined by an en dash, either of five digits or more, are said with "to" between
-///   them (`12000–15000 steps`), since Phonon runs them together.
+/// - Two numbers joined by an en dash, the second the greater and either of five digits or more
+///   with no commas, are said with "to" between them (`12000–15000 steps`), since Phonon runs them
+///   together.
 /// - A phone number, as `NSDataDetector` finds one, is said first: a digit at a time in words,
-///   each group of it a pause, a leading `+` "plus", since Phonon reads four digits or more as a
+///   each group of it a pause, a leading `+` "plus", since Phonon reads four to six digits as a
 ///   quantity. Only the number a match opens with is said so; an extension the detector takes
 ///   with it is left as written, a number running into letters is left whole, two groups joined
 ///   by a hyphen alone (`555-0132`, `300-1200`, a range as often as not) are left to Phonon, and a
@@ -226,7 +227,7 @@ enum Speakable {
             let major = source.substring(with: match.range(at: 2))
             let digits = source.substring(with: match.range(at: 3))
             let minor = Int(digits) ?? 0
-            let majorSaid = "\(major.count >= 7 && !major.contains(",") ? grouped(major) : major) \(major == "1" ? unit.major.0 : unit.major.1)"
+            let majorSaid = "\(major.count >= 7 && !major.contains(",") && !major.hasPrefix("0") ? grouped(major) : major) \(major == "1" ? unit.major.0 : unit.major.1)"
             if major == "0" {
                 out += "\(minor) \(minor == 1 ? unit.minor.0 : unit.minor.1)"
             } else if minor == 0 {
@@ -246,7 +247,7 @@ enum Speakable {
     /// Every phone number said as one: its digits one at a time as words, each run of them as
     /// written a group with a pause after it (a comma), and a leading `+` as "plus" —
     /// "+44 20 7946 0958" is "plus four four, two zero, seven nine four six, zero nine five eight".
-    /// Phonon reads a run of four or more digits as a quantity ("482 thousand 913"), and digits
+    /// Phonon reads a run of four to six digits as a quantity ("482 thousand 913"), and digits
     /// written apart each with a pause of its own, which loses the grouping; written as words,
     /// it reads them as a person reads a number out. What of a match is said so is `phoneNumber`'s
     /// to judge: the number it opens with, and nothing the detector takes beyond it.
@@ -300,15 +301,19 @@ enum Speakable {
         return ((head > 0 ? [run.prefix(head)] : []) + groups).joined(separator: ",")
     }
 
-    /// Two numbers joined by an en dash, either of them five digits or more with no commas.
+    /// Two numbers joined by an en dash, either of them five digits or more, neither with commas or
+    /// a leading zero, and no unit against the second.
     private static let longRange = try! NSRegularExpression(
-        pattern: #"(?<![\w.,/:@#=?&\-–—])(?=[0-9]*–?[0-9]{5})[0-9]+–[0-9]+(?![\w\-–—]|[.,/:][0-9])"#)
+        pattern: #"(?<![\w.,/:@#=?&\-–—])(?=[0-9]*–?[0-9]{5})[1-9][0-9]*–[1-9][0-9]*(?![\w\-–—]|[.,/:][0-9])"#)
 
-    /// Such a range said as one, "12000 to 15000 steps": Phonon runs its two numbers together. A
+    /// Such a range said as one, "12000 to 15000 steps": Phonon runs its two numbers together. One
+    /// whose second number is not the greater is no range, and is left as written. A
     /// number of seven digits or more in it is given its commas, as a measure of that length is.
     static func ranges(_ text: String) -> String {
         replacing(longRange, in: text) { range in
-            range.split(separator: "–").map { $0.count >= 7 ? grouped(String($0)) : String($0) }.joined(separator: " to ")
+            let ends = range.split(separator: "–")
+            guard let from = Int(ends[0]), let to = Int(ends[1]), from < to else { return range }
+            return ends.map { $0.count >= 7 ? grouped(String($0)) : String($0) }.joined(separator: " to ")
         }
     }
 
@@ -375,8 +380,8 @@ enum Speakable {
         spelledNumbers.indices.contains(number) ? spelledNumbers[number] : String(number)
     }
 
-    /// Bare text: every path and file name in it read aloud, every phone number, code and amount
-    /// with a minor part said as a person says one, and nothing else touched.
+    /// Bare text: every path and file name in it read aloud, every phone number, code, long measure,
+    /// long range and amount with a minor part said as a person says one, and nothing else touched.
     private static func bare(_ text: String) -> String {
         let text = amounts(ranges(codes(phoneNumbers(text))))
         let source = text as NSString
