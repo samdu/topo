@@ -304,7 +304,9 @@ protocol PhononSpeaking: AnyObject, Sendable {
 /// again, for a new temperature, only between sentences. Phonon takes its temperature from the
 /// bundle's `bundle.json` when it loads, and Topo sets it there alone: a change is written into
 /// the store's copy and the bundle loaded again before the next sentence, about a quarter of a
-/// second warm, once, after the setting moved.
+/// second warm, once, after the setting moved. An instance whose call threw is let go as well, and
+/// the next sentence loads the bundle afresh: after a decode that failed, Phonon 0.10 speaks each
+/// later sentence with the end of the one before it in front, or never returns from one.
 actor PhononVoiceEngine: VoiceEngine {
     #if canImport(PhononTTS)
     static let shared = PhononVoiceEngine(open: { folder in
@@ -371,6 +373,7 @@ actor PhononVoiceEngine: VoiceEngine {
                     }
                     continuation.finish()
                 } catch {
+                    await self.drop()
                     continuation.finish(throwing: error)
                 }
                 await self.release()
@@ -381,6 +384,13 @@ actor PhononVoiceEngine: VoiceEngine {
             release()
             throw error
         }
+    }
+
+    /// Lets go of an instance whose call threw, so the next sentence, which finds no temperature
+    /// loaded, loads the bundle again. Called while its sentence still holds the engine.
+    private func drop() {
+        phonon = nil
+        temperature = nil
     }
 
     /// Whether a sentence holds the engine: from its ask, through a reload, to its producer's end.

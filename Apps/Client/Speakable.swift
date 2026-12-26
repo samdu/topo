@@ -47,6 +47,8 @@ import Foundation
 ///   measure, a quantity with commas, a name or a path is left as written, and so is a run of four
 ///   or fewer. A measure of seven digits or more is given its thousands' commas (`4,294,967,296 bytes`),
 ///   since Phonon spells a run that long out whatever follows it.
+/// - Two numbers joined by an en dash, either of five digits or more, are said with "to" between
+///   them (`12000–15000 steps`), since Phonon runs them together.
 /// - A phone number, as `NSDataDetector` finds one, is said first: a digit at a time in words,
 ///   each group of it a pause, a leading `+` "plus", since Phonon reads four digits or more as a
 ///   quantity. Only the number a match opens with is said so; an extension the detector takes
@@ -224,7 +226,7 @@ enum Speakable {
             let major = source.substring(with: match.range(at: 2))
             let digits = source.substring(with: match.range(at: 3))
             let minor = Int(digits) ?? 0
-            let majorSaid = "\(major) \(major == "1" ? unit.major.0 : unit.major.1)"
+            let majorSaid = "\(major.count >= 7 && !major.contains(",") ? grouped(major) : major) \(major == "1" ? unit.major.0 : unit.major.1)"
             if major == "0" {
                 out += "\(minor) \(minor == 1 ? unit.minor.0 : unit.minor.1)"
             } else if minor == 0 {
@@ -270,14 +272,14 @@ enum Speakable {
     /// (`words`), so there the unit is one on the number's line. Four digits or fewer are a year
     /// or a quantity.
     private static let code = try! NSRegularExpression(
-        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[0-9]{5,}(?![\w]|\s*%|[.,/:\-–—]\S|\s*(?i:\#(units))\b|\s*°)"#)
+        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[0-9]{5,}(?![\w]|\s*%|[.,/:\-–—]\S|\s*(?i:\#(measureUnits))\b|\s*°)"#)
 
     /// The units and counts a number before them is a measure of.
-    private static let units = "km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?"
+    private static let measureUnits = "km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?"
 
     /// A measure of seven digits or more, written without commas: a run `code` leaves for its unit.
     private static let longMeasure = try! NSRegularExpression(
-        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[1-9][0-9]{6,}(?=\s*%|\s*(?i:\#(units))\b|\s*°)"#)
+        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[1-9][0-9]{6,}(?=\s*%|\s*(?i:\#(measureUnits))\b|\s*°)"#)
 
     /// Every bare run of five digits or more said a digit at a time, as words ("four eight two
     /// nine one three"): Phonon reads one of five or six as a quantity ("482 thousand 913"). Phone
@@ -287,9 +289,26 @@ enum Speakable {
         replacing(longMeasure, in: replacing(code, in: text) { run in
             run.compactMap { $0.wholeNumberValue.map { digitWords[$0] } }.joined(separator: " ")
         }) { run in
-            let head = run.count % 3
-            let groups = stride(from: head, to: run.count, by: 3).map { run.dropFirst($0).prefix(3) }
-            return ((head > 0 ? [run.prefix(head)] : []) + groups).joined(separator: ",")
+            grouped(run)
+        }
+    }
+
+    /// A run of digits with its thousands' commas.
+    private static func grouped(_ run: String) -> String {
+        let head = run.count % 3
+        let groups = stride(from: head, to: run.count, by: 3).map { run.dropFirst($0).prefix(3) }
+        return ((head > 0 ? [run.prefix(head)] : []) + groups).joined(separator: ",")
+    }
+
+    /// Two numbers joined by an en dash, either of them five digits or more with no commas.
+    private static let longRange = try! NSRegularExpression(
+        pattern: #"(?<![\w.,/:@#=?&\-–—])(?=[0-9]*–?[0-9]{5})[0-9]+–[0-9]+(?![\w\-–—]|[.,/:][0-9])"#)
+
+    /// Such a range said as one, "12000 to 15000 steps": Phonon runs its two numbers together. A
+    /// number of seven digits or more in it is given its commas, as a measure of that length is.
+    static func ranges(_ text: String) -> String {
+        replacing(longRange, in: text) { range in
+            range.split(separator: "–").map { $0.count >= 7 ? grouped(String($0)) : String($0) }.joined(separator: " to ")
         }
     }
 
@@ -359,7 +378,7 @@ enum Speakable {
     /// Bare text: every path and file name in it read aloud, every phone number, code and amount
     /// with a minor part said as a person says one, and nothing else touched.
     private static func bare(_ text: String) -> String {
-        let text = amounts(codes(phoneNumbers(text)))
+        let text = amounts(ranges(codes(phoneNumbers(text))))
         let source = text as NSString
         var out = ""
         var last = 0
