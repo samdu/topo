@@ -120,7 +120,7 @@ final class HubActivityToolTests: XCTestCase {
         XCTAssertTrue(after.text.contains("nothing follows it"), after.text)
     }
 
-    /// A start, a preview and the listing are the phone's to do. Mutant: a preview's form not passed on.
+    /// A start, a preview, the listing and the taps are the phone's to do. Mutant: a preview's form not passed on.
     func testAStartAPreviewAndTheListingAreCalls() async throws {
         let start = await tool().run(["start", "job", "{}"])
         XCTAssertEqual(start.text, "phone: activity start job {}\n")
@@ -131,7 +131,18 @@ final class HubActivityToolTests: XCTestCase {
         }
         let list = await tool().run([])
         XCTAssertEqual(list.text, "phone: activity\n")
+        let taps = await tool().run(["taps", "job"])
+        XCTAssertEqual(taps.text, "phone: activity taps job\n")
         let all = try await database.records(ofType: RemoteCall.recordType)
         XCTAssertTrue(all.isEmpty)
+    }
+
+    /// Mutant: the hub's reading of a document losing the button the phone would keep.
+    func testAPostedUpdateCarriesItsButton() async throws {
+        let json = #"{"families":{"lockScreen":{"action":{"kind":"turn","say":"poured"},"id":"go","kind":"button","label":"Go"}}}"#
+        let reply = await tool().run(["update", id, json])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let post = try await waiting()
+        XCTAssertEqual(post?.ask, .update(json: json))
     }
 }

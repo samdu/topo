@@ -5,9 +5,9 @@ import Foundation
 import TopoCore
 import TopoTools
 
-/// `topo activity` on the hub (`docs/widgets.md`, *From the hub*). A start, a preview and the
-/// listing are calls to the phone, which alone can do them; a preview's pictures come back as
-/// `HubPreviews` places them. An update and an end are posts (`ActivityPost`):
+/// `topo activity` on the hub (`docs/widgets.md`, *From the hub*). A start, a preview, the
+/// listing and the taps are calls to the phone, which alone can do them; a preview's pictures come
+/// back as `HubPreviews` places them. An update and an end are posts (`ActivityPost`):
 /// judged here by the phone's own reader, saved for the phone, and applied when iOS next wakes Topo
 /// there, so they need no phone awake and raise no alert.
 struct HubActivityTool: Tool {
@@ -35,7 +35,8 @@ struct HubActivityTool: Tool {
         topo activity update ID JSON             new content: what the document carries replaces, the rest stands
         topo activity end ID [--dismiss now|default|DATE] [JSON]
                                                  end one, with a last document if given
-        topo activity example                    a tracker and a countdown: the quickest way to the shape
+        topo activity taps [SLOT]                the last taps on an activity's buttons (asks the phone)
+        topo activity example                    a tracker, a countdown and a button: the quickest way to the shape
 
         An update and an end are saved to iCloud, and the phone applies them when iOS wakes Topo, locked or not.
         The answer is the phone's when it comes within \(Int(wait)) s, and otherwise says it is saved. iOS
@@ -45,6 +46,8 @@ struct HubActivityTool: Tool {
         For news the person must have, send topo notify too.
         An update over one the phone has not taken yet joins it; nothing follows an end it has
         not taken yet. An end is posted whatever its document: one that cannot be drawn is left out, with a note.
+        A button is tapped on the phone and runs there, on the phone's own topo: a turn it sends is a message like
+        any other, and a run names what topo --device iphone help lists.
         An activity started with a "poll" needs no update from you: while this Mac runs the mind it fetches the
         source every \(Int(ActivityWatcher.interval.components.seconds)) s and posts what changes, and its end, by the same rules. The source must answer this Mac.
         For the document itself: topo --device iphone help activity.
@@ -53,7 +56,7 @@ struct HubActivityTool: Tool {
 
     func run(_ arguments: [String]) async -> ToolReply {
         switch (arguments.first, arguments.count) {
-        case (nil, _), ("start", 3), ("preview", 3), ("preview", 5):
+        case (nil, _), ("start", 3), ("preview", 3), ("preview", 5), ("taps", 1...2):
             return await phone(["activity"] + arguments)
         case ("example", 1):
             return .ok(ActivityExamples.text(now: now()) + "\n")
@@ -89,7 +92,7 @@ struct HubActivityTool: Tool {
             case .document(let json, let notes): return await post(.end(dismiss: dismiss, json: json), for: arguments[1], notes: notes)
             }
         default:
-            return .usage("topo: activity takes nothing, start, preview, update, end or example\n\n\(usage)\n")
+            return .usage("topo: activity takes nothing, start, preview, update, end, taps or example\n\n\(usage)\n")
         }
     }
 

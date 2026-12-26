@@ -196,7 +196,8 @@ struct WidgetCueIntent: AppIntent {
         self.turningOn = turningOn
     }
 
-    /// The cue this tap records: which control, at which revision, and never words.
+    /// The cue this tap records: which control, at which revision, and never words:
+    /// an activity's are the store's to read (`SurfaceStore.recordCue`).
     func cue(nonce: String = UUID().uuidString, at time: Date = Date()) -> SurfaceStore.Cue {
         SurfaceStore.Cue(nonce: nonce, slot: slot, id: control, revision: revision, turningOn: turningOn, time: time)
     }

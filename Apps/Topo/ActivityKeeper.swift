@@ -240,6 +240,24 @@ final class ActivityKeeper {
         return await host.end(id, state, dismissal: dismissal)
     }
 
+    /// Draws the failure mark on the buttons of the activity running in `slot` whose last tap failed
+    /// (`failed`, asked for the revision its buttons are at) and takes it off the rest. Its stale
+    /// date stands, since a tap brings nothing newer to draw. `ActivityPayload.fit` kept room for
+    /// every mark when it took the state.
+    func mark(slot: String, failed: (Int) -> Set<String>) async {
+        let epoch = login.epoch
+        for id in host.running().filter({ $0.attributes.slot == slot && !$0.ended }).map(\.id) {
+            await changing(id) { record in
+                guard epoch.isCurrent, let revision = record.state.revision else { return }
+                var state = record.state
+                let marked = failed(revision).sorted()
+                state.failed = marked.isEmpty ? nil : marked
+                guard state != record.state else { return }
+                await host.update(id, ActivityNotice(state: state, stale: record.stale, relevance: state.relevance))
+            }
+        }
+    }
+
     private func enter() async {
         guard busy else {
             busy = true

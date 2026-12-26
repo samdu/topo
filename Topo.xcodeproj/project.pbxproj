@@ -40,6 +40,7 @@
 		095AA2E26A94E478E1E1679E /* MascotRoost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6904A480352F2D00E38BFD6F /* MascotRoost.swift */; };
 		096E17824B3DE752BA9DFFB9 /* TopoUserland in Frameworks */ = {isa = PBXBuildFile; productRef = 3F4F449C8FB0A054DAD1B18D /* TopoUserland */; };
 		0976D124684A18961E33D414 /* ModelHousekeeping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8754F62EDF1AAB55C1C79A7C /* ModelHousekeeping.swift */; };
+		09BD621E7B89DB2092ECE3A1 /* ActivityButtonTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BD18533ACE195576DA6A421 /* ActivityButtonTests.swift */; };
 		09D03775629325E5961A91C5 /* TopoControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90EBB1BE1833BA552EC766A5 /* TopoControls.swift */; };
 		0A67EE7A352872D7F853A84C /* Markdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FC9FFAAA4BD7ABBD9C126D5 /* Markdown.swift */; };
 		0AF9852A27FEE33A14C3615E /* RedactedTyping.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFF5FD1DDB45922916E4E049 /* RedactedTyping.swift */; };
@@ -81,6 +82,7 @@
 		16A6CB3B7DFA5DDDB54521C0 /* CountingDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB691F4A53012C9EAB76FB7B /* CountingDatabase.swift */; };
 		16E1B685E2863F728F88EA3C /* WidgetNodeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F578527FAA2BB3C84ACEA5 /* WidgetNodeView.swift */; };
 		1776CEEF400502ABC56A3C85 /* tracker.json in Resources */ = {isa = PBXBuildFile; fileRef = 2569135D91E0A1AC445611A0 /* tracker.json */; };
+		1932400EE2394A5B67E04843 /* CountingTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17202C9C64A31698FC107F5F /* CountingTool.swift */; };
 		19A62A893D0B7D987CE76127 /* ChatPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA5AD67E0C708EB43AEB33FA /* ChatPreviews.swift */; };
 		19FE7B41489AD4F9301A5FB3 /* MascotView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 333D38923B458890391C4F4C /* MascotView.swift */; };
 		1A0B641FE35F787F0831F447 /* PhononVoiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02F3535C220E9BCA0166F365 /* PhononVoiceTests.swift */; };
@@ -1062,6 +1064,7 @@
 		13B1C43B8F1C775A87CD4F70 /* ContactsTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsTool.swift; sourceTree = "<group>"; };
 		13ECC73FF9E6B054343D56C5 /* TopoWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TopoWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		168BFCB3EC9C31AD43D68959 /* NextTurn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextTurn.swift; sourceTree = "<group>"; };
+		17202C9C64A31698FC107F5F /* CountingTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CountingTool.swift; sourceTree = "<group>"; };
 		175EA8671E9C84024DDB99D4 /* VoiceInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInput.swift; sourceTree = "<group>"; };
 		17DE2B33A2255E112B603120 /* DraftTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DraftTests.swift; sourceTree = "<group>"; };
 		182C93B186B35E485CEC75D3 /* GuestPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestPolicyTests.swift; sourceTree = "<group>"; };
@@ -1327,6 +1330,7 @@
 		9A157CDB225E83113D566E6A /* MusicToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicToolTests.swift; sourceTree = "<group>"; };
 		9B7CF6CF5796598AF8B0437D /* WidgetDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetDocument.swift; sourceTree = "<group>"; };
 		9B8C93F154A9636985BC8036 /* SigningOut.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SigningOut.swift; sourceTree = "<group>"; };
+		9BD18533ACE195576DA6A421 /* ActivityButtonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityButtonTests.swift; sourceTree = "<group>"; };
 		9BFD3E05B6F844512DA16A9C /* ControlActionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlActionTests.swift; sourceTree = "<group>"; };
 		9C4CE4B0D0C15774A8A60784 /* GuestSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestSessionTests.swift; sourceTree = "<group>"; };
 		9C955455A14DE2782BF21F17 /* GuestSleepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestSleepTests.swift; sourceTree = "<group>"; };
@@ -2179,6 +2183,7 @@
 			isa = PBXGroup;
 			children = (
 				F04F34134797AF495560EC43 /* AcknowledgementsTests.swift */,
+				9BD18533ACE195576DA6A421 /* ActivityButtonTests.swift */,
 				58F7E9A81BD1A92E931F7BEF /* ActivityDocumentTests.swift */,
 				036F2F6BC0F954DF2E0DB34D /* ActivityFakes.swift */,
 				32B6B8A430213F1BC18FBD60 /* ActivityKeeperTests.swift */,
@@ -2206,6 +2211,7 @@
 				D431E5424FB548AF6DBE3713 /* ControlToolTests.swift */,
 				C02B77D63992C1352B785E60 /* ConversationTests.swift */,
 				CB691F4A53012C9EAB76FB7B /* CountingDatabase.swift */,
+				17202C9C64A31698FC107F5F /* CountingTool.swift */,
 				F3D543E552C5A46713503953 /* DebugRunTests.swift */,
 				CCDC74A1818899420B9F821E /* DeviceIdentityTests.swift */,
 				4768AAF3DF2F75692350C8E5 /* DictationTests.swift */,
@@ -3680,6 +3686,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B85F465A6134FCAAB2335DBF /* AcknowledgementsTests.swift in Sources */,
+				09BD621E7B89DB2092ECE3A1 /* ActivityButtonTests.swift in Sources */,
 				25D0AD52663088082F9A8518 /* ActivityDocumentTests.swift in Sources */,
 				49678793151C98590A604A5B /* ActivityFakes.swift in Sources */,
 				669AB84BADAA72DF1DFA4564 /* ActivityKeeperTests.swift in Sources */,
@@ -3707,6 +3714,7 @@
 				E24A9C95DA4BA49B0D069F99 /* ControlToolTests.swift in Sources */,
 				DE50DA7595CADE6E2509CC8C /* ConversationTests.swift in Sources */,
 				16A6CB3B7DFA5DDDB54521C0 /* CountingDatabase.swift in Sources */,
+				1932400EE2394A5B67E04843 /* CountingTool.swift in Sources */,
 				EE1815E88BB3116D66FAEB4D /* DebugRunTests.swift in Sources */,
 				A10FFE217C7B37F36B501F07 /* DeviceIdentityTests.swift in Sources */,
 				A9A69DD1D01C6C803CF034C8 /* DictationTests.swift in Sources */,

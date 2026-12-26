@@ -21,6 +21,7 @@ final class ActivityWakesTests: XCTestCase {
     private var made: [ActivityWakes] = []
     private let budget = FakeInstant()
     private let suite = "ActivityWakesTests"
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("activity-wakes-\(UUID().uuidString)")
     private let hub = DeviceID("mac-test")
 
     override func setUp() async throws {
@@ -35,7 +36,11 @@ final class ActivityWakesTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
     }
 
-    override func tearDown() async throws { made = []; defaults.removePersistentDomain(forName: suite) }
+    override func tearDown() async throws {
+        made = []
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: folder)
+    }
 
     /// A keeper whose source answers with `answers`, and an activity polled from it.
     private func polled(_ answers: [String?], updated: Double = 1_793_580_060) throws -> (id: String, fetcher: FakeTrackerFetcher) {
@@ -53,7 +58,8 @@ final class ActivityWakesTests: XCTestCase {
         let wakes = ActivityWakes(keeper: keeper, login: login, defaults: defaults, now: { [clock] in clock!.date },
                                   instant: { [budget] in budget.now }, signedIn: { [unowned self] in signedIn })
         let tool = ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: FakeTrackerFetcher([]),
-                                now: { [clock] in clock!.date }, canvas: { .chat(screenWidth: 393, scale: 1) })
+                                now: { [clock] in clock!.date }, store: { [folder] in SurfaceStore(folder: folder) },
+                                canvas: { .chat(screenWidth: 393, scale: 1) })
         wakes.install(tools: ToolTable([tool]), database: store ?? database)
         made.append(wakes)
         return wakes
@@ -87,6 +93,17 @@ final class ActivityWakesTests: XCTestCase {
         try await post(.end(dismiss: "now", json: nil), for: id)
         await wakes.pass(via: "push")
         XCTAssertEqual(host.ends, [.end(id: id, state: nil, dismissal: .now)])
+    }
+
+    /// A button a hub posts is kept for its taps as the phone's own update keeps one.
+    func testAPostedButtonIsKeptForItsTaps() async throws {
+        let id = try started()
+        let wakes = wakes()
+        try await post(.update(json: #"{"families": {"lockScreen": {"kind": "button", "id": "go", "label": "Go", "action": {"kind": "turn", "say": "done"}}}}"#), for: id)
+        await wakes.pass(via: "push")
+        let kept = try XCTUnwrap(SurfaceStore(folder: folder).read(slot: ActivitySlot.stored("job"))?.document)
+        XCTAssertEqual(kept.controls["go"]?.action, .turn(say: "done"))
+        XCTAssertEqual(host.records[0].state.revision, kept.revision)
     }
 
     /// The refresh and the return to the screen are the scene's, which no suite can drive, so their

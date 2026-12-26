@@ -26,13 +26,16 @@ enum ActivityExamples {
             {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 28, "colour": "primary"},
             {"kind": "vstack", "alignment": "leading", "children": [
               {"kind": "text", "text": "Tea", "style": "headline"},
-              {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "title2", "design": "rounded"}]}]},
-          "islandExpanded": {"kind": "text", "text": "Tea", "date": "\(soon)", "dateStyle": "timer", "style": "title3"},
+              {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "title2", "design": "rounded"}]},
+            {"kind": "button", "id": "poured", "label": "Poured", "action": {"kind": "turn", "say": "the tea is poured"}}]},
+          "islandExpanded": {"kind": "hstack", "children": [
+            {"kind": "text", "text": "Tea", "date": "\(soon)", "dateStyle": "timer", "style": "title3"},
+            {"kind": "button", "id": "poured", "label": "Poured", "action": {"kind": "turn", "say": "the tea is poured"}}]},
           "islandCompactLeading": {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 14, "colour": "primary"},
           "islandCompactTrailing": {"kind": "text", "date": "\(soon)", "dateStyle": "timer", "style": "caption"},
           "islandMinimal": {"kind": "glyph", "symbol": "cup.and.saucer.fill", "size": 14, "colour": "primary"}}}
         """
-        return [("a tracker given whole", tracker), ("a tracker polled from the pane", polled), ("a countdown, which needs no update and makes no sound (topo timer sounds)", timer)]
+        return [("a tracker given whole", tracker), ("a tracker polled from the pane", polled), ("a countdown with a button, which needs no update and makes no sound (topo timer sounds)", timer)]
     }
 }
 #endif

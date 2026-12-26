@@ -11,7 +11,8 @@ import ActivityKit
 /// fetches it from), drawn by the tracker design in every region; and `families`, a node tree per
 /// region in `topo widget`'s grammar, drawn in place of the design where one is given. Everything in it shows on a locked
 /// phone, so every region is read with the lock screen's text budget, and an activity draws no
-/// control and no image.
+/// image. A button is drawn where ActivityKit runs one, on the lock screen and in the expanded
+/// island (`ActivityRegion.takesButtons`); what a tap on it does is kept apart (`ActivitySlot`).
 ///
 /// ActivityKit holds an activity's attributes and content state together under 4 KB, so the state
 /// carries not the tracker but `TrackerCard`, a bounded projection of it, and the budget is judged
@@ -141,7 +142,7 @@ struct ActivityDocument: Equatable, Sendable {
             guard let raw = object[region.rawValue] else { continue }
             let path = "families.\(region.rawValue)"
             guard let tree = raw as? [String: Any] else { reader.note(path, "is not a node"); continue }
-            if let node = reader.region(tree, path) { regions[region] = node }
+            if let node = reader.region(tree, path, buttons: region.takesButtons) { regions[region] = node }
         }
         return regions
     }
@@ -153,6 +154,11 @@ struct ActivityDocument: Equatable, Sendable {
 /// one draws the tracker, else the lock screen's tree, else the island's compact pair.
 enum ActivityRegion: String, CaseIterable, Sendable {
     case lockScreen, islandExpanded, islandCompactLeading, islandCompactTrailing, islandMinimal, small
+
+    /// Whether the region may hold buttons: "Live Activities can include buttons or toggles in the
+    /// expanded and the Lock Screen presentation" (Apple, *Adding interactivity to widgets and Live
+    /// Activities*).
+    var takesButtons: Bool { self == .lockScreen || self == .islandExpanded }
 }
 
 /// The regions and the tint the mind gave, as the activity's state carries them: JSON the extension
@@ -162,6 +168,40 @@ struct ActivityLayout: Equatable, Sendable {
     var tint: WidgetColour?
 
     var isEmpty: Bool { regions.isEmpty && tint == nil }
+
+    /// Every button in the regions, by id.
+    var buttons: [String: WidgetControl] {
+        var found: [String: WidgetControl] = [:]
+        for node in regions.values {
+            node.walk { if let control = $0.control { found[control.id] = control } }
+        }
+        return found
+    }
+
+    /// The buttons a failed tap can mark (`SurfaceStore.failed`): those that run a call or make a
+    /// request.
+    var markable: [String] {
+        buttons.values.filter { $0.argv() != nil || $0.request() != nil }.map(\.id).sorted()
+    }
+
+    /// What a tap on each button does, as `SurfaceStore.writeButtons` keeps it, or nil with no
+    /// button: every button by its id, labelled with it, so a document whose words alone changed
+    /// is the same one.
+    var taps: WidgetDocument? {
+        let controls = buttons.values.sorted { $0.id < $1.id }.map { button -> WidgetNode in
+            var button = button
+            button.label = [.text(.init(text: button.id))]
+            return .control(button)
+        }
+        guard !controls.isEmpty else { return nil }
+        // Two regions' buttons may be more than one family holds.
+        let families: [WidgetFamilyName] = [.default, .accessoryRectangular]
+        var document = WidgetDocument()
+        for (family, start) in zip(families, stride(from: 0, to: controls.count, by: WidgetDocument.controlLimit)) {
+            document.families[family] = .stack(.init(axis: .vstack, children: Array(controls[start...].prefix(WidgetDocument.controlLimit))))
+        }
+        return document
+    }
 
     var json: [String: Any] {
         var object: [String: Any] = ["version": ActivityDocument.version]
@@ -252,6 +292,11 @@ struct ActivityState: Codable, Hashable, Sendable {
     /// may move it, and the attributes cannot change.
     var until: Date?
     var relevance: Double?
+    /// The revision the layout's buttons are kept under (`SurfaceStore.writeButtons`), which each
+    /// one's tap carries; nil with no button.
+    var revision: Int?
+    /// The buttons whose last tap at `revision` failed, each drawn with the failure mark.
+    var failed: [String]?
 
     init(card: TrackerCard? = nil, layout: String? = nil, until: Date? = nil, relevance: Double? = nil) {
         self.card = card
@@ -273,6 +318,8 @@ struct ActivityState: Codable, Hashable, Sendable {
         layout = merged.isEmpty ? nil : merged.text
         until = document.until ?? previous?.until
         relevance = document.relevance ?? previous?.relevance
+        revision = previous?.revision
+        failed = previous?.failed
     }
 }
 
@@ -306,18 +353,32 @@ enum ActivityPayload {
         ((try? encoder.encode(attributes))?.count ?? 0) + ((try? encoder.encode(state))?.count ?? 0)
     }
 
+    /// `state` at the most its buttons make it: the longest revision they are given, and every one
+    /// that can fail marked.
+    private static func fullest(_ state: ActivityState) -> ActivityState {
+        var full = state
+        let layout = state.layout.map(ActivityLayout.read) ?? ActivityLayout()
+        full.revision = layout.buttons.isEmpty ? nil : 999_999_999
+        full.failed = layout.markable.isEmpty ? nil : layout.markable
+        return full
+    }
+
     /// `state` within the budget beside `attributes`: as given, or with the card's labels dropped
-    /// when that is what puts it over (with a note), or nil with a note when nothing fits.
+    /// when that is what puts it over (with a note), or nil with a note when nothing fits. Judged
+    /// at its `fullest`, so the revision and the failure marks put in later take it over nothing.
     static func fit(_ state: ActivityState, with attributes: TopoActivityAttributes) -> (state: ActivityState?, note: String?) {
-        if bytes(attributes, state) <= ActivityDocument.payloadLimit { return (state, nil) }
+        var full = fullest(state)
+        let asked = bytes(attributes, full)
+        if asked <= ActivityDocument.payloadLimit { return (state, nil) }
         if let card = state.card {
             var trimmed = state
             trimmed.card = card.withoutLabels
-            if bytes(attributes, trimmed) <= ActivityDocument.payloadLimit {
+            full.card = trimmed.card
+            if bytes(attributes, full) <= ActivityDocument.payloadLimit {
                 return (trimmed, "the tracker's labels put the activity over the \(ActivityDocument.payloadLimit) bytes the system holds, so its steps are drawn without them")
             }
         }
-        return (nil, "is \(bytes(attributes, state)) bytes with the activity's attributes, over the \(ActivityDocument.payloadLimit) the system holds")
+        return (nil, "is \(asked) bytes with the activity's attributes\(full.failed == nil ? "" : " and its buttons' failure marks"), over the \(ActivityDocument.payloadLimit) the system holds")
     }
 }
 #endif

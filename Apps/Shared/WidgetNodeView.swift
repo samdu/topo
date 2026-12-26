@@ -49,6 +49,9 @@ struct WidgetContext: Sendable {
     /// The controls whose last tap at this revision failed: each is drawn with the failure mark,
     /// so a run the phone refused or ran out of time on is seen rather than silent.
     var failed: Set<String> = []
+    /// A button is drawn with the Home Screen's border whatever the family: a Live Activity's, whose
+    /// regions are read as a lock-screen family and have room for one.
+    var borderedButtons = false
     /// How relevant the drawn document is at `now`, handed to WidgetKit for the Smart Stack's order.
     var relevance: Double?
     /// The moment the entry stands for: where a progress bar's caret is drawn in its window, and
@@ -519,6 +522,13 @@ struct WidgetNodeView: View {
 #else
         Group {
             switch (control.kind, control.action) {
+            case (.button, .open) where context.borderedButtons:
+                // A Live Activity follows a link in the expanded island alone, so its button opens
+                // Topo by the turn's intent, at a revision no document has, so no cue is kept.
+                Button(intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: 0)) {
+                    label(control)
+                }
+                .modifier(WidgetButtonLook(bordered: true))
             case (_, .open):
                 Link(destination: WidgetURL.open) { label(control) }
             case (.link, .turn):
@@ -547,19 +557,19 @@ struct WidgetNodeView: View {
                 Button(intent: WidgetCueIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
-                .modifier(WidgetButtonLook(family: context.family))
+                .modifier(WidgetButtonLook(bordered: context.borderedButtons || !context.family.isAccessory))
             case (_, _) where control.unlock:
                 // A run, a request or a URL whose tap asks for the phone to be unlocked first.
                 Button(intent: WidgetUnlockedRunIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
-                .modifier(WidgetButtonLook(family: context.family))
+                .modifier(WidgetButtonLook(bordered: context.borderedButtons || !context.family.isAccessory))
             case (_, _):
                 // A run, a request or a URL: the app runs it, or opens the URL with Topo in front.
                 Button(intent: WidgetRunIntent(slot: context.slot, control: control.id, revision: context.revision)) {
                     label(control)
                 }
-                .modifier(WidgetButtonLook(family: context.family))
+                .modifier(WidgetButtonLook(bordered: context.borderedButtons || !context.family.isAccessory))
             }
         }
 #endif
@@ -919,16 +929,17 @@ enum ChartMarks {
 #if os(iOS)
 /// A Home Screen widget's button: the system's bordered capsule, asked for by name. A button that
 /// names no style is WidgetKit's capsule on a widget and bare words where a preview or the layout
-/// check draws it, 14 points shorter. A Lock Screen button keeps the system's own look.
+/// check draws it, 14 points shorter. A Lock Screen widget's button keeps the system's own look, and a Live Activity's
+/// is bordered.
 private struct WidgetButtonLook: ViewModifier {
-    let family: WidgetFamilyName
+    let bordered: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if family.isAccessory {
-            content
-        } else {
+        if bordered {
             content.buttonStyle(.bordered).buttonBorderShape(.capsule)
+        } else {
+            content
         }
     }
 }
