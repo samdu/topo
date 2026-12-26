@@ -272,13 +272,13 @@
     },
     {
       "id": "claude-code",
-      "version": "2.1.316",
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.316/linux-arm64-musl/",
+      "version": "2.1.358",
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/linux-arm64-musl/",
       "files": [
         {
           "path": "claude",
-          "size": 311914480,
-          "sha256": "d774cb39055cff62af476af32702f1fc4f888a7e395a37434a95d6f5a98818a0"
+          "size": 341996568,
+          "sha256": "a2230d0f55f27861ab333ed08f6ca78b995e67e7834e4de0f19c07c3f909ae96"
         }
       ]
     },

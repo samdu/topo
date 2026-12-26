@@ -48,7 +48,7 @@ public enum MessageThreads {
         public var launched: String? { on ? variable : nil }
     }
 
-    /// Claude Code's own name at its pin (2.1.316).
+    /// Claude Code's own name at its pin (2.1.358).
     public static let defaultVariable = "CLAUDE_CODE_TETHER_LIVE"
     /// The one value a launch gives it.
     public static let value = "1"
