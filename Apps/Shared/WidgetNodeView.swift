@@ -1,6 +1,7 @@
 #if os(iOS) || os(watchOS)
 import AppIntents
 import Charts
+import ImageIO
 import SwiftUI
 import WidgetKit
 #if canImport(TopoMascot)
@@ -122,7 +123,7 @@ struct WidgetNodeView: View {
         case .stack(let stack): stackView(stack)
         case .text(let text): textView(text)
         case .glyph(let glyph): glyphView(glyph)
-        case .image(let image): imageView(image)
+        case .image(let image): imageView(image).modifier(ImageBox(Self.box(image, pixels: (image.width == nil) != (image.height == nil) ? context.images[image.name].flatMap(Self.pixels) : nil)))
         case .gauge(let gauge): gaugeView(gauge)
         case .progress(let progress):
             progressView(progress)
@@ -302,16 +303,53 @@ struct WidgetNodeView: View {
                 .clipShape(RoundedRectangle(cornerRadius: image.corner))
                 .privacySensitive(isPrivate)
                 .modifier(Placeholder(on: hidden))
-            if let fit {
+            if let fit, image.width == nil, image.height == nil {
+                // A sized image holds its box, so it is never left no room and has no probe.
                 // The priority is the stack's to read, so it is the probe's, as it is the image's.
                 WidgetFitBox(told: { [path] in fit.image(.init(path: path, name: image.name, has: $0)) }) { drawn }.layoutPriority(-1)
             } else {
                 drawn.layoutPriority(-1)
             }
         } else {
-            // The slot has no image by that name: a mark where it would be, rather than nothing.
-            Image(systemName: "photo").foregroundStyle(Theme.textMuted)
+            // The slot has no image by that name: a mark where it would be, rather than nothing,
+            // drawn within the box when the image has a side.
+            let mark = Image(systemName: "photo")
+            if image.width == nil && image.height == nil {
+                mark.foregroundStyle(Theme.textMuted)
+            } else {
+                mark.resizable().scaledToFit().foregroundStyle(Theme.textMuted)
+            }
         }
+    }
+
+    /// A sized image's box: the sides given, and with one alone the other at the picture's own
+    /// proportion, from its pixel size, the whole box scaled down where that side would pass a
+    /// side's bound (`WidgetDocument.sides`). With no picture by that name the side given is all there is.
+    static func box(_ image: WidgetNode.Image, pixels: CGSize?) -> (width: CGFloat?, height: CGFloat?) {
+        let width = image.width.map { CGFloat($0) }, height = image.height.map { CGFloat($0) }
+        guard let pixels, pixels.width > 0, pixels.height > 0 else { return (width, height) }
+        let bound = CGFloat(WidgetDocument.sides.upperBound)
+        switch (width, height) {
+        case (let width?, nil):
+            let tall = width * pixels.height / pixels.width, scale = min(1, bound / tall)
+            return (width * scale, tall * scale)
+        case (nil, let height?):
+            let wide = height * pixels.width / pixels.height, scale = min(1, bound / wide)
+            return (wide * scale, height * scale)
+        default: return (width, height)
+        }
+    }
+
+    /// A picture's pixel size, read from its header without decoding it, so the extension's
+    /// memory holds one decoded copy, the one drawn.
+    static func pixels(_ data: Data) -> CGSize? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return nil }
+        // Every writer keeps a picture through `WidgetSlotEdits`, which re-encodes it upright, and
+        // a record's copy is that one as received, so the header's size is the size drawn.
+        return CGSize(width: width, height: height)
     }
 
     @ViewBuilder
@@ -411,6 +449,23 @@ struct WidgetNodeView: View {
         }
         .frame(width: width, height: height)
         .accessibilityHidden(true)
+    }
+
+    /// An image with a side given is drawn in its box (`imageView`'s own frame and clip hold a
+    /// filled picture to it, corner and all) and is fixed there as a glyph is: it neither takes a
+    /// row's room nor gives way to what is beside it. With neither side, an image takes the room
+    /// it is given and gives it up first.
+    struct ImageBox: ViewModifier {
+        let width: CGFloat?, height: CGFloat?
+        init(_ box: (width: CGFloat?, height: CGFloat?)) { (width, height) = box }
+
+        func body(content: Content) -> some View {
+            if width == nil && height == nil {
+                content
+            } else {
+                content.frame(width: width, height: height)
+            }
+        }
     }
 
     static func number(_ value: Double) -> String {
