@@ -179,7 +179,7 @@ final class UserlandTests: XCTestCase {
 
     /// Two stand-in packages, written and pinned.
     private func packages() throws -> [Fetched] {
-        try ["bash-5.2.37-r0.apk", "readline-8.2.13-r1.apk"].map { name in
+        try ["bash-5.3.9-r2.apk", "readline-8.3.3-r1.apk"].map { name in
             let data = Data(name.utf8)
             let url = base.appendingPathComponent(name)
             try data.write(to: url)
