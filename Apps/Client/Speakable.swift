@@ -43,8 +43,10 @@ import Foundation
 ///   since Phonon names the minor unit itself and calls pence cents; a whole amount is left as
 ///   written.
 /// - A bare run of five digits or more is a code and is said a digit at a time in words, since
-///   Phonon reads it as a quantity; one that is part of an amount, a decimal, a measure, a
-///   quantity with commas, a name or a path is left as written, and so is a run of four or fewer.
+///   Phonon reads one of five or six as a quantity; one that is part of an amount, a decimal, a
+///   measure, a quantity with commas, a name or a path is left as written, and so is a run of four
+///   or fewer. A measure of seven digits or more is given its thousands' commas (`4,294,967,296 bytes`),
+///   since Phonon spells a run that long out whatever follows it.
 /// - A phone number, as `NSDataDetector` finds one, is said first: a digit at a time in words,
 ///   each group of it a pause, a leading `+` "plus", since Phonon reads four digits or more as a
 ///   quantity. Only the number a match opens with is said so; an extension the detector takes
@@ -268,19 +270,37 @@ enum Speakable {
     /// (`words`), so there the unit is one on the number's line. Four digits or fewer are a year
     /// or a quantity.
     private static let code = try! NSRegularExpression(
-        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[0-9]{5,}(?![\w]|\s*%|[.,/:\-–—]\S|\s*(?i:km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?)\b|\s*°)"#)
+        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[0-9]{5,}(?![\w]|\s*%|[.,/:\-–—]\S|\s*(?i:\#(units))\b|\s*°)"#)
+
+    /// The units and counts a number before them is a measure of.
+    private static let units = "km|m|cm|mm|kg|g|mg|mi|ft|lb|lbs|mph|kph|ms|kb|mb|gb|tb|mah|kw|kwh|w|v|hz|khz|mhz|ghz|px|dollars?|pounds?|euros?|cents?|pence|feet|foot|miles?|metres?|meters?|kilometres?|kilometers?|grams?|kilograms?|litres?|liters?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|bytes?|users?|people|steps?|words?|calories|times|items?|rows?|lines?|files?|views?|points?|votes?"
+
+    /// A measure of seven digits or more, written without commas: a run `code` leaves for its unit.
+    private static let longMeasure = try! NSRegularExpression(
+        pattern: #"(?<![\w$£€.,/:@#=?&\-–—])[1-9][0-9]{6,}(?=\s*%|\s*(?i:\#(units))\b|\s*°)"#)
 
     /// Every bare run of five digits or more said a digit at a time, as words ("four eight two
-    /// nine one three"): Phonon reads such a run as a quantity ("482 thousand 913"). Phone numbers
-    /// are found first (`phoneNumbers`), so their grouping is kept.
+    /// nine one three"): Phonon reads one of five or six as a quantity ("482 thousand 913"). Phone
+    /// numbers are found first (`phoneNumbers`), so their grouping is kept. A measure of seven digits
+    /// or more, which Phonon would spell out, is given its commas, which it reads as a quantity.
     static func codes(_ text: String) -> String {
+        replacing(longMeasure, in: replacing(code, in: text) { run in
+            run.compactMap { $0.wholeNumberValue.map { digitWords[$0] } }.joined(separator: " ")
+        }) { run in
+            let head = run.count % 3
+            let groups = stride(from: head, to: run.count, by: 3).map { run.dropFirst($0).prefix(3) }
+            return ((head > 0 ? [run.prefix(head)] : []) + groups).joined(separator: ",")
+        }
+    }
+
+    /// `text` with each of the pattern's matches as `said` gives it.
+    private static func replacing(_ pattern: NSRegularExpression, in text: String, _ said: (String) -> String) -> String {
         let source = text as NSString
         var out = ""
         var last = 0
-        for match in code.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+        for match in pattern.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             out += source.substring(with: NSRange(location: last, length: match.range.location - last))
-            out += source.substring(with: match.range).compactMap { $0.wholeNumberValue.map { digitWords[$0] } }
-                .joined(separator: " ")
+            out += said(source.substring(with: match.range))
             last = match.range.location + match.range.length
         }
         return out + source.substring(from: last)

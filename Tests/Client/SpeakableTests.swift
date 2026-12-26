@@ -180,7 +180,7 @@ final class SpeakableTests: XCTestCase {
             ("Call 555-123-4567 ext. 89 please.", "Call five five five, one two three, four five six seven ext. 89 please."),
             ("Call 555-123-4567 extension 89.", "Call five five five, one two three, four five six seven extension 89."),
             // A run with no groups is a code's to judge: a count of bytes is not one.
-            ("It is 4294967296 bytes.", "It is 4294967296 bytes."),
+            ("It is 4294967296 bytes.", "It is 4,294,967,296 bytes."),
             ("Call ١٢٣-٤٥٦-٧٨٩٠ now.", "Call ١٢٣-٤٥٦-٧٨٩٠ now."),
             ("Build 4721 is out.", "Build 4721 is out."),
             ("See PR 978.", "See PR 978."),
@@ -196,7 +196,7 @@ final class SpeakableTests: XCTestCase {
     }
 
     /// A bare run of five digits or more is a code, said a digit at a time in words, since Phonon
-    /// reads it as a quantity. One that is part of something else is left as written: a quantity
+    /// reads one of five or six as a quantity. One that is part of something else is left as written: a quantity
     /// with its commas, an amount, a decimal, a measure or a percentage, a name, an address, a path
     /// or a date; and so are four digits or fewer.
     func testABareRunOfFiveDigitsIsACode() {
@@ -244,7 +244,15 @@ final class SpeakableTests: XCTestCase {
             ("At 25000  feet.", "At 25000 feet."),
             ("About 873000\t people.", "About 873000\t people."),
             ("Up 12345  %.", "Up 12345 %."),
-            ("About 873000 people and 1000000 users.", "About 873000 people and 1000000 users."),
+            ("About 873000 people and 1000000 users.", "About 873000 people and 1,000,000 users."),
+            // A measure of seven digits or more gets its commas, since Phonon spells a run that long
+            // out; one of six or fewer, an amount, and one that opens with a zero do not.
+            ("It has 1234567 views.", "It has 1,234,567 views."),
+            ("It is 12345678 bytes and 123456789 rows.", "It is 12,345,678 bytes and 123,456,789 rows."),
+            ("Up 1234567 %.", "Up 1,234,567 %."),
+            ("It has 123456 views.", "It has 123456 views."),
+            ("It costs $1234567.", "It costs $1234567."),
+            ("It is 0012345 bytes.", "It is 0012345 bytes."),
             // Digits of another script are not read out as a code.
             ("Code ١٢٣٤٥ now.", "Code ١٢٣٤٥ now."),
         ])
