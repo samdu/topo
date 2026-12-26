@@ -3,10 +3,12 @@
 // (patches/ish/0021-unix-accept-peer-lock.patch): first with an accept that
 // blocks, then with a listener that does not, waited on with ppoll as an event
 // loop does. Before them, two datagram sockets, one connecting to the other
-// twice, which reads the four bytes sent and nothing ahead of them. Each accept
-// has twenty seconds: an accept that holds the lock its
-// connector needs leaves both parked, and every client after them. A client
-// that reads back other bytes than it sent was given the kernel's own.
+// twice, which reads the four bytes sent and nothing ahead of them. After them, a
+// server and its client that share one table of descriptors, as two threads do,
+// each closing its end while the other opens one. Each round has twenty seconds:
+// an accept that holds the lock its connector needs, or a close needs, leaves
+// both parked, and every client after them. A client that reads back other bytes
+// than it sent was given the kernel's own.
 //
 // Freestanding and static, so it runs on the bare minirootfs. `unixaccept`
 // beside this file is its build, made with Homebrew's llvm and lld:
@@ -32,7 +34,7 @@ static L sc(L n, L a, L b, L c, L d, L e) {
 enum { CLOSE = 57, READ = 63, WRITE = 64, PPOLL = 73, EXIT_GROUP = 94, NANOSLEEP = 101, KILL = 129, SOCKET = 198,
        BIND = 200, LISTEN = 201, ACCEPT = 202, CONNECT = 203, CLONE = 220, WAIT4 = 260 };
 enum { AF_UNIX = 1, SOCK_STREAM = 1, SOCK_DGRAM = 2, SOCK_NONBLOCK = 04000, POLLIN = 1, SIGKILL = 9, SIGCHLD = 17, WNOHANG = 1 };
-enum { CLIENTS = 8, ROUNDS = 300 };
+enum { CLIENTS = 8, ROUNDS = 300, TURNS = 3000, CLONE_FILES = 0x400 };
 
 static void put(const char *s) { L n = 0; while (s[n]) n++; sc(WRITE, 1, (L)s, n, 0, 0); }
 static L fork(void) { return sc(CLONE, SIGCHLD, 0, 0, 0, 0); }
@@ -109,6 +111,7 @@ static int round(int flags) {
     for (int i = 0; i < CLIENTS; i++)
         if (clients[i] > 0) sc(KILL, clients[i], SIGKILL, 0, 0, 0);
     sc(KILL, server, SIGKILL, 0, 0, 0);
+    sc(CLOSE, listener, 0, 0, 0, 0);
     put(left ? "stuck" : failed ? "wrong bytes" : "every client served");
     return left || failed;
 }
@@ -128,6 +131,37 @@ static int datagrams(void) {
     return bad;
 }
 
+// Last: a kernel that parks these two parks every later close of a socket too.
+static int shared(void) {
+    name.path[12] = '3';
+    L pair = fork();
+    if (pair == 0) {
+        L listener = sc(SOCKET, AF_UNIX, SOCK_STREAM, 0, 0, 0);
+        sc(BIND, listener, (L)&name, sizeof name, 0, 0);
+        if (sc(LISTEN, listener, 16, 0, 0, 0) < 0) leave(1);
+        L client = sc(CLONE, CLONE_FILES | SIGCHLD, 0, 0, 0, 0);
+        for (int i = 0; i < TURNS; i++) {
+            if (client) {
+                char b[4];
+                L fd = sc(ACCEPT, listener, 0, 0, 0, 0);
+                if (sc(READ, fd, (L)b, 4, 0, 0) != 1 || b[0] != 't') leave(1);
+                sc(CLOSE, fd, 0, 0, 0, 0);
+            } else {
+                L fd = sc(SOCKET, AF_UNIX, SOCK_STREAM, 0, 0, 0);
+                while (sc(CONNECT, fd, (L)&name, sizeof name, 0, 0) < 0) nap(1000000);
+                sc(WRITE, fd, (L)"t", 1, 0, 0);
+                sc(CLOSE, fd, 0, 0, 0, 0);
+            }
+        }
+        leave(0);
+    }
+    int status = -1;
+    for (int tick = 0; tick < 2000 && sc(WAIT4, pair, (L)&status, WNOHANG, 0, 0) != pair; tick++) nap(10000000);
+    if (status == -1) sc(KILL, pair, SIGKILL, 0, 0, 0);
+    put(status == -1 ? "stuck" : status ? "wrong bytes" : "every turn taken");
+    return status;
+}
+
 void _start(void) {
     put("datagram: ");
     int bad = datagrams();
@@ -135,6 +169,8 @@ void _start(void) {
     bad |= round(0);
     put(", polled: ");
     bad |= round(SOCK_NONBLOCK);
+    put(", shared: ");
+    bad |= shared();
     put("\n");
-    leave(bad);
+    leave(bad != 0);
 }

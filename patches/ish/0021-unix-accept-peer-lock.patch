@@ -1,5 +1,5 @@
 diff --git a/fs/sock.c b/fs/sock.c
-index 16f979cb..f2963859 100644
+index 16f979cb..72b7ad85 100644
 --- a/fs/sock.c
 +++ b/fs/sock.c
 @@ -879,6 +879,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
@@ -45,12 +45,12 @@ index 16f979cb..f2963859 100644
              return _EFAULT;
      }
  
-+    // Read now: another thread may close the listener during the waits below.
++    // Read now: another thread may close the listener while the token is waited for.
 +    int domain = sock->socket.domain, type = sock->socket.type, protocol = sock->socket.protocol;
      char sockaddr[sockaddr_len];
      int client;
      do {
-@@ -944,21 +971,23 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+@@ -944,21 +971,26 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
          }
      }
  
@@ -68,9 +68,13 @@ index 16f979cb..f2963859 100644
          return client_f;
  
 -    if (sock->socket.domain == AF_LOCAL_) {
-+    if (domain == AF_LOCAL_) {
++    // Taken before peer_lock: another thread's close() holds the table's lock
++    // when sock_close() asks for peer_lock. That thread may have closed this
++    // one already, or put another file in its place.
++    struct fd *client_fd = domain == AF_LOCAL_ ? f_get_retained(client_f) : NULL;
++    if (client_fd != NULL && client_fd->ops == &socket_fdops && client_fd->real_fd == client) {
          lock(&peer_lock);
-         struct fd *client_fd = f_get(client_f);
+-        struct fd *client_fd = f_get(client_f);
          fill_cred(&client_fd->socket.unix_cred);
 -        uint64_t token;
 -        ssize_t res = read(client, &token, sizeof(token));
@@ -80,3 +84,12 @@ index 16f979cb..f2963859 100644
              list_for_each_entry(&unix_pending_connects, peer, socket.unix_pending) {
                  if (peer->socket.unix_connect_token != token)
                      continue;
+@@ -972,6 +1004,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+         }
+         unlock(&peer_lock);
+     }
++    if (client_fd != NULL)
++        fd_close(client_fd);
+ 
+     return client_f;
+ }
