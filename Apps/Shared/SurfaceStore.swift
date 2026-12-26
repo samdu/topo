@@ -4,6 +4,24 @@ import Foundation
 import TopoIdentity
 #endif
 
+/// A Live Activity's slot, as the store names it: where what its buttons do is kept, for a tap to
+/// be looked up in as a widget's is. The extension draws the activity from its state alone; its
+/// buttons carry this name and the state's revision. It outlives the activity, so a turn tapped as
+/// the activity is taken down is still sent; the next start clears what no activity shows.
+enum ActivitySlot {
+    /// The `_` makes it a store file no widget slot can name.
+    static let prefix = "_activity-"
+
+    static func stored(_ slot: String) -> String { prefix + slot }
+
+    /// The slot a store name holds, or nil when it is not an activity's.
+    static func slot(stored name: String) -> String? {
+        guard name.hasPrefix(prefix) else { return nil }
+        let slot = String(name.dropFirst(prefix.count))
+        return WidgetDocument.isSlot(slot) ? slot : nil
+    }
+}
+
 /// The mind's widgets on disk: the `Surfaces` folder in the app group `group.zone.hexagon.topo`,
 /// which the app writes and the widget extension reads. On the watch the same layout is kept in
 /// the watch's own group, `group.zone.hexagon.topo.watch`, by the watch app from the slots'
@@ -17,6 +35,8 @@ import TopoIdentity
 /// - `<slot>/<name>.png`, a slot's images, re-encoded by `topo widget image`;
 /// - `_control-<slot>.json`, a control slot's document (`ControlDocument`), one for each of the
 ///   twelve while signed in;
+/// - `_activity-<slot>.json`, what a tap on each button of the Live Activity in that slot does, as
+///   a document that is never drawn (`ActivitySlot`);
 /// - `_revisions.json`, the last revision given or kept for each slot, which outlives a slot's
 ///   clearing, and a sign-out as `_floor`, the highest, so no revision this device writes is
 ///   issued twice to any slot of any login and an old timeline's tap never matches a document
@@ -68,7 +88,9 @@ struct SurfaceStore: Sendable {
     /// them, and never a path out of the folder.
     func url(slot: String) -> URL { folder.appendingPathComponent("\(slot).json") }
 
-    static func isSlot(_ slot: String) -> Bool { slot == defaultSlot || WidgetDocument.isSlot(slot) }
+    static func isSlot(_ slot: String) -> Bool {
+        slot == defaultSlot || WidgetDocument.isSlot(slot) || ActivitySlot.slot(stored: slot) != nil
+    }
     func images(slot: String) -> URL { folder.appendingPathComponent(slot, isDirectory: true) }
     func image(slot: String, name: String) -> URL { images(slot: slot).appendingPathComponent("\(name).png") }
     var pendingURL: URL { folder.appendingPathComponent("_pending.jsonl") }
@@ -151,6 +173,41 @@ struct SurfaceStore: Sendable {
         }
         for (name, png) in images.sorted(by: { $0.key < $1.key }) where WidgetDocument.isName(name) {
             if imageData(slot: slot, name: name) != png { try writeImage(png, slot: slot, name: name) }
+        }
+    }
+
+    /// Keeps what the buttons of the activity in `slot` do (`ActivityLayout.taps`), and answers the
+    /// revision their taps carry: the one they have, when nothing a tap does has changed, so a tap
+    /// made as an update of the words lands is not stale, and otherwise the next. A `starting`
+    /// activity's is always the next, so one that ended in the slot and is still shown runs
+    /// nothing of it. With no `document`, an activity that draws no button, the slot's is taken
+    /// away and there is no revision: a tap on an earlier drawing finds nothing to run.
+    func writeButtons(_ document: WidgetDocument?, activity slot: String, starting: Bool) throws -> Int? {
+        let name = ActivitySlot.stored(slot)
+        let held = read(slot: name)?.document
+        guard let document else {
+            if held != nil { try coordinatedWrite(url(slot: name)) { _ in nil } }
+            return nil
+        }
+        if !starting, let held, held.families == document.families { return held.revision }
+        var kept = document
+        kept.revision = try nextRevision(slot: name, above: held?.revision ?? 0)
+        try coordinatedWrite(url(slot: name)) { _ in Data(kept.text.utf8) }
+        return kept.revision
+    }
+
+    /// Puts back what the slot's buttons did before a start the system refused, at the revision they
+    /// had, so an activity that ended there and is still shown keeps its taps.
+    func restoreButtons(_ document: WidgetDocument?, activity slot: String) throws {
+        try coordinatedWrite(url(slot: ActivitySlot.stored(slot))) { _ in document.map { Data($0.text.utf8) } }
+    }
+
+    /// Takes away the buttons of every activity not in `shown`.
+    func removeButtons(except shown: Set<String>) throws {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in names.filter({ $0.hasSuffix(".json") }).map({ String($0.dropLast(5)) }) {
+            guard let slot = ActivitySlot.slot(stored: name), !shown.contains(slot) else { continue }
+            try coordinatedWrite(url(slot: name)) { _ in nil }
         }
     }
 
@@ -586,7 +643,7 @@ struct SurfaceStore: Sendable {
     // MARK: Cues
 
     /// A `turn` tap, recorded by the cue intent under a nonce minted there. It names the control
-    /// and carries no words: the turn's words are the slot's document's at that revision
+    /// and takes no words from the tap: the turn's words are the slot's document's at that revision
     /// (`WidgetDocument.turn`), so nothing that can open a `topo://` URL can put words of its own
     /// in the person's name.
     struct Cue: Codable, Equatable, Sendable {
@@ -600,6 +657,9 @@ struct SurfaceStore: Sendable {
         /// A toggle's new state as the app resolved it from the stored one, written before the
         /// toggle is set, so a drain after a crash sets and says the same state.
         var resolved: Bool?
+        /// What a Live Activity's button says, read from its document as the tap was recorded, since
+        /// the activity may be ended or its button changed before the drain. Nil for any other.
+        var words: String?
     }
 
     func appendCue(_ cue: Cue) throws {
@@ -608,9 +668,13 @@ struct SurfaceStore: Sendable {
 
     /// A turn control's tap, kept only when the slot's document is at the cue's revision now: a
     /// tap on a widget still drawn after a sign-out, or on an old timeline, is not kept for a
-    /// drain, which could be the next login's. Answers whether it was kept.
+    /// drain, which could be the next login's. An activity's is kept with its words (`Cue.words`).
+    /// Answers whether it was kept.
     func recordCue(_ cue: Cue) throws -> Bool {
         guard heldRevision(slot: cue.slot) == cue.revision else { return false }
+        var cue = cue
+        cue.words = ActivitySlot.slot(stored: cue.slot) == nil ? nil
+            : read(slot: cue.slot)?.document.turn(slot: cue.slot, control: cue.id, turningOn: nil)
         try appendCue(cue)
         return true
     }

@@ -242,7 +242,7 @@ struct ActivityRegionView: View {
         if layout.regions[region] != nil { return .tree(region) }
         if card != nil { return .tracker }
         guard region == .small else { return .mark }
-        if layout.regions[.lockScreen] != nil { return .tree(.lockScreen) }
+        if layout.regions[.lockScreen]?.withoutControls != nil { return .tree(.lockScreen) }
         if layout.regions[.islandCompactLeading] != nil || layout.regions[.islandCompactTrailing] != nil { return .compactPair }
         return .mark
     }
@@ -275,7 +275,8 @@ struct ActivityRegionView: View {
         let layout = state.layout.map(ActivityLayout.read) ?? ActivityLayout()
         switch Self.source(region, layout: layout, card: state.card) {
         case .tree(let source):
-            if let node = layout.regions[source] { tree(node) }
+            // The small family draws no button: the lock screen's tree is drawn there without its own.
+            if let node = region == .small ? layout.regions[source]?.withoutControls : layout.regions[source] { tree(node) }
         case .tracker:
             if let card = state.card { TrackerView(card: card, form: Self.form(region), stale: stale, tint: layout.tint?.color) }
         case .compactPair:
@@ -298,7 +299,9 @@ struct ActivityRegionView: View {
     }
 
     private func tree(_ node: WidgetNode) -> some View {
-        WidgetNodeView(node: node, context: WidgetContext(slot: slot, revision: 0, family: .accessoryRectangular))
+        WidgetNodeView(node: node, context: WidgetContext(slot: ActivitySlot.stored(slot), revision: state.revision ?? 0,
+                                                          family: .accessoryRectangular, failed: Set(state.failed ?? []),
+                                                          borderedButtons: true))
     }
 
     /// Offers its content no more than `bound` and takes the content's own size, no larger than

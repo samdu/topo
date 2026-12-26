@@ -17,6 +17,8 @@ final class ActivityPreviewTests: XCTestCase {
     private var clock: FakeClock!
     private var login: LoginLife!
     private var home: URL!
+    /// Where a start keeps its buttons (`ActivitySlot`).
+    private var slots: URL!
     /// The state each preview drew, and what a test does once its pictures are drawn and encoded.
     private var drew: [ActivityState] = []
     private var onRendered: @MainActor () -> Void = {}
@@ -33,18 +35,20 @@ final class ActivityPreviewTests: XCTestCase {
                                 now: { [clock] in clock!.date }, login: login)
         home = FileManager.default.temporaryDirectory.appendingPathComponent("activity-preview-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        slots = FileManager.default.temporaryDirectory.appendingPathComponent("activity-preview-slots-\(UUID().uuidString)", isDirectory: true)
         drew = []
         onRendered = {}
     }
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: home)
+        try? FileManager.default.removeItem(at: slots)
     }
 
     private func tool(_ fetcher: TrackerFetcher = FakeTrackerFetcher([])) -> ActivityTool {
-        let home = home!
+        let home = home!, slots = slots!
         return ActivityTool(host: { [host] in host! }, keeper: { [keeper] in keeper! }, fetcher: fetcher, now: { [clock] in clock!.date },
-                            home: { home }, appearance: { .light }, canvas: { Self.canvas }, phone: { .reference },
+                            store: { SurfaceStore(folder: slots) }, home: { home }, appearance: { .light }, canvas: { Self.canvas }, phone: { .reference },
                             rendered: { [unowned self] state in drew.append(state); onRendered() })
     }
 
@@ -56,19 +60,23 @@ final class ActivityPreviewTests: XCTestCase {
         ((try? FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent(PreviewFiles.folder).path)) ?? []).sorted()
     }
 
+    /// What was said of the document: its notes, and of its buttons' runs.
     private static func notes(_ text: String) -> [String] {
-        text.split(separator: "\n").map(String.init).filter { $0.hasPrefix("note:") }
+        text.split(separator: "\n").map(String.init).filter { line in ["note:", "unchecked:", "unlock:"].contains { line.hasPrefix($0) } }
     }
 
     /// Mutants: the preview reading the document itself rather than through `ActivityTool.prepare`;
     /// the state drawn as asked for rather than as fitted; `started` left as the moment of the call,
-    /// so a preview is let through where the start that follows is refused.
+    /// so a preview is let through where the start that follows is refused; what a button's run is
+    /// said to need left out of the preview's answer.
     func testPreviewsWhatStartWouldSend() async throws {
         let long = (0..<20).map { _ in (String(repeating: "語", count: 40), "waiting") }
         func words(_ count: Int) -> String {
             #"{"kind": "vstack", "children": [\#(Array(repeating: #"{"kind": "text", "text": "\#(String(repeating: "語", count: 58))"}"#, count: count).joined(separator: ", "))]}"#
         }
         var documents = ActivityTool.examples(now: clock.date).map(\.json)
+        let button = documents.count
+        documents.append(##"{"families": {"lockScreen": {"kind": "button", "id": "day", "label": "Today", "action": {"kind": "run", "topo": ["calendar"]}}}}"##)
         documents.append(#"{"tracker": \#(TrackerFixtures.tracker(steps: long)), "families": {"lockScreen": \#(words(7))}, "tint": "mauve"}"#)
         for (index, json) in documents.enumerated() {
             let polled = { FakeTrackerFetcher([TrackerFixtures.wiki]) }
@@ -76,7 +84,10 @@ final class ActivityPreviewTests: XCTestCase {
             let start = await run(tool(polled()), ["start", "s\(index)", json])
             XCTAssertEqual(preview.status, start.status, preview.text)
             XCTAssertEqual(Self.notes(preview.text), Self.notes(start.text))
-            guard case .start(_, _, let sent, _)? = host.calls.last else { return XCTFail("\(index) did not start: \(start.text)") }
+            if index == button { XCTAssertTrue(preview.text.contains("\nunlock: day:"), preview.text) }
+            guard case .start(_, _, var sent, _)? = host.calls.last else { return XCTFail("\(index) did not start: \(start.text)") }
+            // The revision a start keeps its buttons under is given as it starts, and draws nothing.
+            sent.revision = nil
             XCTAssertEqual(drew.last, sent, "\(index): another state was drawn than was sent")
         }
         XCTAssertEqual(drew.count, documents.count)

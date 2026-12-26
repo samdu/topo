@@ -127,17 +127,19 @@ struct WidgetDocument: Equatable, Sendable {
 
     /// The words of the turn a tap on control `id` of `slot` sends, from this document: its
     /// `turn` action's `say`, or `tapped <id>`, a toggle's new state after it; `wholeTap` is the
-    /// whole widget's own tap. Nil when the document has no turn by that id.
+    /// whole widget's own tap. Nil when the document has no turn by that id. A Live Activity's
+    /// buttons (`ActivitySlot`) say it was the activity's.
     func turn(slot: String, control id: String, turningOn: Bool?) -> String? {
+        let from = ActivitySlot.slot(stored: slot).map { "activity \($0)" } ?? "widget \(slot)"
         guard id != Self.wholeTap else {
             guard case .turn(let say)? = tap else { return nil }
-            return "widget \(slot): " + (say ?? "tapped the widget")
+            return "\(from): " + (say ?? "tapped the widget")
         }
         if let control = controls[id] {
             guard case .turn(let say) = control.action else { return nil }
             var words = say ?? "tapped \(id)"
             if control.kind == .toggle { words += (turningOn ?? !control.on) ? " on" : " off" }
-            return "widget \(slot): \(words)"
+            return "\(from): \(words)"
         }
         return nil
     }
@@ -553,7 +555,8 @@ enum WidgetColour: Equatable, Sendable {
 /// What a control does when tapped, as the mind wired it: a widget's control, or a control slot's
 /// whole document (`ControlAction`).
 enum WidgetAction: Equatable, Sendable {
-    /// Cue a turn: `widget <slot>: <say>`, or `widget <slot>: tapped <id>` with nothing to say.
+    /// Cue a turn: `widget <slot>: <say>`, or `widget <slot>: tapped <id>` with nothing to say; a
+    /// Live Activity's says `activity <slot>`.
     case turn(say: String?)
     /// Bring the app forward, no turn.
     case open
@@ -1333,6 +1336,17 @@ indirect enum WidgetNode: Equatable, Sendable {
         }
     }
 
+    /// This tree with every control taken out, and each stack that leaves empty: nil when nothing is left.
+    var withoutControls: WidgetNode? {
+        switch self {
+        case .control: return nil
+        case .stack(var stack) where !stack.children.isEmpty:
+            stack.children = stack.children.compactMap(\.withoutControls)
+            return stack.children.isEmpty ? nil : .stack(stack)
+        default: return self
+        }
+    }
+
     func walk(_ visit: (WidgetNode) -> Void) {
         visit(self)
         switch self {
@@ -1691,9 +1705,12 @@ final class WidgetReader {
         var nodes: [WidgetFamilyName: [String: WidgetNode]] = [:]
     }
     /// Reading a Live Activity's region (`ActivityDocument`): the lock screen's text budget, and
-    /// no control and no image, since an activity's tap hands on nothing and it has no slot of
-    /// images.
+    /// no image, since it has no slot of images.
     private var activity = false
+    /// Whether that region holds buttons (`ActivityRegion.takesButtons`). It holds no toggle, whose
+    /// state only an update could draw, and no link, which ActivityKit follows in the expanded
+    /// island alone.
+    private var takesButtons = false
     /// Reading a document a slot's poll fetched (`WidgetDocument.read(_:from:polled:)`).
     var polled = false
 
@@ -1702,9 +1719,11 @@ final class WidgetReader {
     }
 
     /// One tree for a Live Activity's region, read with the lock screen's budget: it shows on a
-    /// locked phone whichever region it is. A control or an image in it is refused with a note.
-    func region(_ tree: [String: Any], _ path: String) -> WidgetNode? {
+    /// locked phone whichever region it is. An image in it is refused with a note, and so is a
+    /// control, but for a button in a region that holds them.
+    func region(_ tree: [String: Any], _ path: String, buttons: Bool) -> WidgetNode? {
         activity = true
+        takesButtons = buttons
         family = .accessoryRectangular
         controls = 0
         // A Live Activity has no timeline to archive.
@@ -2712,8 +2731,10 @@ final class WidgetReader {
     // MARK: Controls
 
     private func control(_ kind: WidgetControl.Kind, _ fields: Fields, depth: Int) -> WidgetNode? {
-        guard !activity else {
-            fields.note("kind", "is \(kind.rawValue), and an activity draws no control, so it was dropped")
+        guard !activity || (takesButtons && kind == .button) else {
+            fields.note("kind", takesButtons
+                ? "is \(kind.rawValue), and an activity draws no control but a button, so it was dropped"
+                : "is \(kind.rawValue), and this region of an activity draws no control (lockScreen and islandExpanded draw buttons), so it was dropped")
             fields.skip(["id", "label", "action", "on", "unlock"])
             return nil
         }
