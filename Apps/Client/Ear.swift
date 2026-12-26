@@ -13,7 +13,7 @@ private let log = TopoLog(.models)
 /// breaks on. The microphone's audio never leaves the device. Daphne chose it on Sam's own
 /// recordings, through the same path, booster and gates (samdu/daphne-assistant#205): boosted WER
 /// 0.027 against v2's 0.059, seventeen of twenty vocabulary words against eighteen, and no invented
-/// jargon from either — measured on FluidAudio 0.17.7's decode path, which 0.18.5's long-form
+/// jargon from either — measured on FluidAudio 0.17.7's decode path, which 0.18.8's long-form
 /// path has changed since.
 ///
 /// The model is a bundle (`BundleStore`, `parakeet-ultra`, 632 MB of CoreML), copied and
@@ -656,7 +656,7 @@ final class SampleSink: @unchecked Sendable {
 /// has cuts of audio on which the joint predicts blank through whole phrases and only begins
 /// emitting after a pause, so a decode of a whole utterance can come back as its last phrase
 /// alone (#982: "Purple elephants juggle seven." for most of the fixture's phrase, the whole of it
-/// and a third begun). FluidAudio 0.18.5 retries a decode that comes back with no words at all
+/// and a third begun). FluidAudio 0.18.8 retries a decode that comes back with no words at all
 /// (its #909, on a single window too) and, on audio past one 15 s window, probes a word-less span
 /// before the first word (its seam-gap repair); a decode under one window that keeps its last
 /// phrase and drops the rest passes through both. So every decode of the ear's checks its own
