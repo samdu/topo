@@ -67,12 +67,17 @@ final class HubMemoryTests: XCTestCase {
         let (mac, drive) = (folder(), folder())
         let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
         await missing(hub, .unsaid)
+        // The name is held, so the mind makes no folder there that would stand in the link's way.
+        XCTAssertThrowsError(try FileManager.default.createDirectory(at: mac.appending(path: "things"), withIntermediateDirectories: true))
+        XCTAssertTrue(try String(contentsOfFile: plain(mac), encoding: .utf8).contains("has not said where"))
+        XCTAssertEqual(HubMemory.folders(at: mac), [])
         let other = ["iCloud~md~obsidian", "Documents", "Notes"], absent = ["iCloud~md~obsidian", "Documents", "Later"]
         for (path, slug) in [(Self.path, "a"), (other, "b")] {
             try write("<p>", "things/\(slug)/index.html", in: vault(path, in: drive))
             try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: path)))
             let seen = try await hub.things()
             XCTAssertEqual(seen.map(\.slug), [slug])
+            XCTAssertEqual(HubMemory.folders(at: mac), [plain(vault(path, in: drive))])
         }
         try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: absent)))
         await missing(hub, .notArrived(plain(vault(absent, in: drive))))
@@ -138,25 +143,33 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertFalse(isLink(mac))
     }
 
-    /// A note written as the vault moved is in the folder it left: it is named until it is put
-    /// right, and what was there before is not.
+    /// What the mind writes in the old folder after the vault has moved is named until it is put
+    /// right, however often the phone's old word was read again meanwhile and whatever launch asks.
+    /// What the move carried is not.
     func testWhatWasWrittenAsTheVaultMovedIsNamed() async throws {
         let (mac, drive) = (folder(), folder())
         let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
         let other = ["iCloud~md~obsidian", "Documents", "Notes"], old = vault(in: drive), new = vault(other, in: drive)
         try write("before", "before.md", in: old)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: old.appending(path: "before.md").path(percentEncoded: false))
-        try write("moved", "moved.md", in: new)
         try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         try await hub.vault()
+        try write("carried", "carried.md", in: mac)
+        try write("carried", "carried.md", in: new)
         try write("mine", "notes/during.md", in: mac)
+        // The phone could not say it had moved: the old word stands, and is read again.
+        try await hub.vault()
         try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)))
         try await hub.vault()
-        let left = await hub.leftBehind()
-        XCTAssertTrue(try XCTUnwrap(left).contains("notes/during.md"), left ?? "")
-        XCTAssertFalse(try XCTUnwrap(left).contains("before.md"), left ?? "")
+        for asked in [hub, HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)] {
+            try await asked.vault()
+            let said = await asked.leftBehind()
+            let left = try XCTUnwrap(said)
+            XCTAssertTrue(left.contains("notes/during.md"), left)
+            XCTAssertFalse(left.contains("before.md") || left.contains("carried.md"), left)
+        }
         XCTAssertEqual(try text("notes/during.md", in: old), "mine")
-        try FileManager.default.removeItem(at: old.appending(path: "notes/during.md"))
+        try write("mine", "notes/during.md", in: new)
         let after = await hub.leftBehind()
         XCTAssertNil(after)
     }

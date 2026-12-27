@@ -121,4 +121,25 @@ private final class Asks: @unchecked Sendable {
         #expect(rig.launches.last?.suffix(2) == ["--append-system-prompt", "B"])
         await brain.shutdown()
     }
+
+    /// The vault's folder is among the directories Claude Code is started with, and a vault that
+    /// moved is, from the next turn, in a process of its own.
+    @Test func aFolderThatMovesIsTheNextTurnsProcess() async throws {
+        let rig = try Rig()
+        let asks = Asks()
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config, claude: rig.claude,
+                                                      environment: rig.environment)
+        configuration.folders = { asks.next() < 3 ? ["/tmp/old vault"] : ["/tmp/new vault"] }
+        let brain = NativeBrain(configuration)
+        var before: TurnRef?
+        for (n, folder, launches) in [(1, "/tmp/old vault", 1), (2, "/tmp/old vault", 1), (3, "/tmp/new vault", 2)] {
+            let asked = turn("phone", n, .person, "hello", parents: before.map { [$0] } ?? [])
+            let reply = try await brain.answer(request(asked))
+            await brain.landed(turn("mac", n, .assistant, reply.text, parents: [asked.ref]), nonce: request(asked).nonce)
+            #expect(rig.launches.count == launches)
+            #expect(rig.launches.last?.suffix(2) == ["--add-dir", folder])
+            before = asked.ref
+        }
+        await brain.shutdown()
+    }
 }

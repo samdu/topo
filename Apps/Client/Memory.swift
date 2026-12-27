@@ -200,6 +200,8 @@ final class Memory {
     private var generation = 0
     /// The place this launch has said the folder is in (`sayPlace`).
     private var placeSaid: VaultPlace?
+    /// Why it could not be said, for the diagnostics row: a Mac then goes on working in the old folder.
+    private var placeError: String?
     /// The login the memory is held under: a retry of the old copy's removal that lands after
     /// it ended keeps nothing (`removeStranded`).
     private let login: LoginLife
@@ -385,8 +387,12 @@ final class Memory {
         case .iCloudDrive(_, let folder): VaultHome.place(of: folder, ubiquityRoot: ubiquityRoot)
         case .lost: nil
         }
-        guard let place, place != placeSaid, (try? await store.setPlace(place)) != nil, mine == generation else { return }
-        placeSaid = place
+        guard let place, place != placeSaid else { return }
+        var failed: String?
+        do { try await store.setPlace(place) } catch { failed = Self.describe(error) }
+        guard mine == generation else { return }
+        placeError = failed
+        if failed == nil { placeSaid = place }
     }
 
     /// The look the vault holds, read where every other file of it is read: inside the mirror's
@@ -614,6 +620,7 @@ final class Memory {
         mirrorFolder = nil
         zoneReady = false
         placeSaid = nil
+        placeError = nil
         lastReport = nil
         lastSync = nil
         lastError = nil
@@ -973,6 +980,9 @@ final class Memory {
         }
         if let moveError {
             parts.append("move: \(moveError)")
+        }
+        if let placeError {
+            parts.append("a Mac is not told where this is: \(placeError)")
         }
         if let lastError {
             parts.append("failed \(Self.clock(lastError.at)): \(lastError.message)")

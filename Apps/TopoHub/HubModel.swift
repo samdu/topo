@@ -113,6 +113,9 @@ final class HubModel {
     private var inbox: InboxService?
     /// The person's memory, linked from iCloud Drive for the mind to read and write (`docs/things.md`).
     private var memory: HubMemory?
+    private var memoryLink: URL {
+        mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .notDirectory)
+    }
     /// The person's polled Live Activities, watched while a phone's Topo is suspended (`ActivityWatcher`).
     private var activityWatch: Task<Void, Never>?
     private var nudgeKeySaved = false
@@ -501,7 +504,7 @@ final class HubModel {
             let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
                 UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
             }, previews: previews)
-            let folder = mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .notDirectory)
+            let folder = memoryLink
             let memory = HubMemory(folder: folder,
                                    store: MemoryStore(database: database), device: device)
             let service = try ToolService(tools: [
@@ -635,6 +638,7 @@ final class HubModel {
             pictureSweep?.cancel()
             pictureSweep = Task { await pictures.keepSweeping() }
         }
+        made.folders = { [memoryLink] in HubMemory.folders(at: memoryLink) }
         let configuration = made
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory

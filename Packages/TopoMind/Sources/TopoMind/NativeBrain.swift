@@ -88,6 +88,11 @@ public actor NativeBrain: Brain {
         /// More arguments for Claude Code, asked for as a turn is about to be handed over
         /// (`MindLaunch`): a process started with others is replaced then.
         public var extraArguments: @Sendable () -> [String] = { [] }
+        /// Folders outside the working directory the mind may work in (`--add-dir`), asked for with
+        /// `extraArguments` and as they are now: Claude Code judges a write by where a link leads,
+        /// and denies one that leads out of its directories. They are the hub's, and stay when the
+        /// document's arguments are refused.
+        public var folders: @Sendable () -> [String] = { [] }
         /// Fetches the file a turn names from the record the phone saved beside it
         /// (`TurnAttachment.fetch`), bounded; the hub sets it over its database. Nil: a file a turn
         /// names is left where the turn says it is.
@@ -148,6 +153,7 @@ public actor NativeBrain: Brain {
         let model: String
         /// The extra arguments it was started with.
         var extra: [String] = []
+        var folders: [String] = []
         /// The inputs written to this process.
         var sent: Set<String> = []
         /// A turn on it was given up on: it is torn down and never asked again.
@@ -605,14 +611,14 @@ public actor NativeBrain: Brain {
         // What the document asks for now, read once: the process started below stands for these,
         // whether it runs with them or without them after they failed, and a document changed
         // while it started is the next turn's to find.
-        let asked = configuration.extraArguments()
+        let asked = configuration.extraArguments(), folders = configuration.folders()
         var extra = asked
         if let resident, !resident.stalled, !resident.process.hasExited, resident.model == model,
-           resident.extra == extra { return resident.process }
+           resident.extra == extra, resident.folders == folders { return resident.process }
         // What a start costs, a model's change among them: the old process ended, and a new one
         // resuming the session until it answers `initialize`.
         let began = ContinuousClock.now
-        let replacing = resident.map { $0.model != model ? "model" : $0.extra != extra ? "launch" : "exited" } ?? "none"
+        let replacing = resident.map { $0.model != model ? "model" : $0.extra != extra || $0.folders != folders ? "launch" : "exited" } ?? "none"
         defer {
             if resident?.model == model {
                 Perf.mark("hub.mind.started \(model) replaced=\(replacing) ms=\(Int((ContinuousClock.now - began) / .milliseconds(1)))")
@@ -631,7 +637,8 @@ public actor NativeBrain: Brain {
             do {
                 process = try MindProcess(executable: configuration.claude.path,
                                           arguments: Self.arguments(model: model, resume: session,
-                                                                    permissionMode: configuration.permissionMode) + extra,
+                                                                    permissionMode: configuration.permissionMode)
+                                              + folders.flatMap { ["--add-dir", $0] } + extra,
                                           environment: Self.environment(for: configuration),
                                           directory: configuration.workingDirectory.path, lifeline: true)
             } catch {
@@ -655,7 +662,7 @@ public actor NativeBrain: Brain {
             case .ready:
                 // Started without them after they failed: they stand as tried, so the process is
                 // kept until the document changes.
-                resident = Resident(process: process, model: model, extra: asked)
+                resident = Resident(process: process, model: model, extra: asked, folders: folders)
                 lastFailure = nil
                 if !extra.isEmpty { launchRefused = nil }
                 return process
