@@ -74,7 +74,7 @@
 # And of the verdict a run says on the branch's open PR: one comment a run, its first line the
 # githubpr channel's marker, a line for each suite; `failed` for a red commit origin never gets;
 # `incomplete`, never `passed`, for a run whose suites passed and whose push or statuses did not
-# land, for one that gave up waiting and for one a signal ended, in a suite or after them all, each suite with no result saying
+# land, for one that gave up waiting and for one a signal ended, in a suite or after them all, or cut off, each suite with no result saying
 # so; a carry and a commit that needs no suite say it too; a branch with no PR, a fork's PR of the
 # same branch name, a refusal before the suites and a hold say nothing; and a comment that fails
 # or hangs changes no exit.
@@ -2943,6 +2943,14 @@ for _ in $(seq 300); do [ -e "$work/say/look.reached" ] && break; perl -e 'selec
 kill "$run"; rm -f "$work/say/look"; wait "$run" && status=0 || status=$?
 out="$(cat "$work/say/look.out")"
 is "said, no suite and signalled as it ends: exits 143, incomplete" "$status:$(marker)" "143:incomplete "
+rm -f "$GH_CALLS.said"
+# Cut off: its output's reader gone (SIGPIPE), as an ssh that drops.
+git -C "$repo" push -q -f origin topic
+(cd "$repo" && PATH="$work/bin:$PATH" FAKE_SUITE_SLOW=1 scripts/validate-and-push.sh --no-push --suites "topo_unit others" 2>/dev/null | head -n 1 > /dev/null)
+for _ in $(seq 100); do [ -z "$(marker)" ] || break; perl -e 'select(undef,undef,undef,0.1)'; done
+out=""
+is "said, its output's reader gone: incomplete, never passed" "$(marker)" "incomplete "
+says "said, its output's reader gone: says so" "The run was cut off"
 rm -f "$GH_CALLS.said"
 # Behind a sibling's slot until the wait runs out.
 sibling say other Apps/Client/SettingsView.swift

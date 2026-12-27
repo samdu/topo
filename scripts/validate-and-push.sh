@@ -107,7 +107,8 @@
 #      the one that began the run learns its result (docs/testing.md). A comment, since a red
 #      run's commit is never pushed and GitHub takes a status only for a commit it has. A run
 #      refused before its suites were due (step 1), a hold, a branch with no open PR and a
-#      SIGKILL say nothing there; a comment that fails is a warning and changes no exit.
+#      SIGKILL say nothing there; a comment that fails is a warning and changes no exit. Every
+#      call to GitHub from the suites on, but the push, is bounded (PR_BOUND, 30 s).
 #
 # Each status's description says pass or fail, the lane, the minutes and where the logs are:
 # this Mac, by its name, and ~/Library/Logs/topo-validate/<sha>/ on it (the Mac alone where
@@ -1313,13 +1314,16 @@ suite_said() {
 
 # tell_pr <exit status> — the run's verdict as one comment on the branch's open PR, whose first
 # line is the marker the githubpr channel reads (samdu/buddy-channels githubpr/README.md, *Test
-# verdicts*). Made of what the run holds, never of a log. `passed` is an exit of 0 and nothing
-# less: suites all green and a push refused is a run that did not do what it was for. It lets go
+# verdicts*). Made of what the run holds, never of a log. `passed` is a run that
+# reached its own end ($finished) with a pass for every suite, and nothing less: suites all green
+# and a push refused is a run that did not do what it was for, and an exit status of 0 alone is
+# no evidence, since bash runs the EXIT trap of a script an untrapped signal ended with the last
+# command's. It lets go
 # of its locks first, and each call is bounded, so nobody waits on GitHub for them.
 PR_BOUND="${PR_BOUND:-30}"
 tell_pr() {
   local code="$1" verdict=passed headline lines="" suite pr body from
-  trap '' TERM INT HUP
+  trap '' TERM INT HUP PIPE
   exec 5>&- 6>&- 7>&-
   for suite in ${chosen[@]+"${chosen[@]}"}; do
     if [ -n "${carried-}" ]; then
@@ -1334,7 +1338,11 @@ tell_pr() {
     esac
   done
   [ -n "$lines" ] || lines="No suite was needed."$'\n'
-  [ "$code" = 0 ] || [ "$verdict" = failed ] || verdict=incomplete
+  case "$code:$finished:$lines" in
+    0:yes:*": no result"*) verdict=incomplete ;;
+    0:yes:*) ;;
+    *) [ "$verdict" = failed ] || verdict=incomplete ;;
+  esac
   case "$verdict" in
     passed) headline="Validation passed" ;;
     failed) headline="Validation failed" ;;
@@ -1348,6 +1356,12 @@ $lines"
   if [ "$code" = 143 ]; then
     body="$body
 The run was stopped by a signal (exit 143)."
+  elif [ "$code" = 141 ]; then
+    body="$body
+The run was cut off: what read its output went away (exit 141)."
+  elif [ "$code" = 0 ] && [ "$finished" = no ]; then
+    body="$body
+The run was cut off before its end."
   elif [ "$code" != 0 ] && [ "$code:$verdict" != 1:failed ]; then
     body="$body
 The run ended early (exit $code)${died:+: $died}"
@@ -1369,17 +1383,18 @@ $from"
     || { echo "warning: could not ask GitHub for $branch's open PR, so its verdict is not said there." >&2; return 0; }
   [ -n "$pr" ] || return 0
   if bounded "$PR_BOUND" gh api --silent -X POST "repos/$repo_slug/issues/$pr/comments" -f body="$body" > /dev/null 2>&1; then
-    echo "said on #$pr: $headline at $short."
+    echo "said on #$pr: $headline at $short." 2>/dev/null || true
   else
     echo "warning: could not say the verdict on #$pr." >&2
   fi
 }
-on_origin="$already_pushed" statuses_posted=no
+on_origin="$already_pushed" statuses_posted=no finished=no
 # From here the run answers for its suites, however it ends. A signal is an exit of 143 to the
-# run's end, its push and its posts included: with no trap of its own, bash runs the EXIT trap
-# with the status of the last command, and a run killed between two posts would say it passed.
-# bash takes the signal once the command it is on returns, so each call to GitHub is bounded.
+# run's end, its push and its posts included. bash takes it once the command it is on returns, so
+# each call to GitHub from here is bounded. Its output's reader gone (an ssh that dropped) is an
+# exit of 141, which untrapped would end it with nothing said.
 trap 'exit 143' TERM INT HUP
+trap 'exit 141' PIPE
 due=yes
 
 if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
@@ -1733,5 +1748,6 @@ rerun_test() {
 [ -n "$red" ] || rerun_test
 
 [ -z "$red" ] || exit 1
+finished=yes
 exit
 }
