@@ -310,6 +310,7 @@ final class ThingsTests: XCTestCase {
         var answer = Memory.Kept.kept
         host.keep = { saves.append([$0, $1]); $2(answer) }
         let web = try await opened(host)
+        _ = try await run("addEventListener('topo:data', event => { window.held = event.detail; })", in: web)
         _ = try await run("await topo.save([5])", in: web)
         XCTAssertEqual(saves, [["[5]", nil]], "a page that has loaded nothing has read nothing")
         host.follow(try thing(["index.html": "<p>", "data.json": "[0]"]), attempt: 0)
