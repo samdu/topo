@@ -157,6 +157,12 @@ final class Userland {
     static let onePasswordDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Userland/op-cli", isDirectory: true)
 
+    /// Where `op` stands before it can run: the downloader's own line, or that it is being
+    /// installed once the zip is here.
+    var onePasswordStanding: String {
+        onePasswordSource.isFetched ? "downloaded, and being installed" : onePasswordSource.status
+    }
+
     /// `op` mounted into the booted guest, once per process: fetches 1Password's zip on first
     /// asking (never on a foreground, since most people never connect 1Password), boots the guest,
     /// and extracts, verifies and mounts `op` off the main thread. A failure is not kept, so the

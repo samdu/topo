@@ -732,6 +732,30 @@ final class GuestOnePasswordTests: XCTestCase {
         XCTAssertEqual(steps.steps, ["install"], "a check cancelled during the install ran op")
     }
 
+    /// A download waiting for a network answers nothing: a bounded run says where it stands, runs
+    /// no `op`, and leaves an install that is ready in time alone.
+    func testABoundedRunSaysWhereTheInstallStands() async throws {
+        let steps = Steps()
+        let exit: @Sendable ([String], String) async throws -> Guest.Exit = { _, _ in
+            steps.add("run")
+            return Guest.Exit(status: 0, output: "[]", errors: "")
+        }
+        let waiting = GuestOnePassword(install: { try await Task.sleep(for: .seconds(3600)) }, runner: exit,
+                                       installBound: .milliseconds(20), standing: { "waiting for a network the data settings allow" })
+        do {
+            _ = try await waiting.run(["vault", "list"], token: token)
+            XCTFail("a run answered with op not installed")
+        } catch let error as GuestOnePassword.NotReady {
+            XCTAssertTrue("\(error)".contains("waiting for a network the data settings allow"), "\(error)")
+        }
+        XCTAssertTrue(steps.steps.isEmpty, "op ran before it was installed")
+
+        let ready = GuestOnePassword(install: {}, runner: exit, installBound: .seconds(60), standing: { "" })
+        let answered = try await ready.run(["vault", "list"], token: token)
+        XCTAssertEqual(answered.output, "[]")
+        XCTAssertLessThan(GuestOnePassword.toolBound, ToolService.defaultBound)
+    }
+
     /// A wait the test opens, which cancellation does not end: the shared install goes on.
     private final class Gate: @unchecked Sendable {
         private let lock = NSLock()
