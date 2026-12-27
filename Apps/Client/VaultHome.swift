@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import Security
+import TopoCore
 import TopoIdentity
 
 /// Where the vault folder is. Two homes: the app's own Documents, which every phone has from the
