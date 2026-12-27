@@ -296,22 +296,39 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(data(in: vault), "[1,2]")
     }
 
-    /// A login's end lets go of the Things before any cue finds it gone, so the next login's
-    /// saves are its own.
+    /// A login's end lets go of the Things before any cue finds it gone. The save it catches
+    /// waiting on another app's hold of the file is answered once and never written, and the next
+    /// login's is its own.
     func testALoginsEndLetsGoOfTheThingsAndTheirSaves() async throws {
-        let vault = try folder(["things/a/index.html": "<p>"])
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/data.json": "[0]"])
         let login = LoginLife()
         let memory = memory(vault, login: login)
         await memory.sync()
+
+        let file = vault.appending(path: "things/a/data.json"), held = Flag(), free = DispatchSemaphore(value: 0)
+        let done = expectation(description: "the other app is done with the file")
+        DispatchQueue.global().async {
+            NSFileCoordinator().coordinate(writingItemAt: file, options: [], error: nil) { _ in
+                held.isOn = true
+                free.wait()
+            }
+            done.fulfill()
+        }
+        for _ in 0..<200 where !held.isOn { try await Task.sleep(for: .milliseconds(10)) }
         var answers: [Memory.Kept] = []
-        memory.keep("[1]", over: nil, for: "a") { answers.append($0) }
-        login.end()
+        memory.keep("[1]", over: "[0]", for: "a") { answers.append($0) }
+        // Long enough for a write nothing holds to have been made and answered.
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(answers, [], "the save is waiting")
+        await SigningOut.midFlight(login, reached: { held.isOn && memory.things.first?.files["data.json"] == "[1]" }) { free.signal() }
+        await fulfillment(of: [done], timeout: 30)
         XCTAssertEqual(answers, [.gone])
         XCTAssertEqual(memory.things, [])
+
         login.began()
         await memory.sync()
-        let stood = data(in: vault)
-        let next = await keep("[2]", over: stood, in: memory)
+        XCTAssertEqual(data(in: vault), "[0]", "the ended login's save is not written")
+        let next = await keep("[2]", over: "[0]", in: memory)
         XCTAssertEqual(next, .kept)
         XCTAssertEqual(data(in: vault), "[2]")
         XCTAssertEqual(answers, [.gone], "answered once")
