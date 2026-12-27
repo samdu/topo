@@ -99,7 +99,7 @@ public actor HubMemory {
             try Self.readable(Self.plain(theirs))
             return URL(filePath: Self.plain(theirs), directoryHint: .isDirectory)
         }
-        if leads == nil, files.fileExists(atPath: link), !holds { throw Missing.inTheWay(link) }
+        if leads == nil, !holds, files.fileExists(atPath: link) { throw Missing.inTheWay(link) }
         func standing(or missing: Missing) throws -> URL {
             guard let leads else { throw missing }
             try Self.readable(leads)
@@ -138,7 +138,8 @@ public actor HubMemory {
     /// the mind makes a folder of its own, which reaches no phone and stands in the link's way.
     private func hold(_ missing: Missing) {
         let files = FileManager.default
-        guard (try? files.destinationOfSymbolicLink(atPath: link)) == nil, holds || !files.fileExists(atPath: link) else { return }
+        let ours = holds, taken = files.fileExists(atPath: link)
+        guard (try? files.destinationOfSymbolicLink(atPath: link)) == nil, ours || !taken else { return }
         try? files.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         try? Data("\(Self.held)\(missing)\n".utf8).write(to: URL(filePath: link), options: .atomic)
     }
