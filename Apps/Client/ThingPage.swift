@@ -50,6 +50,8 @@ private struct ThingWeb: UIViewRepresentable {
         let host = context.coordinator
         let web = WKWebView(frame: .zero, configuration: host.configuration())
         web.navigationDelegate = host
+        // A long press would load a link's page to show it, and a link off the page asks first.
+        web.allowsLinkPreview = false
         web.isOpaque = false
         web.backgroundColor = .systemBackground
         #if DEBUG
@@ -122,7 +124,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// page knows which version it has seen. `topo:text` is how the app hands it one, and the page
     /// has seen it when a listener has looked at the event's `detail`; a page that has none is
     /// loaded again, or its next save would write over what it never took in, but once for the same
-    /// text until a save of its own is kept: one that saves as it opens would be refused and
+    /// text until it takes one in or a save of its own is kept: one that saves as it opens would be refused and
     /// loaded for ever. Text that is not JSON
     /// has been read all the same, or no save could ever put it right. A load that something
     /// overtook is made again.
@@ -131,6 +133,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
       let read = null, turn = 0, loads = 0, leaving = false;
       const key = 'topo:again';
       const parsed = (text) => text === null ? null : JSON.parse(text.replace(/^\\uFEFF/, ''));
+      const settled = () => { if (!leaving) { try { sessionStorage.removeItem(key); } catch {} } };
       const again = (text) => {
         const mark = JSON.stringify([text]);
         try {
@@ -147,7 +150,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         try { value = parsed(text); } catch { read = text; return; }
         const told = new CustomEvent('topo:data');
         Object.defineProperty(told, 'detail', {get: () => {
-          if (!taken) { taken = true; read = text; }
+          if (!taken) { taken = true; read = text; settled(); }
           return value;
         }});
         window.dispatchEvent(told);
@@ -171,7 +174,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
           read = text;
           try {
             const kept = await window.webkit.messageHandlers.\(handler).postMessage({text, read: was});
-            if (!leaving) { try { sessionStorage.removeItem(key); } catch {} }
+            settled();
             return kept;
           } catch (error) {
             if (read === text) read = was;
@@ -193,6 +196,9 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// Whether the page has been drawn since it was last asked for, and when it last died.
     private var shown = false
     private var died: Date?
+    /// The last refusal, what the page had read and what stood, and the hand waiting its second.
+    private var refused: (read: String?, current: String?)?
+    private var handing: Task<Void, Never>?
 
     private let session: ThingSession
 
@@ -257,6 +263,21 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     }
 
     /// Hands the page the text its `data.json` holds, or that there is none.
+    /// Hands a refused page what stands. One refused again for the same reason has not taken it in,
+    /// and may be saving at each hand: it is handed that once a second and no faster.
+    private func handBack(_ current: String?, to read: String?) {
+        let again = refused.map { $0 == (read, current) } ?? false
+        refused = (read, current)
+        guard again else { return hand(current) }
+        guard handing == nil else { return }
+        handing = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self else { return }
+            handing = nil
+            hand(thing.files[Thing.data])
+        }
+    }
+
     private func hand(_ text: String?) {
         web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('topo:text', {detail: text}))",
                                  arguments: ["text": text ?? NSNull()], in: nil, in: .page)
@@ -371,13 +392,16 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         if let refusal = Self.refusal(of: text) { return replyHandler(nil, refusal) }
         // The page has this already, and a load straight after is served it.
         thing.files[Thing.data] = text
-        keep(text, body["read"] as? String) { [weak self] kept in
+        let read = body["read"] as? String
+        keep(text, read) { [weak self] kept in
             switch kept {
-            case .kept: replyHandler(true, nil)
+            case .kept:
+                self?.refused = nil
+                replyHandler(true, nil)
             case .gone: replyHandler(nil, "this Thing is not in the memory")
             case .stands(let current):
                 self?.thing.files[Thing.data] = current
-                self?.hand(current)
+                self?.handBack(current, to: read)
                 replyHandler(nil, "what was saved has changed since this page read it; topo:data has it as it is now")
             }
         }

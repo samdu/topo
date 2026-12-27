@@ -116,8 +116,6 @@ final class Memory {
     private var landed = 0
     /// The sync that carries them to the store, when one is on its way.
     private var carrying: Task<Void, Never>?
-    /// Advanced when the Things are let go of, so a write that was out then answers nobody.
-    private var held = 0
 
     private struct Keep {
         /// What the file must still hold: the text the first of these saves was made from.
@@ -433,9 +431,9 @@ final class Memory {
             pending.text = text
             pending.answers.append(answer)
             keeps[path] = pending
-        } else if text == read {
-            return answer(.kept)
         } else {
+            // One that changes nothing is held against the file like any other: the snapshot can be
+            // behind an edit the page has to be handed.
             keeps[path] = Keep(base: read, text: text, answers: [answer])
         }
         things[at].files[Thing.data] = text
@@ -449,18 +447,24 @@ final class Memory {
     /// that reached its end, when a file that is not there is one somebody took away; before one
     /// it may be a home the memory has only just moved to.
     private func writeKeeps(settled: Bool = false) async {
-        while let keeping { await keeping.value }
+        while let out = keeping { await wrote(out) }
         guard !keeps.isEmpty else { return }
         let task = Task { await drainKeeps(settled: settled) }
         keeping = task
-        await task.value
+        await wrote(task)
+    }
+
+    /// Waits out a write and clears it. Whoever is waiting clears it, or one that resumed first
+    /// would find a finished write still standing.
+    private func wrote(_ write: Task<Void, Never>) async {
+        await write.value
+        if keeping == write { keeping = nil }
     }
 
     /// Each save is written only while its file still holds what the page had read: an edit that
     /// landed meanwhile, the mind's or another device's, stands, and the page is handed it.
     private func drainKeeps(settled: Bool) async {
-        let mine = held
-        defer { if mine == held { keeping = nil } }
+        let epoch = login.epoch
         var waiting: Set<VaultPath> = []
         while let (path, keep) = keeps.first(where: { !waiting.contains($0.key) }) {
             // A folder being carried, or one that cannot be reached, takes nothing: the pass that
@@ -471,7 +475,7 @@ final class Memory {
             let scope = home.scope
             let outcome = try? await vault(at: home.folder ?? localDirectory).replace(path, expecting: keep.base, with: keep.text)
             if scoped { scope?.stopAccessingSecurityScopedResource() }
-            guard mine == held, var now = keeps[path] else { return }
+            guard epoch.isCurrent, var now = keeps[path] else { return }
             switch outcome {
             case .written:
                 landed += 1
@@ -513,7 +517,6 @@ final class Memory {
         let out = keeping
         out?.cancel()
         keeping = nil
-        held += 1
         things = []
         let answers = keeps.values.flatMap(\.answers)
         keeps = [:]

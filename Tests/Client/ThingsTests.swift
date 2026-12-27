@@ -167,6 +167,20 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(memory.things[0].files["data.json"], "[9]")
     }
 
+    /// A save of what the page read changes nothing, and is still told of an edit it has not seen.
+    func testASaveThatChangesNothingIsHeldAgainstTheFile() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/data.json": "[0]"])
+        let memory = memory(vault)
+        await memory.sync()
+        let same = await keep("[0]", over: "[0]", in: memory)
+        XCTAssertEqual(same, .kept)
+        try Data("[9]".utf8).write(to: vault.appending(path: "things/a/data.json"))
+        let unread = await keep("[0]", over: "[0]", in: memory)
+        XCTAssertEqual(unread, .stands("[9]"))
+        XCTAssertEqual(data(in: vault), "[9]")
+        XCTAssertEqual(memory.things[0].files["data.json"], "[9]")
+    }
+
     /// The same where a pass has read the edit and the page has not had it yet.
     func testASaveFromAnOlderVersionThanAPassHasReadIsRefused() async throws {
         let vault = try folder(["things/a/index.html": "<p>", "things/a/data.json": "[0]"])
@@ -382,6 +396,31 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(saves, [["[5,6]", "[5]"]])
         let kept = try await run("return window.mark", in: web)
         XCTAssertEqual(kept, "second")
+    }
+
+    /// A page that answers each hand with a save it has not looked before making is refused at a
+    /// person's pace, which leaves its own load the time to finish and the next save to be kept.
+    func testAPageThatSavesAtEveryRefusalIsHandedOnceASecond() async throws {
+        let host = ThingHost(try thing(["index.html": "<p>", "data.json": "[0]"]))
+        var saves = 0
+        host.keep = { _, read, answer in
+            saves += 1
+            answer(read == "[9]" ? .kept : .stands("[9]"))
+        }
+        let web = try await opened(host)
+        _ = try await run("""
+        await topo.load();
+        addEventListener('topo:data', () => {
+          topo.load();
+          topo.save([1]).then(() => { window.kept = 'kept'; }, () => {});
+        });
+        """, in: web)
+        host.follow(try thing(["index.html": "<p>", "data.json": "[9]"]), attempt: 0)
+        try await Task.sleep(for: .seconds(4))
+        XCTAssertGreaterThan(saves, 1)
+        XCTAssertLessThan(saves, 8)
+        let kept = try await run("return window.kept", in: web)
+        XCTAssertEqual(kept, "kept")
     }
 
     /// The same change made twice, with a save of the page's own between, is a change both times.
