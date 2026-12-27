@@ -87,9 +87,6 @@ enum HubTools {
         let skills = config.appending(path: "skills/topo", directoryHint: .isDirectory)
         try files.createDirectory(at: skills, withIntermediateDirectories: true)
         try Data(skill.utf8).write(to: skills.appending(path: "SKILL.md"), options: .atomic)
-        let things = config.appending(path: "skills/things", directoryHint: .isDirectory)
-        try files.createDirectory(at: things, withIntermediateDirectories: true)
-        try Data(ThingsSkill.hub.utf8).write(to: things.appending(path: "SKILL.md"), options: .atomic)
     }
 }
 

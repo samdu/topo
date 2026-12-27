@@ -11,7 +11,7 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 
 ## What one is
 
-A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any text files beside it, one level deep: the mirror carries text only. `ThingsSkill` in TopoTools tells both minds how to make one.
+A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any text files beside it, one level deep: the mirror carries text only. `ThingsSkill` in TopoTools tells the mind how to make one.
 
 **A page of its own** is at `topo-thing://<slug>/`, an origin no other Thing shares. `topo.load()`, `topo.save(value)` and the `topo:data` event are its whole bridge. A save is drawn from at once and written by the next pass, before that pass asks iCloud for anything; if the file changed meanwhile, the file stands and the page is handed it. A link off the page asks the person first.
 
@@ -23,4 +23,4 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 
 ## Both sides
 
-The hub's mind makes and changes Things as the phone's does, by writing the same folder. It cannot open one on the phone, and the Mac draws none: Topo Hub is a menu-bar app with no chat for a Thing to be beside. A viewer holds no memory (`docs/memory.md`), so it has no Things.
+Things are made on the phone alone. The hub's mind has no copy of the memory (Topo Hub runs no mirror), so it has no folder to write one in, and `topo thing` is not among its tools; the Mac draws none, since Topo Hub is a menu-bar app with no chat for a Thing to be beside. A viewer holds no memory either (`docs/memory.md`), so it has no Things.
