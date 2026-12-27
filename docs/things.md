@@ -9,7 +9,7 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 - Topo's own reads and writes of the folder are `Memory`'s on the phone and `HubMemory`'s on the hub, through `VaultMirror`; a page is served from the snapshot `Memory` holds.
 - A link where the hub's folder goes is never synced: what it leads to is another mirror's.
 - `topo.save` is done only when the save is in the file.
-- The hub's copy of the memory is a folder of its own for each record environment: one folder synced to both would take each one's notes for deletions of the other's.
+- The hub links to the vault and never syncs it: the phone's mirror keeps its baseline in that folder, and a second one there would take each one's changes for the other's deletions. Each record environment has a link of its own, since each has a phone, and a folder, of its own.
 
 ## What one is
 
