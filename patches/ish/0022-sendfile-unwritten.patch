@@ -1,19 +1,13 @@
 diff --git a/fs/tmp.c b/fs/tmp.c
-index 3d502aa7..4cc627b5 100644
+index 3d502aa7..3c1c100a 100644
 --- a/fs/tmp.c
 +++ b/fs/tmp.c
-@@ -419,7 +419,7 @@ static int tmpfs_fstat(struct fd *fd, struct statbuf *stat) {
-     return 0;
- }
+@@ -421,3 +421,3 @@ static int tmpfs_fstat(struct fd *fd, struct statbuf *stat) {
  
 -static ssize_t tmpfs_read(struct fd *fd, void *buf, size_t bufsize) {
 +static ssize_t tmpfs_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) {
      ssize_t res;
-     struct tmp_inode *inode = tmpfs_fd_inode(fd);
-     lock(&inode->lock);
-@@ -427,14 +427,15 @@ static ssize_t tmpfs_read(struct fd *fd, void *buf, size_t bufsize) {
-     if (S_ISDIR(inode->stat.mode))
-         goto out;
+@@ -429,10 +429,11 @@ static ssize_t tmpfs_read(struct fd *fd, void *buf, size_t bufsize) {
      assert(S_ISREG(inode->stat.mode));
 +    res = _EINVAL;
 +    if (off < 0)
@@ -32,11 +26,7 @@ index 3d502aa7..4cc627b5 100644
 +        bufsize = inode->stat.size - off;
 +    memcpy(buf, inode->file_data + off, bufsize);
      res = bufsize;
- 
- out:
-@@ -442,6 +443,13 @@ out:
-     return res;
- }
+@@ -444,2 +445,9 @@ out:
  
 +static ssize_t tmpfs_read(struct fd *fd, void *buf, size_t bufsize) {
 +    ssize_t res = tmpfs_pread(fd, buf, bufsize, fd->offset);
@@ -46,15 +36,9 @@ index 3d502aa7..4cc627b5 100644
 +}
 +
  static ssize_t tmpfs_write(struct fd *fd, const void *buf, size_t bufsize) {
-     ssize_t res;
-     struct tmp_inode *inode = tmpfs_fd_inode(fd);
-@@ -551,6 +559,7 @@ static int tmpfs_poll(struct fd *UNUSED(fd)) {
- 
- const struct fd_ops tmpfs_fdops = {
-     .read = tmpfs_read,
-+    .pread = tmpfs_pread,
-     .poll = tmpfs_poll,
+@@ -555,2 +563,3 @@ const struct fd_ops tmpfs_fdops = {
      .write = tmpfs_write,
++    .pread = tmpfs_pread,
      .lseek = tmpfs_lseek,
 diff --git a/kernel/calls.c b/kernel/calls.c
 index ea36d7dd..cf7e7a56 100644
