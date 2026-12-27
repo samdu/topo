@@ -14,6 +14,26 @@ import XCTest
 @MainActor
 final class LookDocumentTests: XCTestCase {
 
+    // MARK: The look as a value
+
+    /// A look is a value though it holds its fields behind a pointer: a copy changed leaves the
+    /// one it was made from as it was.
+    func testACopyOfALookIsItsOwn() {
+        let one = Look()
+        var other = one
+        XCTAssertEqual(one, other)
+        other.composer.spacing += 1
+        other.bubble.cornerRadius += 1
+        XCTAssertNotEqual(one, other)
+        XCTAssertEqual(one.composer.spacing + 1, other.composer.spacing)
+        XCTAssertEqual(one.bubble.cornerRadius + 1, other.bubble.cornerRadius)
+    }
+
+    /// Every view that reads the look keeps one in itself, on the main thread's stack.
+    func testALookIsOnePointer() {
+        XCTAssertEqual(MemoryLayout<Look>.size, MemoryLayout<UnsafeRawPointer>.size)
+    }
+
     // MARK: Every field
 
     /// A document naming every field overrides every field. The walk is over `Look` itself rather

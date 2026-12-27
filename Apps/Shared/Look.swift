@@ -20,7 +20,7 @@ import SwiftUI
 /// them all on the main thread's stack, which an iPhone gives 1 MB: held inline, the look's
 /// kilobytes are there once for each of them, and the chat alone runs the stack out.
 @dynamicMemberLookup
-struct Look: Equatable, Sendable {
+struct Look: Equatable, Sendable, CustomReflectable {
     private var held: Held
 
     init(_ screen: Screen = .current) { held = Held(Values(screen)) }
@@ -32,6 +32,9 @@ struct Look: Equatable, Sendable {
             held.values[keyPath: value] = newValue
         }
     }
+
+    /// The values and not the pointer: what a look is walked by, field by field.
+    var customMirror: Mirror { Mirror(reflecting: held.values) }
 
     static func == (a: Look, b: Look) -> Bool { a.held === b.held || a.held.values == b.held.values }
 
