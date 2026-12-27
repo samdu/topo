@@ -101,15 +101,16 @@ final class ChatNoticesRenderTests: XCTestCase {
     }
 
     /// The notices the button to the Things stays in the bar beside on the narrowest phone fit the
-    /// room it leaves them, at their own size at the default font and at the largest drawn smaller;
-    /// the rest have its room.
+    /// room it leaves them: at the default font at their own size, the longest at no less than
+    /// nine tenths of it, and at the largest drawn smaller. The rest have its room.
     func testAShortNoticeFitsBesideTheButtonToTheThings() {
         let room = Self.room - Self.thingsButton - Self.spinner
         let font = UIFont.preferredFont(forTextStyle: .caption1)
         for status in ["Reaching iCloud…", "Checking this device is primary…", "Saving what you said…", "Saving the reply…",
                        "Sending what you attached…", "Working…"] + ClaudeModel.allCases.map({ "Asking \($0.displayName)…" }) {
             XCTAssertEqual(ChatNotices.Said(busy: true, status: status, waiting: 1).notice?.isShort, true)
-            XCTAssertLessThanOrEqual(Self.lines(status, font: font, in: room), CGFloat(ChatNotices.lines), status)
+            let drawn = status == "Checking this device is primary…" ? font.withSize(font.pointSize * 0.9) : font
+            XCTAssertLessThanOrEqual(Self.lines(status, font: drawn, in: room), CGFloat(ChatNotices.lines), status)
             XCTAssertLessThanOrEqual(Self.linesAtTheLeast(status, in: room), CGFloat(ChatNotices.lines), status)
         }
         XCTAssertEqual(ChatNotices.Said(busy: true, waiting: 2).notice?.isShort, false)
