@@ -101,22 +101,21 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// `topo:data` event on the window carries a value that changed from outside the page. `read`
     /// is the text the page last had, by any of the three, and goes with each save: only the page
     /// knows which version it has seen, since one on its way to it has not been. `topo:text` is
-    /// how the app hands it one.
+    /// how the app hands it one. Text that is not JSON has been read all the same, or no save
+    /// could ever put it right.
     static let bridge = """
     (() => {
       let read = null;
       window.addEventListener('topo:text', (event) => {
-        const value = event.detail === null ? null : JSON.parse(event.detail);
         read = event.detail;
-        window.dispatchEvent(new CustomEvent('topo:data', {detail: value}));
+        window.dispatchEvent(new CustomEvent('topo:data', {detail: read === null ? null : JSON.parse(read)}));
       });
       window.topo = Object.freeze({
         load: async () => {
           const kept = await fetch('data.json', {cache: 'no-store'});
           const text = kept.ok ? await kept.text() : null;
-          const value = text === null ? null : JSON.parse(text);
           read = text;
-          return value;
+          return text === null ? null : JSON.parse(text);
         },
         save: async (value) => {
           const text = JSON.stringify(value === undefined ? null : value), was = read;

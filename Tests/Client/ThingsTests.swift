@@ -232,12 +232,25 @@ final class ThingsTests: XCTestCase {
         host.follow(try thing(["index.html": "<p>"]), attempt: 0)
         let seen = try await run("return JSON.stringify(seen)", in: web)
         XCTAssertEqual(seen, "[[9],null]")
+
+        // A file that is not JSON is one the page can put right, however it came by it.
+        host.follow(try thing(["index.html": "<p>", "data.json": "{"]), attempt: 0)
+        saves = []
+        _ = try await run("await topo.save([1])", in: web)
+        XCTAssertEqual(saves, [["[1]", "{"]])
+        host.follow(try thing(["index.html": "<p>", "data.json": ""]), attempt: 0)
+        saves = []
+        let fresh = try await run("try { await topo.load(); return 'read'; } catch { await topo.save([2]); return 'mended'; }", in: web)
+        XCTAssertEqual(fresh, "mended")
+        XCTAssertEqual(saves, [["[2]", ""]])
     }
 
     func testAPageHasNoPeerConnection() async throws {
         let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
         let kinds = try await run("return typeof RTCPeerConnection + ' ' + typeof webkitRTCPeerConnection", in: web)
         XCTAssertEqual(kinds, "undefined undefined")
+        let framed = try await run("const frame = document.createElement('iframe'); document.body.append(frame); return typeof frame.contentWindow?.RTCPeerConnection", in: web)
+        XCTAssertEqual(framed, "undefined", "a frame's window has one to lend")
     }
 
     /// A sign-in on a live page is there when it is opened again and on the next one, and goes with
