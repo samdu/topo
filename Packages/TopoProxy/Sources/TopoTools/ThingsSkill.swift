@@ -2,12 +2,13 @@
 public enum ThingsSkill {
     public static let phone = text(memory: "memory", showing: "opens the Thing in front of the person")
 
-    /// `memory` is the folder this hub keeps the memory in, from the mind's working directory.
+    /// `memory` is the whole path of the folder this hub keeps the memory in. Claude Code has a memory
+    /// directory of its own, and told only of "the memory" a mind writes there.
     public static func hub(memory: String) -> String {
-        text(memory: memory, showing: "sends it to the person's devices and opens it on their phone, which answers at once while Topo is open there and otherwise shows them a notification to open it from; if it does not answer, the Thing is still on the shelf, so tell them its name")
+        text(memory: memory, which: " That is the folder at exactly that path, and not the memory directory Claude Code keeps for you, which reaches no phone.", showing: "sends it to the person's devices and opens it on their phone, which answers at once while Topo is open there and otherwise shows them a notification to open it from; if it does not answer, the Thing is still on the shelf, so tell them its name")
     }
 
-    private static func text(memory: String, showing: String) -> String { """
+    private static func text(memory: String, which: String = "", showing: String) -> String { """
     ---
     name: things
     description: How to make, change and read a Thing, a page or small tool of the person's own that stays open beside the chat on their phone or iPad - a packing list, a tracker, a board, a dashboard, an interface over their agents, servers or home, or a web page they want kept there. Use whenever the person asks for a Thing, for something to keep open, tick off or glance at, or about one they have.
@@ -15,7 +16,7 @@ public enum ThingsSkill {
 
     # things
 
-    A Thing is a folder in the memory, `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at half the screen or a phone's width, in light and dark.
+    A Thing is a folder in the memory, `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens.\(which) Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at half the screen or a phone's width, in light and dark.
 
     `thing.json` says what it is called and its mark, an SF Symbol's name:
 

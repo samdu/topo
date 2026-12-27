@@ -505,8 +505,8 @@ final class HubModel {
             let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
                 UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
             }, previews: previews)
-            let folder = HubMemory.folder(production: HubIdentity.isProduction)
-            let memory = HubMemory(folder: mindConfiguration.workingDirectory.appending(path: folder, directoryHint: .isDirectory),
+            let folder = mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .isDirectory)
+            let memory = HubMemory(folder: folder,
                                    store: MemoryStore(database: database), device: device)
             let service = try ToolService(tools: [
                 HubThingTool(memory: memory, phone: { await phoneCalls.run(["iphone"] + $0) }),
@@ -536,7 +536,8 @@ final class HubModel {
             ], token: token, bound: .seconds(190))
             let port = try await service.start()
             try HubTools.install(port: port, token: token, root: mindRoot,
-                                 config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory, memory: folder)
+                                 config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory,
+                                 memory: folder.path(percentEncoded: false))
             tools = service
             self.memory = memory
             // What the mind writes with nothing said, and what a push that never came would have brought.

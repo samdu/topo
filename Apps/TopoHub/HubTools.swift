@@ -37,7 +37,7 @@ enum HubTools {
     exit "$status"
     """#
 
-    /// `memory` is the folder this hub keeps the memory in, from the mind's working directory.
+    /// `memory` is the whole path of the folder this hub keeps the memory in (`ThingsSkill.hub`).
     static func skill(memory: String) -> String { """
     ---
     name: topo
@@ -71,7 +71,7 @@ enum HubTools {
 
     A call to a device waits up to a minute for it. The phone answers at once while Topo is open on it, and otherwise when the system wakes it; a call nothing claimed is cancelled and never runs late, and `topo` says so. Tell the person plainly when the phone did not answer.
 
-    The person's memory is the folder `\(memory)` in your working directory: their notes and yours, text files that this Mac keeps in step with their phone's copy. Read it when what they ask leans on something you were told before, and write there what should last, since it is what you have on every device. `topo thing list` brings it up to date now.
+    The person's memory is the folder `\(memory)`: their notes and yours, text files that this Mac keeps in step with their phone's copy. The memory directory Claude Code keeps for you is another place, which no other device sees. Read it when what they ask leans on something you were told before, and write there what should last, since it is what you have on every device. `topo thing list` brings it up to date now.
     """ }
 
     /// Writes the command, its skill and this launch's address and token.
