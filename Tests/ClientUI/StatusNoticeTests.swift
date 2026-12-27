@@ -159,7 +159,8 @@ final class StatusNoticeTests: XCTestCase {
     /// system's, and is not read off the pixels here. Words that fit the bar's two lines in `font` at the
     /// text's width are drawn as many lines tall as they take. Words that do not are drawn
     /// smaller, so shorter than two lines of `font` — a notice cut short by the line limit is
-    /// exactly two tall — and they fit the two lines at the least the bar draws them.
+    /// exactly two tall — and they fit the two lines at the least the bar draws them, and are
+    /// drawn no shorter than the lines they take there.
     private func whole(_ texts: [XCUIElement], in font: UIFont, _ fixture: String) {
         for text in texts {
             let said = "\(fixture): \"\(text.label)\" at \(text.frame)"
@@ -173,6 +174,8 @@ final class StatusNoticeTests: XCTestCase {
                               "\(said) takes \(lines) lines at its font and is two of them tall: cut short and not drawn smaller")
             let least = Self.lines(text.label, in: font.withSize(font.pointSize * Self.leastScale), wide: text.frame.width)
             XCTAssertLessThanOrEqual(least, 2, "\(said) does not fit two lines at the least the bar draws it")
+            XCTAssertGreaterThan(text.frame.height, least * font.lineHeight * Self.leastScale - 1,
+                                 "\(said) takes \(least) lines at the least the bar draws it and is shorter than them: cut short")
         }
     }
 
