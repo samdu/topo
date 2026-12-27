@@ -29,7 +29,7 @@ Every value the transcript draws with — colour, surface, corner radius, paddin
 
 The look itself is a document the mind can write: `look.json` in the vault's root, decoded field by field onto the compiled `Look` by `Apps/Shared/LookDocument.swift` and handed to the environment by `TopoApp`, so every screen of the app is drawn by it.
 
-`Apps/Client/ChatPreviews.swift` is fixture turns, one `#Preview` per platform and `ChatCanvas` — the chat as one view, which the canvas shows and the render suites photograph — all `#if DEBUG`, so the transcript is reviewable with no account behind it and nothing of it ships.
+`Apps/Client/ChatPreviews.swift` is fixture turns, one `#Preview` per platform and `ChatCanvas` — the chat as one view, which the canvas shows (in a checkout without the simulator's stack settings, `project.yml`) and the render suites photograph — all `#if DEBUG`, so the transcript is reviewable with no account behind it and nothing of it ships.
 
 Holding a turn offers what `TurnMenu.items(for:)` says it offers, which is a list of values rather than a block of buttons: a context menu is a gesture no test can press, so which items each role gets is read there and drawn in the row.
 

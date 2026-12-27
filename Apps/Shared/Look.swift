@@ -17,7 +17,7 @@ import SwiftUI
 ///
 /// The values are held behind one pointer, copied when a copy is changed. A view that reads the
 /// look keeps it in itself, every modifier around that view keeps the view, and SwiftUI builds
-/// them all on the main thread's stack, which an iPhone gives 1 MB: held inline, the look's
+/// them all on the main thread's stack, which an iPhone gives 1008 KB: held inline, the look's
 /// kilobytes are there once for each of them, and the chat alone runs the stack out.
 @dynamicMemberLookup
 struct Look: Equatable, Sendable, CustomReflectable {

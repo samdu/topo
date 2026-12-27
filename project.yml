@@ -253,6 +253,8 @@ targets:
         # screen that runs it out crashes in every suite that opens the app and not first on a phone.
         "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(inherited) -Wl,-stack_size,0xfc000"
         # A main executable alone takes that flag, so a debug build is one, with no dylib beside it.
+        # Xcode's canvas wants the dylib for its previews: take these two settings out of a local
+        # checkout to use it.
         "ENABLE_DEBUG_DYLIB[sdk=iphonesimulator*]": false
         TOPO_SOURCE_COMMIT: ""
         TOPO_CHANNEL: ""

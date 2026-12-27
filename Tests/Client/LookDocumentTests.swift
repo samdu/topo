@@ -29,6 +29,13 @@ final class LookDocumentTests: XCTestCase {
         XCTAssertEqual(one.bubble.cornerRadius + 1, other.bubble.cornerRadius)
     }
 
+    /// The simulator's main thread has the stack a phone's has (`project.yml`), so a screen that
+    /// runs it out crashes here too.
+    func testTheMainThreadHasAPhonesStack() {
+        XCTAssertTrue(Thread.isMainThread)
+        XCTAssertEqual(pthread_get_stacksize_np(pthread_self()), 1008 * 1024)
+    }
+
     /// Every view that reads the look keeps one in itself, on the main thread's stack.
     func testALookIsOnePointer() {
         XCTAssertEqual(MemoryLayout<Look>.size, MemoryLayout<UnsafeRawPointer>.size)
