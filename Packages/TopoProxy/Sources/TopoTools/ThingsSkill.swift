@@ -1,6 +1,13 @@
 /// The skill that says how to make a Thing (`docs/things.md`).
 public enum ThingsSkill {
-    public static let phone = """
+    public static let phone = text(memory: "memory", showing: "opens the Thing in front of the person")
+
+    /// `memory` is the folder this hub keeps the memory in, from the mind's working directory.
+    public static func hub(memory: String) -> String {
+        text(memory: memory, showing: "sends it to the person's devices and opens it on their phone, which answers at once only while Topo is open there; if it does not answer, the Thing is still on the shelf, so tell them its name")
+    }
+
+    private static func text(memory: String, showing: String) -> String { """
     ---
     name: things
     description: How to make, change and read a Thing, a page or small tool of the person's own that stays open beside the chat on their phone or iPad - a packing list, a tracker, a board, a dashboard, an interface over their agents, servers or home, or a web page they want kept there. Use whenever the person asks for a Thing, for something to keep open, tick off or glance at, or about one they have.
@@ -8,7 +15,7 @@ public enum ThingsSkill {
 
     # things
 
-    A Thing is a folder in the memory, `things/NAME/`, where NAME is lowercase letters, digits and hyphens. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at half the screen or a phone's width, in light and dark.
+    A Thing is a folder in the memory, `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at half the screen or a phone's width, in light and dark.
 
     `thing.json` says what it is called and its mark, an SF Symbol's name:
 
@@ -28,8 +35,8 @@ public enum ThingsSkill {
 
     Make it look like it belongs: system font, `color-scheme: light dark`, a viewport meta tag, targets at least 44 points tall, text at least 16 px in fields, no title of its own since the bar has it, and layouts that work from 320 to 700 points wide.
 
-    When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. Run it after a change too; an open page is loaded again when its files change.
+    When its files are written, run `topo thing show NAME`: it reads the memory again and \(showing), or says what is wrong with it. `topo thing list` lists them all. Run it after a change too; an open page is loaded again when its files change.
 
     To take one away, delete its folder, when the person has asked for that.
-    """
+    """ }
 }

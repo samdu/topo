@@ -72,7 +72,7 @@ enum HubTools {
     """
 
     /// Writes the command, its skill and this launch's address and token.
-    static func install(port: UInt16, token: String, root: URL, config: URL) throws {
+    static func install(port: UInt16, token: String, root: URL, config: URL, memory: String) throws {
         let files = FileManager.default
         let bin = root.appending(path: "bin", directoryHint: .isDirectory)
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -87,6 +87,47 @@ enum HubTools {
         let skills = config.appending(path: "skills/topo", directoryHint: .isDirectory)
         try files.createDirectory(at: skills, withIntermediateDirectories: true)
         try Data(skill.utf8).write(to: skills.appending(path: "SKILL.md"), options: .atomic)
+        let things = config.appending(path: "skills/things", directoryHint: .isDirectory)
+        try files.createDirectory(at: things, withIntermediateDirectories: true)
+        try Data(ThingsSkill.hub(memory: memory).utf8).write(to: things.appending(path: "SKILL.md"), options: .atomic)
+    }
+}
+
+/// `topo thing` on the hub: the Things in its copy of the memory, and one opened on the person's
+/// phone by a call to the phone's own `topo thing` (`docs/things.md`).
+struct HubThingTool: Tool {
+    let memory: HubMemory
+    let phone: @Sendable ([String]) async -> ToolReply
+    let name = "thing"
+    let summary = "the Things you made for the person: list them, or open one on their phone"
+    let usage = """
+    topo thing list                     every Thing: its folder's name, title and what it shows, or what is wrong with it
+    topo thing show NAME                send that Thing to the person's devices and open it on their phone
+    topo thing shelf                    show the shelf of all of them on their phone
+
+    Your `things` skill says how to make one.
+    """
+
+    func run(_ arguments: [String]) async -> ToolReply {
+        let all: [Thing]
+        switch (arguments.first, arguments.count) {
+        case ("list", 1), ("show", 2), ("shelf", 1):
+            do { all = try await memory.things() } catch {
+                return .failed("topo: the memory could not be synced, so nothing was sent to the phone: \(error)\n")
+            }
+        default:
+            return .usage("topo: thing takes list, show NAME or shelf\n\n\(usage)\n")
+        }
+        if arguments[0] == "list" {
+            return .ok(all.isEmpty ? "no Things yet\n" : all.map(\.line).joined(separator: "\n") + "\n")
+        }
+        if arguments[0] == "show" {
+            guard let thing = all.first(where: { $0.slug == arguments[1] }) else {
+                return .failed("topo: there is no Thing named \(arguments[1]) (\(all.isEmpty ? "there are none" : "there are: " + all.map(\.slug).joined(separator: ", ")))\n")
+            }
+            if let trouble = thing.trouble { return .failed("topo: \(thing.slug) cannot be shown: \(trouble)\n") }
+        }
+        return await phone(["thing"] + arguments)
     }
 }
 

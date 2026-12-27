@@ -111,6 +111,9 @@ final class HubModel {
                                      clearPasteboard: { NSPasteboard.general.clearContents() })
     /// The sources the mind has asked to be watched, run and told to it in batches (`InboxService`).
     private var inbox: InboxService?
+    /// This Mac's copy of the person's memory, for the mind to read and write (`docs/things.md`).
+    private var memory: HubMemory?
+    private var memorySync: Task<Void, Never>?
     /// The person's polled Live Activities, watched while a phone's Topo is suspended (`ActivityWatcher`).
     private var activityWatch: Task<Void, Never>?
     private var nudgeKeySaved = false
@@ -286,6 +289,8 @@ final class HubModel {
     /// A push of the hub's subscription: the loop's next pass now.
     func pushed() {
         Perf.mark("hub.push.received")
+        // A push may be a turn's or a note's: the hub's topic carries both.
+        if mindOn, let memory { Task { try? await memory.sync() } }
         guard let hubMind else { return }
         Task { await hubMind.trigger(.push) }
     }
@@ -347,6 +352,7 @@ final class HubModel {
         guard mindOn, !answersAsked else { return }
         answersAsked = true
         _ = await Self.subscribe(HubPush.answerSubscription())
+        _ = await Self.subscribe(HubPush.noteSubscription())
     }
 
     private static func subscribe(_ subscription: CKSubscription) async -> Bool {
@@ -491,7 +497,11 @@ final class HubModel {
             let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
                 UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
             }, previews: previews)
+            let folder = HubMemory.folder(production: HubIdentity.isProduction)
+            let memory = HubMemory(folder: mindConfiguration.workingDirectory.appending(path: folder, directoryHint: .isDirectory),
+                                   store: MemoryStore(database: database), device: device)
             let service = try ToolService(tools: [
+                HubThingTool(memory: memory, phone: { await phoneCalls.run(["iphone"] + $0) }),
                 CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
                 phoneCalls,
@@ -518,8 +528,18 @@ final class HubModel {
             ], token: token, bound: .seconds(190))
             let port = try await service.start()
             try HubTools.install(port: port, token: token, root: mindRoot,
-                                 config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory)
+                                 config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory, memory: folder)
             tools = service
+            self.memory = memory
+            // What the mind writes with nothing said, and what a push that never came would have brought.
+            memorySync = Task { [weak self] in
+                while !Task.isCancelled {
+                    if self?.mindOn == true {
+                        do { try await memory.sync() } catch { Self.log.error("memory not synced: \(String(describing: error), privacy: .public)") }
+                    }
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
             Self.log.notice("hub tools on \(port)")
             Task { await widgets.writes.flush() }
             let watching = InboxService(
@@ -772,6 +792,13 @@ enum HubIdentity {
     }
 
     static func publicKey() throws -> String { try privateKey().publicKey.rawRepresentation.base64EncodedString() }
+
+    /// Whether this build is signed for the production records. A build that names no environment is
+    /// a development one.
+    static var isProduction: Bool {
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        return SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-container-environment" as CFString, nil) as? String == "Production"
+    }
 
     static var hasCloudKitEntitlement: Bool {
         guard let task = SecTaskCreateFromSelf(nil) else { return false }

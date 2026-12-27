@@ -1,4 +1,5 @@
 import Foundation
+import TopoCore
 import TopoTools
 
 /// `topo thing`: the Things in the memory, and putting one in front of the person. Making and
@@ -22,7 +23,7 @@ struct ThingTool: Tool {
         switch (arguments.first, arguments.count) {
         case ("list", 1):
             let all = await things()
-            return .ok(all.isEmpty ? "no Things yet\n" : all.map(Self.line).joined(separator: "\n") + "\n")
+            return .ok(all.isEmpty ? "no Things yet\n" : all.map(\.line).joined(separator: "\n") + "\n")
         case ("shelf", 1):
             guard !Task.isCancelled else { return PhoneTool.late }
             await desk.show(nil)
@@ -39,10 +40,5 @@ struct ThingTool: Tool {
         default:
             return .usage("topo: thing takes list, show NAME or shelf\n\n\(usage)\n")
         }
-    }
-
-    private static func line(_ thing: Thing) -> String {
-        let what = thing.trouble.map { "cannot be shown: \($0)" } ?? thing.address?.absoluteString ?? "a page of its own"
-        return "\(thing.slug)\t\(thing.title)\t\(what)"
     }
 }

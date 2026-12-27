@@ -181,9 +181,9 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(misused.status, ToolReply.usage)
     }
 
-    /// The hub may not open one on the phone: `thing` is no tool of a remote call's.
-    func testAHubCannotCallIt() {
-        XCTAssertFalse(RemoteCallRunner.allowed.contains("thing"))
+    /// The hub's `topo thing show` is a call to this one.
+    func testAHubMayCallIt() {
+        XCTAssertTrue(RemoteCallRunner.allowed.contains("thing"))
     }
 
     // MARK: The halves

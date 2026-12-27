@@ -7,11 +7,11 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 - A page of the memory's own reaches no network: its scheme serves that Thing's files alone, its policy names no other source, and the navigation delegate refuses every address but its own.
 - A page writes one file, its own `data.json`, and never over text it had not read.
 - The folder is read and written only by a pass of `Memory`'s, through `VaultMirror`; a page is served from the snapshot the pass left.
-- `thing` is not on `RemoteCallRunner.allowed`.
+- The hub's copy of the memory is a folder of its own for each record environment: one folder synced to both would take each one's notes for deletions of the other's.
 
 ## What one is
 
-A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any text files beside it, one level deep: the mirror carries text only. `ThingsSkill` in TopoTools tells the mind how to make one.
+A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any text files beside it, one level deep: the mirror carries text only. `ThingsSkill` in TopoTools tells both minds how to make one.
 
 **A page of its own** is at `topo-thing://<slug>/`, an origin no other Thing shares. `topo.load()`, `topo.save(value)` and the `topo:data` event are its whole bridge. A save is drawn from at once and written by the next pass, before that pass asks iCloud for anything; if the file changed meanwhile, the file stands and the page is handed it. A link off the page asks the person first.
 
@@ -23,4 +23,6 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 
 ## Both sides
 
-The phone half is built; the hub half is next (#1183). For the hub's mind to make Things, Topo Hub needs a copy of the memory, which it runs no mirror of yet, and a way to say which Thing to open on the phone. A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things until it has a read-only copy of them.
+The hub's mind makes Things as the phone's does. `HubMemory` (`Packages/TopoMind`) keeps a copy of the memory in the mind's working directory, `memory` for a released hub and `memory-development` for a development-signed one, through the same `VaultMirror`: at a push of a note or a turn, once a minute while the switch is on, and at each `topo thing`. The hub's `topo thing show` syncs, then asks the phone's `topo thing` to open it (`RemoteCallRunner.allowed`). The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
+
+A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things.
