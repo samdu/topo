@@ -8,7 +8,7 @@ public enum ThingsSkill {
 
     # things
 
-    A Thing is a folder in the memory, `things/NAME/`, where NAME is lowercase letters, digits and hyphens. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at half the screen or a phone's width, in light and dark.
+    A Thing is the folder `/home/topo/memory/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at half the screen or a phone's width, in light and dark.
 
     `thing.json` says what it is called and its mark, an SF Symbol's name:
 
