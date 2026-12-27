@@ -11,16 +11,22 @@ public actor HubMemory {
     public static func folder(production: Bool) -> String { production ? "memory" : "memory-development" }
 
     private let mirror: VaultMirror
+    /// The person put a link where the folder goes: to a vault of their own, in iCloud Drive say,
+    /// which their phone mirrors. It is read and written there and never synced from here, since a
+    /// second mirror would keep its baseline over the first one's.
+    public let linked: Bool
     private var last: Task<Void, Never>?
     /// A sync that is waiting its turn, which answers whoever asks before it begins.
     private var waiting: Task<Void, any Error>?
 
     public init(folder: URL, store: MemoryStore, device: DeviceID) {
-        mirror = VaultMirror(directory: folder, store: store, device: device)
+        linked = (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path(percentEncoded: false).trimmingTrailingSlash)) != nil
+        mirror = VaultMirror(directory: linked ? folder.resolvingSymlinksInPath() : folder, store: store, device: device)
     }
 
     /// Brings the folder and the records into step, by a pass that began no earlier than this call.
     public func sync() async throws {
+        guard !linked else { return }
         if let waiting { return try await waiting.value }
         let task = inTurn { [mirror] in
             await self.begun()
@@ -48,4 +54,9 @@ public actor HubMemory {
         last = Task { _ = try? await task.value }
         return task
     }
+}
+
+private extension String {
+    /// A path ending in a slash names what a link points at, not the link.
+    var trimmingTrailingSlash: String { count > 1 && hasSuffix("/") ? String(dropLast()) : self }
 }

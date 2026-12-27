@@ -23,6 +23,6 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 
 ## Both sides
 
-The hub's mind makes Things as the phone's does. `HubMemory` (`Packages/TopoMind`) keeps a copy of the memory in the mind's working directory, `memory` for a released hub and `memory-development` for a development-signed one, through the same `VaultMirror`: at a push of a note or a turn, once a minute while the switch is on, and at each `topo thing`. The hub's `topo thing show` syncs, then asks the phone's `topo thing` to open it (`RemoteCallRunner.allowed`). The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
+The hub's mind makes Things as the phone's does. `HubMemory` (`Packages/TopoMind`) keeps a copy of the memory in the mind's working directory, `memory` for a released hub and `memory-development` for a development-signed one, through the same `VaultMirror`: at a push of a note or a turn, once a minute while the switch is on, and at each `topo thing`. Where the person has put a link at that name, to a vault of their own that their phone mirrors, the hub reads it there and syncs nothing. The hub's `topo thing show` syncs, then asks the phone's `topo thing` to open it (`RemoteCallRunner.allowed`). The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
 
 A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things.

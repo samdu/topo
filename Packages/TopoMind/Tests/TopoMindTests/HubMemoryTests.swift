@@ -48,6 +48,27 @@ final class HubMemoryTests: XCTestCase {
         }
     }
 
+    /// A vault of the person's own linked where the folder goes is read, and nothing of it is synced:
+    /// no revision is written, none is brought in, and no baseline is left in it.
+    func testALinkedVaultIsReadAndNeverSynced() async throws {
+        let store = MemoryStore(database: InMemoryRecordDatabase())
+        let (vault, link) = (folder(), folder())
+        try write("<p>", "things/a/index.html", in: vault)
+        try write("theirs", "note.md", in: vault)
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: String(link.path(percentEncoded: false).dropLast()), withDestinationPath: vault.path(percentEncoded: false))
+        let other = HubMemory(folder: folder(), store: store, device: DeviceID("phone"))
+        try await other.sync()
+        let hub = HubMemory(folder: link, store: store, device: DeviceID("hub"))
+        XCTAssertTrue(hub.linked)
+        let seen = try await hub.things()
+        XCTAssertEqual(seen.map(\.slug), ["a"])
+        let records = try await store.read()
+        XCTAssertTrue(records.files.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: ".topo").path))
+        XCTAssertEqual(try String(contentsOf: vault.appending(path: "note.md"), encoding: .utf8), "theirs")
+    }
+
     /// A development hub and a released one share the mind's directory and never a folder in it.
     func testEachRecordEnvironmentHasAFolderOfItsOwn() {
         XCTAssertNotEqual(HubMemory.folder(production: true), HubMemory.folder(production: false))
