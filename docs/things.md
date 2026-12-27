@@ -23,4 +23,4 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 
 ## Both sides
 
-Things are made on the phone alone. The hub's mind has no copy of the memory (Topo Hub runs no mirror), so it has no folder to write one in, and `topo thing` is not among its tools; the Mac draws none, since Topo Hub is a menu-bar app with no chat for a Thing to be beside. A viewer holds no memory either (`docs/memory.md`), so it has no Things.
+The phone half is built; the hub half is not. For the hub's mind to make Things, Topo Hub needs a copy of the memory, which it runs no mirror of yet, and a way to say which Thing to open on the phone. A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things until it has a read-only copy of them.
