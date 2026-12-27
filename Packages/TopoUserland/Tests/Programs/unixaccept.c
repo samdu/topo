@@ -8,7 +8,8 @@
 // each closing its end while the other opens one. Each round has twenty seconds:
 // an accept that holds the lock its connector needs, or a close needs, leaves
 // both parked, and every client after them. A client that reads back other bytes
-// than it sent was given the kernel's own.
+// than it sent was given the kernel's own. Every other client asks for a send
+// buffer smaller than what the kernel writes ahead of its bytes.
 //
 // Freestanding and static, so it runs on the bare minirootfs. `unixaccept`
 // beside this file is its build, made with Homebrew's llvm and lld:
@@ -32,7 +33,7 @@ static L sc(L n, L a, L b, L c, L d, L e) {
 }
 
 enum { CLOSE = 57, READ = 63, WRITE = 64, PPOLL = 73, EXIT_GROUP = 94, NANOSLEEP = 101, KILL = 129, SOCKET = 198,
-       BIND = 200, LISTEN = 201, ACCEPT = 202, CONNECT = 203, CLONE = 220, WAIT4 = 260 };
+       BIND = 200, LISTEN = 201, ACCEPT = 202, CONNECT = 203, SETSOCKOPT = 208, CLONE = 220, WAIT4 = 260 };
 enum { AF_UNIX = 1, SOCK_STREAM = 1, SOCK_DGRAM = 2, SOCK_NONBLOCK = 04000, POLLIN = 1, SIGKILL = 9, SIGCHLD = 17, WNOHANG = 1 };
 enum { CLIENTS = 8, ROUNDS = 300, TURNS = 3000, CLONE_FILES = 0x400 };
 
@@ -73,6 +74,8 @@ static void call(void) {
     for (int i = 0; i < ROUNDS; i++) {
         L fd = sc(SOCKET, AF_UNIX, SOCK_STREAM, 0, 0, 0);
         if (fd < 0) leave(1);
+        int room = 4;
+        if (i % 2) sc(SETSOCKOPT, fd, 1 /* SOL_SOCKET */, 7 /* SO_SNDBUF */, (L)&room, sizeof room);
         // A full backlog refuses on the host: asked again.
         while (sc(CONNECT, fd, (L)&name, sizeof name, 0, 0) < 0) nap(1000000);
         char b[4] = {0};

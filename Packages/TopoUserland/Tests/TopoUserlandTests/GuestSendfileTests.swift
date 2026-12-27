@@ -3,11 +3,12 @@ import TopoUserland
 
 /// `sendfile` in the booted guest (`patches/ish/0022-sendfile-unwritten.patch`). From a file to a pipe
 /// read slowly, its sender stopped and continued all the while, every byte arrives in order: a stop
-/// interrupts a write to a full pipe, and what was read for it is lost unless it is given back to the
-/// file. A freeze stops the guest's background tasks, and BusyBox's `cat` copies with `sendfile`. A
-/// pipe that fills or has no reader leaves the file's position at what was sent, and a file closed
-/// under a sender that waits is held until the call ends: let go sooner, it is freed memory the
-/// kernel writes to, and the kernel is this process.
+/// interrupts a write to a full pipe, and what was read for it from the file's own position would be
+/// lost. A freeze stops the guest's background tasks, and BusyBox's `cat` copies with `sendfile`. A
+/// pipe that fills or has no reader leaves the file's position at what was sent, a second reader of
+/// the same open file loses nothing to a sender that waits, and both files closed under one are held
+/// until the call ends: let go sooner, they are freed memory the kernel uses, and the kernel is this
+/// process.
 final class GuestSendfileTests: XCTestCase {
     private let fm = FileManager.default
     private var host: URL?
@@ -40,7 +41,7 @@ final class GuestSendfileTests: XCTestCase {
             let exit = try await Guest.shared.run("\(point)/sendfile")
             XCTAssertEqual(
                 exit.output,
-                "position: every byte in order, offset: every byte in order, unwritten: given back, closed: ended, pipe: refused\n")
+                "position: every byte in order, offset: every byte in order, unwritten: not taken, shared: kept, closed: every byte in order, pipe: refused\n")
             XCTAssertEqual(exit.status, 0)
         }
     }
