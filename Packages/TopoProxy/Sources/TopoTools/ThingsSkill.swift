@@ -1,14 +1,14 @@
 /// The skill that says how to make a Thing (`docs/things.md`).
 public enum ThingsSkill {
-    public static let phone = text(memory: "memory", showing: "opens the Thing in front of the person")
+    public static let phone = text(memory: "memory", now: "; `topo thing show NAME` reads it now", finish: "When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. Run it after a change too; an open page is loaded again when its files change.")
 
     /// `memory` is the whole path this hub links the memory at. Claude Code has a memory
     /// directory of its own, and told only of "the memory" a mind writes there.
     public static func hub(memory: String) -> String {
-        text(memory: memory, which: " That is the folder at exactly that path, and not the memory directory Claude Code keeps for you, which reaches no phone.", showing: "opens it on the person's phone, which waits a little for iCloud Drive to bring it and says whether it is on the screen: with Topo not open there, it may be waiting for when they next open Topo; if the phone does not answer, the Thing is still on the shelf, so tell them its name")
+        text(memory: memory, which: " That is the folder at exactly that path, and not the memory directory Claude Code keeps for you, which reaches no phone.", finish: "When its files are written, run `topo thing list`: it reads them and says what is wrong with one. You cannot open a Thing on the person's screen from this Mac. Tell them its title and that it is among their Things, behind the grid button in Topo, once iCloud Drive has brought it to their phone, which can take a while. An open page is loaded again when its files change.")
     }
 
-    private static func text(memory: String, which: String = "", showing: String) -> String { """
+    private static func text(memory: String, which: String = "", now: String = "", finish: String) -> String { """
     ---
     name: things
     description: How to make, change and read a Thing, a page or small tool of the person's own that stays open beside the chat on their phone or iPad - a packing list, a tracker, a board, a dashboard, an interface over their agents, servers or home, or a web page they want kept there. Use whenever the person asks for a Thing, for something to keep open, tick off or glance at, or about one they have.
@@ -30,13 +30,13 @@ public enum ThingsSkill {
         await topo.save({items: [...]})       // keep a value; done when it is on the phone, and it syncs
         addEventListener('topo:data', e => draw(e.detail))   // it changed from outside the page
 
-    Load before the first save, show nothing they can tick or type into until `topo.load()` has answered, and always listen for `topo:data` and put its `detail` in place of the whole of what the page holds, null included: a save made from an older value than the one kept is refused (the promise rejects) and the event brings the one that stands, and a page that does not look at `detail` is loaded again on every change. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, running `topo thing list` first so that it is as new as it can be, and write it to change what the page shows, which the open page is told of when the memory is next read; `topo thing show NAME` reads it now. Read it just before you write it, and keep the shape the page expects. A dashboard over something you can reach (sessions, servers, the home) is a page that draws `data.json`, and you refresh that file when they ask.
+    Load before the first save, show nothing they can tick or type into until `topo.load()` has answered, and always listen for `topo:data` and put its `detail` in place of the whole of what the page holds, null included: a save made from an older value than the one kept is refused (the promise rejects) and the event brings the one that stands, and a page that does not look at `detail` is loaded again on every change. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, running `topo thing list` first so that it is as new as it can be, and write it to change what the page shows, which the open page is told of when the memory is next read\(now). Read it just before you write it, and keep the shape the page expects. A dashboard over something you can reach (sessions, servers, the home) is a page that draws `data.json`, and you refresh that file when they ask.
 
     **A live page:** `"url": "https://…"` in `thing.json`, and no `index.html`. It is that address itself, kept beside the chat, and needs whatever network it needs. Use it when what they want already exists as a page, a dashboard on their own network included; it stays on that host, and it is not signed in between launches.
 
     Make it look like it belongs: system font, `color-scheme: light dark`, a viewport meta tag, targets at least 44 points tall, text at least 16 px in fields, no title of its own since the bar has it, and layouts that work from 320 to 700 points wide.
 
-    When its files are written, run `topo thing show NAME`: it reads the memory again and \(showing), or says what is wrong with it. `topo thing list` lists them all. Run it after a change too; an open page is loaded again when its files change.
+    \(finish)
 
     To take one away, delete its folder, when the person has asked for that.
     """ }

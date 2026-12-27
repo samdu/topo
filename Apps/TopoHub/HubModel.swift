@@ -505,7 +505,7 @@ final class HubModel {
             let memory = HubMemory(folder: folder,
                                    store: MemoryStore(database: database), device: device)
             let service = try ToolService(tools: [
-                HubThingTool(memory: memory, phone: { await phoneCalls.run(["iphone"] + $0) }),
+                HubThingTool(memory: memory),
                 CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
                 phoneCalls,

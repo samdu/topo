@@ -96,42 +96,26 @@ enum HubTools {
     }
 }
 
-/// `topo thing` on the hub: the Things in the person's memory, and one opened on the person's
-/// phone by a call to the phone's own `topo thing` (`docs/things.md`).
+/// `topo thing` on the hub: the Things in the person's memory, and what is wrong with one. It opens
+/// nothing on their devices: what is on the person's screen is theirs to choose (`docs/things.md`).
 struct HubThingTool: Tool {
     let memory: HubMemory
-    let phone: @Sendable ([String]) async -> ToolReply
     let name = "thing"
-    let summary = "the Things you made for the person: list them, or open one on their phone"
+    let summary = "the Things you made for the person"
     let usage = """
     topo thing list                     every Thing: its folder's name, title and what it shows, or what is wrong with it
-    topo thing show NAME                open that Thing on the person's phone, once iCloud Drive has brought it there
-    topo thing shelf                    show the shelf of all of them on their phone
 
     Your `things` skill says how to make one.
     """
 
     func run(_ arguments: [String]) async -> ToolReply {
-        let all: [Thing]
-        switch (arguments.first, arguments.count) {
-        case ("list", 1), ("show", 2), ("shelf", 1):
-            do { all = try await memory.things() } catch {
-                return .failed("topo: \(error)\n")
-            }
-        default:
-            return .usage("topo: thing takes list, show NAME or shelf\n\n\(usage)\n")
-        }
-        if arguments[0] == "list" {
+        guard arguments == ["list"] else { return .usage("topo: thing takes list\n\n\(usage)\n") }
+        do {
+            let all = try await memory.things()
             return .ok(all.isEmpty ? "no Things yet\n" : all.map(\.line).joined(separator: "\n") + "\n")
+        } catch {
+            return .failed("topo: \(error)\n")
         }
-        if arguments[0] == "show" {
-            guard let thing = all.first(where: { $0.slug == arguments[1] }) else {
-                return .failed("topo: there is no Thing named \(arguments[1]) (\(all.isEmpty ? "there are none" : "there are: " + all.map(\.slug).joined(separator: ", ")))\n")
-            }
-            if let trouble = thing.trouble { return .failed("topo: \(thing.slug) cannot be shown: \(trouble)\n") }
-        }
-        // iCloud Drive may not have brought the phone the Thing yet, so its tool waits for it.
-        return await phone(["thing"] + arguments + (arguments[0] == "show" ? ["--arriving"] : []))
     }
 }
 

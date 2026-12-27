@@ -671,7 +671,7 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(misused.status, ToolReply.usage)
     }
 
-    /// A push can run a hub's call with Topo in the background: the reply does not say it is open.
+    /// A turn answered with Topo in the background: the reply does not say the Thing is open.
     func testAShowWithTopoOffTheScreenSaysSo() async throws {
         let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
         let all = [try thing(["index.html": ""])]
@@ -688,53 +688,9 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(desk.open, "a")
     }
 
-    /// A hub in iCloud Drive has the Thing before the phone does: its call waits for it, a bounded
-    /// while, and one that never comes is said to be on its way and not to be missing.
-    func testAHubsShowWaitsForAThingOnItsWay() async throws {
-        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
-        let whole = try thing(["index.html": ""]), half = try thing(["thing.json": "{"])
-        let looks = Looks([[], [half], [whole]])
-        let tool = ThingTool(things: { looks.next() }, desk: desk, state: { .active }, arrival: (.seconds(5), .milliseconds(1)))
-        let shown = await tool.run(["show", "a", "--arriving"])
-        XCTAssertEqual(shown.status, ToolReply.ok, shown.text)
-        XCTAssertEqual(desk.open, "a")
-        let never = ThingTool(things: { [] }, desk: desk, state: { .active }, arrival: (.milliseconds(20), .milliseconds(1)))
-        let late = await never.run(["show", "b", "--arriving"])
-        XCTAssertEqual(late.status, ToolReply.failed)
-        XCTAssertTrue(late.text.contains("has not reached the phone yet"), late.text)
-        XCTAssertEqual(desk.open, "a")
-        let misused = await never.run(["show", "b", "--else"])
-        XCTAssertEqual(misused.status, ToolReply.usage)
-    }
-
-    @MainActor private final class Looks {
-        private var left: [[Thing]]
-        init(_ looks: [[Thing]]) { left = looks }
-        func next() -> [Thing] { left.count > 1 ? left.removeFirst() : left[0] }
-    }
-
-    /// The hub's `topo thing show` is a call to this one.
-    func testAHubMayCallIt() {
-        XCTAssertTrue(RemoteCallRunner.allowed.contains("thing"))
-    }
-
-    /// All a Mac can do with it: name the Things and open one by its exact name. A path, inside
-    /// `things/` or out of it, opens nothing, and there is no verb that writes or deletes.
-    func testACallNamesAThingAndNeverAPath() async throws {
-        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
-        let all = Thing.read(texts(["things/a/index.html": "", "look.json": "{}", "private/note.md": "secret"]))
-        let tool = ThingTool(things: { all }, desk: desk)
-        for name in ["../look.json", "private/note.md", "things/a", "a/", "a/index.html", "/home/topo", ".", "..", ""] {
-            let reply = await tool.run(["show", name])
-            XCTAssertEqual(reply.status, ToolReply.failed, name)
-            XCTAssertNil(desk.open, name)
-        }
-        for verb in ["read", "write", "set", "delete", "remove"] {
-            let reply = await tool.run([verb, "a"])
-            XCTAssertEqual(reply.status, ToolReply.usage, verb)
-        }
-        let list = await tool.run(["list"])
-        XCTAssertEqual(list.text, "a\ta\ta page of its own\n")
+    /// The hub may not open one on the phone: `thing` is no tool of a remote call's.
+    func testAHubCannotCallIt() {
+        XCTAssertFalse(RemoteCallRunner.allowed.contains("thing"))
     }
 
     // MARK: The halves

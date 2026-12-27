@@ -6,8 +6,7 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 
 - A page of the memory's own reaches no network: its scheme serves that Thing's files alone, its policy names no other source, and the navigation delegate refuses every address but its own.
 - A page writes one file, its own `data.json`, and never over text it had not read.
-- Topo's own reads and writes of the folder are `Memory`'s on the phone and `HubMemory`'s on the hub, through `VaultMirror`; a page is served from the snapshot `Memory` holds.
-- A link where the hub's folder goes is never synced: what it leads to is another mirror's.
+- Topo's own reads and writes of the folder are `Memory`'s on the phone, and on the hub `HubMemory`'s reads, through `VaultMirror`; a page is served from the snapshot `Memory` holds.
 - `topo.save` is done only when the save is in the file.
 - The hub links to the vault and never syncs it: the phone's mirror keeps its baseline in that folder, and a second one there would take each one's changes for the other's deletions. Each record environment has a link of its own, since each has a phone, and a folder, of its own.
 
@@ -33,6 +32,6 @@ Where there is no folder to link to, `topo thing` says why and the mind tells th
 
 The hub's skills give the folder by its whole path, since Claude Code keeps a memory directory of its own and a mind told only of "the memory" writes there. iCloud Drive carries a change in its own time, so what the mind reads can be older than what the person has just ticked.
 
-The hub's `topo thing show` asks the phone's `topo thing` to open it (`RemoteCallRunner.allowed`). A push can run that with Topo in the background, and the reply then says it is not on the screen. The call carries `--arriving`, and the phone looks for the Thing for up to 15 s before it says it has not arrived. The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
+The hub's mind opens no Thing on the person's phone, since replacing what is on their screen is theirs to do: its `topo thing` has `list` alone, and it tells them the title. The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
 
 A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things.
