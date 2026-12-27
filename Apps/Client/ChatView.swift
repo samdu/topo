@@ -25,6 +25,7 @@ struct ChatView: View {
     @Environment(\.look) private var look
     /// Brings the Things forward, while they are not beside the chat (`ThingsBeside`).
     @Environment(\.toThings) private var toThings
+    @Environment(\.thingsFitBesideNotices) private var thingsFitBesideNotices
     @Environment(\.scenePhase) private var scenePhase
     @Environment(Mascot.self) private var mascot
     /// What the guest did before each reply this device wrote, for the transcript's work row.
@@ -246,7 +247,8 @@ struct ChatView: View {
             .toolbar {
                 bar
                 middle
-                if let toThings {
+                // A notice that needs the button's room has it for as long as it stands.
+                if let toThings, thingsFitBesideNotices || shownNotices.notice?.isShort != false {
                     ToolbarItem(placement: .topBarTrailing) { ChatBar.ThingsButton(open: toThings) }
                 }
                 // The jewel is the glass here, so the bar puts none of its own behind it. That is
@@ -928,6 +930,12 @@ struct ChatNotices: View {
         case progress(String, queued: String?)
         /// Something that went right but not the usual way.
         case info(String)
+
+        /// Whether it is read whole beside the button to the Things on the narrowest phone: where
+        /// a turn is, with none behind it. A failure, a count and a turn gone elsewhere are longer.
+        var isShort: Bool {
+            if case .progress(_, queued: nil) = self { true } else { false }
+        }
     }
 
     let notices: Said

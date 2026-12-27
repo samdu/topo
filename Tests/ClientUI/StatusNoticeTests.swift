@@ -71,6 +71,7 @@ final class StatusNoticeTests: XCTestCase {
             }
             try holdInTheBar(app, texts, fixture)
             whole(texts, in: UIFont.systemFont(ofSize: 15), fixture)
+            XCTAssertFalse(app.buttons["chat-things"].exists, "\(fixture): the button to the Things keeps the room a long notice needs")
             app.terminate()
         }
     }

@@ -4,6 +4,8 @@ import SwiftUI
 extension EnvironmentValues {
     /// Brings the Things forward, or nil while they are already beside the chat.
     @Entry var toThings: (@MainActor () -> Void)?
+    /// Whether the chat's bar holds the way to the Things beside any notice (`ThingsPlan.leastBar`).
+    @Entry var thingsFitBesideNotices = true
 }
 
 /// Where the Things and the chat go on a screen. Both stay in the tree in every arrangement, so
@@ -23,6 +25,10 @@ enum ThingsPlan: Equatable {
     static let least: CGFloat = 600
     /// The narrowest two columns are given; an upright Duo is under it, and stacks them.
     static let leastBeside: CGFloat = 740
+    /// The narrowest screen whose chat bar holds the button to the Things and still leaves a notice
+    /// the room every one of the harness's fits two lines in (`ChatNoticesRenderTests`): 390 points
+    /// and the 53 the button takes. A closed Duo is over it.
+    static let leastBar: CGFloat = 443
 
     static func fitsBoth(_ screen: CGSize) -> Bool { min(screen.width, screen.height) >= least }
 
@@ -73,7 +79,9 @@ struct ThingsBeside<Chat: View>: View {
         let both = ThingsPlan.fitsBoth(screen)
         return ThingsHalves(plan: plan, fold: Self.fold(proxy)) {
             things(both: both).modifier(ThingsShown(shown: plan != .chat))
-            chat.environment(\.toThings, toThings(plan)).modifier(ThingsShown(shown: plan != .things))
+            chat.environment(\.toThings, toThings(plan))
+                .environment(\.thingsFitBesideNotices, screen.width >= ThingsPlan.leastBar)
+                .modifier(ThingsShown(shown: plan != .things))
         }
     }
 

@@ -100,6 +100,24 @@ final class ChatNoticesRenderTests: XCTestCase {
         }
     }
 
+    /// The notices the button to the Things stays in the bar beside on the narrowest phone fit the
+    /// room it leaves them, at their own size at the default font and at the largest drawn smaller;
+    /// the rest have its room.
+    func testAShortNoticeFitsBesideTheButtonToTheThings() {
+        let room = Self.room - Self.thingsButton - Self.spinner
+        let font = UIFont.preferredFont(forTextStyle: .caption1)
+        for status in ["Reaching iCloud…", "Checking this device is primary…", "Saving what you said…", "Saving the reply…",
+                       "Sending what you attached…", "Working…"] + ClaudeModel.allCases.map({ "Asking \($0.displayName)…" }) {
+            XCTAssertEqual(ChatNotices.Said(busy: true, status: status, waiting: 1).notice?.isShort, true)
+            XCTAssertLessThanOrEqual(Self.lines(status, font: font, in: room), CGFloat(ChatNotices.lines), status)
+            XCTAssertLessThanOrEqual(Self.linesAtTheLeast(status, in: room), CGFloat(ChatNotices.lines), status)
+        }
+        XCTAssertEqual(ChatNotices.Said(busy: true, waiting: 2).notice?.isShort, false)
+        XCTAssertEqual(ChatNotices.Said(error: "No.").notice?.isShort, false)
+        XCTAssertEqual(ChatNotices.Said(info: "Saved.").notice?.isShort, false)
+        XCTAssertEqual(ThingsPlan.leastBar, 390 + Self.thingsButton)
+    }
+
     /// At the default font, the statuses a turn passes through are drawn at their own size: none
     /// of them is long enough to be scaled.
     func testAStatusIsDrawnAtItsOwnSizeAtTheDefaultFont() {
@@ -288,6 +306,8 @@ final class ChatNoticesRenderTests: XCTestCase {
     /// transcript, is `TopoUITests/StatusNoticeTests`.
     private static let room: CGFloat = 184
     private static let spinner: CGFloat = 28
+    /// What the button to the Things and the gap beside it take of that room.
+    private static let thingsButton: CGFloat = 53
 
     /// How many lines `words` take in `width` at the largest `noticeFont` drawn at the look's
     /// least scale.
