@@ -1,108 +1,100 @@
 import Foundation
 import TopoCore
 
-/// The hub's copy of the person's memory: the vault mirrored into the mind's working directory, as
-/// the phone mirrors it into its own (`Apps/Client/Memory.swift`). One thing at a time touches the
-/// folder, a sync or a read, since the mirror's reads are made between its syncs.
+/// The person's memory on the hub: a link in the mind's working directory to the vault's one folder,
+/// in iCloud Drive, where the phone keeps it. The hub keeps no copy and syncs nothing: the mind reads
+/// and writes the files where they are, and iCloud Drive carries them.
 public actor HubMemory {
-    /// The folder's name in the mind's working directory. A released hub and a development-signed
-    /// one share that directory and not their records, and a mirror takes a note its store does not
-    /// hold for one deleted, so neither may sync the other's folder.
+    /// The link's name in the mind's working directory. A released hub and a development-signed one
+    /// share that directory and not their records, so each follows its own phone's folder.
     public static func folder(production: Bool) -> String { production ? "memory" : "memory-development" }
 
-    private let folder: URL
+    /// Why there is no memory to work in, said to the mind for it to tell the person.
+    public enum Missing: Error, Equatable, CustomStringConvertible {
+        /// The phone keeps the vault in its own storage, or has not said where it is.
+        case onThePhone
+        /// The phone's folder is in iCloud Drive and has not reached this Mac.
+        case notArrived(String)
+        /// Something that is not the hub's link is at the link's name.
+        case inTheWay(String)
+        /// Where the vault is could not be asked, and no link stands from before.
+        case unasked(String)
+
+        public var description: String {
+            switch self {
+            case .onThePhone:
+                "the person's memory is not in iCloud Drive yet, so this Mac cannot reach it. Tell them to move it there on their phone, in Topo's settings under Memory; until then you have no notes or Things of theirs here"
+            case .notArrived(let path):
+                "the person's memory is in iCloud Drive and its folder is not on this Mac yet (\(path)). It may still be on its way; if it stays away, ask them whether this Mac is signed in to the same Apple Account with iCloud Drive on"
+            case .inTheWay(let path):
+                "there is a folder at \(path), where the link to the person's memory goes. Nothing in it reaches their phone. Tell them, and with their word move it to another name; do not delete it"
+            case .unasked(let why):
+                "where the person's memory is could not be read from iCloud: \(why)"
+            }
+        }
+    }
+
+    private let link: String
     private let store: MemoryStore
     private let device: DeviceID
-    private let mirror: VaultMirror
-    private var last: Task<Void, Never>?
-    /// A sync that is waiting its turn, which answers whoever asks before it begins.
-    private var waiting: Task<Void, any Error>?
-
     /// This Mac's iCloud Drive and the other apps' folders in it, `~/Library/Mobile Documents`.
     private let drive: URL
 
     public init(folder: URL, store: MemoryStore, device: DeviceID,
                 drive: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents", directoryHint: .isDirectory)) {
-        (self.folder, self.store, self.device, self.drive) = (folder, store, device, drive)
-        mirror = VaultMirror(directory: folder, store: store, device: device)
+        (link, self.store, self.device, self.drive) = (Self.plain(folder), store, device, drive)
     }
 
-    /// Whether the person has put a link where the folder goes: to a vault of their own, in iCloud
-    /// Drive say, which their phone mirrors. It is read and written there and never synced from
-    /// here, since a second mirror would keep its baseline over the first one's. Looked at each
-    /// time, since the person can put one there, or take it away, while the hub runs.
-    public nonisolated var linked: Bool {
-        (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path(percentEncoded: false).trimmingTrailingSlash)) != nil
-    }
-
-    /// Brings the folder and the records into step, by a pass that began no earlier than this call.
-    public func sync() async throws {
-        if let waiting { return try await waiting.value }
-        let task = inTurn { [mirror] in
-            await self.begun()
-            try await self.follow()
-            guard !self.linked else { return }
-            _ = try await mirror.sync()
-        }
-        waiting = task
-        try await task.value
-    }
-
-    /// Links the folder to the vault in iCloud Drive that the person's phone says it uses
-    /// (`VaultPlace`), where that vault has reached this Mac, and moves the link when the phone's
-    /// folder moves. A link that leads anywhere but iCloud Drive is the person's own and stands, and
-    /// so does a folder that is really there, since what is in it may be on no other device. A
-    /// place that cannot be read changes nothing.
-    private func follow() async throws {
-        guard let place = try? await store.place() else { return }
-        let link = folder.path(percentEncoded: false).trimmingTrailingSlash
+    /// The vault's folder, with the link to it made, or moved to where the phone says the vault is
+    /// now (`VaultPlace`). A link leading outside iCloud Drive is the person's own and stands. Where
+    /// the phone cannot be asked, the link from before does.
+    @discardableResult
+    public func vault() async throws -> URL {
+        let asked: Result<VaultPlace?, any Error>
+        do { asked = .success(try await store.place()) } catch { asked = .failure(error) }
+        // Nothing below waits, so two callers never have the link half made between them.
         let files = FileManager.default
         let leads = try? files.destinationOfSymbolicLink(atPath: link)
-        let ours = leads.map { $0.hasPrefix(drive.path(percentEncoded: false).trimmingTrailingSlash + "/") } ?? false
-        switch place {
-        case .iCloudDrive(let path):
-            let vault = path.reduce(drive) { $0.appending(path: $1, directoryHint: .isDirectory) }.path(percentEncoded: false).trimmingTrailingSlash
+        let ours = leads?.hasPrefix(Self.plain(drive) + "/") ?? false
+        if let leads, !ours { return URL(filePath: leads, directoryHint: .isDirectory) }
+        if leads == nil, files.fileExists(atPath: link) { throw Missing.inTheWay(link) }
+        switch asked {
+        case .failure(let error):
+            guard let leads else { throw Missing.unasked("\(error)") }
+            return URL(filePath: leads, directoryHint: .isDirectory)
+        case .success(.iCloudDrive(let path)?):
+            let vault = path.reduce(drive) { $0.appending(path: $1, directoryHint: .isDirectory) }
             var isFolder: ObjCBool = false
-            guard leads != vault, files.fileExists(atPath: vault, isDirectory: &isFolder), isFolder.boolValue else { return }
-            if ours { try files.removeItem(atPath: link) }
-            guard ours || (leads == nil && !files.fileExists(atPath: link)) else { return }
-            try files.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try files.createSymbolicLink(atPath: link, withDestinationPath: vault)
-        case .phone where ours:
-            try files.removeItem(atPath: link)
-        case .phone:
-            return
+            guard files.fileExists(atPath: Self.plain(vault), isDirectory: &isFolder), isFolder.boolValue else {
+                // A link left leading to where the vault was would have the mind write there.
+                if leads != nil { try files.removeItem(atPath: link) }
+                throw Missing.notArrived(Self.plain(vault))
+            }
+            if leads != Self.plain(vault) {
+                if leads != nil { try files.removeItem(atPath: link) }
+                try files.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                try files.createSymbolicLink(atPath: link, withDestinationPath: Self.plain(vault))
+            }
+            return vault
+        case .success(.phone?), .success(nil):
+            if leads != nil { try files.removeItem(atPath: link) }
+            throw Missing.onThePhone
         }
     }
 
-    /// The Things the memory holds, once a sync has run.
+    /// The Things the memory holds, read as they are on this Mac now.
     public func things() async throws -> [Thing] {
-        try await sync()
+        let vault = try await vault()
         guard let things = VaultPath(Thing.folder) else { return [] }
-        let read = try await inTurn { [mirror] in
-            // The mirror follows no link, so what one leads to is read by a mirror of its own, which
-            // is never synced.
-            let source = self.linked
-                ? VaultMirror(directory: self.folder.resolvingSymlinksInPath(), store: self.store, device: self.device) : mirror
-            return try await source.texts(under: things)
-        }.value
+        // The mirror's coordinated read, which has iCloud Drive bring a file it has taken off this
+        // Mac. It is never synced: the vault is the phone's to mirror.
+        let read = try await VaultMirror(directory: vault, store: store, device: device).texts(under: things)
         return Thing.read(read.files, unreadable: read.unreadable)
     }
 
-    private func begun() { waiting = nil }
-
-    private func inTurn<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) -> Task<T, any Error> {
-        let before = last
-        let task = Task {
-            await before?.value
-            return try await body()
-        }
-        last = Task { _ = try? await task.value }
-        return task
-    }
-}
-
-private extension String {
     /// A path ending in a slash names what a link points at, not the link.
-    var trimmingTrailingSlash: String { count > 1 && hasSuffix("/") ? String(dropLast()) : self }
+    private static func plain(_ url: URL) -> String {
+        let path = url.path(percentEncoded: false)
+        return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+    }
 }

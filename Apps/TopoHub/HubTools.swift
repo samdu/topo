@@ -71,7 +71,7 @@ enum HubTools {
 
     A call to a device waits up to a minute for it. The phone answers at once while Topo is open on it, and otherwise when the system wakes it; a call nothing claimed is cancelled and never runs late, and `topo` says so. Tell the person plainly when the phone did not answer.
 
-    The person's memory is the folder `\(memory)`: their notes and yours, text files that their phone has too. The memory directory Claude Code keeps for you is another place, which no other device sees. Read it when what they ask leans on something you were told before, and write there what should last, since it is what you have on every device. `topo thing list` brings it up to date now, except where it is a link into iCloud Drive, which carries changes in its own time.
+    The person's memory is the folder `\(memory)`: their notes and yours, text files in their iCloud Drive that their phone opens too. If nothing is at that path, never make a folder there: run `topo thing list`, which links it or says why it cannot, and tell them that. The memory directory Claude Code keeps for you is another place, which no other device sees. Read it when what they ask leans on something you were told before, and write there what should last, since it is what you have on every device. iCloud Drive carries changes in its own time, so something the person changed on their phone a moment ago may not be here yet.
     """ }
 
     /// Writes the command, its skill and this launch's address and token.
@@ -96,7 +96,7 @@ enum HubTools {
     }
 }
 
-/// `topo thing` on the hub: the Things in its copy of the memory, and one opened on the person's
+/// `topo thing` on the hub: the Things in the person's memory, and one opened on the person's
 /// phone by a call to the phone's own `topo thing` (`docs/things.md`).
 struct HubThingTool: Tool {
     let memory: HubMemory
@@ -105,7 +105,7 @@ struct HubThingTool: Tool {
     let summary = "the Things you made for the person: list them, or open one on their phone"
     let usage = """
     topo thing list                     every Thing: its folder's name, title and what it shows, or what is wrong with it
-    topo thing show NAME                send that Thing to the person's devices and open it on their phone
+    topo thing show NAME                open that Thing on the person's phone, once iCloud Drive has brought it there
     topo thing shelf                    show the shelf of all of them on their phone
 
     Your `things` skill says how to make one.
@@ -116,7 +116,7 @@ struct HubThingTool: Tool {
         switch (arguments.first, arguments.count) {
         case ("list", 1), ("show", 2), ("shelf", 1):
             do { all = try await memory.things() } catch {
-                return .failed("topo: the memory could not be synced, so nothing was sent to the phone: \(error)\n")
+                return .failed("topo: \(error)\n")
             }
         default:
             return .usage("topo: thing takes list, show NAME or shelf\n\n\(usage)\n")
@@ -130,8 +130,8 @@ struct HubThingTool: Tool {
             }
             if let trouble = thing.trouble { return .failed("topo: \(thing.slug) cannot be shown: \(trouble)\n") }
         }
-        // In iCloud Drive's hands the phone may not have the Thing yet, so its tool waits for it.
-        return await phone(["thing"] + arguments + (arguments[0] == "show" && memory.linked ? ["--arriving"] : []))
+        // iCloud Drive may not have brought the phone the Thing yet, so its tool waits for it.
+        return await phone(["thing"] + arguments + (arguments[0] == "show" ? ["--arriving"] : []))
     }
 }
 

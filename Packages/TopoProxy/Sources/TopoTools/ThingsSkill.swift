@@ -2,10 +2,10 @@
 public enum ThingsSkill {
     public static let phone = text(memory: "memory", showing: "opens the Thing in front of the person")
 
-    /// `memory` is the whole path of the folder this hub keeps the memory in. Claude Code has a memory
+    /// `memory` is the whole path this hub links the memory at. Claude Code has a memory
     /// directory of its own, and told only of "the memory" a mind writes there.
     public static func hub(memory: String) -> String {
-        text(memory: memory, which: " That is the folder at exactly that path, and not the memory directory Claude Code keeps for you, which reaches no phone.", showing: "sends it to the person's devices and opens it on their phone, which says whether it is on the screen: with Topo not open there, it may be waiting for when they next open Topo; if the phone does not answer, the Thing is still on the shelf, so tell them its name")
+        text(memory: memory, which: " That is the folder at exactly that path, and not the memory directory Claude Code keeps for you, which reaches no phone.", showing: "opens it on the person's phone, which waits a little for iCloud Drive to bring it and says whether it is on the screen: with Topo not open there, it may be waiting for when they next open Topo; if the phone does not answer, the Thing is still on the shelf, so tell them its name")
     }
 
     private static func text(memory: String, which: String = "", showing: String) -> String { """
@@ -30,7 +30,7 @@ public enum ThingsSkill {
         await topo.save({items: [...]})       // keep a value; done when it is on the phone, and it syncs
         addEventListener('topo:data', e => draw(e.detail))   // it changed from outside the page
 
-    Load before the first save, show nothing they can tick or type into until `topo.load()` has answered, and always listen for `topo:data` and put its `detail` in place of the whole of what the page holds, null included: a save made from an older value than the one kept is refused (the promise rejects) and the event brings the one that stands, and a page that does not look at `detail` is loaded again on every change. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, running `topo thing list` first since that brings in what they changed a moment ago, and write it to change what the page shows, which the open page is told of when the memory is next read; `topo thing show NAME` reads it now. Read it just before you write it, and keep the shape the page expects. A dashboard over something you can reach (sessions, servers, the home) is a page that draws `data.json`, and you refresh that file when they ask.
+    Load before the first save, show nothing they can tick or type into until `topo.load()` has answered, and always listen for `topo:data` and put its `detail` in place of the whole of what the page holds, null included: a save made from an older value than the one kept is refused (the promise rejects) and the event brings the one that stands, and a page that does not look at `detail` is loaded again on every change. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, running `topo thing list` first so that it is as new as it can be, and write it to change what the page shows, which the open page is told of when the memory is next read; `topo thing show NAME` reads it now. Read it just before you write it, and keep the shape the page expects. A dashboard over something you can reach (sessions, servers, the home) is a page that draws `data.json`, and you refresh that file when they ask.
 
     **A live page:** `"url": "https://…"` in `thing.json`, and no `index.html`. It is that address itself, kept beside the chat, and needs whatever network it needs. Use it when what they want already exists as a page, a dashboard on their own network included; it stays on that host, and it is not signed in between launches.
 

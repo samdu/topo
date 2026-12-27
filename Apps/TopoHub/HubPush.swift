@@ -56,23 +56,6 @@ enum HubPush {
         return subscription
     }
 
-    /// The push that says a revision of the memory was written, under its own id: the phone's
-    /// `NotePush` for the hub's copy (`HubMemory`).
-    static let noteSubscriptionID = "hub-note-created"
-
-    static func noteSubscription() -> CKQuerySubscription {
-        let subscription = CKQuerySubscription(
-            recordType: Note.recordType,
-            predicate: NSPredicate(format: "sequence > 0"),
-            subscriptionID: noteSubscriptionID,
-            options: [.firesOnRecordCreation])
-        subscription.zoneID = TopoCloudKit.zoneID
-        let info = CKSubscription.NotificationInfo()
-        info.shouldSendContentAvailable = true
-        subscription.notificationInfo = info
-        return subscription
-    }
-
     /// A save whose results have no entry for the subscription's id.
     struct SaveUnanswered: Error, CustomStringConvertible {
         let id: String

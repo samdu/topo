@@ -111,9 +111,8 @@ final class HubModel {
                                      clearPasteboard: { NSPasteboard.general.clearContents() })
     /// The sources the mind has asked to be watched, run and told to it in batches (`InboxService`).
     private var inbox: InboxService?
-    /// This Mac's copy of the person's memory, for the mind to read and write (`docs/things.md`).
+    /// The person's memory, linked from iCloud Drive for the mind to read and write (`docs/things.md`).
     private var memory: HubMemory?
-    private var memorySync: Task<Void, Never>?
     /// The person's polled Live Activities, watched while a phone's Topo is suspended (`ActivityWatcher`).
     private var activityWatch: Task<Void, Never>?
     private var nudgeKeySaved = false
@@ -286,19 +285,17 @@ final class HubModel {
         Task { await hubMind.tryAgain() }
     }
 
-    /// The memory's copy brought into step now, while the switch is on, with nobody waiting on it.
-    private func syncMemory() {
+    /// The link to the memory made, or moved to where the phone keeps it now, with nobody waiting.
+    private func linkMemory() {
         guard mindOn, let memory else { return }
         Task {
-            do { try await memory.sync() } catch { Self.log.error("memory not synced: \(String(describing: error), privacy: .public)") }
+            do { try await memory.vault() } catch { Self.log.notice("no memory linked: \(String(describing: error), privacy: .private)") }
         }
     }
 
     /// A push of the hub's subscription: the loop's next pass now.
     func pushed() {
         Perf.mark("hub.push.received")
-        // A push may be a turn's or a note's: the hub's topic carries both.
-        syncMemory()
         guard let hubMind else { return }
         Task { await hubMind.trigger(.push) }
     }
@@ -360,7 +357,6 @@ final class HubModel {
         guard mindOn, !answersAsked else { return }
         answersAsked = true
         _ = await Self.subscribe(HubPush.answerSubscription())
-        _ = await Self.subscribe(HubPush.noteSubscription())
     }
 
     private static func subscribe(_ subscription: CKSubscription) async -> Bool {
@@ -540,15 +536,7 @@ final class HubModel {
                                  memory: folder.path(percentEncoded: false))
             tools = service
             self.memory = memory
-            // What the mind writes with nothing said, and what a push that never came would have brought.
-            memorySync = Task { [weak self] in
-                while !Task.isCancelled {
-                    if self?.mindOn == true {
-                        do { try await memory.sync() } catch { Self.log.error("memory not synced: \(String(describing: error), privacy: .public)") }
-                    }
-                    try? await Task.sleep(for: .seconds(60))
-                }
-            }
+            linkMemory()
             Self.log.notice("hub tools on \(port)")
             Task { await widgets.writes.flush() }
             let watching = InboxService(
@@ -657,12 +645,9 @@ final class HubModel {
             prepare: { try MindHome.prepare(work: work, config: config) },
             fetch: ClaudeFetch.applies(claude: configuration.claude, memory: store == .memory) ? HubMind.Fetch(ClaudeFetch(claude: configuration.claude)) : nil,
             model: { UserDefaults.standard.string(forKey: HubModel.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default },
-            // However the turn came (a phone's nudge reaches no `pushed`), what the person ticked
-            // before saying it is on its way as the mind is asked, and what the mind wrote goes out
-            // with its reply.
-            answering: { [weak self] in Task { @MainActor in self?.syncMemory() } },
-            replied: { [weak self, database, device, store] reply in
-                await self?.syncMemory()
+            // The person may have moved the memory since the last turn.
+            answering: { [weak self] in Task { @MainActor in self?.linkMemory() } },
+            replied: { [database, device, store] reply in
                 // The reply's opening, as a notification on the person's devices: a device with
                 // Topo in front shows the reply itself and no banner (`ReplyPush`).
                 guard store == .cloudKit, UserDefaults.standard.object(forKey: HubModel.replyPushKey) as? Bool ?? true,
