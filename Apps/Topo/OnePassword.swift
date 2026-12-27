@@ -23,7 +23,7 @@ struct GuestOnePassword: OnePasswordRunning {
     struct NotReady: Error, CustomStringConvertible {
         let standing: String
         var description: String {
-            "it is not ready on this phone (\(standing)). It downloads in the background, on a network that is neither cellular nor in Low Data Mode; ask again once it is here."
+            "it is not ready on this phone (\(standing)). It downloads in the background, over Wi-Fi that is not a personal hotspot, with Low Data Mode off; ask again once it is here."
         }
     }
 

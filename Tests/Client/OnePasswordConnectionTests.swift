@@ -741,12 +741,12 @@ final class GuestOnePasswordTests: XCTestCase {
             return Guest.Exit(status: 0, output: "[]", errors: "")
         }
         let waiting = GuestOnePassword(install: { try await Task.sleep(for: .seconds(3600)) }, runner: exit,
-                                       installBound: .milliseconds(20), standing: { "waiting for a network the data settings allow" })
+                                       installBound: .milliseconds(20), standing: { "downloading Zero KB of 15.5 MB" })
         do {
             _ = try await waiting.run(["vault", "list"], token: token)
             XCTFail("a run answered with op not installed")
         } catch let error as GuestOnePassword.NotReady {
-            XCTAssertTrue("\(error)".contains("waiting for a network the data settings allow"), "\(error)")
+            XCTAssertTrue("\(error)".contains("downloading Zero KB of 15.5 MB"), "\(error)")
         }
         XCTAssertTrue(steps.steps.isEmpty, "op ran before it was installed")
 
