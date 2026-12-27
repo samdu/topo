@@ -384,6 +384,23 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(kept, "second")
     }
 
+    /// The same change made twice, with a save of the page's own between, is a change both times.
+    func testAPageIsLoadedAgainWhenAChangeComesBack() async throws {
+        let host = ThingHost(try thing(["index.html": "<p>", "data.json": "[0]"]))
+        host.keep = { $2(.kept) }
+        let web = try await opened(host)
+        for round in 1...2 {
+            _ = try await run("await topo.load(); await topo.save([\(round)]); window.mark = 'old'", in: web)
+            let again = expectation(description: "loaded again, round \(round)")
+            host.failed = { if $0 == nil { again.fulfill() } }
+            host.follow(try thing(["index.html": "<p>", "data.json": "[]"]), attempt: 0)
+            await fulfillment(of: [again], timeout: 30)
+            host.failed = { _ in }
+            let state = try await run("return typeof window.mark + JSON.stringify(await topo.load())", in: web)
+            XCTAssertEqual(state, "undefined[]", "round \(round)")
+        }
+    }
+
     /// A connection made ahead of a request is a way off the page the policy does not name. The
     /// first page has the policy alone and shows the listener hears one.
     func testAPageOpensNoConnectionAheadOfARequest() async throws {

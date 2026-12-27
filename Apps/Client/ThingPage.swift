@@ -122,19 +122,22 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// page knows which version it has seen. `topo:text` is how the app hands it one, and the page
     /// has seen it when a listener has looked at the event's `detail`; a page that has none is
     /// loaded again, or its next save would write over what it never took in, but once for the same
-    /// text: one that saves as it opens would be refused and loaded for ever. Text that is not JSON
+    /// text until a save of its own is kept: one that saves as it opens would be refused and
+    /// loaded for ever. Text that is not JSON
     /// has been read all the same, or no save could ever put it right. A load that something
     /// overtook is made again.
     static let bridge = """
     (() => {
-      let read = null, turn = 0, loads = 0;
+      let read = null, turn = 0, loads = 0, leaving = false;
+      const key = 'topo:again';
       const parsed = (text) => text === null ? null : JSON.parse(text.replace(/^\\uFEFF/, ''));
       const again = (text) => {
-        const key = 'topo:again', mark = JSON.stringify([text]);
+        const mark = JSON.stringify([text]);
         try {
           if (sessionStorage.getItem(key) === mark) return;
           sessionStorage.setItem(key, mark);
         } catch { return; }
+        leaving = true;
         location.reload();
       };
       window.addEventListener('topo:text', (event) => {
@@ -167,7 +170,9 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
           turn += 1;
           read = text;
           try {
-            return await window.webkit.messageHandlers.\(handler).postMessage({text, read: was});
+            const kept = await window.webkit.messageHandlers.\(handler).postMessage({text, read: was});
+            if (!leaving) { try { sessionStorage.removeItem(key); } catch {} }
+            return kept;
           } catch (error) {
             if (read === text) read = was;
             throw error;
@@ -342,9 +347,6 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// A page that dies is loaded again, once: one that dies on loading would do it for ever, and
     /// the Thing left open is opened by every launch.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        // The system takes a page's process for memory while the app is behind another, which is
-        // no fault of the page's.
-        guard UIApplication.shared.applicationState == .active else { return open() }
         defer { died = Date() }
         if let died, Date().timeIntervalSince(died) < 60 { return failed("It keeps stopping.") }
         open()
