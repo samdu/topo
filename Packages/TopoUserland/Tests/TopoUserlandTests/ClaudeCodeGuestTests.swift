@@ -141,8 +141,13 @@ final class ClaudeCodeGuestTests: XCTestCase {
     /// (a crash of Bun's shows as status 139 and `Segmentation fault at address 0x30`). There is
     /// no credential, so each runs from startup to the auth check; that is startup, not a turn,
     /// and one pair passing is a pass, not a proof. The kernel is process-global, so the pair
-    /// shares this test's one install rather than mounting the binary a second time.
+    /// shares this test's one install rather than mounting the binary a second time. The kernel is
+    /// fed memory samples as the app feeds it on a phone: unfed, as in a simulator, it holds the
+    /// whole guest to 512 MB of reserved memory, and each copy reserves about 1 GB as it starts, so
+    /// the second one aborts. The feed holds for the life of the process.
     func testTheGuestRunsThePinnedClaudeCode() async throws {
+        MemoryBrake.setRefresh { MemoryBrake.feed(limit: 8 << 30, available: 6 << 30) }
+        MemoryBrake.feed(limit: 8 << 30, available: 6 << 30)
         let (url, pin) = try Fixture.claude()
         let installed = try ClaudeCodeInstaller(binary: url, pin: pin).install(into: Guest.shared)
         XCTAssertEqual(installed.command, "/usr/local/bin/claude")
