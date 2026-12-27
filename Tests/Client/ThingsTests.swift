@@ -96,9 +96,9 @@ final class ThingsTests: XCTestCase {
     // MARK: Keeping
 
     private func memory(_ directory: URL, signedIn: @escaping @Sendable () -> Bool = { true },
-                        ensureZone: @escaping @Sendable () async throws -> Void = {}) -> Memory {
+                        ensureZone: @escaping @Sendable () async throws -> Void = {}, login: LoginLife? = nil) -> Memory {
         Memory(directory: directory, store: MemoryStore(database: InMemoryRecordDatabase()), device: DeviceID("phone"),
-               isSignedIn: signedIn, ensureZone: ensureZone, login: LoginLife())
+               isSignedIn: signedIn, ensureZone: ensureZone, login: login ?? LoginLife())
     }
 
     private func folder(_ files: [String: String]) throws -> URL {
@@ -162,6 +162,20 @@ final class ThingsTests: XCTestCase {
         await memory.sync()
         try Data("[9]".utf8).write(to: vault.appending(path: "things/a/data.json"))
         let unread = await keep("[1]", over: "[0]", in: memory)
+        XCTAssertEqual(unread, .stands("[9]"))
+        XCTAssertEqual(data(in: vault), "[9]")
+        XCTAssertEqual(memory.things[0].files["data.json"], "[9]")
+    }
+
+    /// A save of what the page read changes nothing, and is still told of an edit it has not seen.
+    func testASaveThatChangesNothingIsHeldAgainstTheFile() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/data.json": "[0]"])
+        let memory = memory(vault)
+        await memory.sync()
+        let same = await keep("[0]", over: "[0]", in: memory)
+        XCTAssertEqual(same, .kept)
+        try Data("[9]".utf8).write(to: vault.appending(path: "things/a/data.json"))
+        let unread = await keep("[0]", over: "[0]", in: memory)
         XCTAssertEqual(unread, .stands("[9]"))
         XCTAssertEqual(data(in: vault), "[9]")
         XCTAssertEqual(memory.things[0].files["data.json"], "[9]")
@@ -261,6 +275,46 @@ final class ThingsTests: XCTestCase {
         let after = await keep("[1]", over: nil, in: memory)
         XCTAssertEqual(after, .gone)
         XCTAssertEqual(memory.things, [])
+    }
+
+    /// A sign-out moves the login's epoch and then waits for the turn it stops. A save written in
+    /// that wait is in the file and says so, and the one after it is made from it.
+    func testASaveWrittenWhileASignOutWaitsIsKept() async throws {
+        let vault = try folder(["things/a/index.html": "<p>"])
+        let login = LoginLife()
+        let memory = memory(vault, login: login)
+        await memory.sync()
+        let answered = expectation(description: "the first is answered")
+        var first: Memory.Kept?
+        memory.keep("[1]", over: nil, for: "a") { first = $0; answered.fulfill() }
+        await Task.yield()
+        login.moveEpoch()
+        await fulfillment(of: [answered], timeout: 30)
+        XCTAssertEqual(first, .kept)
+        let second = await keep("[1,2]", over: "[1]", in: memory)
+        XCTAssertEqual(second, .kept)
+        XCTAssertEqual(data(in: vault), "[1,2]")
+    }
+
+    /// A login's end lets go of the Things before any cue finds it gone, so the next login's
+    /// saves are its own.
+    func testALoginsEndLetsGoOfTheThingsAndTheirSaves() async throws {
+        let vault = try folder(["things/a/index.html": "<p>"])
+        let login = LoginLife()
+        let memory = memory(vault, login: login)
+        await memory.sync()
+        var answers: [Memory.Kept] = []
+        memory.keep("[1]", over: nil, for: "a") { answers.append($0) }
+        login.end()
+        XCTAssertEqual(answers, [.gone])
+        XCTAssertEqual(memory.things, [])
+        login.began()
+        await memory.sync()
+        let stood = data(in: vault)
+        let next = await keep("[2]", over: stood, in: memory)
+        XCTAssertEqual(next, .kept)
+        XCTAssertEqual(data(in: vault), "[2]")
+        XCTAssertEqual(answers, [.gone], "answered once")
     }
 
     /// A login found gone, with no sign-out made here, takes the Things as it takes the folder.
@@ -384,6 +438,54 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(kept, "second")
     }
 
+    /// A page that answers each hand with a save it has not looked before making is refused at a
+    /// person's pace, which leaves its own load the time to finish and the next save to be kept.
+    func testAPageThatSavesAtEveryRefusalIsHandedOnceASecond() async throws {
+        let host = ThingHost(try thing(["index.html": "<p>", "data.json": "[0]"]))
+        var saves = 0
+        host.keep = { _, read, answer in
+            saves += 1
+            answer(read == "[9]" ? .kept : .stands("[9]"))
+        }
+        let web = try await opened(host)
+        _ = try await run("""
+        await topo.load();
+        addEventListener('topo:data', () => {
+          topo.load();
+          topo.save([1]).then(() => { window.kept = 'kept'; }, () => {});
+        });
+        """, in: web)
+        host.follow(try thing(["index.html": "<p>", "data.json": "[9]"]), attempt: 0)
+        try await Task.sleep(for: .seconds(4))
+        XCTAssertGreaterThan(saves, 1)
+        XCTAssertLessThan(saves, 8)
+        let kept = try await run("return window.kept", in: web)
+        XCTAssertEqual(kept, "kept")
+    }
+
+    /// The hand that waits its second is dropped once the page has had a save kept: what it would
+    /// bring is older than what the page has.
+    func testAHandThatWaitedIsNotMadeOverASaveKeptSince() async throws {
+        let host = ThingHost(try thing(["index.html": "<p>", "data.json": "[0]"]))
+        var saves = 0
+        host.keep = { _, _, answer in
+            saves += 1
+            answer(saves < 3 ? .stands("[9]") : .kept)
+        }
+        let web = try await opened(host)
+        let handed = try await run("""
+        let handed = 0;
+        addEventListener('topo:data', (event) => { event.detail; handed += 1; });
+        await topo.load();
+        for (const value of [[1], [2]]) { try { await topo.save(value); } catch {} }
+        await topo.save([9, 1]);
+        await new Promise(done => setTimeout(done, 1800));
+        return String(handed);
+        """, in: web)
+        XCTAssertEqual(saves, 3)
+        XCTAssertEqual(handed, "1", "the first refusal's, and not the second's")
+    }
+
     /// The same change made twice, with a save of the page's own between, is a change both times.
     func testAPageIsLoadedAgainWhenAChangeComesBack() async throws {
         let host = ThingHost(try thing(["index.html": "<p>", "data.json": "[0]"]))
@@ -421,8 +523,11 @@ final class ThingsTests: XCTestCase {
         XCTAssertFalse(heard.isOn, "the page reached the network")
 
         web.configuration.userContentController.removeAllContentRuleLists()
-        _ = try await run(reach, in: web)
-        for _ in 0..<100 where !heard.isOn { try await Task.sleep(for: .milliseconds(100)) }
+        // Asked for until it is heard: the list goes in the page's own process, in its own time.
+        for _ in 0..<20 where !heard.isOn {
+            _ = try await run(reach, in: web)
+            try await Task.sleep(for: .milliseconds(500))
+        }
         XCTAssertTrue(heard.isOn, "with no wall the listener hears it, or this test shows nothing")
     }
 

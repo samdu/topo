@@ -116,10 +116,13 @@ final class Memory {
     private var landed = 0
     /// The sync that carries them to the store, when one is on its way.
     private var carrying: Task<Void, Never>?
-    /// Advanced when the Things are let go of, so a write that was out then answers nobody.
-    private var held = 0
 
     private struct Keep {
+        /// Which it is: a write that lands is told by this whether its save is still the one
+        /// waiting, since a login that ended let go of it and the next may have one of its own. The
+        /// login's epoch moves before a sign-out has let go of anything, and a save written then
+        /// is still in the file.
+        let id = UUID()
         /// What the file must still hold: the text the first of these saves was made from.
         var base: String?
         /// The newest save.
@@ -223,6 +226,7 @@ final class Memory {
         self.now = now
         self.login = login
         home = readHome()
+        login.onEnd { [weak self] in self?.letGoOfThings() }
     }
 
     /// The app's memory: the folder Files shows or the one the person picked, over the same
@@ -433,9 +437,9 @@ final class Memory {
             pending.text = text
             pending.answers.append(answer)
             keeps[path] = pending
-        } else if text == read {
-            return answer(.kept)
         } else {
+            // One that changes nothing is held against the file like any other: the snapshot can be
+            // behind an edit the page has to be handed.
             keeps[path] = Keep(base: read, text: text, answers: [answer])
         }
         things[at].files[Thing.data] = text
@@ -449,18 +453,23 @@ final class Memory {
     /// that reached its end, when a file that is not there is one somebody took away; before one
     /// it may be a home the memory has only just moved to.
     private func writeKeeps(settled: Bool = false) async {
-        while let keeping { await keeping.value }
+        while let out = keeping { await wrote(out) }
         guard !keeps.isEmpty else { return }
         let task = Task { await drainKeeps(settled: settled) }
         keeping = task
-        await task.value
+        await wrote(task)
+    }
+
+    /// Waits out a write and clears it. Whoever is waiting clears it, or one that resumed first
+    /// would find a finished write still standing.
+    private func wrote(_ write: Task<Void, Never>) async {
+        await write.value
+        if keeping == write { keeping = nil }
     }
 
     /// Each save is written only while its file still holds what the page had read: an edit that
     /// landed meanwhile, the mind's or another device's, stands, and the page is handed it.
     private func drainKeeps(settled: Bool) async {
-        let mine = held
-        defer { if mine == held { keeping = nil } }
         var waiting: Set<VaultPath> = []
         while let (path, keep) = keeps.first(where: { !waiting.contains($0.key) }) {
             // A folder being carried, or one that cannot be reached, takes nothing: the pass that
@@ -471,7 +480,7 @@ final class Memory {
             let scope = home.scope
             let outcome = try? await vault(at: home.folder ?? localDirectory).replace(path, expecting: keep.base, with: keep.text)
             if scoped { scope?.stopAccessingSecurityScopedResource() }
-            guard mine == held, var now = keeps[path] else { return }
+            guard var now = keeps[path], now.id == keep.id else { return }
             switch outcome {
             case .written:
                 landed += 1
@@ -507,13 +516,11 @@ final class Memory {
     }
 
     /// Lets go of the Things and of what their pages are waiting to hear, and answers the write
-    /// that was out, which has been told to stop.
+    /// that was out, which has been told to stop and which the next login's first save waits for.
     @discardableResult
     private func letGoOfThings() -> Task<Void, Never>? {
         let out = keeping
         out?.cancel()
-        keeping = nil
-        held += 1
         things = []
         let answers = keeps.values.flatMap(\.answers)
         keeps = [:]
