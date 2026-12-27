@@ -35,7 +35,8 @@ final class RemoteCallRunner {
     /// person at the screen or write into the guest's home; not `context`, which is this
     /// device's own conversation; not `control`, whose `request` sends a secret the phone keeps to
     /// any host at a press of the lock screen, and whose `secret set` would carry a token in the
-    /// synced call. `thing` opens a Thing the memory already holds and names them, and writes none. `home` refuses a lock's and a door's target, as a widget's does.
+    /// synced call. `thing` names the Things the memory already holds and opens one, by its exact
+    /// name and no path, and writes none. `home` refuses a lock's and a door's target, as a widget's does.
     static let allowed: Set<String> = ["timer", "notify", "reminders", "calendar", "contacts", "location", "maps",
                                        "home", "activity", "widget", "look", "voice", "log", "perf", "thing"]
 

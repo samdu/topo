@@ -355,14 +355,18 @@ public actor VaultMirror {
     /// in, opened with no link resolved anywhere under the vault, so the comparison, the
     /// write and the file it lands as are all the same folder — the one that stood there
     /// when the block opened it, not whatever a path lookup would find each time.
-    private func coordinatedReplace(_ url: URL, expecting: String?, with text: String) async throws -> DiskOutcome {
+    private func coordinatedReplace(_ url: URL, expecting: String?, with text: String, making: Bool = true) async throws -> DiskOutcome {
         try await Self.coordinated(url, reading: false,
                                    options: NSFileCoordinator.WritingOptions.forReplacing.rawValue, asking: asking) { url, cancellation in
             // Before the way down is made, which is a change to the person's folder like any
             // other: the coordinator's wait is unbounded and the sign-out may have happened
             // in it.
-            guard let folder = try self.openFolder(of: url, creating: true, check: cancellation.check)
-            else { return DiskOutcome.blocked("the way down to it is not the vault's") }
+            guard let folder = try self.openFolder(of: url, creating: making, check: cancellation.check)
+            else {
+                guard !making, !FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path(percentEncoded: false))
+                else { return DiskOutcome.blocked("the way down to it is not the vault's") }
+                return DiskOutcome.gone
+            }
             defer { close(folder) }
             let name = url.lastPathComponent
             switch self.reading(name, in: folder) {
@@ -723,28 +727,32 @@ public actor VaultMirror {
     }
 
     /// Every text file under one folder of the vault, by its path, read as `contents(at:)` reads
-    /// one: inside a coordination, with no link followed. Hidden names and files that are not text
-    /// are left out, and a folder that is not there holds nothing. Between syncs and not during
-    /// one, as `contents(at:)` is.
-    public func texts(under folder: VaultPath) async throws -> [VaultPath: String] {
-        try await coordinatedRead(url(of: folder)) { _ in try self.walkTree(under: folder).files }
+    /// one: inside a coordination, with no link followed, and beside them the names that hold
+    /// something this could not read, which are not absences. Hidden names are left out, and a
+    /// folder that is not there holds nothing.
+    public func texts(under folder: VaultPath) async throws -> (files: [VaultPath: String], unreadable: Set<VaultPath>) {
+        try await coordinatedRead(url(of: folder)) { _ in
+            let scan = try self.walkTree(under: folder)
+            return (scan.files, scan.unreadable)
+        }
     }
 
     /// What became of a `replace`.
     public enum Replaced: Sendable, Equatable {
         case written
-        /// The folder no longer held what the caller had read, and holds this now (nil: nothing).
-        /// Nothing was written.
+        /// The folder no longer held what the caller had read, and holds this now (nil: nothing, or
+        /// not even the folder the file goes in). Nothing was written.
         case changed(String?)
         case blocked(String)
     }
 
-    /// Writes one file of the vault's as an editor saving it would, only while it still holds
-    /// `expecting` (nil: only while nothing is there), so an edit that landed meanwhile is never
-    /// written over. The next sync carries it to the store. Between syncs and not during one, as
-    /// `contents(at:)` is.
+    /// Writes one file into a folder the vault has, as an editor saving it would, only while it
+    /// still holds `expecting` (nil: only while nothing is there), so an edit that landed meanwhile
+    /// is never written over. A sync carries it to the store. Like an editor's, it may land while a
+    /// sync runs: each access is coordinated on its own, a sync holds none while it waits on the
+    /// store, and it compares every file again before it changes it.
     public func replace(_ path: VaultPath, expecting: String?, with text: String) async throws -> Replaced {
-        switch try await coordinatedReplace(url(of: path), expecting: expecting, with: text) {
+        switch try await coordinatedReplace(url(of: path), expecting: expecting, with: text, making: false) {
         case .done: return .written
         case .gone: return .changed(nil)
         case .different(let current): return .changed(current)

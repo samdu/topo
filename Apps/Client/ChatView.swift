@@ -25,6 +25,7 @@ struct ChatView: View {
     @Environment(\.look) private var look
     /// Brings the Things forward, while they are not beside the chat (`ThingsBeside`).
     @Environment(\.toThings) private var toThings
+    @Environment(\.thingsFitBesideNotices) private var thingsFitBesideNotices
     @Environment(\.scenePhase) private var scenePhase
     @Environment(Mascot.self) private var mascot
     /// What the guest did before each reply this device wrote, for the transcript's work row.
@@ -246,7 +247,8 @@ struct ChatView: View {
             .toolbar {
                 bar
                 middle
-                if let toThings {
+                // A notice that needs the button's room has it for as long as it stands.
+                if let toThings, thingsFitBesideNotices || shownNotices.notice?.isShort != false {
                     ToolbarItem(placement: .topBarTrailing) { ChatBar.ThingsButton(open: toThings) }
                 }
                 // The jewel is the glass here, so the bar puts none of its own behind it. That is
@@ -659,10 +661,11 @@ struct ChatView: View {
 
     /// What the composer's `+` offers: a file and a photo where the app made the attachments, the
     /// camera where the phone has one, the way to share the screen (the chat's own sheet), and
-    /// nothing where the app made none.
+    /// none of those where the app made none; and the way to the Things, which is always here since
+    /// a long notice takes the bar's button's room.
     private var composerMenu: ComposerMenu {
-        guard let attachments else { return ComposerMenu() }
-        var menu = ComposerMenu(attachFile: { attachments.pick(.file) }, choosePhoto: { attachments.pick(.photo) })
+        guard let attachments else { return ComposerMenu(showThings: toThings) }
+        var menu = ComposerMenu(attachFile: { attachments.pick(.file) }, choosePhoto: { attachments.pick(.photo) }, showThings: toThings)
         if attachments.hasCamera { menu.takePhoto = { attachments.pick(.camera) } }
         menu.shareScreen = { showScreenShare = true }
         return menu
@@ -928,6 +931,17 @@ struct ChatNotices: View {
         case progress(String, queued: String?)
         /// Something that went right but not the usual way.
         case info(String)
+
+        /// Whether it is read whole beside the button to the Things on the narrowest phone: where a
+        /// turn is, with none behind it, and a turn gone to another device by a short name, which
+        /// stands until the next is sent. A failure and a count are longer.
+        var isShort: Bool {
+            switch self {
+            case .trouble: false
+            case .progress(_, let queued): queued == nil
+            case .info(let words): words.count <= 40
+            }
+        }
     }
 
     let notices: Said

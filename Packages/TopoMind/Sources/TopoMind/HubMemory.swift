@@ -40,7 +40,8 @@ public actor HubMemory {
     public func things() async throws -> [Thing] {
         try await sync()
         guard let folder = VaultPath(Thing.folder) else { return [] }
-        return Thing.read(try await inTurn { [mirror] in try await mirror.texts(under: folder) }.value)
+        let read = try await inTurn { [mirror] in try await mirror.texts(under: folder) }.value
+        return Thing.read(read.files, unreadable: read.unreadable)
     }
 
     private func begun() { waiting = nil }

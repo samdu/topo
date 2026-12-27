@@ -7,7 +7,8 @@ import WebKit
 /// its address and stays on its host.
 struct ThingPage: View {
     var thing: Thing
-    var keep: (String) -> Void
+    /// Keeps what the page saved over the text it had read, and answers once it is known.
+    var keep: ThingHost.Keep
     @State private var leaving: URL?
     @State private var failure: String?
     @State private var attempt = 0
@@ -39,7 +40,7 @@ struct ThingPage: View {
 private struct ThingWeb: UIViewRepresentable {
     var thing: Thing
     var attempt: Int
-    var keep: (String) -> Void
+    var keep: ThingHost.Keep
     var leave: (URL) -> Void
     var failed: (String?) -> Void
 
@@ -72,6 +73,18 @@ private struct ThingWeb: UIViewRepresentable {
     }
 }
 
+/// The browser store every live page shares, so a sign-in on one lasts from page to page until
+/// Topo is closed or the login ends.
+@MainActor
+final class ThingSession {
+    static let shared = ThingSession()
+    private(set) var store = WKWebsiteDataStore.nonPersistent()
+
+    init(login: LoginLife = .shared) {
+        login.onEnd { [weak self] in self?.store = .nonPersistent() }
+    }
+}
+
 /// What stands behind a Thing's page: its files, what it may load, where it may go and what it
 /// may keep.
 @MainActor
@@ -79,38 +92,129 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     static let scheme = "topo-thing"
     static let handler = "topoSave"
 
-    /// Nothing off the Thing's own address: no request, frame, form or socket.
+    typealias Keep = (_ text: String, _ read: String?, _ answer: @escaping (Memory.Kept) -> Void) -> Void
+
+    /// Nothing off the Thing's own address: no request, frame, form or socket. A folder of text
+    /// holds no sound or picture that moves, and a playlist would name others elsewhere.
     static let policy = "default-src 'none'; script-src \(scheme): 'unsafe-inline' 'unsafe-eval'; style-src \(scheme): 'unsafe-inline'; "
-        + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src \(scheme): data: blob:; connect-src \(scheme):; "
+        + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src 'none'; connect-src \(scheme):; "
         + "frame-src 'none'; form-action 'none'; base-uri 'none'"
 
-    /// `topo.load()` is what was saved, or null; `topo.save(value)` keeps a JSON value; and a
-    /// `topo:data` event on the window carries a value that changed from outside the page.
+    /// What the policy does not name, a connection made ahead of a request it would refuse
+    /// (`<link rel="preconnect">`), refused with every other address that is not the page's.
+    static let wall = #"[{"trigger": {"url-filter": "^[a-z]+://"}, "action": {"type": "block"}}, "#
+        + #"{"trigger": {"url-filter": "^\#(scheme)://"}, "action": {"type": "ignore-previous-rules"}}]"#
+    private static var built: WKContentRuleList?
+
+    private static func buildWall() async throws -> WKContentRuleList {
+        if let built { return built }
+        guard let list = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: scheme, encodedContentRuleList: wall)
+        else { throw CocoaError(.featureUnsupported) }
+        built = list
+        return list
+    }
+
+    /// `topo.load()` is what was saved, or null; `topo.save(value)` keeps a JSON value, and is done
+    /// when it is in the file; and a `topo:data` event on the window carries a value that changed
+    /// from outside the page.
+    ///
+    /// `read` is the text the page last had, by any of the three, and goes with each save: only the
+    /// page knows which version it has seen. `topo:text` is how the app hands it one, and the page
+    /// has seen it when a listener has looked at the event's `detail`; a page that has none is
+    /// loaded again, or its next save would write over what it never took in, but once for the same
+    /// text until a save of its own is kept: one that saves as it opens would be refused and
+    /// loaded for ever. Text that is not JSON
+    /// has been read all the same, or no save could ever put it right. A load that something
+    /// overtook is made again.
     static let bridge = """
-    window.topo = Object.freeze({
-      load: async () => { const kept = await fetch('data.json', {cache: 'no-store'}); return kept.ok ? kept.json() : null; },
-      save: (value) => window.webkit.messageHandlers.\(handler).postMessage(JSON.stringify(value === undefined ? null : value))
-    });
+    (() => {
+      let read = null, turn = 0, loads = 0, leaving = false;
+      const key = 'topo:again';
+      const parsed = (text) => text === null ? null : JSON.parse(text.replace(/^\\uFEFF/, ''));
+      const again = (text) => {
+        const mark = JSON.stringify([text]);
+        try {
+          if (sessionStorage.getItem(key) === mark) return;
+          sessionStorage.setItem(key, mark);
+        } catch { return; }
+        leaving = true;
+        location.reload();
+      };
+      window.addEventListener('topo:text', (event) => {
+        const text = event.detail, before = loads;
+        let value = null, taken = false;
+        turn += 1;
+        try { value = parsed(text); } catch { read = text; return; }
+        const told = new CustomEvent('topo:data');
+        Object.defineProperty(told, 'detail', {get: () => {
+          if (!taken) { taken = true; read = text; }
+          return value;
+        }});
+        window.dispatchEvent(told);
+        if (!taken && loads === before) again(text);
+      });
+      window.topo = Object.freeze({
+        load: async () => {
+          let text, began;
+          loads += 1;
+          do {
+            began = turn;
+            const kept = await fetch('data.json', {cache: 'no-store'});
+            text = kept.ok ? new TextDecoder('utf-8', {ignoreBOM: true}).decode(await kept.arrayBuffer()) : null;
+          } while (began !== turn);
+          read = text;
+          return parsed(text);
+        },
+        save: async (value) => {
+          const text = JSON.stringify(value === undefined ? null : value), was = read;
+          turn += 1;
+          read = text;
+          try {
+            const kept = await window.webkit.messageHandlers.\(handler).postMessage({text, read: was});
+            if (!leaving) { try { sessionStorage.removeItem(key); } catch {} }
+            return kept;
+          } catch (error) {
+            if (read === text) read = was;
+            throw error;
+          }
+        }
+      });
+    })();
     """
 
     private(set) var thing: Thing
     weak var web: WKWebView?
-    var keep: (String) -> Void = { _ in }
+    var keep: Keep = { _, _, answer in answer(.gone) }
     var leave: (URL) -> Void = { _ in }
     var failed: (String?) -> Void = { _ in }
     private var attempt: Int?
+    private var walling: Task<Void, Never>?
+    private var walled = false
+    /// Whether the page has been drawn since it was last asked for, and when it last died.
+    private var shown = false
+    private var died: Date?
 
-    init(_ thing: Thing) { self.thing = thing }
+    private let session: ThingSession
+
+    init(_ thing: Thing, session: ThingSession = .shared) {
+        self.thing = thing
+        self.session = session
+    }
 
     func configuration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
-        // Nothing a page leaves in the browser outlives it: what it keeps is in the memory.
-        configuration.websiteDataStore = .nonPersistent()
+        // Nothing a page of the memory's own leaves in the browser outlives it: what it keeps is
+        // in the memory.
+        configuration.websiteDataStore = thing.address == nil ? .nonPersistent() : session.store
         configuration.allowsInlineMediaPlayback = true
         if thing.address == nil {
             configuration.setURLSchemeHandler(self, forURLScheme: Self.scheme)
             configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.handler)
             configuration.userContentController.addUserScript(WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            // A peer connection is a way off a page that neither its policy nor a rule list names,
+            // and a script cannot take the constructor out of every frame a page can make. Lockdown
+            // Mode has none, and costs a page nothing the `things` skill offers it.
+            configuration.defaultWebpagePreferences.isLockdownModeEnabled = true
         }
         return configuration
     }
@@ -124,16 +228,39 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         thing = next
         if attempt != asked || was.source != next.source {
             attempt = asked
-            if let home = Self.home(of: next) { web?.load(URLRequest(url: home)) }
-        } else if next.address == nil, let data = next.files[Thing.data], data != was.files[Thing.data], data != saved {
-            web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('topo:data', {detail: JSON.parse(text)}))",
-                                     arguments: ["text": data], in: nil, in: .page)
+            open()
+        } else if next.address == nil, next.files[Thing.data] != was.files[Thing.data] {
+            hand(next.files[Thing.data])
         }
-        if next.files[Thing.data] != saved { saved = nil }
     }
 
-    /// What this page last saved, which it is not told of.
-    private var saved: String?
+    /// Loads the page's address; one of the memory's own only once the wall is up.
+    private func open() {
+        shown = false
+        guard thing.address == nil, !walled else {
+            if let home = Self.home(of: thing) { web?.load(URLRequest(url: home)) }
+            return
+        }
+        guard walling == nil else { return }
+        walling = Task { [weak self] in
+            defer { self?.walling = nil }
+            do {
+                let wall = try await Self.buildWall()
+                guard let self, let web = self.web else { return }
+                web.configuration.userContentController.add(wall)
+                self.walled = true
+                self.open()
+            } catch {
+                self?.failed("It could not be closed off from the network, so it was not opened.")
+            }
+        }
+    }
+
+    /// Hands the page the text its `data.json` holds, or that there is none.
+    private func hand(_ text: String?) {
+        web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('topo:text', {detail: text}))",
+                                 arguments: ["text": text ?? NSNull()], in: nil, in: .page)
+    }
 
     // MARK: Its files
 
@@ -160,7 +287,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         guard let url = task.request.url else { return task.didFailWithError(URLError(.badURL)) }
         let file = Self.file(for: url, of: thing)
         let headers = ["Content-Type": "\(file.map { Self.type(of: $0.name) } ?? "text/plain"); charset=utf-8",
-                       "Content-Security-Policy": Self.policy, "Cache-Control": "no-store"]
+                       "Content-Security-Policy": Self.policy, "X-DNS-Prefetch-Control": "off", "Cache-Control": "no-store"]
         guard let response = HTTPURLResponse(url: url, statusCode: file == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: headers)
         else { return task.didFailWithError(URLError(.badServerResponse)) }
         task.didReceive(response)
@@ -179,7 +306,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     static func way(to url: URL, of thing: Thing, mainFrame: Bool, link: Bool) -> Way {
         if let address = thing.address {
             if !mainFrame { return .stay }
-            if url.scheme == "https", url.host() == address.host(), url.port == address.port { return .stay }
+            if url.scheme?.lowercased() == "https", url.host()?.lowercased() == address.host()?.lowercased(), url.port ?? 443 == address.port ?? 443 { return .stay }
         } else if url.scheme == scheme, url.host() == thing.slug {
             return .stay
         }
@@ -191,14 +318,23 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         // A link for a new window has no frame, and there is no other window: it is a way off.
         let main = action.targetFrame?.isMainFrame ?? true
         switch Self.way(to: url, of: thing, mainFrame: main, link: action.navigationType == .linkActivated) {
-        case .stay: return .allow
+        case .stay:
+            guard action.targetFrame == nil else { return .allow }
+            webView.load(action.request)
         case .ask: leave(url)
-        case .refuse: break
+        case .refuse:
+            // An address that only sends on to another host would be a blank page.
+            if main, !shown, let host = url.host(), thing.address != nil {
+                failed("It goes on to \(host), which is not the address this Thing names.")
+            }
         }
         return .cancel
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { failed(nil) }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        shown = true
+        failed(nil)
+    }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         let error = error as NSError
@@ -208,7 +344,13 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         failed(error.localizedDescription)
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+    /// A page that dies is loaded again, once: one that dies on loading would do it for ever, and
+    /// the Thing left open is opened by every launch.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        defer { died = Date() }
+        if let died, Date().timeIntervalSince(died) < 60 { return failed("It keeps stopping.") }
+        open()
+    }
 
     // MARK: What it may keep
 
@@ -219,14 +361,26 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         return nil
     }
 
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+    /// Taken with a reply handler and not as an `async` method, which would start each on a thread
+    /// of its own and could swap two quick saves.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         let origin = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, origin.protocol == Self.scheme, origin.host == thing.slug,
-              let text = message.body as? String else { return (nil, "not this Thing's page") }
-        if let refusal = Self.refusal(of: text) { return (nil, refusal) }
-        saved = text
-        keep(text)
-        return (true, nil)
+              let body = message.body as? [String: Any], let text = body["text"] as? String else { return replyHandler(nil, "not this Thing's page") }
+        if let refusal = Self.refusal(of: text) { return replyHandler(nil, refusal) }
+        // The page has this already, and a load straight after is served it.
+        thing.files[Thing.data] = text
+        keep(text, body["read"] as? String) { [weak self] kept in
+            switch kept {
+            case .kept: replyHandler(true, nil)
+            case .gone: replyHandler(nil, "this Thing is not in the memory")
+            case .stands(let current):
+                self?.thing.files[Thing.data] = current
+                self?.hand(current)
+                replyHandler(nil, "what was saved has changed since this page read it; topo:data has it as it is now")
+            }
+        }
     }
 }
 #endif

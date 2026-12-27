@@ -1,6 +1,9 @@
+import Network
+import SwiftUI
 import TopoCore
 import TopoCoreTesting
 import TopoTools
+import WebKit
 import XCTest
 
 @testable import Topo
@@ -46,6 +49,10 @@ final class ThingsTests: XCTestCase {
             XCTAssertNotNil(try thing(["index.html": ""], slug: slug).trouble, slug)
         }
         XCTAssertNil(try thing(["index.html": ""], slug: "a-1").trouble)
+        XCTAssertNotNil(try thing(["index.html": "", "thing.json": #"{"url": 7}"#]).trouble)
+        let marked = try thing(["index.html": "", "thing.json": #"{"title": "Packing", "symbol": 7}"#])
+        XCTAssertNil(marked.trouble, "a mark that is no text costs the mark alone")
+        XCTAssertEqual(marked.title, "Packing")
     }
 
     // MARK: The page
@@ -73,6 +80,7 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(way("https://example.com/recipe", own, link: true), .ask)
         XCTAssertEqual(way("tel:123", own, link: true), .refuse)
         XCTAssertEqual(way("https://example.com/other", live), .stay)
+        XCTAssertEqual(way("https://EXAMPLE.com:443/other", live), .stay)
         XCTAssertEqual(way("https://example.com:8443/", live), .refuse)
         XCTAssertEqual(way("http://example.com/", live), .refuse)
         XCTAssertEqual(way("https://elsewhere.example/", live, link: true), .ask)
@@ -107,6 +115,10 @@ final class ThingsTests: XCTestCase {
 
     private func data(in vault: URL) -> String? { try? String(contentsOf: vault.appending(path: "things/a/data.json"), encoding: .utf8) }
 
+    private func keep(_ text: String, over read: String?, in memory: Memory) async -> Memory.Kept {
+        await withCheckedContinuation { answered in memory.keep(text, over: read, for: "a") { answered.resume(returning: $0) } }
+    }
+
     /// Airplane mode: the store answers nothing, and the Thing is read, drawn and kept all the same.
     func testAThingIsReadAndKeptWithNoNetwork() async throws {
         let vault = try folder(["things/a/index.html": "<p>"])
@@ -114,35 +126,391 @@ final class ThingsTests: XCTestCase {
         await memory.sync()
         XCTAssertNotNil(memory.lastError)
         XCTAssertEqual(memory.things.map(\.slug), ["a"])
-        memory.keep("[1]", for: "a")
-        XCTAssertEqual(memory.things[0].files["data.json"], "[1]", "drawn before it is written")
-        await memory.sync()
-        XCTAssertEqual(data(in: vault), "[1]")
-        memory.keep("[1,2]", for: "a")
-        await memory.sync()
+        let first = await keep("[1]", over: nil, in: memory)
+        XCTAssertEqual(first, .kept)
+        XCTAssertEqual(data(in: vault), "[1]", "kept is in the file, with no pass asked for")
+        XCTAssertEqual(memory.things[0].files["data.json"], "[1]")
+        let second = await keep("[1,2]", over: "[1]", in: memory)
+        XCTAssertEqual(second, .kept)
         XCTAssertEqual(data(in: vault), "[1,2]")
     }
 
-    /// What the mind wrote since the page read it stands, and is what the page is handed.
+    /// A pass can wait on iCloud for as long as iCloud likes, and a save does not wait with it.
+    func testASaveIsInTheFileWhileAPassWaitsOnICloud() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/data.json": "[0]"])
+        let (gate, opened) = AsyncStream.makeStream(of: Void.self)
+        let waiting = expectation(description: "the pass is waiting on iCloud")
+        let memory = memory(vault, ensureZone: {
+            waiting.fulfill()
+            for await _ in gate {}
+        })
+        let pass = Task { await memory.sync() }
+        await fulfillment(of: [waiting], timeout: 30)
+        let kept = await keep("[0,1]", over: "[0]", in: memory)
+        XCTAssertEqual(kept, .kept)
+        XCTAssertEqual(data(in: vault), "[0,1]")
+        opened.finish()
+        await pass.value
+        XCTAssertEqual(data(in: vault), "[0,1]")
+        XCTAssertEqual(memory.things[0].files["data.json"], "[0,1]")
+    }
+
+    /// What the mind wrote since the page read it stands, and the page is told so and handed it.
     func testASaveNeverWritesOverAnEditThePageHasNotSeen() async throws {
         let vault = try folder(["things/a/index.html": "<p>", "things/a/data.json": "[0]"])
         let memory = memory(vault)
         await memory.sync()
         try Data("[9]".utf8).write(to: vault.appending(path: "things/a/data.json"))
-        memory.keep("[1]", for: "a")
-        await memory.sync()
+        let unread = await keep("[1]", over: "[0]", in: memory)
+        XCTAssertEqual(unread, .stands("[9]"))
         XCTAssertEqual(data(in: vault), "[9]")
         XCTAssertEqual(memory.things[0].files["data.json"], "[9]")
+    }
+
+    /// The same where a pass has read the edit and the page has not had it yet.
+    func testASaveFromAnOlderVersionThanAPassHasReadIsRefused() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/data.json": "[0]"])
+        let memory = memory(vault)
+        await memory.sync()
+        try Data("[9]".utf8).write(to: vault.appending(path: "things/a/data.json"))
+        await memory.sync()
+        let older = await keep("[0,1]", over: "[0]", in: memory)
+        XCTAssertEqual(older, .stands("[9]"))
+        let blind = await keep("[1]", over: nil, in: memory)
+        XCTAssertEqual(blind, .stands("[9]"), "a page that has read nothing")
+        XCTAssertEqual(data(in: vault), "[9]")
+        let read = await keep("[9,1]", over: "[9]", in: memory)
+        XCTAssertEqual(read, .kept)
+        XCTAssertEqual(data(in: vault), "[9,1]")
+    }
+
+    /// Two ticks before either is written, on a Thing that has kept nothing yet and on one that has.
+    func testSavesMadeTogetherAreAllKept() async throws {
+        for before in [nil, "[0]"] {
+            let vault = try folder(["things/a/index.html": "<p>"].merging(before.map { ["things/a/data.json": $0] } ?? [:]) { $1 })
+            let memory = memory(vault)
+            await memory.sync()
+            let answered = expectation(description: "both are answered")
+            answered.expectedFulfillmentCount = 2
+            var answers: [Memory.Kept] = []
+            memory.keep("[1]", over: before, for: "a") { answers.append($0); answered.fulfill() }
+            memory.keep("[1,2]", over: "[1]", for: "a") { answers.append($0); answered.fulfill() }
+            XCTAssertEqual(memory.things[0].files["data.json"], "[1,2]", "drawn before it is written")
+            await fulfillment(of: [answered], timeout: 30)
+            XCTAssertEqual(answers, [.kept, .kept])
+            XCTAssertEqual(data(in: vault), "[1,2]", "over \(before ?? "nothing")")
+        }
+    }
+
+    /// A folder that cannot take a save yet has it once it can, and the page hears only then.
+    func testASaveTheFolderCannotTakeYetWaits() async throws {
+        let vault = try folder(["things/a/index.html": "<p>"])
+        let memory = memory(vault)
+        await memory.sync()
+        let inTheWay = vault.appending(path: "things/a/data.json", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: inTheWay.appending(path: "draft.md"))
+        var answer: Memory.Kept?
+        memory.keep("[1]", over: nil, for: "a") { answer = $0 }
+        await memory.sync()
+        XCTAssertNil(answer)
+        XCTAssertEqual(memory.things[0].files["data.json"], "[1]", "still drawn")
+        try FileManager.default.removeItem(at: inTheWay)
+        await memory.sync()
+        XCTAssertEqual(answer, .kept)
+        XCTAssertEqual(data(in: vault), "[1]")
+    }
+
+    /// A file somebody took away is an edit like another, once a sync has shown it is no home the
+    /// memory has only just moved to.
+    func testASaveOverAFileThatHasGoneIsRefusedOnlyAfterASync() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/data.json": "[0]"])
+        let online = Flag()
+        let memory = memory(vault, ensureZone: { if !online.isOn { throw URLError(.notConnectedToInternet) } })
+        await memory.sync()
+        try FileManager.default.removeItem(at: vault.appending(path: "things/a/data.json"))
+        var answer: Memory.Kept?
+        memory.keep("[0,1]", over: "[0]", for: "a") { answer = $0 }
+        await memory.sync()
+        XCTAssertNil(answer)
+        online.isOn = true
+        await memory.sync()
+        XCTAssertEqual(answer, .stands(nil))
+        XCTAssertNil(data(in: vault))
+        XCTAssertNil(memory.things[0].files["data.json"])
+    }
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var on = false
+        var isOn: Bool {
+            get { lock.withLock { on } }
+            set { lock.withLock { on = newValue } }
+        }
     }
 
     func testASignOutLeavesNoThingAndNothingToKeep() async throws {
         let vault = try folder(["things/a/index.html": "<p>"])
         let memory = memory(vault)
         await memory.sync()
+        var answer: Memory.Kept?
+        memory.keep("[1]", over: nil, for: "a") { answer = $0 }
         memory.forget()
         XCTAssertEqual(memory.things, [])
-        memory.keep("[1]", for: "a")
+        XCTAssertEqual(answer, .gone, "a page waiting to hear is told")
+        let after = await keep("[1]", over: nil, in: memory)
+        XCTAssertEqual(after, .gone)
         XCTAssertEqual(memory.things, [])
+    }
+
+    /// A login found gone, with no sign-out made here, takes the Things as it takes the folder.
+    func testALoginFoundGoneLeavesNoThing() async throws {
+        let vault = try folder(["things/a/index.html": "<p>"])
+        let login = Flag()
+        login.isOn = true
+        let memory = memory(vault, signedIn: { login.isOn })
+        await memory.sync()
+        XCTAssertEqual(memory.things.count, 1)
+        login.isOn = false
+        await memory.sync()
+        XCTAssertEqual(memory.things, [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.path))
+    }
+
+    /// A file iCloud Drive has taken off the device is not one the Thing has not got.
+    func testAFileThatCannotBeReadIsNoMissingFile() throws {
+        let page = VaultPath("things/a/index.html")!
+        let read = try XCTUnwrap(Thing.read([:], unreadable: [page]).first)
+        XCTAssertEqual(read.trouble, "some of its files are not on this device yet")
+        XCTAssertNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/mark.png")!]).first?.trouble)
+        XCTAssertNotNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/data.json")!]).first?.trouble, "an empty page would be taken for one that has kept nothing")
+    }
+
+    // MARK: The page and its host
+
+    private func opened(_ host: ThingHost) async throws -> WKWebView {
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 300), configuration: host.configuration())
+        web.navigationDelegate = host
+        host.web = web
+        let loaded = expectation(description: "the page loaded")
+        host.failed = { if $0 == nil { loaded.fulfill() } }
+        host.follow(host.thing, attempt: 0)
+        await fulfillment(of: [loaded], timeout: 30)
+        host.failed = { _ in }
+        return web
+    }
+
+    private func run(_ script: String, in web: WKWebView) async throws -> String? {
+        try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page) as? String
+    }
+
+    /// Each save goes with the text the page itself had last, whatever the app holds by then.
+    func testASaveCarriesTheVersionThePageHadRead() async throws {
+        let host = ThingHost(try thing(["index.html": "<p>", "data.json": "[0]"]))
+        var saves: [[String?]] = []
+        var answer = Memory.Kept.kept
+        host.keep = { saves.append([$0, $1]); $2(answer) }
+        let web = try await opened(host)
+        _ = try await run("addEventListener('topo:data', event => { window.held = event.detail; })", in: web)
+        _ = try await run("await topo.save([5])", in: web)
+        XCTAssertEqual(saves, [["[5]", nil]], "a page that has loaded nothing has read nothing")
+        host.follow(try thing(["index.html": "<p>", "data.json": "[0]"]), attempt: 0)
+        let loaded = try await run("return JSON.stringify(await topo.load())", in: web)
+        XCTAssertEqual(loaded, "[0]")
+        saves = []
+        _ = try await run("await Promise.all([topo.save([0,1]), topo.save([0,1,2])])", in: web)
+        XCTAssertEqual(saves, [["[0,1]", "[0]"], ["[0,1,2]", "[0,1]"]])
+
+        // A refused save: the page is told, and handed what stands.
+        answer = .stands("[7]")
+        saves = []
+        let refused = try await run("""
+        const handed = new Promise(done => addEventListener('topo:data', event => done(JSON.stringify(event.detail)), {once: true}));
+        try { await topo.save([3]); return 'kept'; } catch { return await handed; }
+        """, in: web)
+        XCTAssertEqual(refused, "[7]")
+        answer = .kept
+
+        // A change from outside, and its going.
+        _ = try await run("window.seen = []; addEventListener('topo:data', event => seen.push(event.detail))", in: web)
+        host.follow(try thing(["index.html": "<p>", "data.json": "[9]"]), attempt: 0)
+        saves = []
+        _ = try await run("await topo.save([9,1])", in: web)
+        XCTAssertEqual(saves, [["[9,1]", "[9]"]])
+        host.follow(try thing(["index.html": "<p>"]), attempt: 0)
+        let seen = try await run("return JSON.stringify(seen)", in: web)
+        XCTAssertEqual(seen, "[[9],null]")
+
+        // A file that is not JSON is one the page can put right, however it came by it.
+        host.follow(try thing(["index.html": "<p>", "data.json": "{"]), attempt: 0)
+        saves = []
+        _ = try await run("await topo.save([1])", in: web)
+        XCTAssertEqual(saves, [["[1]", "{"]])
+        host.follow(try thing(["index.html": "<p>", "data.json": ""]), attempt: 0)
+        saves = []
+        let fresh = try await run("try { await topo.load(); return 'read'; } catch { await topo.save([2]); return 'mended'; }", in: web)
+        XCTAssertEqual(fresh, "mended")
+        XCTAssertEqual(saves, [["[2]", ""]])
+
+        // A byte order mark is part of what the file holds, and no part of its value.
+        host.follow(try thing(["index.html": "<p>", "data.json": "\u{FEFF}[4]"]), attempt: 0)
+        let marked = try await run("return JSON.stringify(await topo.load())", in: web)
+        XCTAssertEqual(marked, "[4]")
+        saves = []
+        _ = try await run("await topo.save([4,5])", in: web)
+        XCTAssertEqual(saves, [["[4,5]", "\u{FEFF}[4]"]])
+    }
+
+    /// A page that does not take a change in is loaded again, so it cannot save over it.
+    func testAPageThatDoesNotListenIsLoadedAgainOnAChange() async throws {
+        let host = ThingHost(try thing(["index.html": "<p>", "data.json": "[0]"]))
+        var saves: [[String?]] = []
+        host.keep = { saves.append([$0, $1]); $2(.kept) }
+        let web = try await opened(host)
+        _ = try await run("await topo.load(); window.mark = 'first'", in: web)
+        let again = expectation(description: "loaded again")
+        host.failed = { if $0 == nil { again.fulfill() } }
+        host.follow(try thing(["index.html": "<p>", "data.json": "[0,9]"]), attempt: 0)
+        await fulfillment(of: [again], timeout: 30)
+        let state = try await run("return typeof window.mark + JSON.stringify(await topo.load())", in: web)
+        XCTAssertEqual(state, "undefined[0,9]")
+
+        // One that listens and loads instead of looking at the event has taken it in.
+        _ = try await run("window.mark = 'second'; addEventListener('topo:data', async () => { window.held = await topo.load(); })", in: web)
+        host.follow(try thing(["index.html": "<p>", "data.json": "[5]"]), attempt: 0)
+        _ = try await run("while (!window.held) await new Promise(done => setTimeout(done, 20)); await topo.save([5,6])", in: web)
+        XCTAssertEqual(saves, [["[5,6]", "[5]"]])
+        let kept = try await run("return window.mark", in: web)
+        XCTAssertEqual(kept, "second")
+    }
+
+    /// The same change made twice, with a save of the page's own between, is a change both times.
+    func testAPageIsLoadedAgainWhenAChangeComesBack() async throws {
+        let host = ThingHost(try thing(["index.html": "<p>", "data.json": "[0]"]))
+        host.keep = { $2(.kept) }
+        let web = try await opened(host)
+        for round in 1...2 {
+            _ = try await run("await topo.load(); await topo.save([\(round)]); window.mark = 'old'", in: web)
+            let again = expectation(description: "loaded again, round \(round)")
+            host.failed = { if $0 == nil { again.fulfill() } }
+            host.follow(try thing(["index.html": "<p>", "data.json": "[]"]), attempt: 0)
+            await fulfillment(of: [again], timeout: 30)
+            host.failed = { _ in }
+            let state = try await run("return typeof window.mark + JSON.stringify(await topo.load())", in: web)
+            XCTAssertEqual(state, "undefined[]", "round \(round)")
+        }
+    }
+
+    /// A connection made ahead of a request is a way off the page the policy does not name. The
+    /// first page has the policy alone and shows the listener hears one.
+    func testAPageOpensNoConnectionAheadOfARequest() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        let heard = Flag()
+        listener.newConnectionHandler = { heard.isOn = true; $0.cancel() }
+        let ready = expectation(description: "listening")
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        listener.start(queue: .global())
+        defer { listener.cancel() }
+        await fulfillment(of: [ready], timeout: 10)
+        let port = try XCTUnwrap(listener.port).rawValue
+        let reach = "const link = document.createElement('link'); link.rel = 'preconnect'; link.href = 'http://127.0.0.1:\(port)/'; document.head.append(link)"
+
+        let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
+        _ = try await run(reach, in: web)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(heard.isOn, "the page reached the network")
+
+        web.configuration.userContentController.removeAllContentRuleLists()
+        _ = try await run(reach, in: web)
+        for _ in 0..<100 where !heard.isOn { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(heard.isOn, "with no wall the listener hears it, or this test shows nothing")
+    }
+
+    /// In the page and in every kind of frame it can make: one with no address, one whose load is
+    /// refused and which keeps its first empty document, one with a document of its own, and one
+    /// on the page's address.
+    func testNoWindowAPageCanReachHasAPeerConnection() async throws {
+        let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
+        let kinds = try await run("""
+        const found = [typeof window.RTCPeerConnection, typeof window.webkitRTCPeerConnection];
+        for (const [name, value] of [['', ''], ['src', 'https://x.invalid/'], ['srcdoc', '<p>'], ['src', 'topo-thing://a/']]) {
+          const frame = document.createElement('iframe');
+          if (name) frame.setAttribute(name, value);
+          document.body.append(frame);
+          found.push(typeof frame.contentWindow?.RTCPeerConnection);
+          await new Promise(done => setTimeout(done, 300));
+          let later = 'undefined';
+          try { later = typeof frame.contentWindow?.RTCPeerConnection; } catch {}
+          found.push(later);
+        }
+        return found.filter(kind => kind !== 'undefined').length + ' of ' + found.length;
+        """, in: web)
+        XCTAssertEqual(kinds, "0 of 10")
+
+        let plain = try await run("return typeof RTCPeerConnection", in: WKWebView(frame: .zero))
+        XCTAssertEqual(plain, "function", "a web view with no such care has one, or this test shows nothing")
+    }
+
+    /// A page that saves before it has loaded and listens for nothing is refused, loaded again
+    /// once, and left alone.
+    func testAPageThatIsAlwaysRefusedIsNotLoadedForEver() async throws {
+        let host = ThingHost(try thing(["index.html": "<script>topo.save({n: 1})</script>", "data.json": "[0]"]))
+        var saves = 0
+        host.keep = { _, _, answer in saves += 1; answer(.stands("[0]")) }
+        // Held here, since the host does not keep it.
+        let web = try await opened(host)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(saves, 2)
+        let still = try await run("return document.readyState", in: web)
+        XCTAssertEqual(still, "complete")
+    }
+
+    /// A sign-in on a live page is there when it is opened again and on the next one, and goes with
+    /// the login; a page of the memory's own shares nothing.
+    func testLivePagesShareOneSessionUntilTheLoginEnds() throws {
+        let login = LoginLife()
+        let session = ThingSession(login: login)
+        func store(_ files: [String: String], _ slug: String) throws -> WKWebsiteDataStore {
+            ThingHost(try thing(files, slug: slug), session: session).configuration().websiteDataStore
+        }
+        let live = ["thing.json": #"{"url": "https://example.com/"}"#]
+        let first = try store(live, "a")
+        XCTAssertFalse(first.isPersistent)
+        XCTAssertTrue(try store(live, "a") === first)
+        XCTAssertTrue(try store(live, "b") === first)
+        XCTAssertFalse(try store(["index.html": ""], "c") === first)
+        login.runTeardowns()
+        XCTAssertFalse(try store(live, "a") === first)
+    }
+
+    /// A live page made into one of the memory's own is drawn by a web view that can serve it.
+    func testAThingThatChangesKindHasAWebViewOfItsNewKind() async throws {
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
+        desk.show("a")
+        func view(_ files: [String: String]) throws -> ThingsView {
+            ThingsView(things: [try thing(files)], desk: desk, keep: { _, _, _, answer in answer(.kept) }, toChat: {})
+        }
+        let host = UIHostingController(rootView: try view(["thing.json": #"{"url": "https://topo.invalid/"}"#]))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func web(_ view: UIView) -> WKWebView? {
+            (view as? WKWebView) ?? view.subviews.lazy.compactMap(web).first
+        }
+        func waited(_ found: () -> WKWebView?) async throws -> WKWebView {
+            for _ in 0..<200 {
+                if let web = found() { return web }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return try XCTUnwrap(found())
+        }
+        let live = try await waited { web(host.view) }
+        host.rootView = try view(["index.html": "<p>", "data.json": "[4]"])
+        let own = try await waited { web(host.view).flatMap { $0 !== live && $0.url?.scheme == ThingHost.scheme && !$0.isLoading ? $0 : nil } }
+        let loaded = try await run("return JSON.stringify(await topo.load())", in: own)
+        XCTAssertEqual(loaded, "[4]")
     }
 
     // MARK: The desk and the tool

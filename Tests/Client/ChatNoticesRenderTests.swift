@@ -100,8 +100,37 @@ final class ChatNoticesRenderTests: XCTestCase {
         }
     }
 
-    /// At the default font, the statuses a turn passes through are drawn at their own size: none
-    /// of them is long enough to be scaled.
+    /// The notices the button to the Things stays in the bar beside on the narrowest phone fit the
+    /// room it leaves them: at the default font at their own size, the longest of each kind at no
+    /// less than nine tenths of it, and at the largest drawn smaller. The rest have its room.
+    func testAShortNoticeFitsBesideTheButtonToTheThings() {
+        let room = Self.room - Self.thingsButton - Self.spinner
+        let font = UIFont.preferredFont(forTextStyle: .caption1)
+        for status in ["Reaching iCloud…", "Checking this device is primary…", "Saving what you said…", "Saving the reply…",
+                       "Sending what you attached…", "Working…"] + ClaudeModel.allCases.map({ "Asking \($0.displayName)…" }) {
+            XCTAssertEqual(ChatNotices.Said(busy: true, status: status, waiting: 1).notice?.isShort, true)
+            let drawn = status == "Checking this device is primary…" ? font.withSize(font.pointSize * 0.9) : font
+            XCTAssertLessThanOrEqual(Self.lines(status, font: drawn, in: room), CGFloat(ChatNotices.lines), status)
+            XCTAssertLessThanOrEqual(Self.linesAtTheLeast(status, in: room), CGFloat(ChatNotices.lines), status)
+        }
+        // A turn gone to another device, which is said until the next is sent.
+        let phone = Lease(holder: DeviceID("phone-1A2B3C4D"), endpoint: nil, epoch: 2, expiresAt: Date())
+        let hub = Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date(), answers: true)
+        for outcome in [LeaseOutcome.primary(phone), .contended, .held(by: phone), .held(by: hub), .unreachable(hub)] {
+            let words = Harness.limbInfo(outcome)
+            XCTAssertEqual(ChatNotices.Said(info: words).notice?.isShort, true, words)
+            let drawn = outcome == .held(by: phone) ? font.withSize(font.pointSize * 0.9) : font
+            XCTAssertLessThanOrEqual(Self.lines(words, font: drawn, in: room + Self.spinner), CGFloat(ChatNotices.lines), words)
+            XCTAssertLessThanOrEqual(Self.linesAtTheLeast(words, in: room + Self.spinner), CGFloat(ChatNotices.lines), words)
+        }
+        XCTAssertEqual(ChatNotices.Said(info: Harness.limbInfo(.unreachable(phone))).notice?.isShort, false)
+        XCTAssertEqual(ChatNotices.Said(busy: true, waiting: 2).notice?.isShort, false)
+        XCTAssertEqual(ChatNotices.Said(error: "No.").notice?.isShort, false)
+        XCTAssertEqual(ThingsPlan.leastBar, 390 + Self.thingsButton)
+    }
+
+    /// At the default font, the statuses a turn passes through are drawn at their own size in the
+    /// whole of the bar's room: none of them is long enough to be scaled.
     func testAStatusIsDrawnAtItsOwnSizeAtTheDefaultFont() {
         let font = UIFont.preferredFont(forTextStyle: .caption1)
         for status in ["Reaching iCloud…", "Checking this device is primary…", "Saving what you said…", "Saving the reply…", "Working…"] {
@@ -288,6 +317,8 @@ final class ChatNoticesRenderTests: XCTestCase {
     /// transcript, is `TopoUITests/StatusNoticeTests`.
     private static let room: CGFloat = 184
     private static let spinner: CGFloat = 28
+    /// What the button to the Things and the gap beside it take of that room.
+    private static let thingsButton: CGFloat = 53
 
     /// How many lines `words` take in `width` at the largest `noticeFont` drawn at the look's
     /// least scale.
