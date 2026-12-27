@@ -5,7 +5,8 @@
 // loop does. Before them, two datagram sockets, one connecting to the other
 // twice, which reads the four bytes sent and nothing ahead of them. After them, a
 // server and its client that share one table of descriptors, as two threads do,
-// each closing its end while the other opens one. Each round has twenty seconds:
+// each closing its end while the other opens one, and last a socket closed under
+// another thread's connect. Each round has twenty seconds:
 // an accept that holds the lock its connector needs, or a close needs, leaves
 // both parked, and every client after them. A client that reads back other bytes
 // than it sent was given the kernel's own. Every other client asks for a send
@@ -32,10 +33,10 @@ static L sc(L n, L a, L b, L c, L d, L e) {
     return x0;
 }
 
-enum { CLOSE = 57, READ = 63, WRITE = 64, PPOLL = 73, EXIT_GROUP = 94, NANOSLEEP = 101, KILL = 129, SOCKET = 198,
+enum { CLOSE = 57, READ = 63, WRITE = 64, PPOLL = 73, EXIT_GROUP = 94, NANOSLEEP = 101, SCHED_YIELD = 124, KILL = 129, SOCKET = 198,
        BIND = 200, LISTEN = 201, ACCEPT = 202, CONNECT = 203, SETSOCKOPT = 208, CLONE = 220, WAIT4 = 260 };
 enum { AF_UNIX = 1, SOCK_STREAM = 1, SOCK_DGRAM = 2, SOCK_NONBLOCK = 04000, POLLIN = 1, SIGKILL = 9, SIGCHLD = 17, WNOHANG = 1 };
-enum { CLIENTS = 8, ROUNDS = 300, TURNS = 3000, CLONE_FILES = 0x400 };
+enum { CLIENTS = 8, ROUNDS = 300, TURNS = 3000, CLOSES = 5000, CLONE_FILES = 0x400 };
 
 static void put(const char *s) { L n = 0; while (s[n]) n++; sc(WRITE, 1, (L)s, n, 0, 0); }
 static L fork(void) { return sc(CLONE, SIGCHLD, 0, 0, 0, 0); }
@@ -165,6 +166,55 @@ static int shared(void) {
     return status;
 }
 
+// A socket closed by one thread while another's connect(2) is on it, and its
+// number taken by the next: the kernel lists it for accept, so must hold it.
+static char stack[16384] __attribute__((aligned(16)));
+static int closing(void) {
+    name.path[12] = '4';
+    L listener = sc(SOCKET, AF_UNIX, SOCK_STREAM, 0, 0, 0);
+    if (sc(BIND, listener, (L)&name, sizeof name, 0, 0) < 0 || sc(LISTEN, listener, 64, 0, 0, 0) < 0) { put("no listener"); return 1; }
+    L server = fork();
+    if (server == 0) for (;;) sc(CLOSE, sc(ACCEPT, listener, 0, 0, 0, 0), 0, 0, 0, 0);
+    L beside[2];
+    for (int i = 0; i < 2; i++)
+        if ((beside[i] = fork()) == 0)
+            for (;;) {
+                L fd = sc(SOCKET, AF_UNIX, SOCK_STREAM, 0, 0, 0);
+                sc(CONNECT, fd, (L)&name, sizeof name, 0, 0);
+                sc(CLOSE, fd, 0, 0, 0, 0);
+            }
+    L pair = fork();
+    if (pair == 0) {
+        static volatile L now;
+        L other = sc(CLONE, CLONE_FILES | 0x100 /* CLONE_VM */ | SIGCHLD, (L)(stack + sizeof stack), 0, 0, 0);
+        if (other == 0)
+            for (;;) {
+                L fd = now;
+                // Not a bare spin: the kernel parks a thread's first write to a page while
+                // another of its process runs a loop with no system call in it.
+                if (!fd) { sc(SCHED_YIELD, 0, 0, 0, 0, 0); continue; }
+                sc(CLOSE, fd, 0, 0, 0, 0);
+                now = 0;
+            }
+        for (int i = 0; i < CLOSES; i++) {
+            L fd = sc(SOCKET, AF_UNIX, SOCK_STREAM, 0, 0, 0);
+            now = fd;
+            sc(CONNECT, fd, (L)&name, sizeof name, 0, 0);
+            while (now) sc(SCHED_YIELD, 0, 0, 0, 0, 0);
+        }
+        sc(KILL, other, SIGKILL, 0, 0, 0);
+        leave(0);
+    }
+    int status = -1;
+    for (int tick = 0; tick < 6000 && sc(WAIT4, pair, (L)&status, WNOHANG, 0, 0) != pair; tick++) nap(10000000);
+    sc(KILL, pair, SIGKILL, 0, 0, 0);
+    for (int i = 0; i < 2; i++) sc(KILL, beside[i], SIGKILL, 0, 0, 0);
+    sc(KILL, server, SIGKILL, 0, 0, 0);
+    sc(CLOSE, listener, 0, 0, 0, 0);
+    put(status ? "stuck" : "held");
+    return status;
+}
+
 void _start(void) {
     put("datagram: ");
     int bad = datagrams();
@@ -174,6 +224,8 @@ void _start(void) {
     bad |= round(SOCK_NONBLOCK);
     put(", shared: ");
     bad |= shared();
+    put(", closing: ");
+    bad |= closing();
     put("\n");
     leave(bad != 0);
 }

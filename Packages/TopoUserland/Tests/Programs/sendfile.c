@@ -6,8 +6,10 @@
 // without chance: a pipe that fills, and one with no reader, each leaving the
 // position at what was sent; another reader of the same open file beside a
 // sender that waits, which loses nothing to it; and both files closed under a
-// sender that waits, which sends every byte all the same. Last an input that
-// cannot seek, a pipe, which Linux refuses with EINVAL.
+// sender that waits, which sends every byte all the same. Then an input that
+// cannot seek, a pipe, which Linux refuses with EINVAL. Last a tmpfs the guest
+// mounts: the second reader and the closed files again, and two readers of one
+// open file.
 //
 // Freestanding and static, so it runs on the bare minirootfs. `sendfile`
 // beside this file is its build, made with Homebrew's llvm and lld:
@@ -30,7 +32,7 @@ static L sc(L n, L a, L b, L c, L d, L e) {
     return x0;
 }
 
-enum { FCNTL = 25, UNLINKAT = 35, OPENAT = 56, CLOSE = 57, PIPE2 = 59, LSEEK = 62, READ = 63, WRITE = 64, SENDFILE = 71,
+enum { FCNTL = 25, MKDIRAT = 34, UNLINKAT = 35, UMOUNT2 = 39, MOUNT = 40, OPENAT = 56, CLOSE = 57, PIPE2 = 59, LSEEK = 62, READ = 63, WRITE = 64, SENDFILE = 71,
        EXIT_GROUP = 94, NANOSLEEP = 101, KILL = 129, SIGACTION = 134, CLONE = 220, WAIT4 = 260 };
 enum { AT_FDCWD = -100, O_RDWR_CREAT_TRUNC = 02 | 0100 | 01000, SIGPIPE = 13, SIGCHLD = 17, SIGCONT = 18, SIGSTOP = 19 };
 enum { WORDS = 262144 }; // a megabyte
@@ -41,7 +43,7 @@ static void leave(L status) { for (;;) sc(EXIT_GROUP, status, 0, 0, 0, 0); }
 static void nap(L ns) { L t[2] = {0, ns}; sc(NANOSLEEP, (L)t, 0, 0, 0, 0); }
 
 static unsigned words[1024];
-static const char path[] = "/tmp/topo-sendfile";
+static const char *path = "/tmp/topo-sendfile";
 
 // Waits up to ten seconds for a child's end, continuing it in case it is stopped.
 static int reaped(L child, int *status) {
@@ -169,6 +171,7 @@ static int shared(void) {
 
 // Both files closed under a waiting sender, their numbers taken by others: the
 // call holds both, so once the pipe is read every byte comes, and then its end.
+// (On Linux one call may send less than it was asked for; here it sends it all.)
 static int closed(void) {
     L file = counted();
     int fds[2], other[2], status = 0;
@@ -195,6 +198,36 @@ static int closed(void) {
     return bad;
 }
 
+// Two readers of one open file, each taking 64 bytes at a time: between them
+// they read each word once.
+static int readers(void) {
+    int bad = 0;
+    for (int turn = 0; turn < 5; turn++) {
+        L file = counted();
+        int fds[2];
+        sc(PIPE2, (L)fds, 0, 0, 0, 0);
+        L child[2];
+        for (int i = 0; i < 2; i++)
+            if ((child[i] = fork()) == 0) {
+                L tally[2] = {0, 0}, n;
+                while ((n = sc(READ, file, (L)words, 64, 0, 0)) > 0)
+                    for (L j = 0; j < n / 4; j++) { tally[0]++; tally[1] += (L)words[j] * words[j]; }
+                sc(WRITE, fds[1], (L)tally, sizeof tally, 0, 0);
+                leave(0);
+            }
+        L all[2] = {0, 0}, tally[2], want = 0;
+        for (int i = 0; i < 2; i++) { sc(READ, fds[0], (L)tally, sizeof tally, 0, 0); all[0] += tally[0]; all[1] += tally[1]; }
+        for (L i = 0; i < 65536; i++) want += i * i;
+        bad |= all[0] != 65536 || all[1] != want;
+        for (int i = 0; i < 2; i++) sc(WAIT4, child[i], 0, 0, 0, 0);
+        sc(CLOSE, fds[0], 0, 0, 0, 0);
+        sc(CLOSE, fds[1], 0, 0, 0, 0);
+        sc(CLOSE, file, 0, 0, 0, 0);
+    }
+    put(bad ? "lost" : "each word once");
+    return bad;
+}
+
 void _start(void) {
     put("position: ");
     int bad = round(0);
@@ -212,6 +245,21 @@ void _start(void) {
     sc(PIPE2, (L)out, 0, 0, 0, 0);
     sc(WRITE, in[1], (L)"topo", 4, 0, 0);
     L refused = sc(SENDFILE, out[1], in[0], 0, 4, 0);
-    put(refused == -22 ? ", pipe: refused\n" : ", pipe: read\n");
-    leave(bad || refused != -22);
+    put(refused == -22 ? ", pipe: refused" : ", pipe: read");
+    bad |= refused != -22;
+    // The same on a tmpfs the guest mounts, whose reads are the kernel's own.
+    static const char mount[] = "/tmp/topo-sendfile-tmpfs";
+    sc(MKDIRAT, AT_FDCWD, (L)mount, 0700, 0, 0);
+    if (sc(MOUNT, (L)"none", (L)mount, (L)"tmpfs", 0, 0) != 0) { put(", no tmpfs\n"); leave(2); }
+    path = "/tmp/topo-sendfile-tmpfs/f";
+    put(", tmpfs shared: ");
+    bad |= shared();
+    put(", closed: ");
+    bad |= closed();
+    put(", readers: ");
+    bad |= readers();
+    sc(UMOUNT2, (L)mount, 0, 0, 0, 0);
+    sc(UNLINKAT, AT_FDCWD, (L)mount, 0x200, 0, 0);
+    put("\n");
+    leave(bad);
 }

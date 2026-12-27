@@ -1,8 +1,21 @@
 diff --git a/fs/sock.c b/fs/sock.c
-index 16f979cb..bce69eb5 100644
+index 16f979cb..a79e0c6a 100644
 --- a/fs/sock.c
 +++ b/fs/sock.c
-@@ -864,9 +864,20 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+@@ -823,11 +823,7 @@ static void fill_cred(struct ucred_ *cred) {
+     cred->gid = current->egid;
+ }
+ 
+-int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+-    STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
+-    struct fd *sock = sock_getfd(sock_fd);
+-    if (sock == NULL)
+-        return _EBADF;
++static int_t sock_connect(struct fd *sock, fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+     // connect(AF_UNSPEC) dissolves a connected datagram socket. sockaddr_read
+     // refuses the family (iSH answers EINVAL, as it always has), but a peer
+     // that fs/xnet.c keeps instead of the host socket has to go.
+@@ -864,9 +860,20 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
              return err;
      }
  
@@ -23,7 +36,7 @@ index 16f979cb..bce69eb5 100644
          // Log connect failures except the routine nonblock in-progress case,
          // so VPN / routing issues are visible in user-shared logs.
          if (ce != EINPROGRESS && ce != EALREADY) {
-@@ -879,10 +890,12 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+@@ -879,10 +886,13 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
  
      if (sock->socket.domain == AF_LOCAL_) {
          fill_cred(&sock->socket.unix_cred);
@@ -33,12 +46,32 @@ index 16f979cb..bce69eb5 100644
          // Send our token to the other end so accept() can set up the peer
 -        // pointers; do not wait for it.
 -        lock(&peer_lock);
-+        // pointers; do not wait for it. There is room for it: the buffer is
-+        // empty, and sys_setsockopt() keeps it larger than a token.
++        // pointers; do not wait for it. There is room for it unless another
++        // thread of the guest's is writing already: the buffer is new, and
++        // sys_setsockopt() keeps it larger than a token.
          uint64_t token = ++unix_next_token;
          ssize_t res = write(sock->real_fd, &token, sizeof(token));
          if (res == sizeof(token)) {
-@@ -907,6 +920,19 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
+@@ -895,6 +905,18 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+     return err;
+ }
+ 
++// The socket is held for the call: closed by another thread meanwhile, it would
++// be freed and then listed for accept() to find.
++int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
++    STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
++    struct fd *sock = f_get_retained(sock_fd);
++    if (sock == NULL)
++        return _EBADF;
++    int_t err = sock->ops == &socket_fdops ? sock_connect(sock, sock_fd, sockaddr_addr, sockaddr_len) : _EBADF;
++    fd_close(sock);
++    return err;
++}
++
+ int_t sys_listen(fd_t sock_fd, int_t backlog) {
+     STRACE("listen(%d, %d)", sock_fd, backlog);
+     struct fd *sock = sock_getfd(sock_fd);
+@@ -907,6 +929,19 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
      return err;
  }
  
@@ -58,7 +91,7 @@ index 16f979cb..bce69eb5 100644
  int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
      STRACE("accept(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
      struct fd *sock = sock_getfd(sock_fd);
-@@ -918,6 +944,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+@@ -918,6 +953,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
              return _EFAULT;
      }
  
@@ -67,7 +100,7 @@ index 16f979cb..bce69eb5 100644
      char sockaddr[sockaddr_len];
      int client;
      do {
-@@ -944,21 +972,25 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+@@ -944,21 +981,25 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
          }
      }
  
@@ -100,7 +133,7 @@ index 16f979cb..bce69eb5 100644
              list_for_each_entry(&unix_pending_connects, peer, socket.unix_pending) {
                  if (peer->socket.unix_connect_token != token)
                      continue;
-@@ -972,6 +1004,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+@@ -972,6 +1013,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
          }
          unlock(&peer_lock);
      }
@@ -109,7 +142,7 @@ index 16f979cb..bce69eb5 100644
  
      return client_f;
  }
-@@ -1618,6 +1652,19 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
+@@ -1618,6 +1661,19 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
      if (real_opt == 0)
          return 0;
  

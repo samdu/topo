@@ -38,7 +38,7 @@ final class GuestUnixSocketTests: XCTestCase {
         try Guest.shared.mount(dir, at: point)
 
         let exit = try await Guest.shared.run("\(point)/unixaccept")
-        XCTAssertEqual(exit.output, "datagram: its own bytes, blocking: every client served, polled: every client served, shared: every turn taken\n")
+        XCTAssertEqual(exit.output, "datagram: its own bytes, blocking: every client served, polled: every client served, shared: every turn taken, closing: held\n")
         XCTAssertEqual(exit.status, 0)
     }
 }

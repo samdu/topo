@@ -8,7 +8,8 @@ import TopoUserland
 /// pipe that fills or has no reader leaves the file's position at what was sent, a second reader of
 /// the same open file loses nothing to a sender that waits, and both files closed under one are held
 /// until the call ends: let go sooner, they are freed memory the kernel uses, and the kernel is this
-/// process.
+/// process. On a tmpfs, whose reads are the kernel's own, the same, and two readers of one open file
+/// read each word once between them.
 final class GuestSendfileTests: XCTestCase {
     private let fm = FileManager.default
     private var host: URL?
@@ -41,7 +42,7 @@ final class GuestSendfileTests: XCTestCase {
             let exit = try await Guest.shared.run("\(point)/sendfile")
             XCTAssertEqual(
                 exit.output,
-                "position: every byte in order, offset: every byte in order, unwritten: not taken, shared: kept, closed: every byte in order, pipe: refused\n")
+                "position: every byte in order, offset: every byte in order, unwritten: not taken, shared: kept, closed: every byte in order, pipe: refused, tmpfs shared: kept, closed: every byte in order, readers: each word once\n")
             XCTAssertEqual(exit.status, 0)
         }
     }
