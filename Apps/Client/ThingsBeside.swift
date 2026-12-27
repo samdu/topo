@@ -60,47 +60,61 @@ struct ThingsBeside<Chat: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            // The keyboard is one of the insets, so the screen is the same size with it up.
-            let insets = proxy.safeAreaInsets
-            let screen = CGSize(width: proxy.size.width + insets.leading + insets.trailing,
-                                height: proxy.size.height + insets.top + insets.bottom)
-            let plan = ThingsPlan.plan(for: screen, inFront: desk.inFront, putAway: desk.putAway)
-            Halves(plan: plan, fold: Self.fold(proxy)) {
-                ThingsView(things: memory.things, desk: desk, keep: { memory.keep($0, for: $1) },
-                           toChat: { desk.toChat(both: ThingsPlan.fitsBoth(screen)) })
-                    .modifier(Shown(plan != .chat))
-                chat.environment(\.toThings, plan == .chat ? { desk.bringForward() } : nil)
-                    .modifier(Shown(plan != .things))
-            }
+            halves(proxy)
         }
+    }
+
+    private func halves(_ proxy: GeometryProxy) -> some View {
+        // The keyboard is one of the insets, so the screen is the same size with it up.
+        let insets = proxy.safeAreaInsets
+        let screen = CGSize(width: proxy.size.width + insets.leading + insets.trailing,
+                            height: proxy.size.height + insets.top + insets.bottom)
+        let plan = ThingsPlan.plan(for: screen, inFront: desk.inFront, putAway: desk.putAway)
+        let both = ThingsPlan.fitsBoth(screen)
+        return ThingsHalves(plan: plan, fold: Self.fold(proxy)) {
+            things(both: both).modifier(ThingsShown(shown: plan != .chat))
+            chat.environment(\.toThings, toThings(plan)).modifier(ThingsShown(shown: plan != .things))
+        }
+    }
+
+    private func things(both: Bool) -> ThingsView {
+        ThingsView(things: memory.things, desk: desk,
+                   keep: { text, slug in memory.keep(text, for: slug) },
+                   toChat: { desk.toChat(both: both) })
+    }
+
+    private func toThings(_ plan: ThingsPlan) -> (@MainActor () -> Void)? {
+        guard plan == .chat else { return nil }
+        let desk = desk
+        return { desk.bringForward() }
     }
 
     private static func fold(_ proxy: GeometryProxy) -> CGRect? {
         guard #available(iOS 27.1, *) else { return nil }
         return proxy.reservedRegions(kind: .division, options: .includeInactive).first?.frame
     }
+}
 
-    private struct Shown: ViewModifier {
-        var shown: Bool
-        init(_ shown: Bool) { self.shown = shown }
-        func body(content: Content) -> some View {
-            content.opacity(shown ? 1 : 0).allowsHitTesting(shown).accessibilityHidden(!shown)
-        }
+private struct ThingsShown: ViewModifier {
+    var shown: Bool
+
+    func body(content: Content) -> some View {
+        content.opacity(shown ? 1 : 0).allowsHitTesting(shown).accessibilityHidden(!shown)
+    }
+}
+
+private struct ThingsHalves: Layout {
+    var plan: ThingsPlan
+    var fold: CGRect?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
     }
 
-    private struct Halves: Layout {
-        var plan: ThingsPlan
-        var fold: CGRect?
-
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            proposal.replacingUnspecifiedDimensions()
-        }
-
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            let frames = plan.frames(in: bounds, fold: fold?.offsetBy(dx: bounds.minX, dy: bounds.minY))
-            for (view, frame) in zip(subviews, [frames.things, frames.chat]) {
-                view.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
-            }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = plan.frames(in: bounds, fold: fold?.offsetBy(dx: bounds.minX, dy: bounds.minY))
+        for (view, frame) in zip(subviews, [frames.things, frames.chat]) {
+            view.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
         }
     }
 }

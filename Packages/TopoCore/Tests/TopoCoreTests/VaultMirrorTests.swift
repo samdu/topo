@@ -120,11 +120,16 @@ import TopoCoreTesting
         try await inTemporaryDirectory { directory in
             let mirror = VaultMirror(directory: directory, store: store, device: phone)
             let path = VaultPath("things/a/data.json")!
-            #expect(try await mirror.replace(path, expecting: nil, with: "1") == .written)
-            #expect(try await mirror.replace(path, expecting: nil, with: "2") == .changed("1"))
-            #expect(try await mirror.replace(path, expecting: "1", with: "2") == .written)
-            #expect(try await mirror.contents(at: path) == .text("2"))
-            #expect(try await mirror.replace(VaultPath("things/b/data.json")!, expecting: "1", with: "2") == .changed(nil))
+            let made = try await mirror.replace(path, expecting: nil, with: "1")
+            #expect(made == .written)
+            let blind = try await mirror.replace(path, expecting: nil, with: "2")
+            #expect(blind == .changed("1"))
+            let read = try await mirror.replace(path, expecting: "1", with: "2")
+            #expect(read == .written)
+            let held = try await mirror.contents(at: path)
+            #expect(held == .text("2"))
+            let gone = try await mirror.replace(VaultPath("things/b/data.json")!, expecting: "1", with: "2")
+            #expect(gone == .changed(nil))
         }
     }
 
