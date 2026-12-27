@@ -27,6 +27,8 @@ public enum GuestTools {
     public static let doccToMarkdownPath = ".topo/docc2md.jq"
     /// The skill that says when to read Apple's documentation, and how.
     public static let appleDocsSkillPath = ".claude/skills/apple-docs/SKILL.md"
+    /// The skill that says how to make a Thing (`docs/things.md`).
+    public static let thingsSkillPath = ".claude/skills/things/SKILL.md"
 
     /// `BROWSER` for Claude Code's login: hands the URL it is given to `topo open-url`. Set in the
     /// login's environment alone, and not linked onto the path.
@@ -97,7 +99,7 @@ public enum GuestTools {
     /// is replaced by the file rather than written through.
     public static func install(home: URL) throws {
         let scripts = [(scriptPath, script), (credentialHelperPath, credentialHelper), (ghPath, gh), (browserPath, browser), (appleDocPath, appleDoc)]
-        let plain = [(skillPath, skill), (appleDocsSkillPath, appleDocsSkill), (doccToMarkdownPath, try doccToMarkdown)]
+        let plain = [(skillPath, skill), (appleDocsSkillPath, appleDocsSkill), (thingsSkillPath, thingsSkill), (doccToMarkdownPath, try doccToMarkdown)]
         for (path, text) in scripts { try place(Data(text.utf8), at: path, mode: 0o755, under: home) }
         for (path, text) in plain { try place(Data(text.utf8), at: path, mode: 0o644, under: home) }
     }
@@ -529,6 +531,9 @@ public enum GuestTools {
             return try String(contentsOf: url, encoding: .utf8)
         }
     }
+
+    /// How to make a Thing, on the phone.
+    public static let thingsSkill = ThingsSkill.phone
 
     /// The skill for `apple-doc`: its description names the questions Apple's documentation
     /// answers, so a turn pays for the rest only when one is asked; its body says how to name a

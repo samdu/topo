@@ -722,6 +722,36 @@ public actor VaultMirror {
         case blocked(String)
     }
 
+    /// Every text file under one folder of the vault, by its path, read as `contents(at:)` reads
+    /// one: inside a coordination, with no link followed. Hidden names and files that are not text
+    /// are left out, and a folder that is not there holds nothing. Between syncs and not during
+    /// one, as `contents(at:)` is.
+    public func texts(under folder: VaultPath) async throws -> [VaultPath: String] {
+        try await coordinatedRead(url(of: folder)) { _ in try self.walkTree(under: folder).files }
+    }
+
+    /// What became of a `replace`.
+    public enum Replaced: Sendable, Equatable {
+        case written
+        /// The folder no longer held what the caller had read, and holds this now (nil: nothing).
+        /// Nothing was written.
+        case changed(String?)
+        case blocked(String)
+    }
+
+    /// Writes one file of the vault's as an editor saving it would, only while it still holds
+    /// `expecting` (nil: only while nothing is there), so an edit that landed meanwhile is never
+    /// written over. The next sync carries it to the store. Between syncs and not during one, as
+    /// `contents(at:)` is.
+    public func replace(_ path: VaultPath, expecting: String?, with text: String) async throws -> Replaced {
+        switch try await coordinatedReplace(url(of: path), expecting: expecting, with: text) {
+        case .done: return .written
+        case .gone: return .changed(nil)
+        case .different(let current): return .changed(current)
+        case .blocked(let why): return .blocked(why)
+        }
+    }
+
     /// The folder is shared with every other app that can reach a document
     /// folder, so nothing here reads or writes it uncoordinated: a read waits
     /// out a save in progress rather than seeing half of one, and a write is
@@ -873,10 +903,11 @@ public actor VaultMirror {
         var reasons: [String: String] = [:]
     }
 
-    private nonisolated func walkTree() throws -> Scan {
+    /// The whole vault, or what is under one folder of it; every path is the vault's own.
+    private nonisolated func walkTree(under folder: VaultPath? = nil) throws -> Scan {
         var scan = Scan()
         let root = directory.standardizedFileURL.path
-        guard let walk = FileManager.default.enumerator(at: directory,
+        guard let walk = FileManager.default.enumerator(at: folder.map { directory.appending(path: $0.string) } ?? directory,
                                                         includingPropertiesForKeys: [.isDirectoryKey],
                                                         options: []) else {
             return scan

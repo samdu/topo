@@ -23,6 +23,8 @@ struct ChatView: View {
     /// without it offers nothing there.
     @Environment(ComposerAttachments.self) private var attachments: ComposerAttachments?
     @Environment(\.look) private var look
+    /// Brings the Things forward, while they are not beside the chat (`ThingsBeside`).
+    @Environment(\.toThings) private var toThings
     @Environment(\.scenePhase) private var scenePhase
     @Environment(Mascot.self) private var mascot
     /// What the guest did before each reply this device wrote, for the transcript's work row.
@@ -244,6 +246,9 @@ struct ChatView: View {
             .toolbar {
                 bar
                 middle
+                if let toThings {
+                    ToolbarItem(placement: .topBarTrailing) { ChatBar.ThingsButton(open: toThings) }
+                }
                 // The jewel is the glass here, so the bar puts none of its own behind it. That is
                 // a shape the bar draws rather than a value the badge does, so it is not a `Look`
                 // field.

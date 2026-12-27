@@ -1,0 +1,107 @@
+#if os(iOS)
+import SwiftUI
+
+extension EnvironmentValues {
+    /// Brings the Things forward, or nil while they are already beside the chat.
+    @Entry var toThings: (@MainActor () -> Void)?
+}
+
+/// Where the Things and the chat go on a screen. Both stay in the tree in every arrangement, so
+/// opening, closing or turning the phone keeps the draft, the scroll and the page as they were.
+enum ThingsPlan: Equatable {
+    /// Both, side by side, the Things leading.
+    case beside
+    /// Both, the Things above.
+    case stacked
+    case things
+    case chat
+
+    var showsBoth: Bool { self == .beside || self == .stacked }
+
+    /// The narrower side of the smallest screen both fit on: an open iPhone Duo's and every iPad's
+    /// is over it, and every other iPhone's, turned either way, is under it.
+    static let least: CGFloat = 600
+    /// The narrowest two columns are given; an upright Duo is under it, and stacks them.
+    static let leastBeside: CGFloat = 740
+
+    static func fitsBoth(_ screen: CGSize) -> Bool { min(screen.width, screen.height) >= least }
+
+    static func plan(for screen: CGSize, inFront: Bool, putAway: Bool) -> ThingsPlan {
+        guard fitsBoth(screen) else { return inFront ? .things : .chat }
+        if putAway { return .chat }
+        return screen.width > screen.height || screen.width >= leastBeside ? .beside : .stacked
+    }
+
+    /// The two frames in `bounds`. `fold` is the crease, in the same space: the two meet at it when
+    /// it runs the way they are split, and at the middle otherwise.
+    func frames(in bounds: CGRect, fold: CGRect? = nil) -> (things: CGRect, chat: CGRect) {
+        switch self {
+        case .things, .chat: return (bounds, bounds)
+        case .beside:
+            var (end, start) = (bounds.midX, bounds.midX)
+            if let fold, fold.height > fold.width, fold.minX > bounds.minX, fold.maxX < bounds.maxX { (end, start) = (fold.minX, fold.maxX) }
+            return (CGRect(x: bounds.minX, y: bounds.minY, width: end - bounds.minX, height: bounds.height),
+                    CGRect(x: start, y: bounds.minY, width: bounds.maxX - start, height: bounds.height))
+        case .stacked:
+            var (end, start) = (bounds.midY, bounds.midY)
+            if let fold, fold.width > fold.height, fold.minY > bounds.minY, fold.maxY < bounds.maxY { (end, start) = (fold.minY, fold.maxY) }
+            return (CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: end - bounds.minY),
+                    CGRect(x: bounds.minX, y: start, width: bounds.width, height: bounds.maxY - start))
+        }
+    }
+}
+
+/// The signed-in screen: the chat with the Things beside it, or one of the two with a button to
+/// the other.
+struct ThingsBeside<Chat: View>: View {
+    @ViewBuilder var chat: Chat
+    @Environment(Memory.self) private var memory
+    private let desk = ThingsDesk.shared
+
+    var body: some View {
+        GeometryReader { proxy in
+            // The keyboard is one of the insets, so the screen is the same size with it up.
+            let insets = proxy.safeAreaInsets
+            let screen = CGSize(width: proxy.size.width + insets.leading + insets.trailing,
+                                height: proxy.size.height + insets.top + insets.bottom)
+            let plan = ThingsPlan.plan(for: screen, inFront: desk.inFront, putAway: desk.putAway)
+            Halves(plan: plan, fold: Self.fold(proxy)) {
+                ThingsView(things: memory.things, desk: desk, keep: { memory.keep($0, for: $1) },
+                           toChat: { desk.toChat(both: ThingsPlan.fitsBoth(screen)) })
+                    .modifier(Shown(plan != .chat))
+                chat.environment(\.toThings, plan == .chat ? { desk.bringForward() } : nil)
+                    .modifier(Shown(plan != .things))
+            }
+        }
+    }
+
+    private static func fold(_ proxy: GeometryProxy) -> CGRect? {
+        guard #available(iOS 27.1, *) else { return nil }
+        return proxy.reservedRegions(kind: .division, options: .includeInactive).first?.frame
+    }
+
+    private struct Shown: ViewModifier {
+        var shown: Bool
+        init(_ shown: Bool) { self.shown = shown }
+        func body(content: Content) -> some View {
+            content.opacity(shown ? 1 : 0).allowsHitTesting(shown).accessibilityHidden(!shown)
+        }
+    }
+
+    private struct Halves: Layout {
+        var plan: ThingsPlan
+        var fold: CGRect?
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            proposal.replacingUnspecifiedDimensions()
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let frames = plan.frames(in: bounds, fold: fold?.offsetBy(dx: bounds.minX, dy: bounds.minY))
+            for (view, frame) in zip(subviews, [frames.things, frames.chat]) {
+                view.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
+            }
+        }
+    }
+}
+#endif

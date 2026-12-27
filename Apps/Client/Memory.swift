@@ -106,6 +106,13 @@ final class Memory {
     /// `topo location`; none until a pass has read one.
     private(set) var places = PlacesDocument.Reading()
 
+    /// The Things under `things/` (`docs/things.md`), read on both sides of each sync, so a pass
+    /// iCloud does not answer still draws what this phone holds.
+    private(set) var things: [Thing] = []
+    /// What a Thing's page asked to keep and no pass has written yet, by its `data.json`: the text,
+    /// and the text the page had read, which is what the file must still hold.
+    private var keeps: [VaultPath: (base: String?, text: String)] = [:]
+
     /// What the last sync did, for the diagnostics screen.
     private(set) var lastReport: VaultMirror.Report?
     /// When a sync last finished without an error.
@@ -295,6 +302,10 @@ final class Memory {
         let scoped = home.scope?.startAccessingSecurityScopedResource() == true
         defer { if scoped, let scope = home.scope { scope.stopAccessingSecurityScopedResource() } }
         do {
+            let mirror = vault(at: folder)
+            // Before the store is asked for anything: a Thing works with no network.
+            await writeKeeps(through: mirror, generation: mine)
+            await readThings(from: mirror, generation: mine)
             if !zoneReady {
                 try await ensureZone()
                 zoneReady = true
@@ -309,7 +320,6 @@ final class Memory {
             } else {
                 lastDownloads = nil
             }
-            let mirror = vault(at: folder)
             let report = try await mirror.sync()
             guard mine == generation else { return }
             lastReport = report
@@ -321,6 +331,7 @@ final class Memory {
             // from one process. The grant, where there is one, is the pass's and still held.
             await readLook(from: mirror, generation: mine)
             await readPlaces(from: mirror, generation: mine)
+            await readThings(from: mirror, generation: mine)
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
             // did nothing after it, and nobody is waiting on what it was going to do, so
@@ -380,6 +391,53 @@ final class Memory {
         places = reading
     }
 
+    /// Keeps what a Thing's page saved. It is drawn from at once, and a pass writes it to the
+    /// Thing's `data.json` and syncs it; saves that arrive before that pass are one write.
+    func keep(_ text: String, for slug: String) {
+        guard isSignedIn(), let at = things.firstIndex(where: { $0.slug == slug }),
+              let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.data)") else { return }
+        let base = keeps[path].map(\.base) ?? things[at].files[Thing.data]
+        guard things[at].files[Thing.data] != text else { return }
+        keeps[path] = (base, text)
+        things[at].files[Thing.data] = text
+        Task { await sync() }
+    }
+
+    /// Writes what the pages saved, each only while its file still holds what the page had read: an
+    /// edit that landed meanwhile, the mind's or another device's, stands, and the page is handed it.
+    private func writeKeeps(through mirror: VaultMirror, generation mine: Int) async {
+        for (path, keep) in keeps {
+            do {
+                let outcome = try await mirror.replace(path, expecting: keep.base, with: keep.text)
+                guard mine == generation else { return }
+                if outcome != .written { TopoLog(.tools).notice("a Thing's save was not written: \(outcome == .changed(nil) ? "its file is gone" : "its file changed")") }
+                // One the page saved again during the write stands, over what this wrote.
+                if let now = keeps[path], now.text != keep.text {
+                    keeps[path] = (outcome == .written ? keep.text : now.base, now.text)
+                } else {
+                    keeps[path] = nil
+                }
+            } catch {
+                // Kept for the next pass.
+                return
+            }
+        }
+    }
+
+    /// The Things the vault holds, read as the look is, by no pass that has been superseded. A
+    /// read that fails leaves the ones already drawn.
+    private func readThings(from mirror: VaultMirror, generation mine: Int) async {
+        guard let folder = VaultPath(Thing.folder), let texts = try? await mirror.texts(under: folder),
+              mine == generation else { return }
+        var read = Thing.read(texts)
+        // A save made while this read was out is newer than what it read.
+        for at in read.indices {
+            guard let path = VaultPath("\(Thing.folder)/\(read[at].slug)/\(Thing.data)"), let keep = keeps[path] else { continue }
+            read[at].files[Thing.data] = keep.text
+        }
+        if read != things { things = read }
+    }
+
     /// The mirror for a folder, made the first time that folder is the home, and the presenter
     /// held for as long as it is. An open-in-place folder asks its owner to stand as a presenter
     /// of it, which is how another app's coordinated write is announced to this process rather
@@ -433,6 +491,8 @@ final class Memory {
         look = Look()
         lookReading = LookDocument.Reading(look: Look())
         places = PlacesDocument.Reading()
+        things = []
+        keeps = [:]
         dropPresenter()
         // After the pass in flight has stopped, never during it: a folder taken away mid-write
         // is one a half-finished pass puts back. And only while this is still the newest thing
