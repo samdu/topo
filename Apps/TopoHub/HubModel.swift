@@ -286,11 +286,19 @@ final class HubModel {
         Task { await hubMind.tryAgain() }
     }
 
+    /// The memory's copy brought into step now, while the switch is on, with nobody waiting on it.
+    private func syncMemory() {
+        guard mindOn, let memory else { return }
+        Task {
+            do { try await memory.sync() } catch { Self.log.error("memory not synced: \(String(describing: error), privacy: .public)") }
+        }
+    }
+
     /// A push of the hub's subscription: the loop's next pass now.
     func pushed() {
         Perf.mark("hub.push.received")
         // A push may be a turn's or a note's: the hub's topic carries both.
-        if mindOn, let memory { Task { try? await memory.sync() } }
+        syncMemory()
         guard let hubMind else { return }
         Task { await hubMind.trigger(.push) }
     }
@@ -648,7 +656,12 @@ final class HubModel {
             prepare: { try MindHome.prepare(work: work, config: config) },
             fetch: ClaudeFetch.applies(claude: configuration.claude, memory: store == .memory) ? HubMind.Fetch(ClaudeFetch(claude: configuration.claude)) : nil,
             model: { UserDefaults.standard.string(forKey: HubModel.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default },
-            replied: { [database, device, store] reply in
+            // However the turn came (a phone's nudge reaches no `pushed`), what the person ticked
+            // before saying it is on its way as the mind is asked, and what the mind wrote goes out
+            // with its reply.
+            answering: { [weak self] in Task { @MainActor in self?.syncMemory() } },
+            replied: { [weak self, database, device, store] reply in
+                await self?.syncMemory()
                 // The reply's opening, as a notification on the person's devices: a device with
                 // Topo in front shows the reply itself and no banner (`ReplyPush`).
                 guard store == .cloudKit, UserDefaults.standard.object(forKey: HubModel.replyPushKey) as? Bool ?? true,

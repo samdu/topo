@@ -147,6 +147,9 @@ public actor HubMind {
     private let clock = PassClock()
     /// The reply being written, for the phones whose nudge asked for it (`nudge`).
     nonisolated let cast = ReplyCast()
+    /// Told, by a pass that has found a person's turn to answer and by no other, that it is about to
+    /// ask: once a pass, before the lease is judged for the ask, and the pass does not wait on it.
+    private let answering: @Sendable () -> Void
     /// Told each reply once it is in the log.
     private let replied: @Sendable (Turn) async -> Void
     /// The pictures this Mac's replies send (`ReplyPictures`), whose saves every stop cancels.
@@ -229,9 +232,11 @@ public actor HubMind {
                 now: @escaping @Sendable () -> Date = { Date() },
                 monotonic: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime,
                 pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                answering: @escaping @Sendable () -> Void = {},
                 replied: @escaping @Sendable (Turn) async -> Void = { _ in },
                 pictures: ReplyPictures? = nil,
                 observe: @escaping @Sendable (Snapshot) -> Void = { _ in }) {
+        self.answering = answering
         self.replied = replied
         self.pictures = pictures
         let timedDatabase = TimedDatabase(base: database, clock: clock)
@@ -838,7 +843,10 @@ public actor HubMind {
                     return heard
                 }
             }
-            let reply = try await runner.answerPending(since: mark, choosingFrom: { Self.chosen(said: $0, picker: picker) },
+            let reply = try await runner.answerPending(since: mark, choosingFrom: { [answering] in
+                                                           answering()
+                                                           return Self.chosen(said: $0, picker: picker)
+                                                       },
                                                        coming: waiting)
             outcome = reply == nil ? .nothing : .answered
             if reply != nil { failures = 0 }

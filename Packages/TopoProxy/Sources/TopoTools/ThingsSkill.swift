@@ -4,7 +4,7 @@ public enum ThingsSkill {
 
     /// `memory` is the folder this hub keeps the memory in, from the mind's working directory.
     public static func hub(memory: String) -> String {
-        text(memory: memory, showing: "sends it to the person's devices and opens it on their phone, which answers at once only while Topo is open there; if it does not answer, the Thing is still on the shelf, so tell them its name")
+        text(memory: memory, showing: "sends it to the person's devices and opens it on their phone, which answers at once while Topo is open there and otherwise shows them a notification to open it from; if it does not answer, the Thing is still on the shelf, so tell them its name")
     }
 
     private static func text(memory: String, showing: String) -> String { """
@@ -29,7 +29,7 @@ public enum ThingsSkill {
         await topo.save({items: [...]})       // keep a value; done when it is on the phone, and it syncs
         addEventListener('topo:data', e => draw(e.detail))   // it changed from outside the page
 
-    Load before the first save, show nothing they can tick or type into until `topo.load()` has answered, and always listen for `topo:data` and put its `detail` in place of the whole of what the page holds, null included: a save made from an older value than the one kept is refused (the promise rejects) and the event brings the one that stands, and a page that does not look at `detail` is loaded again on every change. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, and write it to change what the page shows, which the open page is told of when the memory is next read; `topo thing show NAME` reads it now. Read it just before you write it, and keep the shape the page expects. A dashboard over something you can reach (sessions, servers, the home) is a page that draws `data.json`, and you refresh that file when they ask.
+    Load before the first save, show nothing they can tick or type into until `topo.load()` has answered, and always listen for `topo:data` and put its `detail` in place of the whole of what the page holds, null included: a save made from an older value than the one kept is refused (the promise rejects) and the event brings the one that stands, and a page that does not look at `detail` is loaded again on every change. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, running `topo thing list` first since that brings in what they changed a moment ago, and write it to change what the page shows, which the open page is told of when the memory is next read; `topo thing show NAME` reads it now. Read it just before you write it, and keep the shape the page expects. A dashboard over something you can reach (sessions, servers, the home) is a page that draws `data.json`, and you refresh that file when they ask.
 
     **A live page:** `"url": "https://…"` in `thing.json`, and no `index.html`. It is that address itself, kept beside the chat, and needs whatever network it needs. Use it when what they want already exists as a page, a dashboard on their own network included; it stays on that host, and it is not signed in between launches.
 

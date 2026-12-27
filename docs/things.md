@@ -6,7 +6,8 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 
 - A page of the memory's own reaches no network: its scheme serves that Thing's files alone, its policy names no other source, and the navigation delegate refuses every address but its own.
 - A page writes one file, its own `data.json`, and never over text it had not read.
-- The folder is read and written only by `Memory`, through `VaultMirror`; a page is served from the snapshot it holds.
+- Topo's own reads and writes of the folder are `Memory`'s on the phone and `HubMemory`'s on the hub, through `VaultMirror`; a page is served from the snapshot `Memory` holds.
+- A link where the hub's folder goes is never synced: what it leads to is another mirror's.
 - `topo.save` is done only when the save is in the file.
 - The hub's copy of the memory is a folder of its own for each record environment: one folder synced to both would take each one's notes for deletions of the other's.
 
@@ -26,6 +27,8 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 
 ## Both sides
 
-The hub's mind makes Things as the phone's does. `HubMemory` (`Packages/TopoMind`) keeps a copy of the memory in the mind's working directory, `memory` for a released hub and `memory-development` for a development-signed one, through the same `VaultMirror`: at a push of a note or a turn, once a minute while the switch is on, and at each `topo thing`. Where the person has put a link at that name, to a vault of their own that their phone mirrors, the hub reads it there and syncs nothing. The hub's `topo thing show` syncs, then asks the phone's `topo thing` to open it (`RemoteCallRunner.allowed`). The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
+The hub's mind makes Things as the phone's does. `HubMemory` (`Packages/TopoMind`) keeps a copy of the memory in the mind's working directory, `memory` for a released hub and `memory-development` for a development-signed one, through the same `VaultMirror`: as the mind is asked a turn, which does not wait for it, after each reply, at a push of a note or a turn, once a minute, and at each `topo thing`, which does wait. So the mind runs `topo thing list` before it reads what the person has ticked. With the switch off only `topo thing` syncs, and the copy stays on the Mac. Where the person has put a link at that name, to a vault of their own that their phone mirrors, the hub reads it there and syncs nothing; it looks for one at every sync. When two devices change one `data.json` before either has the other's, the one that syncs last keeps the name and the other's text stands beside it as a conflict copy.
+
+The hub's `topo thing show` syncs, then asks the phone's `topo thing` to open it (`RemoteCallRunner.allowed`). The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
 
 A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things.

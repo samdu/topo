@@ -37,7 +37,8 @@ enum HubTools {
     exit "$status"
     """#
 
-    static let skill = """
+    /// `memory` is the folder this hub keeps the memory in, from the mind's working directory.
+    static func skill(memory: String) -> String { """
     ---
     name: topo
     description: Reach the person's phone and other Apple devices from this Mac with the `topo` command - set a timer or alarm, schedule or send a notification, read and add reminders and calendar events, read their notes, contacts, location, the home's accessories, maps, the widgets on the person's phone and watch - and read their secrets from 1Password. Use whenever the person asks for something a phone does, or a task needs a password, key or token of theirs.
@@ -69,7 +70,9 @@ enum HubTools {
     Each source is a shell command you write that prints what there is now, one item a line, the same line for the same item every time (mail, messages with `imsg`, calendar events, reminders, anything a command can read). The hub runs it every `every` (`90s`, `15m`, `2h`; a minute at least), remembers the lines it has printed, and hands you only new ones as a turn headed as from the inbox. A source's first run tells you nothing: what is there already is not news. New lines wait together for `flush` and are not told in the `quiet` hours, except from a source marked `urgent`, whose new line is told at once at any hour. A command that exits non-zero tells you nothing, so test it in your shell first. In a pipeline, begin the command with `set -o pipefail;`: without it a command that failed is hidden by the filter after it, and what it said in failing is taken for its list. The file is read afresh each time, so a change needs no restart, and taking a source out forgets what it had seen. For something that should reach you the moment it happens, have whatever notices it run `topo inbox TEXT` instead. Each batch is a turn of yours, so watch only what the person asked for, at the pace they asked.
 
     A call to a device waits up to a minute for it. The phone answers at once while Topo is open on it, and otherwise when the system wakes it; a call nothing claimed is cancelled and never runs late, and `topo` says so. Tell the person plainly when the phone did not answer.
-    """
+
+    The person's memory is the folder `\(memory)` in your working directory: their notes and yours, text files that this Mac keeps in step with their phone's copy. Read it when what they ask leans on something you were told before, and write there what should last, since it is what you have on every device. `topo thing list` brings it up to date now.
+    """ }
 
     /// Writes the command, its skill and this launch's address and token.
     static func install(port: UInt16, token: String, root: URL, config: URL, memory: String) throws {
@@ -86,7 +89,7 @@ enum HubTools {
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tools.path)
         let skills = config.appending(path: "skills/topo", directoryHint: .isDirectory)
         try files.createDirectory(at: skills, withIntermediateDirectories: true)
-        try Data(skill.utf8).write(to: skills.appending(path: "SKILL.md"), options: .atomic)
+        try Data(skill(memory: memory).utf8).write(to: skills.appending(path: "SKILL.md"), options: .atomic)
         let things = config.appending(path: "skills/things", directoryHint: .isDirectory)
         try files.createDirectory(at: things, withIntermediateDirectories: true)
         try Data(ThingsSkill.hub(memory: memory).utf8).write(to: things.appending(path: "SKILL.md"), options: .atomic)
