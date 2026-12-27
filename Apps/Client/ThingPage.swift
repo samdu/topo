@@ -196,8 +196,8 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// Whether the page has been drawn since it was last asked for, and when it last died.
     private var shown = false
     private var died: Date?
-    /// The last refusal, what the page had read and what stood, and the hand waiting its second.
-    private var refused: (read: String?, current: String?)?
+    /// What stood at the last refusal, none since a save was kept, and the hand waiting its second.
+    private var refused: String??
     private var handing: Task<Void, Never>?
 
     private let session: ThingSession
@@ -263,11 +263,12 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     }
 
     /// Hands the page the text its `data.json` holds, or that there is none.
-    /// Hands a refused page what stands. One refused again for the same reason has not taken it in,
-    /// and may be saving at each hand: it is handed that once a second and no faster.
-    private func handBack(_ current: String?, to read: String?) {
-        let again = refused.map { $0 == (read, current) } ?? false
-        refused = (read, current)
+    /// Hands a refused page what stands. One refused again over the same text has not taken it in,
+    /// and may be saving at each hand: it is handed that once a second and no faster. What the page
+    /// had read says nothing here, since it is the refused text until the page hears of the refusal.
+    private func handBack(_ current: String?) {
+        let again = refused == .some(current)
+        refused = .some(current)
         guard again else { return hand(current) }
         guard handing == nil else { return }
         handing = Task { [weak self] in
@@ -392,16 +393,15 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         if let refusal = Self.refusal(of: text) { return replyHandler(nil, refusal) }
         // The page has this already, and a load straight after is served it.
         thing.files[Thing.data] = text
-        let read = body["read"] as? String
-        keep(text, read) { [weak self] kept in
+        keep(text, body["read"] as? String) { [weak self] kept in
             switch kept {
             case .kept:
-                self?.refused = nil
+                self?.refused = .none
                 replyHandler(true, nil)
             case .gone: replyHandler(nil, "this Thing is not in the memory")
             case .stands(let current):
                 self?.thing.files[Thing.data] = current
-                self?.handBack(current, to: read)
+                self?.handBack(current)
                 replyHandler(nil, "what was saved has changed since this page read it; topo:data has it as it is now")
             }
         }
