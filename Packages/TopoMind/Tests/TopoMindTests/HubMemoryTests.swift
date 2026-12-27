@@ -60,7 +60,8 @@ final class HubMemoryTests: XCTestCase {
         let other = HubMemory(folder: folder(), store: store, device: DeviceID("phone"))
         try await other.sync()
         let hub = HubMemory(folder: link, store: store, device: DeviceID("hub"))
-        XCTAssertTrue(hub.linked)
+        let linked = await hub.linked
+        XCTAssertTrue(linked)
         let seen = try await hub.things()
         XCTAssertEqual(seen.map(\.slug), ["a"])
         let records = try await store.read()
