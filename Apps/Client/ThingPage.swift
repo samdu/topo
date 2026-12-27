@@ -121,24 +121,34 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// `read` is the text the page last had, by any of the three, and goes with each save: only the
     /// page knows which version it has seen. `topo:text` is how the app hands it one, and the page
     /// has seen it when a listener has looked at the event's `detail`; a page that has none is
-    /// loaded again, or its next save would write over what it never took in. Text that is not JSON
+    /// loaded again, or its next save would write over what it never took in, but once for the same
+    /// text: one that saves as it opens would be refused and loaded for ever. Text that is not JSON
     /// has been read all the same, or no save could ever put it right. A load that something
     /// overtook is made again.
     static let bridge = """
     (() => {
       let read = null, turn = 0, loads = 0;
+      const parsed = (text) => text === null ? null : JSON.parse(text.replace(/^\\uFEFF/, ''));
+      const again = (text) => {
+        const key = 'topo:again', mark = JSON.stringify([text]);
+        try {
+          if (sessionStorage.getItem(key) === mark) return;
+          sessionStorage.setItem(key, mark);
+        } catch { return; }
+        location.reload();
+      };
       window.addEventListener('topo:text', (event) => {
         const text = event.detail, before = loads;
         let value = null, taken = false;
         turn += 1;
-        try { value = text === null ? null : JSON.parse(text); } catch { read = text; return; }
+        try { value = parsed(text); } catch { read = text; return; }
         const told = new CustomEvent('topo:data');
         Object.defineProperty(told, 'detail', {get: () => {
           if (!taken) { taken = true; read = text; }
           return value;
         }});
         window.dispatchEvent(told);
-        if (!taken && loads === before) location.reload();
+        if (!taken && loads === before) again(text);
       });
       window.topo = Object.freeze({
         load: async () => {
@@ -147,10 +157,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
           do {
             began = turn;
             const kept = await fetch('data.json', {cache: 'no-store'});
-            text = kept.ok ? await kept.text() : null;
+            text = kept.ok ? new TextDecoder('utf-8', {ignoreBOM: true}).decode(await kept.arrayBuffer()) : null;
           } while (began !== turn);
           read = text;
-          return text === null ? null : JSON.parse(text);
+          return parsed(text);
         },
         save: async (value) => {
           const text = JSON.stringify(value === undefined ? null : value), was = read;
@@ -166,9 +176,6 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
       });
     })();
     """
-
-    /// A peer connection is a way off a page that neither its policy nor a rule list names.
-    static let noPeers = "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) delete window[name];"
 
     private(set) var thing: Thing
     weak var web: WKWebView?
@@ -199,7 +206,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             configuration.setURLSchemeHandler(self, forURLScheme: Self.scheme)
             configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.handler)
             configuration.userContentController.addUserScript(WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-            configuration.userContentController.addUserScript(WKUserScript(source: Self.noPeers, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+            // A peer connection is a way off a page that neither its policy nor a rule list names,
+            // and a script cannot take the constructor out of every frame a page can make. Lockdown
+            // Mode has none, and costs a page nothing the `things` skill offers it.
+            configuration.defaultWebpagePreferences.isLockdownModeEnabled = true
         }
         return configuration
     }
@@ -332,6 +342,9 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// A page that dies is loaded again, once: one that dies on loading would do it for ever, and
     /// the Thing left open is opened by every launch.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // The system takes a page's process for memory while the app is behind another, which is
+        // no fault of the page's.
+        guard UIApplication.shared.applicationState == .active else { return open() }
         defer { died = Date() }
         if let died, Date().timeIntervalSince(died) < 60 { return failed("It keeps stopping.") }
         open()

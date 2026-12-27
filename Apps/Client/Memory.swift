@@ -425,7 +425,10 @@ final class Memory {
         guard isSignedIn(), let at = things.firstIndex(where: { $0.slug == slug }),
               let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.data)") else { return answer(.gone) }
         let holds = things[at].files[Thing.data]
-        guard holds == read else { return answer(.stands(holds)) }
+        guard holds == read else {
+            TopoLog(.tools).notice("a Thing's save was refused: it was made from \(read == nil ? "nothing read" : "an older version")")
+            return answer(.stands(holds))
+        }
         if var pending = keeps[path] {
             pending.text = text
             pending.answers.append(answer)
@@ -527,7 +530,7 @@ final class Memory {
         repeat {
             // A save that landed while this read was out is newer than what it read.
             before = landed
-            guard let read = try? await mirror.texts(under: folder), mine == generation else { return }
+            guard let read = try? await mirror.texts(under: folder), mine == generation, isSignedIn() else { return }
             (texts, unreadable) = read
         } while before != landed
         for thing in things {

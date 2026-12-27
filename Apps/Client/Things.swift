@@ -43,7 +43,7 @@ struct Thing: Identifiable, Equatable, Sendable {
         }
         var away: Set<String> = []
         for path in unreadable where path.components.count == 3 && path.components[0] == folder && texts[path] == nil
-            && [page, about].contains(path.components[2]) {
+            && [page, about, data].contains(path.components[2]) {
             folders[path.components[1], default: [:]][path.components[2]] = nil
             away.insert(path.components[1])
         }

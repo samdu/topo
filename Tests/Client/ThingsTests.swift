@@ -283,6 +283,7 @@ final class ThingsTests: XCTestCase {
         let read = try XCTUnwrap(Thing.read([:], unreadable: [page]).first)
         XCTAssertEqual(read.trouble, "some of its files are not on this device yet")
         XCTAssertNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/mark.png")!]).first?.trouble)
+        XCTAssertNotNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/data.json")!]).first?.trouble, "an empty page would be taken for one that has kept nothing")
     }
 
     // MARK: The page and its host
@@ -350,6 +351,14 @@ final class ThingsTests: XCTestCase {
         let fresh = try await run("try { await topo.load(); return 'read'; } catch { await topo.save([2]); return 'mended'; }", in: web)
         XCTAssertEqual(fresh, "mended")
         XCTAssertEqual(saves, [["[2]", ""]])
+
+        // A byte order mark is part of what the file holds, and no part of its value.
+        host.follow(try thing(["index.html": "<p>", "data.json": "\u{FEFF}[4]"]), attempt: 0)
+        let marked = try await run("return JSON.stringify(await topo.load())", in: web)
+        XCTAssertEqual(marked, "[4]")
+        saves = []
+        _ = try await run("await topo.save([4,5])", in: web)
+        XCTAssertEqual(saves, [["[4,5]", "\u{FEFF}[4]"]])
     }
 
     /// A page that does not take a change in is loaded again, so it cannot save over it.
@@ -400,12 +409,40 @@ final class ThingsTests: XCTestCase {
         XCTAssertTrue(heard.isOn, "with no wall the listener hears it, or this test shows nothing")
     }
 
-    func testAPageHasNoPeerConnection() async throws {
+    /// In the page and in every kind of frame it can make: one with no address, one whose load is
+    /// refused and which keeps its first empty document, one with a document of its own, and one
+    /// on the page's address.
+    func testNoWindowAPageCanReachHasAPeerConnection() async throws {
         let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
-        let kinds = try await run("return typeof RTCPeerConnection + ' ' + typeof webkitRTCPeerConnection", in: web)
-        XCTAssertEqual(kinds, "undefined undefined")
-        let framed = try await run("const frame = document.createElement('iframe'); document.body.append(frame); return typeof frame.contentWindow?.RTCPeerConnection", in: web)
-        XCTAssertEqual(framed, "undefined", "a frame's window has one to lend")
+        let kinds = try await run("""
+        const found = [typeof window.RTCPeerConnection, typeof window.webkitRTCPeerConnection];
+        for (const [name, value] of [['', ''], ['src', 'https://x.invalid/'], ['srcdoc', '<p>'], ['src', 'topo-thing://a/']]) {
+          const frame = document.createElement('iframe');
+          if (name) frame.setAttribute(name, value);
+          document.body.append(frame);
+          found.push(typeof frame.contentWindow?.RTCPeerConnection);
+          await new Promise(done => setTimeout(done, 300));
+          let later = 'undefined';
+          try { later = typeof frame.contentWindow?.RTCPeerConnection; } catch {}
+          found.push(later);
+        }
+        return found.filter(kind => kind !== 'undefined').length + ' of ' + found.length;
+        """, in: web)
+        XCTAssertEqual(kinds, "0 of 10")
+
+        let plain = try await run("return typeof RTCPeerConnection", in: WKWebView(frame: .zero))
+        XCTAssertEqual(plain, "function", "a web view with no such care has one, or this test shows nothing")
+    }
+
+    /// A page that saves before it has loaded and listens for nothing is refused, loaded again
+    /// once, and left alone.
+    func testAPageThatIsAlwaysRefusedIsNotLoadedForEver() async throws {
+        let host = ThingHost(try thing(["index.html": "<script>topo.save({n: 1})</script>", "data.json": "[0]"]))
+        var saves = 0
+        host.keep = { _, _, answer in saves += 1; answer(.stands("[0]")) }
+        _ = try await opened(host)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(saves, 2)
     }
 
     /// A sign-in on a live page is there when it is opened again and on the next one, and goes with
