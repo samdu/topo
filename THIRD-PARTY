@@ -116,7 +116,7 @@ Use: Generates `Topo.xcodeproj` and `Womble/Womble.xcodeproj` from `project.yml`
 
 ## Sparkle
 Licence: MIT, © Andy Matuschak, Elgato Systems GmbH, Kornel Lesiński, Mayur Pawashe, C.W. Betts, Petroules Corporation and Big Nerd Ranch. It carries bsdiff and bspatch (BSD-2-Clause, © Colin Percival), sais-lite (MIT, © Yuta Mori), ed25519 (zlib, © Orson Peters) and SUSignatureVerifier's base (BSD-2-Clause, © Mark Hamlin). Its whole licence file is at the end of this file.
-Where: https://github.com/sparkle-project/Sparkle 2.10.1 (ab7d7129), the prebuilt `Sparkle.xcframework` its `Package.swift` pins by checksum
+Where: https://github.com/sparkle-project/Sparkle 2.11.1 (7653e0fd), the prebuilt `Sparkle.xcframework` its `Package.swift` pins by checksum
 Use: Topo Hub's updates (`Apps/TopoHub/HubUpdates.swift`, `docs/hub.md`, *Updates*): asks the feed, verifies the image's EdDSA signature, downloads it, and replaces and relaunches the app; linked into the macOS hub alone. Its `generate_appcast` and `sign_update` tools write and sign the feed in `scripts/hub-release.sh` and ship in nothing.
 
 ## Licence text: Apache License 2.0
@@ -545,7 +545,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Licence text: Sparkle
-Licence: Sparkle's LICENSE at 2.10.1, whole
+Licence: Sparkle's LICENSE at 2.11.1, whole
 Text: Copyright (c) 2006-2013 Andy Matuschak.
 Copyright (c) 2009-2013 Elgato Systems GmbH.
 Copyright (c) 2011-2014 Kornel Lesiński.
