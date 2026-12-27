@@ -5,7 +5,7 @@ public enum ThingsSkill {
     /// `memory` is the whole path of the folder this hub keeps the memory in. Claude Code has a memory
     /// directory of its own, and told only of "the memory" a mind writes there.
     public static func hub(memory: String) -> String {
-        text(memory: memory, which: " That is the folder at exactly that path, and not the memory directory Claude Code keeps for you, which reaches no phone.", showing: "sends it to the person's devices and opens it on their phone, which answers at once while Topo is open there and otherwise shows them a notification to open it from; if it does not answer, the Thing is still on the shelf, so tell them its name")
+        text(memory: memory, which: " That is the folder at exactly that path, and not the memory directory Claude Code keeps for you, which reaches no phone.", showing: "sends it to the person's devices and opens it on their phone, which says whether it is on the screen: with Topo not open there, it may be waiting for when they next open Topo; if the phone does not answer, the Thing is still on the shelf, so tell them its name")
     }
 
     private static func text(memory: String, which: String = "", showing: String) -> String { """

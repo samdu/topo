@@ -1,6 +1,6 @@
 # Things
 
-A Thing is something Topo made for the person that stays open beside the chat: a list, a tracker, a board, or a live page they want kept there. `Apps/Client/Things.swift` is the model and the desk, `ThingsBeside.swift` the layout, `ThingsView.swift` the shelf, `ThingPage.swift` the web view, `Apps/Topo/Tools/ThingTool.swift` the tool.
+A Thing is something Topo made for the person that stays open beside the chat: a list, a tracker, a board, or a live page they want kept there. `Thing` (`Packages/TopoCore`) is the model, `Apps/Client/Things.swift` the desk, `ThingsBeside.swift` the layout, `ThingsView.swift` the shelf, `ThingPage.swift` the web view, `Apps/Topo/Tools/ThingTool.swift` the tool.
 
 ## Invariants
 
@@ -29,6 +29,6 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 
 The hub's mind makes Things as the phone's does. `HubMemory` (`Packages/TopoMind`) keeps a copy of the memory in the mind's working directory, `memory` for a released hub and `memory-development` for a development-signed one, through the same `VaultMirror`: as the mind is asked a turn, which does not wait for it, after each reply, at a push of a note or a turn, once a minute, and at each `topo thing`, which does wait. The hub's skills give the folder by its whole path, since Claude Code keeps a memory directory of its own and a mind told only of "the memory" writes there. The mind runs `topo thing list` before it reads what the person has ticked. With the switch off only `topo thing` syncs, and the copy stays on the Mac. Where the person has put a link at that name, to a vault of their own that their phone mirrors, the hub reads it there and syncs nothing; it looks for one at every sync. When two devices change one `data.json` before either has the other's, the one that syncs last keeps the name and the other's text stands beside it as a conflict copy.
 
-The hub's `topo thing show` syncs, then asks the phone's `topo thing` to open it (`RemoteCallRunner.allowed`). The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
+The hub's `topo thing show` syncs, then asks the phone's `topo thing` to open it (`RemoteCallRunner.allowed`). A push can run that with Topo in the background, and the reply then says it is not on the screen. The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
 
 A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things.

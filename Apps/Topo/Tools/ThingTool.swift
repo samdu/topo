@@ -1,6 +1,7 @@
 import Foundation
 import TopoCore
 import TopoTools
+import UIKit
 
 /// `topo thing`: the Things in the memory, and putting one in front of the person. Making and
 /// changing one is writing its files (`GuestTools.thingsSkill`).
@@ -8,6 +9,8 @@ struct ThingTool: Tool {
     /// The memory's Things, once what the guest has just written is read.
     let things: @MainActor @Sendable () async -> [Thing]
     let desk: ThingsDesk
+    /// Where Topo stands: a push or a turn behind the lock runs this with nothing on the screen.
+    var state: @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState }
 
     let name = "thing"
     let summary = "the Things you made for the person: list them, or open one beside the chat"
@@ -27,7 +30,7 @@ struct ThingTool: Tool {
         case ("shelf", 1):
             guard !Task.isCancelled else { return PhoneTool.late }
             await desk.show(nil)
-            return .ok("the shelf is open\n")
+            return .ok(await onScreen() ? "the shelf is open\n" : "the shelf \(Self.later)\n")
         case ("show", 2):
             let all = await things()
             guard let thing = all.first(where: { $0.slug == arguments[1] }) else {
@@ -36,9 +39,14 @@ struct ThingTool: Tool {
             if let trouble = thing.trouble { return .failed("topo: \(thing.slug) cannot be shown: \(trouble)\n") }
             guard !Task.isCancelled else { return PhoneTool.late }
             await desk.show(thing.slug)
-            return .ok("open: \(thing.title)\n")
+            return .ok(await onScreen() ? "open: \(thing.title)\n" : "\(thing.title) \(Self.later)\n")
         default:
             return .usage("topo: thing takes list, show NAME or shelf\n\n\(usage)\n")
         }
     }
+
+    /// Topo is behind another app or the lock, so what was asked for is there and nobody sees it yet.
+    static let later = "is not on the screen, since Topo is not open on this device: it is what they see when they next open Topo and go to the Things"
+
+    private func onScreen() async -> Bool { await state() != .background }
 }

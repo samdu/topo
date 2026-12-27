@@ -656,7 +656,7 @@ final class ThingsTests: XCTestCase {
     func testTheToolShowsAThingAndSaysWhatIsWrongWithOne() async throws {
         let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
         let all = [try thing(["index.html": ""]), try thing(["thing.json": "{"], slug: "broken")]
-        let tool = ThingTool(things: { all }, desk: desk)
+        let tool = ThingTool(things: { all }, desk: desk, state: { .active })
         let shown = await tool.run(["show", "a"])
         XCTAssertEqual(shown.status, ToolReply.ok, shown.text)
         XCTAssertEqual(desk.open, "a")
@@ -669,6 +669,23 @@ final class ThingsTests: XCTestCase {
         XCTAssertTrue(list.text.contains("broken\tbroken\tcannot be shown"), list.text)
         let misused = await tool.run([])
         XCTAssertEqual(misused.status, ToolReply.usage)
+    }
+
+    /// A push can run a hub's call with Topo in the background: the reply does not say it is open.
+    func testAShowWithTopoOffTheScreenSaysSo() async throws {
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
+        let all = [try thing(["index.html": ""])]
+        let tool = ThingTool(things: { all }, desk: desk, state: { .background })
+        for call in [["show", "a"], ["shelf"]] {
+            let reply = await tool.run(call)
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            XCTAssertTrue(reply.text.contains("not on the screen"), reply.text)
+            XCTAssertFalse(reply.text.hasPrefix("open"), reply.text)
+        }
+        let front = ThingTool(things: { all }, desk: desk, state: { .active })
+        let shown = await front.run(["show", "a"])
+        XCTAssertTrue(shown.text.hasPrefix("open: "), shown.text)
+        XCTAssertEqual(desk.open, "a")
     }
 
     /// The hub's `topo thing show` is a call to this one.
