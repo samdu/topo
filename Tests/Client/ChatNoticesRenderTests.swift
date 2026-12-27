@@ -113,14 +113,23 @@ final class ChatNoticesRenderTests: XCTestCase {
             XCTAssertLessThanOrEqual(Self.lines(status, font: drawn, in: room), CGFloat(ChatNotices.lines), status)
             XCTAssertLessThanOrEqual(Self.linesAtTheLeast(status, in: room), CGFloat(ChatNotices.lines), status)
         }
+        // A turn gone to another device, which is said until the next is sent.
+        let phone = Lease(holder: DeviceID("phone-1A2B3C4D"), endpoint: nil, epoch: 2, expiresAt: Date())
+        let hub = Lease(holder: DeviceID("mac-" + UUID().uuidString.lowercased()), endpoint: nil, epoch: 2, expiresAt: Date(), answers: true)
+        for outcome in [LeaseOutcome.primary(phone), .contended, .held(by: phone), .held(by: hub), .unreachable(hub)] {
+            let words = Harness.limbInfo(outcome)
+            XCTAssertEqual(ChatNotices.Said(info: words).notice?.isShort, true, words)
+            XCTAssertLessThanOrEqual(Self.lines(words, font: font, in: room + Self.spinner), CGFloat(ChatNotices.lines), words)
+            XCTAssertLessThanOrEqual(Self.linesAtTheLeast(words, in: room + Self.spinner), CGFloat(ChatNotices.lines), words)
+        }
+        XCTAssertEqual(ChatNotices.Said(info: Harness.limbInfo(.unreachable(phone))).notice?.isShort, false)
         XCTAssertEqual(ChatNotices.Said(busy: true, waiting: 2).notice?.isShort, false)
         XCTAssertEqual(ChatNotices.Said(error: "No.").notice?.isShort, false)
-        XCTAssertEqual(ChatNotices.Said(info: "Saved.").notice?.isShort, false)
         XCTAssertEqual(ThingsPlan.leastBar, 390 + Self.thingsButton)
     }
 
-    /// At the default font, the statuses a turn passes through are drawn at their own size: none
-    /// of them is long enough to be scaled.
+    /// At the default font, the statuses a turn passes through are drawn at their own size in the
+    /// whole of the bar's room: none of them is long enough to be scaled.
     func testAStatusIsDrawnAtItsOwnSizeAtTheDefaultFont() {
         let font = UIFont.preferredFont(forTextStyle: .caption1)
         for status in ["Reaching iCloud…", "Checking this device is primary…", "Saving what you said…", "Saving the reply…", "Working…"] {

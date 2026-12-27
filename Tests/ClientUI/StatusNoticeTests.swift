@@ -76,6 +76,32 @@ final class StatusNoticeTests: XCTestCase {
         }
     }
 
+    /// A short notice shares the bar with the button to the Things: the longest status with none
+    /// behind it, and a turn gone to another device, each whole between the controls and the
+    /// button, at the default look and at the largest font. The button takes the room
+    /// `ChatNoticesRenderTests` counts for it and no more.
+    func testAShortNoticeIsWholeBesideTheButtonToTheThings() throws {
+        let fixtures = [("busy-alone", "Checking this device is primary…"), ("info", "Saved. Another device will answer here.")]
+        for (look, font) in [("{}", UIFont.preferredFont(forTextStyle: .caption1)),
+                             (#"{"transcript": {"noticeFont": {"size": 400}}}"#, UIFont.systemFont(ofSize: 15))] {
+            for (fixture, said) in fixtures {
+                let app = launch(fixture, look: look)
+                let texts = try words(app, fixture)
+                XCTAssertEqual(texts.map(\.label), [said])
+                try holdInTheBar(app, texts, fixture)
+                whole(texts, in: font, fixture)
+                let things = app.buttons["chat-things"]
+                XCTAssertTrue(things.exists, "\(fixture): no button to the Things beside a short notice")
+                XCTAssertLessThanOrEqual(app.buttons["topo-debug-chat"].frame.minX - things.frame.minX, 53.5,
+                                         "the button at \(things.frame) takes more of the bar than is counted for it")
+                for text in texts {
+                    XCTAssertLessThanOrEqual(text.frame.maxX, things.frame.minX, "\(fixture): \(text.frame) runs into the button at \(things.frame)")
+                }
+                app.terminate()
+            }
+        }
+    }
+
     // MARK: -
 
     /// The open model slider leaves the notice where it is: with a turn in flight saying where

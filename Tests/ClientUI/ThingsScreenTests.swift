@@ -5,15 +5,7 @@ import XCTest
 final class ThingsScreenTests: XCTestCase {
     @MainActor
     func testTheButtonInEachBarGoesToTheOther() throws {
-        let app = TopoLaunch.app()
-        app.launchEnvironment["TOPO_CLAUDE_SETUP_TOKEN"] = "ui-test-placeholder"
-        app.launchEnvironment["TOPO_DEBUG_OUTBOX"] = ""
-        app.launchEnvironment["TOPO_DEBUG_TRANSCRIPT"] = "empty"
-        app.launchEnvironment["TOPO_DEBUG_EAR"] = "loading"
-        app.launchEnvironment["TOPO_DEBUG_VOICE"] = "loading"
-        app.launchArguments += ["-firstRunAnswered", "YES"]
-        app.launch()
-        ChatReading.dismissAccountAlert()
+        let app = launch()
         defer { app.terminate() }
 
         let toThings = app.buttons["chat-things"]
@@ -26,5 +18,37 @@ final class ThingsScreenTests: XCTestCase {
         XCTAssertFalse(toThings.exists, "the chat is out of reach while the Things are in front")
         toChat.tap()
         XCTAssertTrue(toThings.waitForExistence(timeout: 5))
+    }
+
+    /// A failure stands until it is put right and has the button's room, so the way is in the
+    /// composer's menu.
+    @MainActor
+    func testTheThingsAreReachedFromTheMenuWhileAFailureStands() throws {
+        let app = launch(notices: "error")
+        defer { app.terminate() }
+
+        let more = app.buttons["composer-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["chat-things"].exists, "the button keeps the room the failure needs")
+        more.tap()
+        let show = app.buttons["Show Things"]
+        XCTAssertTrue(show.waitForExistence(timeout: 5), "no way to the Things in the menu")
+        show.tap()
+        XCTAssertTrue(app.buttons["things-chat"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func launch(notices: String = "none") -> TopoApplication {
+        let app = TopoLaunch.app()
+        app.launchEnvironment["TOPO_DEBUG_NOTICES"] = notices
+        app.launchEnvironment["TOPO_CLAUDE_SETUP_TOKEN"] = "ui-test-placeholder"
+        app.launchEnvironment["TOPO_DEBUG_OUTBOX"] = ""
+        app.launchEnvironment["TOPO_DEBUG_TRANSCRIPT"] = "empty"
+        app.launchEnvironment["TOPO_DEBUG_EAR"] = "loading"
+        app.launchEnvironment["TOPO_DEBUG_VOICE"] = "loading"
+        app.launchArguments += ["-firstRunAnswered", "YES"]
+        app.launch()
+        ChatReading.dismissAccountAlert()
+        return app
     }
 }

@@ -661,10 +661,11 @@ struct ChatView: View {
 
     /// What the composer's `+` offers: a file and a photo where the app made the attachments, the
     /// camera where the phone has one, the way to share the screen (the chat's own sheet), and
-    /// nothing where the app made none.
+    /// none of those where the app made none; and the way to the Things, which is always here since
+    /// a long notice takes the bar's button's room.
     private var composerMenu: ComposerMenu {
-        guard let attachments else { return ComposerMenu() }
-        var menu = ComposerMenu(attachFile: { attachments.pick(.file) }, choosePhoto: { attachments.pick(.photo) })
+        guard let attachments else { return ComposerMenu(showThings: toThings) }
+        var menu = ComposerMenu(attachFile: { attachments.pick(.file) }, choosePhoto: { attachments.pick(.photo) }, showThings: toThings)
         if attachments.hasCamera { menu.takePhoto = { attachments.pick(.camera) } }
         menu.shareScreen = { showScreenShare = true }
         return menu
@@ -931,10 +932,15 @@ struct ChatNotices: View {
         /// Something that went right but not the usual way.
         case info(String)
 
-        /// Whether it is read whole beside the button to the Things on the narrowest phone: where
-        /// a turn is, with none behind it. A failure, a count and a turn gone elsewhere are longer.
+        /// Whether it is read whole beside the button to the Things on the narrowest phone: where a
+        /// turn is, with none behind it, and a turn gone to another device by a short name, which
+        /// stands until the next is sent. A failure and a count are longer.
         var isShort: Bool {
-            if case .progress(_, queued: nil) = self { true } else { false }
+            switch self {
+            case .trouble: false
+            case .progress(_, let queued): queued == nil
+            case .info(let words): words.count <= 40
+            }
         }
     }
 

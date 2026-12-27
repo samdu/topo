@@ -20,6 +20,7 @@ enum ChatBar {
     static func stop(_ alias: String) -> String { "chat-model-\(alias)" }
     static let mute = "chat-mute"
     static let things = "chat-things"
+    static let thingsMark = "square.grid.2x2"
 
     /// Where the slider's stops are along it: what the slider is laid out by, what a finger on
     /// the line is judged by, and what Topo is put under (`MascotPerch.under`), so the three
@@ -157,7 +158,7 @@ enum ChatBar {
         @Environment(\.look) private var look
 
         var body: some View {
-            Button(action: open) { Image(systemName: "square.grid.2x2") }
+            Button(action: open) { Image(systemName: ChatBar.thingsMark) }
                 .accessibilityIdentifier(ChatBar.things)
                 .accessibilityLabel("Show Things")
                 .barControl(look.bar)
