@@ -101,6 +101,13 @@
 #      concluded with `test` red, which is a head validated after its push: `test` waited two
 #      minutes for a status and gave up. Only that job (`gh run rerun --job`), and what depends
 #      on it.
+#   7. Says the run's verdict on the branch's open PR, a draft included, as the last thing it
+#      does however it ends: one comment, a line for each suite, the commit and where the logs
+#      are. The `githubpr` channel hands it to the sessions subscribed to the PR, which is how
+#      the one that began the run learns its result (docs/testing.md). A comment, since a red
+#      run's commit is never pushed and GitHub takes a status only for a commit it has. A run
+#      refused before its suites were due (step 1), a hold, a branch with no open PR and a
+#      SIGKILL say nothing there; a comment that fails is a warning and changes no exit.
 #
 # Each status's description says pass or fail, the lane, the minutes and where the logs are:
 # this Mac, by its name, and ~/Library/Logs/topo-validate/<sha>/ on it (the Mac alone where
@@ -204,7 +211,8 @@ fi
 [ "$hold_limit_s" -gt 0 ] || { echo "--limit is '$hold_limit': a time more than none, <n> minutes or <n>s, <n>m or <n>h" >&2; exit 2; }
 case "$SLOTS" in "" | *[!0-9]* | 0) echo "TOPO_VALIDATE_SLOTS is '$SLOTS': a count of checkouts, one or more" >&2; exit 2 ;; esac
 
-die() { echo "error: $*" >&2; exit 2; }
+died=""   # why the run ended early, for its PR
+die() { died="$*"; echo "error: $*" >&2; exit 2; }
 # Whether this Mac is kept out of validation: TOPO_VALIDATE_HERE=off for one run, or here.off in
 # the cache while the variable is not set, which `scripts/validate-host.sh here off` writes. Kept
 # out, no suite and no hold runs here: every suite goes to a lent Mac and waits for one, and none
@@ -331,7 +339,8 @@ if [ "$hold" = no ]; then
   # in this worktree would choose here what the workflow does not.
   selectors="$(mktemp -d -t topo-validate-select)" || die "could not make a directory for the commit's selectors."
   # A run's mark on its logs stands until the run is over, its push and its statuses included.
-  trap 'rm -rf "$selectors"; [ -z "${logs-}" ] || rm -f "$logs/running"; [ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "${away-}" ] || rm -f "$away"' EXIT
+  # What it holds goes first, and then the PR is told, by a run whose suites were due.
+  trap 'ended=$?; rm -rf "$selectors"; [ -z "${logs-}" ] || rm -f "$logs/running"; [ -z "${ticket-}" ] || rm -f "$ticket"; [ -z "${away-}" ] || rm -f "$away"; [ -z "${due-}" ] || tell_pr "$ended"' EXIT
   for selector in ci-select-suites.sh ci-select-lane.sh; do
     git show "$sha:scripts/$selector" > "$selectors/$selector" || die "$short has no scripts/$selector."
   done
@@ -1273,6 +1282,100 @@ if [ "$hold" = yes ]; then
   exit "$kept"
 fi
 
+# suite_said <suite> — its verdict off the results so far: $state (success, failure, or empty
+# with no result yet), $where_ran and $alone, for its status and for the PR.
+# Red by any line that says so, as `red` below is read: never the last word of several.
+# topo_ui that ran as its two parts is one verdict: a success when each part is.
+# Without its microphone part, topo_ui is the quiet part's result alone, and says so.
+suite_said() {
+  local suite="$1" part parts="$1" on unit
+  alone="" where_ran="" state=success
+  if [ "$suite" = topo_ui ] && [ "$mic" = no ]; then
+    parts="topo_ui:quiet" alone=" quiet part,"
+  elif [ "$suite" = topo_ui ]; then
+    grep -q "^topo_ui=" <<<"$results" || parts="topo_ui:quiet topo_ui:mic"
+  fi
+  for part in $parts; do
+    if grep -q "^$part=failure$" <<<"$results"; then
+      state=failure
+    elif ! grep -q "^$part=success$" <<<"$results"; then
+      [ "$state" = failure ] || state=""
+      continue
+    fi
+    on="$(sed -n "s/^$part=//p" <<<"$ran_on")"
+    # Short, the second part's the shorter: with the logs' path a status has 140 characters for all of it.
+    unit=" min"; [ -z "$where_ran" ] || unit=""
+    where_ran="$where_ran${where_ran:+ + }$(sed -n "s/^$part=//p" <<<"$took")$unit on ${on:-$host}"
+  done
+}
+
+# tell_pr <exit status> — the run's verdict as one comment on the branch's open PR, whose first
+# line is the marker the githubpr channel reads (samdu/buddy-channels githubpr/README.md, *Test
+# verdicts*). Made of what the run holds, never of a log. `passed` is an exit of 0 and nothing
+# less: suites all green and a push refused is a run that did not do what it was for. It lets go
+# of its locks first, and each call is bounded, so nobody waits on GitHub for them.
+PR_BOUND="${PR_BOUND:-30}"
+tell_pr() {
+  local code="$1" verdict=passed headline lines="" suite pr body from
+  trap '' TERM INT HUP
+  exec 5>&- 6>&- 7>&-
+  for suite in ${chosen[@]+"${chosen[@]}"}; do
+    if [ -n "${carried-}" ]; then
+      lines="$lines- \`$suite\`: pass, carried from ${carried:0:7}"$'\n'
+      continue
+    fi
+    suite_said "$suite"
+    case "$state" in
+      success) lines="$lines- \`$suite\`: pass,$alone $where_ran"$'\n' ;;
+      failure) lines="$lines- \`$suite\`: **fail**,$alone $where_ran"$'\n'; verdict=failed ;;
+      *) lines="$lines- \`$suite\`: no result"$'\n' ;;
+    esac
+  done
+  [ -n "$lines" ] || lines="No suite was needed."$'\n'
+  [ "$code" = 0 ] || [ "$verdict" = failed ] || verdict=incomplete
+  case "$verdict" in
+    passed) headline="Validation passed" ;;
+    failed) headline="Validation failed" ;;
+    *) headline="Validation ended without a pass" ;;
+  esac
+  body="<!-- validation-run: $verdict -->
+**$headline** at \`$short\`, $lane lane
+
+$lines"
+  # Why it stopped, where that is not the suites' own red: a signal, or an error of the script's.
+  if [ "$code" = 143 ]; then
+    body="$body
+The run was stopped by a signal (exit 143)."
+  elif [ "$code" != 0 ] && [ "$code:$verdict" != 1:failed ]; then
+    body="$body
+The run ended early (exit $code)${died:+: $died}"
+  fi
+  case "$on_origin:$statuses_posted" in
+    yes:yes) from="\`$short\` is on \`$branch\` and its statuses are posted." ;;
+    yes:*) from="\`$short\` is on \`$branch\`; its statuses are not all posted." ;;
+    *) from="\`$short\` was not pushed." ;;
+  esac
+  body="$body
+$from"
+  if [ -n "$logs" ]; then
+    from="~${logs#"$HOME"}"
+    [ "$from" != "~$logs" ] || from="$logs"
+    body="$body Logs: \`$host:$from\`"
+  fi
+  pr="$(perl -e 'alarm shift; exec @ARGV or exit 127' "$PR_BOUND" gh pr list --repo "$repo_slug" --head "$branch" --state open \
+    --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)][0].number // empty' 2>/dev/null)" \
+    || { echo "warning: could not ask GitHub for $branch's open PR, so its verdict is not said there." >&2; return 0; }
+  [ -n "$pr" ] || return 0
+  if perl -e 'alarm shift; exec @ARGV or exit 127' "$PR_BOUND" \
+      gh api --silent -X POST "repos/$repo_slug/issues/$pr/comments" -f body="$body" > /dev/null 2>&1; then
+    echo "said on #$pr: $headline at $short."
+  else
+    echo "warning: could not say the verdict on #$pr." >&2
+  fi
+}
+on_origin="$already_pushed" statuses_posted=no
+due=yes   # from here the run answers for its suites, however it ends
+
 if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   mkdir -p "$cache/slots" "$logs_root"
   trap 'exit 143' TERM INT HUP
@@ -1546,6 +1649,7 @@ push_green() {
 }
 if [ -z "$red" ] && [ "$push" = yes ] && [ "$already_pushed" = no ]; then
   push_green
+  on_origin=yes
 fi
 if [ "$(remote_head)" != "$sha" ]; then
   [ -z "$red" ] || { echo "Nothing was pushed and no status posted: origin's $branch is not at $short."; exit 1; }
@@ -1590,23 +1694,10 @@ for suite in ${chosen[@]+"${chosen[@]}"}; do
     fi
     continue
   fi
-  # Red by any line that says so, as `red` above is read: never the last word of several.
-  # topo_ui that ran as its two parts is one status: a success when each part is.
-  # Without its microphone part, topo_ui is the quiet part's result alone, and says so.
-  parts="$suite" alone=""
-  if [ "$suite" = topo_ui ] && [ "$mic" = no ]; then
-    parts="topo_ui:quiet" alone=" quiet part,"
-  elif [ "$suite" = topo_ui ]; then
-    grep -q "^topo_ui=" <<<"$results" || parts="topo_ui:quiet topo_ui:mic"
-  fi
-  state=success said=passed where_ran=""
-  for part in $parts; do
-    if grep -q "^$part=failure$" <<<"$results" || ! grep -q "^$part=success$" <<<"$results"; then state=failure said=failed; fi
-    on="$(sed -n "s/^$part=//p" <<<"$ran_on")"
-    # Short, the second part's the shorter: with the logs' path there are 140 characters for all of it.
-    unit=" min"; [ -z "$where_ran" ] || unit=""
-    where_ran="$where_ran${where_ran:+ + }$(sed -n "s/^$part=//p" <<<"$took")$unit on ${on:-$host}"
-  done
+  suite_said "$suite"
+  # A suite with no result by now is red.
+  said=passed
+  [ "$state" = success ] || state=failure said=failed
   post "local/$suite" "$state" "$suite $said, $lane lane,$alone $where_ran;"
   # Both name the Mac the microphone part ran on: here, or the lent Mac it was sent.
   mic_on="$(sed -n "s/^topo_ui:mic=//p" <<<"$ran_on")"
@@ -1618,6 +1709,7 @@ for suite in ${chosen[@]+"${chosen[@]}"}; do
     post local/mic success "the microphone part passed on ${mic_on:-$host};"
   fi
 done
+statuses_posted=yes
 
 # A head validated after its push: `test` gave up waiting before these statuses existed.
 rerun_test() {

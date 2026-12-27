@@ -71,6 +71,14 @@
 # command has a simulator of its own, made from the pinned runtime and deleted as it ends, or
 # nothing runs.
 #
+# And of the verdict a run says on the branch's open PR: one comment a run, its first line the
+# githubpr channel's marker, a line for each suite; `failed` for a red commit origin never gets;
+# `incomplete`, never `passed`, for a run whose suites passed and whose push or statuses did not
+# land, for one that gave up waiting and for one a signal ended, each suite with no result saying
+# so; a carry and a commit that needs no suite say it too; a branch with no PR, a fork's PR of the
+# same branch name, a refusal before the suites and a hold say nothing; and a comment that fails
+# or hangs changes no exit.
+#
 #   scripts/tests/validate-and-push-test.sh
 set -uo pipefail
 
@@ -118,6 +126,11 @@ case "$*" in
   # The branch's open PRs and a PR's comments as GitHub's JSON (FAKE_PRS, FAKE_COMMENTS), put
   # through the script's own --jq query, its last argument, as gh does.
   "pr list --repo samdu/topo --head topic --state open "*) [ "${FAKE_PR_LIST-}" != fail ] || exit 1; jq -r "${@: -1}" <<<"${FAKE_PRS:-[]}" ;;
+  # What a run says on its PR, whole: each comment's body in $GH_CALLS.said, after a line of its own.
+  "api --silent -X POST repos/samdu/topo/issues/"*"/comments -f body="*)
+    [ "${FAKE_SAY-}" != fail ] || exit 1
+    [ "${FAKE_SAY-}" != hang ] || exec perl -e "sleep 60"
+    printf '=== %s\n%s\n' "$5" "${7#body=}" >> "$GH_CALLS.said" ;;
   "api --paginate repos/samdu/topo/issues/7/comments "*) [ "${FAKE_COMMENTS_READ-}" != fail ] || exit 1; jq -r "${@: -1}" <<<"${FAKE_COMMENTS:-[]}" ;;
   *) echo "unexpected gh call: $*" >&2; exit 64 ;;
 esac
@@ -2837,6 +2850,75 @@ is "a hold from a detached, dirty worktree: origin is as it was" "$(git -C "$wor
 is "a hold from a detached, dirty worktree: nothing posted" "$(grep -c . "$GH_CALLS")" "$posted_before"
 (cd "$repo" && PATH="$work/bin:$PATH" scripts/validate-and-push.sh) > "$work/hold/detached.out" 2>&1 && status=0 || status=$?
 is "a validation from that worktree: refused" "$status" 2
+
+# What a run says on its PR.
+export FAKE_PRS='[{"number": 9, "isDraft": true, "isCrossRepository": true}, {"number": 7, "isDraft": true, "isCrossRepository": false}]'
+said() { cat "$GH_CALLS.said" 2>/dev/null; }
+marker() { said | sed -n 's/^<!-- validation-run: \([a-z]*\) -->$/\1/p' | tr '\n' ' '; }
+says() { case "$(said)" in *"$2"*) ok "$1" ;; *) fail "$1: wanted '$2' in: $(said) -- $out" ;; esac; }
+scratch say Apps/Client/SettingsView.swift
+FAKE_SUITES="topo_unit=failure" validate
+is "said, red: exits 1, origin never at the commit" "$status:$(origin_head)" "1:"
+is "said, red: one comment, failed, on this repository's PR" "$(marker)$(said | grep '^===')" "failed === repos/samdu/topo/issues/7/comments"
+is "said, red: the marker is the first line" "$(said | sed -n 2p)" "<!-- validation-run: failed -->"
+says "said, red: names the commit" "**Validation failed** at \`${sha:0:7}\`, fast lane"
+says "said, red: the red suite" "- \`topo_unit\`: **fail**, 0 min on $this_mac"
+says "said, red: a green one beside it" "- \`others\`: pass, 0 min on $this_mac"
+says "said, red: not pushed" "\`${sha:0:7}\` was not pushed."
+is "said, red: names this run's logs" "$(said | grep -c "Logs: \`$this_mac:.*/$sha/[0-9TZ]*-[0-9]*\`")" 1
+rm -f "$GH_CALLS.said"
+validate
+is "said, green: one comment, passed" "$status:$(marker)" "0:passed "
+says "said, green: pushed and posted" "\`${sha:0:7}\` is on \`topic\` and its statuses are posted."
+is "said, green: no suite is said to fail" "$(said | grep -c 'fail')" 0
+rm -f "$GH_CALLS.said"
+FAKE_POST=fail POST_RETRY=0 validate --no-push
+is "said, the statuses refused: exits 2, incomplete" "$status:$(marker)" "2:incomplete "
+says "said, the statuses refused: why" "The run ended early (exit 2): could not post local/topo_unit"
+says "said, the statuses refused: the suites passed all the same" "- \`topo_unit\`: pass"
+rm -f "$GH_CALLS.said"
+FAKE_SAY=fail validate --no-push
+is "said, the comment refused: the exit is the run's" "$status:$(marker)" "0:"
+case "$out" in *"warning: could not say the verdict on #7."*) ok "said, the comment refused: a warning" ;; *) fail "said, the comment refused: $out" ;; esac
+FAKE_SAY=hang PR_BOUND=1 validate --no-push
+is "said, the comment hangs: bounded, the exit is the run's" "$status:$(marker)" "0:"
+FAKE_PRS='[]' validate --no-push
+is "said, no open PR: nothing said" "$status:$(marker)" "0:"
+validate --suites none --no-push
+is "said, no suite: passed" "$status:$(marker)" "0:passed "
+says "said, no suite: says so" "No suite was needed."
+rm -f "$GH_CALLS.said"
+echo y >> "$repo/Apps/Client/SettingsView.swift"; g -C "$repo" commit -qam more; sha="$(git -C "$repo" rev-parse HEAD)"
+validate --no-push
+is "said, refused before its suites: nothing said" "$status:$(marker)" "2:"
+# A push origin refuses after green suites: its branch moved on while they ran.
+g -C "$repo" checkout -q -b elsewhere origin/main && g -C "$repo" commit -q --allow-empty -m theirs
+git -C "$repo" push -q -f origin elsewhere:topic; g -C "$repo" checkout -q topic
+POST_RETRY=0 validate
+is "said, the push refused: exits 2, incomplete" "$status:$(marker)" "2:incomplete "
+says "said, the push refused: not pushed" "\`${sha:0:7}\` was not pushed."
+rm -f "$GH_CALLS.said"
+# A signal in the second suite: the first's result stands, the rest have none.
+begin "$repo" "$work/say/signal" "$work/say/hold" FAKE_HOLD_SUITE=topo_ui
+kill "$run"; wait "$run" && status=0 || status=$?
+out="$(cat "$work/say/signal.out")"
+is "said, a signal: exits 143, incomplete" "$status:$(marker)" "143:incomplete "
+says "said, a signal: what had ended" "- \`topo_unit\`: pass"
+says "said, a signal: what had not" "- \`topo_ui\`: no result"
+says "said, a signal: says so" "stopped by a signal (exit 143)"
+rm -f "$GH_CALLS.said"
+# Behind a sibling's slot until the wait runs out.
+sibling say other Apps/Client/SettingsView.swift
+begin "$other" "$work/say/sib" "$work/say/hold" FAKE_PRS='[]'
+LOCK_WAIT=2 validate
+is "said, gave up waiting: exits 2, incomplete" "$status:$(marker)" "2:incomplete "
+says "said, gave up waiting: no suite has a result" "- \`topo_unit\`: no result"
+says "said, gave up waiting: why" "The run ended early (exit 2): gave up after waiting"
+release "$work/say/hold"; wait "$run"
+rm -f "$GH_CALLS.said"
+(cd "$repo" && PATH="$work/bin:$PATH" scripts/validate-and-push.sh --hold -- true) > /dev/null 2>&1
+is "said, a hold: nothing said" "$(marker)" ""
+unset FAKE_PRS
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)"
