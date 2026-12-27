@@ -242,8 +242,9 @@ public struct ClaudeLauncher: ResidentLauncher {
         environment["HOME"] = home
         environment["IS_SANDBOX"] = "1"
         // The threshold is the launcher's too. The window is always given, so what the threshold
-        // is a share of is said here and is no default of Claude Code's; clamped to the model's
-        // own, it is the one 2.1.358 resolves for itself. A percent lowers the threshold, and none
+        // is a share of is said here and is no default of Claude Code's: given none in
+        // `Guest.environment`, with nonessential traffic off, 2.1.358 takes 400 000 tokens. It is
+        // clamped to the model's own. A percent lowers the threshold, and none
         // leaves that variable out, which is Claude Code's own number, whatever the callback
         // supplied.
         environment[Self.compactWindowVariable] = Self.compactWindow

@@ -68,16 +68,18 @@ final class GuestLoginTests: XCTestCase {
     /// nothing of its redirect, so it is not taken for the paste page: the login asks.
     func testTheLoginAsksForTheWholeLink() {
         XCTAssertNil(GuestLogin.pastePage(in: "https://claude.ai/oauth/authorize?z-\(String(repeating: "a", count: 43))"))
-        XCTAssertEqual(GuestLogin.loginVariables["CLAUDE_CODE_FULL_SIGN_IN_LINK"], "1")
-        XCTAssertEqual(GuestLogin.loginVariables["BROWSER"], ClaudeLauncher.home + "/" + GuestTools.browserPath)
+        let login = GuestLogin.loginEnvironment(["HOME": "/root", "BROWSER": "/bin/other"], browser: true)
+        XCTAssertEqual(login, ["HOME": "/root", "CLAUDE_CODE_FULL_SIGN_IN_LINK": "1",
+                               "BROWSER": ClaudeLauncher.home + "/" + GuestTools.browserPath])
+        XCTAssertEqual(GuestLogin.loginEnvironment(["HOME": "/root", "BROWSER": "/bin/other"], browser: false), ["HOME": "/root"])
     }
 
     /// Exit 0 is signed in, exit 1 is what Claude Code said went wrong, and a login the app ended,
     /// or one ended any other way, is stopped.
     func testWhatALoginsExitSays() {
-        let said = ["Opening browser to sign in…", "Login failed: Invalid state parameter", ""]
+        let said = ["Opening browser to sign in…", "Couldn't log in: Invalid state parameter", "a line after it"]
         XCTAssertEqual(GuestLogin.end(status: 0, ended: false, said: said), .succeeded)
-        XCTAssertEqual(GuestLogin.end(status: 1, ended: false, said: said), .failed("Login failed: Invalid state parameter"))
+        XCTAssertEqual(GuestLogin.end(status: 1, ended: false, said: said), .failed("Couldn't log in: Invalid state parameter"))
         XCTAssertEqual(GuestLogin.end(status: 1, ended: false, said: ["something else"]), .failed("something else"))
         XCTAssertEqual(GuestLogin.end(status: 1, ended: false, said: []), .failed("Claude Code's sign-in failed."))
         XCTAssertEqual(GuestLogin.end(status: 143, ended: false, said: said), .stopped)

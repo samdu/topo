@@ -143,8 +143,8 @@ final class ClaudeCodeGuestTests: XCTestCase {
     /// and one pair passing is a pass, not a proof. The kernel is process-global, so the pair
     /// shares this test's one install rather than mounting the binary a second time. The kernel is
     /// fed memory samples as the app feeds it on a phone: unfed, as in a simulator, it holds the
-    /// whole guest to 512 MB of reserved memory, and each copy reserves about 1 GB as it starts, so
-    /// the second one aborts. The feed holds for the life of the process.
+    /// whole guest to 512 MB of reserved memory. Each copy goes on without the 1 GB it asks for
+    /// first, and one of two aborts at the 256 MB it asks for next. The feed holds for the life of the process.
     func testTheGuestRunsThePinnedClaudeCode() async throws {
         MemoryBrake.setRefresh { MemoryBrake.feed(limit: 8 << 30, available: 6 << 30) }
         MemoryBrake.feed(limit: 8 << 30, available: 6 << 30)

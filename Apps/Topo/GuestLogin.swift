@@ -63,7 +63,7 @@ struct GuestLogin: ClaudeLogin {
         heard(.ended(end(status: status, ended: attempt.ended, said: said + process.errors.split(separator: "\n").map(String.init))))
     }
 
-    /// What a login's end says: exit 0 is the credential written; exit 1 its `Login failed: …`
+    /// What a login's end says: exit 0 is the credential written; exit 1 its `Couldn't log in: …`
     /// line, or the last thing it said; anything else, or a login the app ended, is stopped.
     static func end(status: Int32?, ended: Bool, said: [String]) -> LoginEnd {
         guard !ended else { return .stopped }
@@ -71,7 +71,7 @@ struct GuestLogin: ClaudeLogin {
         case 0: return .succeeded
         case 1:
             let lines = said.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            return .failed(lines.last { $0.hasPrefix("Login failed") } ?? lines.last ?? "Claude Code's sign-in failed.")
+            return .failed(lines.last { $0.hasPrefix("Couldn't log in") } ?? lines.last ?? "Claude Code's sign-in failed.")
         default: return .stopped
         }
     }
@@ -89,7 +89,7 @@ struct GuestLogin: ClaudeLogin {
     }
 
     /// The process's status once it has been reaped and stderr has reached its end, so the
-    /// `Login failed` line its reader may still be taking in is in `errors`; waits a little for
+    /// `Couldn't log in` line its reader may still be taking in is in `errors`; waits a little for
     /// both, and answers what there is when they never land.
     private static func exited(_ process: GuestProcess) async -> Int32? {
         for _ in 0..<100 {
@@ -222,6 +222,13 @@ struct GuestLogin: ClaudeLogin {
         environment.merge(try await GuestResident.shared.prepareTools(log: GuestResident.log)) { _, new in new }
         environment.merge(GuestResident.developerEnvironment) { _, new in new }
         environment["HOME"] = ClaudeLauncher.home
+        return loginEnvironment(environment, browser: browser)
+    }
+
+    /// `environment` for a `claude auth` command: `loginVariables` for the login itself, and no
+    /// `BROWSER` for the others.
+    nonisolated static func loginEnvironment(_ environment: [String: String], browser: Bool) -> [String: String] {
+        var environment = environment
         environment["BROWSER"] = nil
         if browser { environment.merge(loginVariables) { _, new in new } }
         return environment

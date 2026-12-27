@@ -655,8 +655,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.userlandtests
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-  # The memory brake on a stale sample, in a process of its own again: its feeds put the kernel in
-  # footprint mode for the life of the process, which a simulator's sampler cannot keep fresh.
+  # The memory brake on a stale sample, in a process of its own again: its feeds are
+  # stale or near the line, for every guest program in the process.
   TopoUserlandBrakeTests:
     type: bundle.unit-test
     platform: iOS

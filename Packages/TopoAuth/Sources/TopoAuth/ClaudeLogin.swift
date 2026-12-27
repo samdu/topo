@@ -51,7 +51,7 @@ public enum LoginEvent: Equatable, Sendable {
 public enum LoginEnd: Equatable, Sendable {
     /// Exit 0: the credential is written.
     case succeeded
-    /// `Login failed: …`, or another exit 1, with what it said.
+    /// `Couldn't log in: …`, or another exit 1, with what it said.
     case failed(String)
     /// Ended from outside, or gone without saying.
     case stopped
