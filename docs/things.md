@@ -23,4 +23,4 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 
 ## Both sides
 
-The phone half is built; the hub half is not. For the hub's mind to make Things, Topo Hub needs a copy of the memory, which it runs no mirror of yet, and a way to say which Thing to open on the phone. A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things until it has a read-only copy of them.
+The phone half is built; the hub half is next (#1183). For the hub's mind to make Things, Topo Hub needs a copy of the memory, which it runs no mirror of yet, and a way to say which Thing to open on the phone. A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things until it has a read-only copy of them.
