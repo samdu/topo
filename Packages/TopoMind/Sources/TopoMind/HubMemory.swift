@@ -18,8 +18,12 @@ public actor HubMemory {
     /// A sync that is waiting its turn, which answers whoever asks before it begins.
     private var waiting: Task<Void, any Error>?
 
-    public init(folder: URL, store: MemoryStore, device: DeviceID) {
-        (self.folder, self.store, self.device) = (folder, store, device)
+    /// This Mac's iCloud Drive and the other apps' folders in it, `~/Library/Mobile Documents`.
+    private let drive: URL
+
+    public init(folder: URL, store: MemoryStore, device: DeviceID,
+                drive: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents", directoryHint: .isDirectory)) {
+        (self.folder, self.store, self.device, self.drive) = (folder, store, device, drive)
         mirror = VaultMirror(directory: folder, store: store, device: device)
     }
 
@@ -36,11 +40,39 @@ public actor HubMemory {
         if let waiting { return try await waiting.value }
         let task = inTurn { [mirror] in
             await self.begun()
+            try await self.follow()
             guard !self.linked else { return }
             _ = try await mirror.sync()
         }
         waiting = task
         try await task.value
+    }
+
+    /// Links the folder to the vault in iCloud Drive that the person's phone says it uses
+    /// (`VaultPlace`), where that vault has reached this Mac, and moves the link when the phone's
+    /// folder moves. A link that leads anywhere but iCloud Drive is the person's own and stands, and
+    /// so does a folder that is really there, since what is in it may be on no other device. A
+    /// place that cannot be read changes nothing.
+    private func follow() async throws {
+        guard let place = try? await store.place() else { return }
+        let link = folder.path(percentEncoded: false).trimmingTrailingSlash
+        let files = FileManager.default
+        let leads = try? files.destinationOfSymbolicLink(atPath: link)
+        let ours = leads.map { $0.hasPrefix(drive.path(percentEncoded: false).trimmingTrailingSlash + "/") } ?? false
+        switch place {
+        case .iCloudDrive(let path):
+            let vault = path.reduce(drive) { $0.appending(path: $1, directoryHint: .isDirectory) }.path(percentEncoded: false).trimmingTrailingSlash
+            var isFolder: ObjCBool = false
+            guard leads != vault, files.fileExists(atPath: vault, isDirectory: &isFolder), isFolder.boolValue else { return }
+            if ours { try files.removeItem(atPath: link) }
+            guard ours || (leads == nil && !files.fileExists(atPath: link)) else { return }
+            try files.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.createSymbolicLink(atPath: link, withDestinationPath: vault)
+        case .phone where ours:
+            try files.removeItem(atPath: link)
+        case .phone:
+            return
+        }
     }
 
     /// The Things the memory holds, once a sync has run.

@@ -198,6 +198,8 @@ final class Memory {
     /// it writing to the screen, and stops one login's cleanup taking away the next one's
     /// folder.
     private var generation = 0
+    /// The place this launch has said the folder is in (`sayPlace`).
+    private var placeSaid: VaultPlace?
     /// The login the memory is held under: a retry of the old copy's removal that lands after
     /// it ended keeps nothing (`removeStranded`).
     private let login: LoginLife
@@ -362,6 +364,7 @@ final class Memory {
             await readPlaces(from: mirror, generation: mine)
             await writeKeeps(settled: true)
             await readThings(from: mirror, generation: mine)
+            await sayPlace(generation: mine)
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
             // did nothing after it, and nobody is waiting on what it was going to do, so
@@ -370,6 +373,18 @@ final class Memory {
             guard mine == generation else { return }
             lastError = Failure(at: now(), message: Self.describe(error))
         }
+    }
+
+    /// Says where the folder is for the person's Mac to find it, once a launch and at each move. One
+    /// that cannot be said is said by a later pass, and costs this one nothing.
+    private func sayPlace(generation mine: Int) async {
+        let place: VaultPlace? = switch home {
+        case .local: .phone
+        case .iCloudDrive(_, let folder): VaultHome.place(of: folder, ubiquityRoot: ubiquityRoot)
+        case .lost: nil
+        }
+        guard let place, place != placeSaid, (try? await store.setPlace(place)) != nil, mine == generation else { return }
+        placeSaid = place
     }
 
     /// The look the vault holds, read where every other file of it is read: inside the mirror's
@@ -596,6 +611,7 @@ final class Memory {
         mirror = nil
         mirrorFolder = nil
         zoneReady = false
+        placeSaid = nil
         lastReport = nil
         lastSync = nil
         lastError = nil

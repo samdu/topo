@@ -523,6 +523,23 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertNil(memory.stranded)
     }
 
+    /// The person's Mac finds the folder by what the phone says of it, at each place it is kept.
+    func testThePhoneSaysWhereTheFolderIs() async throws {
+        let device = makeDevice()
+        let database = InMemoryRecordDatabase()
+        let store = MemoryStore(database: database)
+        let memory = memory(database, on: device)
+        await memory.sync()
+        let atFirst = try await store.place()
+        XCTAssertEqual(atFirst, .phone)
+
+        let refused = await memory.keepInICloudDrive(device.obsidianVault)
+        XCTAssertNil(refused)
+        await memory.sync()
+        let moved = try await store.place()
+        XCTAssertEqual(moved, .iCloudDrive(["iCloud~md~obsidian", "Documents", "Memory"]))
+    }
+
     /// There is nothing to carry out of a folder that cannot be reached, and nothing here may
     /// say where the memory went. The refusal names the control that does work.
     func testAPickWhileTheHomeIsLostIsRefused() async throws {

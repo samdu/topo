@@ -125,6 +125,69 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: mac.appending(path: "things/a/index.html"), encoding: .utf8), "<p>")
     }
 
+    private static let path = ["com~apple~CloudDocs", "Obsidian", "Topo"]
+
+    /// The phone's vault in iCloud Drive is read and written where it is, once it has reached this
+    /// Mac: nothing is synced from here, and what is another mirror's in it is not touched.
+    func testThePhonesVaultInICloudDriveIsUsedWhereItIs() async throws {
+        let store = MemoryStore(database: InMemoryRecordDatabase())
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
+        let vault = Self.path.reduce(drive) { $0.appending(path: $1, directoryHint: .isDirectory) }
+        try write("<p>", "things/a/index.html", in: vault)
+        try write("{}", ".topo/mirror.json", in: vault)
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        let seen = try await hub.things()
+        XCTAssertEqual(seen.map(\.slug), ["a"])
+        XCTAssertTrue(hub.linked)
+        try write("[1]", "things/a/data.json", in: mac)
+        XCTAssertEqual(try String(contentsOf: vault.appending(path: "things/a/data.json"), encoding: .utf8), "[1]")
+        try await hub.sync()
+        let records = try await store.read()
+        XCTAssertTrue(records.files.isEmpty)
+        XCTAssertEqual(try String(contentsOf: vault.appending(path: ".topo/mirror.json"), encoding: .utf8), "{}")
+    }
+
+    /// The link follows the phone's folder, goes when the memory comes back to the phone, and takes
+    /// no file of either vault with it.
+    func testTheLinkFollowsThePhonesFolder() async throws {
+        let store = MemoryStore(database: InMemoryRecordDatabase())
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
+        let other = ["iCloud~md~obsidian", "Documents", "Notes"]
+        for (path, slug) in [(Self.path, "a"), (other, "b")] {
+            try write("<p>", "things/\(slug)/index.html", in: path.reduce(drive) { $0.appending(path: $1, directoryHint: .isDirectory) })
+            try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: path)))
+            let seen = try await hub.things()
+            XCTAssertEqual(seen.map(\.slug), [slug])
+        }
+        try await store.setPlace(.phone)
+        try await hub.sync()
+        XCTAssertFalse(hub.linked)
+        for (path, slug) in [(Self.path, "a"), (other, "b")] {
+            let page = (path + ["things", slug, "index.html"]).joined(separator: "/")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: drive.appending(path: page).path(percentEncoded: false)))
+        }
+    }
+
+    /// A link of the person's own, and a real folder, are left as they are whatever the phone says.
+    func testALinkOfThePersonsOwnAndARealFolderStand() async throws {
+        let store = MemoryStore(database: InMemoryRecordDatabase())
+        let (own, real, drive, theirs) = (folder(), folder(), folder(), folder())
+        try write("<p>", "things/drive/index.html", in: Self.path.reduce(drive) { $0.appending(path: $1, directoryHint: .isDirectory) })
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        try write("<p>", "things/theirs/index.html", in: theirs)
+        try FileManager.default.createDirectory(at: own.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try link(own, to: theirs)
+        let linked = try await HubMemory(folder: own, store: store, device: DeviceID("hub"), drive: drive).things()
+        XCTAssertEqual(linked.map(\.slug), ["theirs"])
+        try write("<p>", "things/real/index.html", in: real)
+        let hub = HubMemory(folder: real, store: store, device: DeviceID("hub"), drive: drive)
+        let kept = try await hub.things()
+        XCTAssertEqual(kept.map(\.slug), ["real"])
+        XCTAssertFalse(hub.linked)
+    }
+
     /// A development hub and a released one share the mind's directory and never a folder in it.
     func testEachRecordEnvironmentHasAFolderOfItsOwn() {
         XCTAssertNotEqual(HubMemory.folder(production: true), HubMemory.folder(production: false))

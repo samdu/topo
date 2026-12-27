@@ -144,6 +144,11 @@ enum VaultHome {
         }
     }
 
+    /// The place a folder in iCloud Drive is said to be, for the person's Mac (`VaultPlace`).
+    static func place(of folder: URL, ubiquityRoot root: URL? = VaultHome.ubiquityRoot()) -> VaultPlace? {
+        root.flatMap { components(of: folder, under: $0) }.flatMap(VaultPlace.iCloudDrive(at:))
+    }
+
     /// How the settings row and the diagnostics row name a home.
     static func describe(_ url: URL, ubiquityRoot root: URL? = VaultHome.ubiquityRoot()) -> String {
         guard let root, let rest = components(of: url, under: root), let container = rest.first else {

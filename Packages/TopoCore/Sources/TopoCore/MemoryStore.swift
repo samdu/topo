@@ -81,11 +81,28 @@ public struct MemoryStore: Sendable {
     /// a compare-and-set on the version that was read, and a save that
     /// loses is tried again on the version that won.
     public func setRemote(_ remote: VaultRemote?) async throws {
+        try await set(remote ?? VaultRemote(url: ""), at: VaultRemote.recordID)
+    }
+
+    /// Where the person's phone keeps the memory's folder, or nil where none has said or what is
+    /// said names no place a vault goes. A record of `VaultRemote`'s type under a name of its own,
+    /// since it too says where the memory is outside CloudKit.
+    public func place() async throws -> VaultPlace? {
+        try await database.fetch(VaultPlace.recordID)?.string("url").flatMap(VaultPlace.init(url:))
+    }
+
+    /// Records where the folder is; nothing is written when the record says so already.
+    public func setPlace(_ place: VaultPlace) async throws {
+        try await set(VaultRemote(url: place.url), at: VaultPlace.recordID)
+    }
+
+    private func set(_ remote: VaultRemote, at id: RecordID) async throws {
         for _ in 0..<4 {
-            var record = try await database.fetch(VaultRemote.recordID)
-                ?? Record(type: VaultRemote.recordType, id: VaultRemote.recordID)
-            record["url"] = .string(remote?.url ?? "")
-            record["branch"] = .string(remote?.branch ?? "main")
+            let found = try await database.fetch(id)
+            if let found, found.string("url") == remote.url, found.string("branch") == remote.branch { return }
+            var record = found ?? Record(type: VaultRemote.recordType, id: id)
+            record["url"] = .string(remote.url)
+            record["branch"] = .string(remote.branch)
             do {
                 _ = try await database.save(record)
                 return
@@ -93,7 +110,7 @@ public struct MemoryStore: Sendable {
                 continue
             }
         }
-        throw MemoryError.settingContended(VaultRemote.recordID)
+        throw MemoryError.settingContended(id)
     }
 
     static func vault(from records: [Record]) -> Vault {
