@@ -65,7 +65,7 @@ packages:
   # The hub's updates (HubUpdates, docs/hub.md, *Updates*). The hub only.
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: "2.10.1"
+    exactVersion: "2.11.1"
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
     exactVersion: "0.18.5"

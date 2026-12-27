@@ -1,5 +1,5 @@
 // swift-tools-version:6.0
-// Gradium's Swift package for Phonon (gradium-ai/xn-ptts, tag v0.6.0, MIT OR Apache-2.0), vendored:
+// Gradium's Swift package for Phonon (gradium-ai/xn-ptts, tag v0.10.1, MIT OR Apache-2.0), vendored:
 // `Phonon.swift` as the tag has it and nothing else of its sources, so the package can neither
 // play audio of its own (`PhononPlayer`, which builds an `AVAudioEngine`) nor download a model
 // (`PhononModels`). `PhononCore.xcframework` is the release's compiled core, which

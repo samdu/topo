@@ -419,6 +419,13 @@ final class Userland {
         }
     }
 
+    /// Whether the fakefs is whole, which it is from a launch's first line on a phone that has one,
+    /// before `prepare` has looked and `phase` says so.
+    var hasRootfs: Bool {
+        if case .ready = phase { return true }
+        return installer.isReady
+    }
+
     /// Whether every download is on the phone: the fakefs whole, bash in it, and Claude Code
     /// fetched at its pin. Until they are, the phone does not answer.
     var isReady: Bool {

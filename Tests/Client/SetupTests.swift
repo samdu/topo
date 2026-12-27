@@ -184,6 +184,23 @@ final class SetupTests: XCTestCase {
         XCTAssertFalse(Setup.standing([], stood: true))
     }
 
+    /// A phone keeps its fakefs across a new rootfs pin and never fetches that pin's files, so the
+    /// workspace's line leaves them out: counted, they are bytes always missing, and every launch
+    /// would draw an install's meter until the ear and the voice had loaded.
+    func testAWholeFakefsLeavesItsFilesOutOfTheCount() {
+        XCTAssertEqual(Setup.workspaceEntries(hasRootfs: true), [ModelManifest.claudeCode])
+        XCTAssertEqual(Setup.workspaceEntries(hasRootfs: false), [ModelManifest.rootfs, ModelManifest.shell, ModelManifest.claudeCode])
+        // A launch after such an update, before the userland has looked: Claude Code on the phone,
+        // the new rootfs and packages not.
+        let statuses: [String: ModelDownloads.Status] = [ModelManifest.claudeCode: .present]
+        func fraction(hasRootfs: Bool) -> Double? {
+            let ids = Setup.workspaceEntries(hasRootfs: hasRootfs)
+            return ModelDownloads.fraction(ids.map { _ in 100 }, ids.map { statuses[$0] ?? .absent })
+        }
+        XCTAssertNil(fraction(hasRootfs: true), "a whole fakefs's launch has something to download")
+        XCTAssertNotNil(fraction(hasRootfs: false))
+    }
+
     /// A download that failed is a failure on the meter, in the downloads' own words for why,
     /// though the part is still waiting on it.
     func testAFailedDownloadIsAFailure() {
