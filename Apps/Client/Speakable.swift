@@ -304,7 +304,7 @@ enum Speakable {
     /// Two numbers joined by an en dash, either of them five digits or more, neither with commas or
     /// a zero in front of its other digits, and no unit against the second.
     private static let longRange = try! NSRegularExpression(
-        pattern: #"(?<![\w.,/:@#=?&\-–—])(?=[0-9]*–?[0-9]{5})(?:0|[1-9][0-9]*)–[1-9][0-9]*(?![\w\-–—]|[.,/:][0-9])"#)
+        pattern: #"(?<![\w.,/:@#=?&\-–—])(?=[0-9]*–?[0-9]{5})(?:0|[1-9][0-9]*)–(?:0|[1-9][0-9]*)(?![\w\-–—]|[.,/:][0-9])"#)
 
     /// Such a range said as one, "12000 to 15000 steps": Phonon runs its two numbers together. A
     /// number of seven digits or more in it is given its commas, as a measure of that length is.
