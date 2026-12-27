@@ -2914,7 +2914,7 @@ LOCK_WAIT=2 validate
 is "said, gave up waiting: exits 2, incomplete" "$status:$(marker)" "2:incomplete "
 says "said, gave up waiting: no suite has a result" "- \`topo_unit\`: no result"
 says "said, gave up waiting: why" "The run ended early (exit 2): gave up after waiting"
-release "$work/say/hold"; wait "$run"
+kill "$run"; wait "$run" 2>/dev/null
 rm -f "$GH_CALLS.said"
 (cd "$repo" && PATH="$work/bin:$PATH" scripts/validate-and-push.sh --hold -- true) > /dev/null 2>&1
 is "said, a hold: nothing said" "$(marker)" ""
