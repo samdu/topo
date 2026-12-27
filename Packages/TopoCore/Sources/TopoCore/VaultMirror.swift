@@ -105,7 +105,6 @@ public actor VaultMirror {
     private let device: DeviceID
     private let disk = FileManager.default
     private var writer: NoteWriter?
-    private var synced: State?
     /// Told of every coordinated access this mirror asks for, on the coordination queue and
     /// before the coordinator is asked: the URL and whether it is a read. Nothing but a test
     /// sets it, to know that a sync is parked behind another accessor rather than guess.
@@ -142,15 +141,19 @@ public actor VaultMirror {
         let scan = try await scan()
         report.skipped = scan.skipped
         report.reasons = scan.reasons
-        let previous: State
-        if let synced { previous = synced } else { previous = try await loadState() }
+        // Off the disk every time, and after the scan: the baseline is what *this folder* has
+        // been shown, so a folder taken away whole takes it along, and one made in its place has
+        // been shown nothing. Kept in memory it would outlive the folder, and every note it
+        // named would read as deleted by hand.
+        let baseline = try await loadState()
         var onDisk = scan.files
+
+        var vault = try await read()
+        var previous = caughtUp(baseline, onDisk: onDisk, vault: vault, unreadable: scan.unreadable)
         // The heads this folder has been shown, which is what a local change continues
         // from. A push of its own moves them on: the revision it just wrote from them
         // is where this folder now stands.
         var seen = previous.heads
-
-        var vault = try await read()
         var wanted = resolutions(onDisk: onDisk, previous: previous, vault: vault,
                                  unreadable: scan.unreadable)
         if !wanted.isEmpty {
@@ -180,6 +183,11 @@ public actor VaultMirror {
             guard round < 4, !late.isEmpty else { break }
             for (path, text) in applied.lateEdits { onDisk[path] = text }
             for path in applied.lateRemovals { onDisk[path] = nil }
+            // Files gone with the baseline beside them went with the folder: nobody took them out
+            // of it one by one, and the next pass fills the folder again.
+            if !applied.lateRemovals.isEmpty, !baseline.files.isEmpty, try await loadState().files.isEmpty {
+                for path in applied.lateRemovals { previous.files[path] = nil }
+            }
             wanted = resolutions(onDisk: onDisk, previous: previous, vault: vault,
                                  unreadable: scan.unreadable, only: late)
             guard !wanted.isEmpty else { break }
@@ -193,7 +201,6 @@ public actor VaultMirror {
         // written for work a cancellation stopped is a pass claiming to have shown the folder
         // what it never wrote.
         try Task.checkCancellation()
-        synced = state
         try await save(state)
         // A link both scanned and written to is one thing in the way, and a file a round
         // wrote and the round after left alone is one thing written.
@@ -210,7 +217,14 @@ public actor VaultMirror {
     /// The folder itself, made if it is not there. Coordinated like every other change to it:
     /// an editor holding the vault path — a folder it has open, or is making itself — is waited
     /// out and told, rather than having a folder appear underneath it.
+    ///
+    /// A link standing where it goes is refused, whatever it points at: that folder is somebody
+    /// else's, another mirror's it may be, with a baseline that is not this one's.
     private func makeFolder() async throws {
+        var status = stat()
+        if lstat(plainPath(directory), &status) == 0, status.st_mode & S_IFMT == S_IFLNK {
+            throw MemoryError.linkedVault
+        }
         // A folder that is already there is nothing to make, and the look that says so decides
         // only whether to ask for the coordination — never what happens inside it. Making one
         // is still a coordinated write, and one made and taken away between this look and the
@@ -327,6 +341,11 @@ public actor VaultMirror {
                 out.reasons[file.path.string] = why
             }
         }
+        // A deletion the folder has been shown stays known, so that a file put back there, its old
+        // words and all, is told from one a stopped pass left behind.
+        for path in vault.knownPaths where vault.files[path] == nil && out.onDisk[path] == nil {
+            out.state.heads[path] = vault.heads(of: path)
+        }
         return out
     }
 
@@ -435,7 +454,7 @@ public actor VaultMirror {
     /// the path alone.
     private nonisolated func openFolder(of url: URL, creating: Bool = false,
                                        check: () throws -> Void = {}) rethrows -> Int32? {
-        let root = open(directory.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        let root = open(plainPath(directory), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard root >= 0 else { return nil }
         guard let relative = wayDown(to: url.deletingLastPathComponent()) else {
             close(root)
@@ -569,7 +588,7 @@ public actor VaultMirror {
     /// The same read, from the vault root down: every name on the way refuses a link, so a
     /// file the walk found is read as the vault's only if all of it is the vault's.
     private nonisolated func reading(_ relative: String) -> Reading {
-        let root = open(directory.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        let root = open(plainPath(directory), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard root >= 0 else { return .missing }
         defer { close(root) }
         return reading(relative, in: root, options: O_NOFOLLOW_ANY)
@@ -602,6 +621,57 @@ public actor VaultMirror {
             return .blocked("is not UTF-8 text (\(data.count) bytes)")
         }
         return .text(text)
+    }
+
+    /// The baseline as it would be had the pass before this one finished.
+    ///
+    /// A pass that stops part of the way, with the app ended or the hub killed, may have sent this
+    /// folder's changes to the store, or written the store's into it, and not said so in the
+    /// baseline, which is written last. Read against that baseline the folder's text is an edit
+    /// from old heads, and sent as one it would stand over whatever another device has made of it
+    /// since. So text the store already holds, in a revision made from the heads the baseline
+    /// names, is where this folder stands and no edit; and so is a file that is gone where such a
+    /// revision deleted it. Text older than those heads is an edit: a person put it back.
+    ///
+    /// A file with no entry at all, a first pass having stopped or the baseline lost, is matched
+    /// against every revision of its path, since nothing says which of them it was shown.
+    private func caughtUp(_ baseline: State, onDisk: [VaultPath: String], vault: Vault,
+                          unreadable: Set<VaultPath>) -> State {
+        var state = baseline
+        var revisions: [VaultPath: [Note]] = [:]
+        for note in vault.notes.values { revisions[note.path, default: []].append(note) }
+        func newest(_ path: VaultPath, where matches: (Note) -> Bool) -> Note? {
+            guard let all = revisions[path] else { return nil }
+            let shown = baseline.heads[path] ?? []
+            // A conflict copy's entry has no heads: its path has no revisions of its own.
+            guard baseline.files[path] == nil || !shown.isEmpty else { return nil }
+            let made = shown.isEmpty ? nil : Self.made(from: Set(shown), among: all)
+            return all.filter { matches($0) && made?.contains($0.ref) != false }
+                .max { ($0.at, $0.ref) < ($1.at, $1.ref) }
+        }
+        for (path, text) in onDisk where baseline.files[path] != digest(text) {
+            guard let note = newest(path, where: { !$0.isDeleted && $0.text == text }) else { continue }
+            state.files[path] = digest(text)
+            state.heads[path] = [note.ref]
+        }
+        for path in baseline.files.keys where onDisk[path] == nil && !unreadable.contains(path) {
+            guard let note = newest(path, where: \.isDeleted) else { continue }
+            state.files[path] = nil
+            state.heads[path] = [note.ref]
+        }
+        return state
+    }
+
+    /// The revisions among `notes` that continue from any of `heads`, however many steps on.
+    private static func made(from heads: Set<NoteRef>, among notes: [Note]) -> Set<NoteRef> {
+        var children: [NoteRef: [NoteRef]] = [:]
+        for note in notes { for parent in note.parents { children[parent, default: []].append(note.ref) } }
+        var made: Set<NoteRef> = []
+        var next = Array(heads)
+        while let ref = next.popLast() {
+            for child in children[ref] ?? [] where made.insert(child).inserted { next.append(child) }
+        }
+        return made
     }
 
     /// What the folder is asking the store for, by path: an edit, an answer

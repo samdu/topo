@@ -960,20 +960,18 @@ import TopoCoreTesting
         try await inTemporaryDirectory { directory in
             let w = try await store.writer(for: hub)
             try await w.write("from the hub", to: note, continuing: store.read(), at: t0)
-            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            let watch = CoordinationWatch()
+            let mirror = VaultMirror(directory: directory, store: store, device: phone, asking: watch.asking)
             try await mirror.sync(at: t0 + 1)
             let before = read(".topo/mirror.json", in: directory)
             let second = VaultPath("people/helen.md")!
             try await w.write("# Helen", to: second, continuing: store.read(), at: t0 + 2)
 
             let holder = CoordinatedHolder(url: directory.appendingPathComponent(".topo/mirror.json"))
-            holder.take()
+            watch.holdNextWrite(with: holder)
             let sync = Task { try await mirror.sync(at: t0 + 3) }
-            // Waited for rather than slept on: the file lands whenever the pass gets there, and
-            // the save behind it waits for the holder however long that takes.
-            let helen = directory.appendingPathComponent("people/helen.md")
-            #expect(await eventually { (try? String(contentsOf: helen, encoding: .utf8)) == "# Helen" },
-                    "the file went down first")
+            #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
+            #expect(read("people/helen.md", in: directory) == "# Helen", "the file went down first")
             #expect(read(".topo/mirror.json", in: directory) == before, "and the save is waiting for them")
             holder.release()
 
@@ -1000,7 +998,7 @@ import TopoCoreTesting
             try await w.write("# Helen", to: second, continuing: store.read(), at: t0 + 2)
 
             let holder = CoordinatedHolder(url: directory.appendingPathComponent(".topo/mirror.json"))
-            holder.take()
+            watch.holdNextWrite(with: holder)
             let sync = Task { try await mirror.sync(at: t0 + 3) }
             #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
             sync.cancel()
@@ -1017,7 +1015,7 @@ import TopoCoreTesting
     /// killed. The mirror has synced before, so only the write of the baseline is held.
     private func stoppedSync(_ mirror: VaultMirror, _ watch: CoordinationWatch, in directory: URL, at now: Date) async throws {
         let holder = CoordinatedHolder(url: directory.appendingPathComponent(".topo/mirror.json"))
-        holder.take()
+        watch.holdNextWrite(with: holder)
         let sync = Task { try await mirror.sync(at: now) }
         #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
         sync.cancel()
@@ -1390,10 +1388,21 @@ actor InterruptedQueryDatabase: ForwardingDatabase {
 final class CoordinationWatch: @unchecked Sendable {
     private let lock = NSLock()
     private var writes: [(path: String, at: ContinuousClock.Instant)] = []
+    private var coming: CoordinatedHolder?
+
+    /// Has `holder` take its file as a write of it is about to be asked for, so that the reads of
+    /// it a pass makes earlier go through and the write waits.
+    func holdNextWrite(with holder: CoordinatedHolder) { lock.withLock { coming = holder } }
 
     var asking: @Sendable (URL, Bool) -> Void {
         { [self] url, reading in
             guard !reading else { return }
+            let holder: CoordinatedHolder? = lock.withLock {
+                guard let next = coming, next.url.standardizedFileURL.path == url.standardizedFileURL.path else { return nil }
+                coming = nil
+                return next
+            }
+            holder?.take()
             let now = ContinuousClock.now
             lock.withLock { writes.append((url.standardizedFileURL.path, now)) }
         }
@@ -1401,9 +1410,9 @@ final class CoordinationWatch: @unchecked Sendable {
 
     func parked(behind holder: CoordinatedHolder) async -> Bool {
         let held = holder.url.standardizedFileURL.path
-        guard let taken = holder.takenAt else { return false }
         return await eventually {
-            self.lock.withLock {
+            guard let taken = holder.takenAt else { return false }
+            return self.lock.withLock {
                 self.writes.contains { $0.at >= taken && ($0.path == held || $0.path.hasPrefix(held + "/")) }
             }
         }
