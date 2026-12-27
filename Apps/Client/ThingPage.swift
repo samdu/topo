@@ -275,7 +275,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             try? await Task.sleep(for: .seconds(1))
             guard let self else { return }
             handing = nil
-            hand(thing.files[Thing.data])
+            // A save kept since, or a change handed since, is newer to the page than this.
+            let stands = thing.files[Thing.data]
+            guard refused == .some(stands) else { return }
+            hand(stands)
         }
     }
 

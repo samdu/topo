@@ -118,6 +118,11 @@ final class Memory {
     private var carrying: Task<Void, Never>?
 
     private struct Keep {
+        /// Which it is: a write that lands is told by this whether its save is still the one
+        /// waiting, since a login that ended let go of it and the next may have one of its own. The
+        /// login's epoch moves before a sign-out has let go of anything, and a save written then
+        /// is still in the file.
+        let id = UUID()
         /// What the file must still hold: the text the first of these saves was made from.
         var base: String?
         /// The newest save.
@@ -221,6 +226,7 @@ final class Memory {
         self.now = now
         self.login = login
         home = readHome()
+        login.onEnd { [weak self] in self?.letGoOfThings() }
     }
 
     /// The app's memory: the folder Files shows or the one the person picked, over the same
@@ -464,7 +470,6 @@ final class Memory {
     /// Each save is written only while its file still holds what the page had read: an edit that
     /// landed meanwhile, the mind's or another device's, stands, and the page is handed it.
     private func drainKeeps(settled: Bool) async {
-        let epoch = login.epoch
         var waiting: Set<VaultPath> = []
         while let (path, keep) = keeps.first(where: { !waiting.contains($0.key) }) {
             // A folder being carried, or one that cannot be reached, takes nothing: the pass that
@@ -475,7 +480,7 @@ final class Memory {
             let scope = home.scope
             let outcome = try? await vault(at: home.folder ?? localDirectory).replace(path, expecting: keep.base, with: keep.text)
             if scoped { scope?.stopAccessingSecurityScopedResource() }
-            guard epoch.isCurrent, var now = keeps[path] else { return }
+            guard var now = keeps[path], now.id == keep.id else { return }
             switch outcome {
             case .written:
                 landed += 1
@@ -511,12 +516,11 @@ final class Memory {
     }
 
     /// Lets go of the Things and of what their pages are waiting to hear, and answers the write
-    /// that was out, which has been told to stop.
+    /// that was out, which has been told to stop and which the next login's first save waits for.
     @discardableResult
     private func letGoOfThings() -> Task<Void, Never>? {
         let out = keeping
         out?.cancel()
-        keeping = nil
         things = []
         let answers = keeps.values.flatMap(\.answers)
         keeps = [:]

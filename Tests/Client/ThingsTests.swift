@@ -96,9 +96,9 @@ final class ThingsTests: XCTestCase {
     // MARK: Keeping
 
     private func memory(_ directory: URL, signedIn: @escaping @Sendable () -> Bool = { true },
-                        ensureZone: @escaping @Sendable () async throws -> Void = {}) -> Memory {
+                        ensureZone: @escaping @Sendable () async throws -> Void = {}, login: LoginLife? = nil) -> Memory {
         Memory(directory: directory, store: MemoryStore(database: InMemoryRecordDatabase()), device: DeviceID("phone"),
-               isSignedIn: signedIn, ensureZone: ensureZone, login: LoginLife())
+               isSignedIn: signedIn, ensureZone: ensureZone, login: login ?? LoginLife())
     }
 
     private func folder(_ files: [String: String]) throws -> URL {
@@ -277,6 +277,46 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(memory.things, [])
     }
 
+    /// A sign-out moves the login's epoch and then waits for the turn it stops. A save written in
+    /// that wait is in the file and says so, and the one after it is made from it.
+    func testASaveWrittenWhileASignOutWaitsIsKept() async throws {
+        let vault = try folder(["things/a/index.html": "<p>"])
+        let login = LoginLife()
+        let memory = memory(vault, login: login)
+        await memory.sync()
+        let answered = expectation(description: "the first is answered")
+        var first: Memory.Kept?
+        memory.keep("[1]", over: nil, for: "a") { first = $0; answered.fulfill() }
+        await Task.yield()
+        login.moveEpoch()
+        await fulfillment(of: [answered], timeout: 30)
+        XCTAssertEqual(first, .kept)
+        let second = await keep("[1,2]", over: "[1]", in: memory)
+        XCTAssertEqual(second, .kept)
+        XCTAssertEqual(data(in: vault), "[1,2]")
+    }
+
+    /// A login's end lets go of the Things before any cue finds it gone, so the next login's
+    /// saves are its own.
+    func testALoginsEndLetsGoOfTheThingsAndTheirSaves() async throws {
+        let vault = try folder(["things/a/index.html": "<p>"])
+        let login = LoginLife()
+        let memory = memory(vault, login: login)
+        await memory.sync()
+        var answers: [Memory.Kept] = []
+        memory.keep("[1]", over: nil, for: "a") { answers.append($0) }
+        login.end()
+        XCTAssertEqual(answers, [.gone])
+        XCTAssertEqual(memory.things, [])
+        login.began()
+        await memory.sync()
+        let stood = data(in: vault)
+        let next = await keep("[2]", over: stood, in: memory)
+        XCTAssertEqual(next, .kept)
+        XCTAssertEqual(data(in: vault), "[2]")
+        XCTAssertEqual(answers, [.gone], "answered once")
+    }
+
     /// A login found gone, with no sign-out made here, takes the Things as it takes the folder.
     func testALoginFoundGoneLeavesNoThing() async throws {
         let vault = try folder(["things/a/index.html": "<p>"])
@@ -421,6 +461,29 @@ final class ThingsTests: XCTestCase {
         XCTAssertLessThan(saves, 8)
         let kept = try await run("return window.kept", in: web)
         XCTAssertEqual(kept, "kept")
+    }
+
+    /// The hand that waits its second is dropped once the page has had a save kept: what it would
+    /// bring is older than what the page has.
+    func testAHandThatWaitedIsNotMadeOverASaveKeptSince() async throws {
+        let host = ThingHost(try thing(["index.html": "<p>", "data.json": "[0]"]))
+        var saves = 0
+        host.keep = { _, _, answer in
+            saves += 1
+            answer(saves < 3 ? .stands("[9]") : .kept)
+        }
+        let web = try await opened(host)
+        let handed = try await run("""
+        let handed = 0;
+        addEventListener('topo:data', (event) => { event.detail; handed += 1; });
+        await topo.load();
+        for (const value of [[1], [2]]) { try { await topo.save(value); } catch {} }
+        await topo.save([9, 1]);
+        await new Promise(done => setTimeout(done, 1800));
+        return String(handed);
+        """, in: web)
+        XCTAssertEqual(saves, 3)
+        XCTAssertEqual(handed, "1", "the first refusal's, and not the second's")
     }
 
     /// The same change made twice, with a save of the page's own between, is a change both times.
