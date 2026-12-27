@@ -132,7 +132,7 @@ private final class Asks: @unchecked Sendable {
         configuration.folders = { asks.next() < 3 ? ["/tmp/old vault"] : ["/tmp/new vault"] }
         let brain = NativeBrain(configuration)
         var before: TurnRef?
-        for (n, folder, launches) in [(1, "/tmp/old vault", 1), (2, "/tmp/old vault", 1), (3, "/tmp/new vault", 2)] {
+        for (n, folder, launches) in [(Int64(1), "/tmp/old vault", 1), (2, "/tmp/old vault", 1), (3, "/tmp/new vault", 2)] {
             let asked = turn("phone", n, .person, "hello", parents: before.map { [$0] } ?? [])
             let reply = try await brain.answer(request(asked))
             await brain.landed(turn("mac", n, .assistant, reply.text, parents: [asked.ref]), nonce: request(asked).nonce)
