@@ -5,7 +5,7 @@ import SwiftUI
 struct ThingsView: View {
     var things: [Thing]
     @Bindable var desk: ThingsDesk
-    var keep: (_ text: String, _ slug: String) -> Void
+    var keep: (_ text: String, _ read: String?, _ slug: String) -> Bool
     var toChat: () -> Void
 
     static let shelf = "things-shelf"
@@ -67,9 +67,10 @@ struct ThingsView: View {
                                        description: Text("Topo can mend it: \(trouble)."))
                     .navigationTitle(thing.title)
             } else {
-                ThingPage(thing: thing, keep: { keep($0, slug) })
-                    // A Thing is its own page, never the last one's web view.
-                    .id(slug)
+                ThingPage(thing: thing, keep: { keep($0, $1, slug) })
+                    // A Thing is its own page, never the last one's web view, and one that has
+                    // turned from a live page to its own or back needs a web view of that kind.
+                    .id("\(slug) \(thing.address == nil)")
                     .navigationTitle(thing.title)
             }
         } else {

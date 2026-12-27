@@ -13,9 +13,9 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 
 A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any text files beside it, one level deep: the mirror carries text only. `ThingsSkill` in TopoTools tells the mind how to make one.
 
-**A page of its own** is at `topo-thing://<slug>/`, an origin no other Thing shares. `topo.load()`, `topo.save(value)` and the `topo:data` event are its whole bridge. A save is drawn from at once and written by the next pass, before that pass asks iCloud for anything; if the file changed meanwhile, the file stands and the page is handed it. A link off the page asks the person first.
+**A page of its own** is at `topo-thing://<slug>/`, an origin no other Thing shares. `topo.load()`, `topo.save(value)` and the `topo:data` event are its whole bridge. Each save carries the text the page had read, since a newer one on its way to the page has not been seen; one made from anything but what the Thing holds is refused. One that is kept is drawn from at once and written by the next pass, before that pass asks iCloud for anything; if the file changed meanwhile, the file stands. Either way the page is handed what stands. A link off the page asks the person first.
 
-**A live page** is an `https` address in a web view with a store that is not kept, so a sign-in on it lasts until Topo is closed. The main frame stays on its host.
+**A live page** is an `https` address in a web view. Every live page shares one store that is not kept (`ThingSession`), so a sign-in on one lasts until Topo is closed or the login ends. The main frame stays on its host.
 
 ## Where it goes
 

@@ -22,7 +22,7 @@ public enum ThingsSkill {
         await topo.save({items: [...]})       // keep a value; it syncs
         addEventListener('topo:data', e => draw(e.detail))   // it changed from outside the page
 
-    Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, and write it to change what the page shows, which the open page is told of at once. Read it just before you write it, and keep the shape the page expects. A dashboard over something you can reach (sessions, servers, the home) is a page that draws `data.json`, and you refresh that file when they ask.
+    Load before the first save: a save made from an older value than the one kept is refused (the promise rejects) and `topo:data` brings the page the one that stands. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, and write it to change what the page shows, which the open page is told of at once. Read it just before you write it, and keep the shape the page expects. A dashboard over something you can reach (sessions, servers, the home) is a page that draws `data.json`, and you refresh that file when they ask.
 
     **A live page:** `"url": "https://…"` in `thing.json`, and no `index.html`. It is that address itself, kept beside the chat, and needs whatever network it needs. Use it when what they want already exists as a page, a dashboard on their own network included; it stays on that host, and it is not signed in between launches.
 

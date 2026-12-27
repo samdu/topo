@@ -7,7 +7,8 @@ import WebKit
 /// its address and stays on its host.
 struct ThingPage: View {
     var thing: Thing
-    var keep: (String) -> Void
+    /// Keeps what the page saved over the text it had read, and answers whether it was kept.
+    var keep: (_ text: String, _ read: String?) -> Bool
     @State private var leaving: URL?
     @State private var failure: String?
     @State private var attempt = 0
@@ -39,7 +40,7 @@ struct ThingPage: View {
 private struct ThingWeb: UIViewRepresentable {
     var thing: Thing
     var attempt: Int
-    var keep: (String) -> Void
+    var keep: (String, String?) -> Bool
     var leave: (URL) -> Void
     var failed: (String?) -> Void
 
@@ -72,6 +73,18 @@ private struct ThingWeb: UIViewRepresentable {
     }
 }
 
+/// The browser store every live page shares, so a sign-in on one lasts from page to page until
+/// Topo is closed or the login ends.
+@MainActor
+final class ThingSession {
+    static let shared = ThingSession()
+    private(set) var store = WKWebsiteDataStore.nonPersistent()
+
+    init(login: LoginLife = .shared) {
+        login.onEnd { [weak self] in self?.store = .nonPersistent() }
+    }
+}
+
 /// What stands behind a Thing's page: its files, what it may load, where it may go and what it
 /// may keep.
 @MainActor
@@ -85,32 +98,68 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         + "frame-src 'none'; form-action 'none'; base-uri 'none'"
 
     /// `topo.load()` is what was saved, or null; `topo.save(value)` keeps a JSON value; and a
-    /// `topo:data` event on the window carries a value that changed from outside the page.
+    /// `topo:data` event on the window carries a value that changed from outside the page. `read`
+    /// is the text the page last had, by any of the three, and goes with each save: only the page
+    /// knows which version it has seen, since one on its way to it has not been. `topo:text` is
+    /// how the app hands it one.
     static let bridge = """
-    window.topo = Object.freeze({
-      load: async () => { const kept = await fetch('data.json', {cache: 'no-store'}); return kept.ok ? kept.json() : null; },
-      save: (value) => window.webkit.messageHandlers.\(handler).postMessage(JSON.stringify(value === undefined ? null : value))
-    });
+    (() => {
+      let read = null;
+      window.addEventListener('topo:text', (event) => {
+        const value = event.detail === null ? null : JSON.parse(event.detail);
+        read = event.detail;
+        window.dispatchEvent(new CustomEvent('topo:data', {detail: value}));
+      });
+      window.topo = Object.freeze({
+        load: async () => {
+          const kept = await fetch('data.json', {cache: 'no-store'});
+          const text = kept.ok ? await kept.text() : null;
+          const value = text === null ? null : JSON.parse(text);
+          read = text;
+          return value;
+        },
+        save: async (value) => {
+          const text = JSON.stringify(value === undefined ? null : value), was = read;
+          read = text;
+          try {
+            return await window.webkit.messageHandlers.\(handler).postMessage({text, read: was});
+          } catch (error) {
+            if (read === text) read = was;
+            throw error;
+          }
+        }
+      });
+    })();
     """
+
+    /// A peer connection is the one way off a page that its policy does not name.
+    static let noPeers = "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) delete window[name];"
 
     private(set) var thing: Thing
     weak var web: WKWebView?
-    var keep: (String) -> Void = { _ in }
+    var keep: (String, String?) -> Bool = { _, _ in false }
     var leave: (URL) -> Void = { _ in }
     var failed: (String?) -> Void = { _ in }
     private var attempt: Int?
 
-    init(_ thing: Thing) { self.thing = thing }
+    private let session: ThingSession
+
+    init(_ thing: Thing, session: ThingSession = .shared) {
+        self.thing = thing
+        self.session = session
+    }
 
     func configuration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
-        // Nothing a page leaves in the browser outlives it: what it keeps is in the memory.
-        configuration.websiteDataStore = .nonPersistent()
+        // Nothing a page of the memory's own leaves in the browser outlives it: what it keeps is
+        // in the memory.
+        configuration.websiteDataStore = thing.address == nil ? .nonPersistent() : session.store
         configuration.allowsInlineMediaPlayback = true
         if thing.address == nil {
             configuration.setURLSchemeHandler(self, forURLScheme: Self.scheme)
             configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.handler)
             configuration.userContentController.addUserScript(WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            configuration.userContentController.addUserScript(WKUserScript(source: Self.noPeers, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
         return configuration
     }
@@ -125,11 +174,17 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         if attempt != asked || was.source != next.source {
             attempt = asked
             if let home = Self.home(of: next) { web?.load(URLRequest(url: home)) }
-        } else if next.address == nil, let data = next.files[Thing.data], data != was.files[Thing.data], data != saved {
-            web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('topo:data', {detail: JSON.parse(text)}))",
-                                     arguments: ["text": data], in: nil, in: .page)
+        } else if next.address == nil, next.files[Thing.data] != was.files[Thing.data],
+                  next.files[Thing.data] == nil || next.files[Thing.data] != saved {
+            hand(next.files[Thing.data])
         }
         if next.files[Thing.data] != saved { saved = nil }
+    }
+
+    /// Hands the page the text its `data.json` holds, or that there is none.
+    private func hand(_ text: String?) {
+        web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('topo:text', {detail: text}))",
+                                 arguments: ["text": text ?? NSNull()], in: nil, in: .page)
     }
 
     /// What this page last saved, which it is not told of.
@@ -222,10 +277,13 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
         let origin = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, origin.protocol == Self.scheme, origin.host == thing.slug,
-              let text = message.body as? String else { return (nil, "not this Thing's page") }
+              let body = message.body as? [String: Any], let text = body["text"] as? String else { return (nil, "not this Thing's page") }
         if let refusal = Self.refusal(of: text) { return (nil, refusal) }
+        guard keep(text, body["read"] as? String) else {
+            hand(thing.files[Thing.data])
+            return (nil, "what was saved has changed since this page read it; topo:data has it as it is now")
+        }
         saved = text
-        keep(text)
         return (true, nil)
     }
 }

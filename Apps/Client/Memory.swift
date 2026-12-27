@@ -391,16 +391,23 @@ final class Memory {
         places = reading
     }
 
-    /// Keeps what a Thing's page saved. It is drawn from at once, and a pass writes it to the
-    /// Thing's `data.json` and syncs it; saves that arrive before that pass are one write.
-    func keep(_ text: String, for slug: String) {
+    /// Keeps what a Thing's page saved, when `read`, the text the page made it from (nil: nothing
+    /// was there), is still what the Thing holds, and answers whether it did. It is drawn from at
+    /// once, and a pass writes it to the Thing's `data.json` and syncs it; saves that arrive before
+    /// that pass are one write, over what the first of them was made from.
+    func keep(_ text: String, over read: String?, for slug: String) -> Bool {
         guard isSignedIn(), let at = things.firstIndex(where: { $0.slug == slug }),
-              let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.data)") else { return }
-        let base = keeps[path].map(\.base) ?? things[at].files[Thing.data]
-        guard things[at].files[Thing.data] != text else { return }
-        keeps[path] = (base, text)
+              let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.data)"),
+              things[at].files[Thing.data] == read else { return false }
+        guard text != read else { return true }
+        if let pending = keeps[path] {
+            keeps[path] = (pending.base, text)
+        } else {
+            keeps[path] = (read, text)
+        }
         things[at].files[Thing.data] = text
         Task { await sync() }
+        return true
     }
 
     /// Writes what the pages saved, each only while its file still holds what the page had read: an

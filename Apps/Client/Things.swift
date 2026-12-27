@@ -44,12 +44,6 @@ struct Thing: Identifiable, Equatable, Sendable {
             .sorted { ($0.title.lowercased(), $0.slug) < ($1.title.lowercased(), $1.slug) }
     }
 
-    private struct About: Decodable {
-        var title: String?
-        var symbol: String?
-        var url: String?
-    }
-
     private static func make(_ slug: String, _ files: [String: String]) -> Thing {
         var thing = Thing(slug: slug, title: slug, symbol: "square.dashed", files: files)
         guard isSlug(slug) else {
@@ -57,14 +51,15 @@ struct Thing: Identifiable, Equatable, Sendable {
             return thing
         }
         if let text = files[about] {
-            guard let read = try? JSONDecoder().decode(About.self, from: Data(text.utf8)) else {
-                thing.trouble = "\(about) is not an object of text fields"
+            guard let read = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+                thing.trouble = "\(about) is not a JSON object"
                 return thing
             }
-            if let title = read.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { thing.title = title }
-            if let symbol = read.symbol, !symbol.isEmpty { thing.symbol = symbol }
-            if let url = read.url {
-                guard let address = URL(string: url), address.scheme?.lowercased() == "https", address.host() != nil else {
+            // A title or a symbol that is not text costs the Thing its name or its mark and no more.
+            if let title = (read["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { thing.title = title }
+            if let symbol = read["symbol"] as? String, !symbol.isEmpty { thing.symbol = symbol }
+            if let url = read["url"], !(url is NSNull) {
+                guard let address = (url as? String).flatMap({ URL(string: $0) }), address.scheme?.lowercased() == "https", address.host() != nil else {
                     thing.trouble = "the url in \(about) is not an https address"
                     return thing
                 }
