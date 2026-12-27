@@ -460,8 +460,11 @@ final class ThingsTests: XCTestCase {
         XCTAssertFalse(heard.isOn, "the page reached the network")
 
         web.configuration.userContentController.removeAllContentRuleLists()
-        _ = try await run(reach, in: web)
-        for _ in 0..<100 where !heard.isOn { try await Task.sleep(for: .milliseconds(100)) }
+        // Asked for until it is heard: the list goes in the page's own process, in its own time.
+        for _ in 0..<20 where !heard.isOn {
+            _ = try await run(reach, in: web)
+            try await Task.sleep(for: .milliseconds(500))
+        }
         XCTAssertTrue(heard.isOn, "with no wall the listener hears it, or this test shows nothing")
     }
 
