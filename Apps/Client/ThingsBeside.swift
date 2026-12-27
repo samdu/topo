@@ -87,7 +87,7 @@ struct ThingsBeside<Chat: View>: View {
 
     private func things(both: Bool) -> ThingsView {
         ThingsView(things: memory.things, desk: desk,
-                   keep: { text, read, slug in memory.keep(text, over: read, for: slug) },
+                   keep: { memory.keep($0, over: $1, for: $2, answer: $3) },
                    toChat: { desk.toChat(both: both) })
     }
 

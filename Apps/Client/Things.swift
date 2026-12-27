@@ -34,13 +34,24 @@ struct Thing: Identifiable, Equatable, Sendable {
         name.wholeMatch(of: /[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?/) != nil
     }
 
-    /// The Things among the vault's files under `things/`, by title.
-    static func read(_ texts: [VaultPath: String]) -> [Thing] {
+    /// The Things among the vault's files under `things/`, by title. `unreadable` is what is there
+    /// and cannot be read, which is not the same as a file the Thing has not got.
+    static func read(_ texts: [VaultPath: String], unreadable: Set<VaultPath> = []) -> [Thing] {
         var folders: [String: [String: String]] = [:]
         for (path, text) in texts where path.components.count == 3 && path.components[0] == folder {
             folders[path.components[1], default: [:]][path.components[2]] = text
         }
-        return folders.map { make($0.key, $0.value) }
+        var away: Set<String> = []
+        for path in unreadable where path.components.count == 3 && path.components[0] == folder && texts[path] == nil
+            && [page, about].contains(path.components[2]) {
+            folders[path.components[1], default: [:]][path.components[2]] = nil
+            away.insert(path.components[1])
+        }
+        return folders.map { slug, files in
+            var thing = make(slug, files)
+            if away.contains(slug), isSlug(slug) { thing.trouble = "some of its files are not on this device yet" }
+            return thing
+        }
             .sorted { ($0.title.lowercased(), $0.slug) < ($1.title.lowercased(), $1.slug) }
     }
 

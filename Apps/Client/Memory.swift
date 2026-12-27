@@ -109,9 +109,34 @@ final class Memory {
     /// The Things under `things/` (`docs/things.md`), read on both sides of each sync, so a pass
     /// iCloud does not answer still draws what this phone holds.
     private(set) var things: [Thing] = []
-    /// What a Thing's page asked to keep and no pass has written yet, by its `data.json`: the text,
-    /// and the text the page had read, which is what the file must still hold.
-    private var keeps: [VaultPath: (base: String?, text: String)] = [:]
+    /// What the Things' pages saved and the folder does not hold yet, by its `data.json`.
+    private var keeps: [VaultPath: Keep] = [:]
+    /// The write of them in flight, one at a time, and how many have landed.
+    private var keeping: Task<Void, Never>?
+    private var landed = 0
+    /// The sync that carries them to the store, when one is on its way.
+    private var carrying: Task<Void, Never>?
+    /// Advanced when the Things are let go of, so a write that was out then answers nobody.
+    private var held = 0
+
+    private struct Keep {
+        /// What the file must still hold: the text the first of these saves was made from.
+        var base: String?
+        /// The newest save.
+        var text: String
+        /// Who is waiting to hear, in the order they saved.
+        var answers: [(Kept) -> Void]
+    }
+
+    /// What became of a page's save.
+    enum Kept: Equatable {
+        /// It is in the file.
+        case kept
+        /// It was made from something older than what is there, which is this (nil: nothing).
+        case stands(String?)
+        /// There is no such Thing here any more.
+        case gone
+    }
 
     /// What the last sync did, for the diagnostics screen.
     private(set) var lastReport: VaultMirror.Report?
@@ -304,7 +329,7 @@ final class Memory {
         do {
             let mirror = vault(at: folder)
             // Before the store is asked for anything: a Thing works with no network.
-            await writeKeeps(through: mirror, generation: mine)
+            await writeKeeps()
             await readThings(from: mirror, generation: mine)
             if !zoneReady {
                 try await ensureZone()
@@ -331,6 +356,7 @@ final class Memory {
             // from one process. The grant, where there is one, is the pass's and still held.
             await readLook(from: mirror, generation: mine)
             await readPlaces(from: mirror, generation: mine)
+            await writeKeeps(settled: true)
             await readThings(from: mirror, generation: mine)
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
@@ -392,56 +418,129 @@ final class Memory {
     }
 
     /// Keeps what a Thing's page saved, when `read`, the text the page made it from (nil: nothing
-    /// was there), is still what the Thing holds, and answers whether it did. It is drawn from at
-    /// once, and a pass writes it to the Thing's `data.json` and syncs it; saves that arrive before
-    /// that pass are one write, over what the first of them was made from.
-    func keep(_ text: String, over read: String?, for slug: String) -> Bool {
+    /// was there), is still what the Thing holds. It is drawn from at once and written at once,
+    /// whatever a pass is waiting on, and `answer` is called when it is in the file or never will
+    /// be: a save the folder cannot take yet waits for the next pass.
+    func keep(_ text: String, over read: String?, for slug: String, answer: @escaping (Kept) -> Void) {
         guard isSignedIn(), let at = things.firstIndex(where: { $0.slug == slug }),
-              let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.data)"),
-              things[at].files[Thing.data] == read else { return false }
-        guard text != read else { return true }
-        if let pending = keeps[path] {
-            keeps[path] = (pending.base, text)
+              let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.data)") else { return answer(.gone) }
+        let holds = things[at].files[Thing.data]
+        guard holds == read else { return answer(.stands(holds)) }
+        if var pending = keeps[path] {
+            pending.text = text
+            pending.answers.append(answer)
+            keeps[path] = pending
+        } else if text == read {
+            return answer(.kept)
         } else {
-            keeps[path] = (read, text)
+            keeps[path] = Keep(base: read, text: text, answers: [answer])
         }
         things[at].files[Thing.data] = text
-        Task { await sync() }
-        return true
+        Task {
+            await writeKeeps()
+            carryKeeps()
+        }
     }
 
-    /// Writes what the pages saved, each only while its file still holds what the page had read: an
-    /// edit that landed meanwhile, the mind's or another device's, stands, and the page is handed it.
-    private func writeKeeps(through mirror: VaultMirror, generation mine: Int) async {
-        for (path, keep) in keeps {
-            do {
-                let outcome = try await mirror.replace(path, expecting: keep.base, with: keep.text)
-                guard mine == generation else { return }
-                if outcome != .written { TopoLog(.tools).notice("a Thing's save was not written: \(outcome == .changed(nil) ? "its file is gone" : "its file changed")") }
-                // One the page saved again during the write stands, over what this wrote.
-                if let now = keeps[path], now.text != keep.text {
-                    keeps[path] = (outcome == .written ? keep.text : now.base, now.text)
-                } else {
-                    keeps[path] = nil
-                }
-            } catch {
-                // Kept for the next pass.
-                return
+    /// Writes what the pages saved, once any write in flight is done. `settled` is after a sync
+    /// that reached its end, when a file that is not there is one somebody took away; before one
+    /// it may be a home the memory has only just moved to.
+    private func writeKeeps(settled: Bool = false) async {
+        while let keeping { await keeping.value }
+        guard !keeps.isEmpty else { return }
+        let task = Task { await drainKeeps(settled: settled) }
+        keeping = task
+        await task.value
+    }
+
+    /// Each save is written only while its file still holds what the page had read: an edit that
+    /// landed meanwhile, the mind's or another device's, stands, and the page is handed it.
+    private func drainKeeps(settled: Bool) async {
+        let mine = held
+        defer { if mine == held { keeping = nil } }
+        var waiting: Set<VaultPath> = []
+        while let (path, keep) = keeps.first(where: { !waiting.contains($0.key) }) {
+            // A folder being carried, or one that cannot be reached, takes nothing: the pass that
+            // follows either writes these.
+            guard !paused, isSignedIn() else { return }
+            if case .lost = home { return }
+            let scoped = home.scope?.startAccessingSecurityScopedResource() == true
+            let scope = home.scope
+            let outcome = try? await vault(at: home.folder ?? localDirectory).replace(path, expecting: keep.base, with: keep.text)
+            if scoped { scope?.stopAccessingSecurityScopedResource() }
+            guard mine == held, var now = keeps[path] else { return }
+            switch outcome {
+            case .written:
+                landed += 1
+                let heard = now.answers.prefix(keep.answers.count)
+                now.answers.removeFirst(heard.count)
+                now.base = keep.text
+                // One saved during the write stands, over what this wrote.
+                keeps[path] = now.answers.isEmpty ? nil : now
+                for answer in heard { answer(.kept) }
+            case .changed(let current) where current != nil || settled:
+                landed += 1
+                keeps[path] = nil
+                if let at = things.firstIndex(where: { path.components[1] == $0.slug }) { things[at].files[Thing.data] = current }
+                TopoLog(.tools).notice("a Thing's save was not written: its file \(current == nil ? "is gone" : "changed")")
+                for answer in now.answers { answer(.stands(current)) }
+            default:
+                waiting.insert(path)
             }
         }
     }
 
-    /// The Things the vault holds, read as the look is, by no pass that has been superseded. A
-    /// read that fails leaves the ones already drawn.
-    private func readThings(from mirror: VaultMirror, generation mine: Int) async {
-        guard let folder = VaultPath(Thing.folder), let texts = try? await mirror.texts(under: folder),
-              mine == generation else { return }
-        var read = Thing.read(texts)
-        // A save made while this read was out is newer than what it read.
-        for at in read.indices {
-            guard let path = VaultPath("\(Thing.folder)/\(read[at].slug)/\(Thing.data)"), let keep = keeps[path] else { continue }
-            read[at].files[Thing.data] = keep.text
+    /// Syncs once for however many saves a moment brings, and only when no pass is running: a pass
+    /// asked for during one is run before anybody waiting on that one is let go, so a page that
+    /// keeps saving would hold up a turn.
+    private func carryKeeps() {
+        guard carrying == nil else { return }
+        carrying = Task {
+            try? await Task.sleep(for: .seconds(1))
+            while let running { await running.value }
+            carrying = nil
+            await sync()
         }
+    }
+
+    /// Lets go of the Things and of what their pages are waiting to hear, and answers the write
+    /// that was out, which has been told to stop.
+    @discardableResult
+    private func letGoOfThings() -> Task<Void, Never>? {
+        let out = keeping
+        out?.cancel()
+        keeping = nil
+        held += 1
+        things = []
+        let answers = keeps.values.flatMap(\.answers)
+        keeps = [:]
+        for answer in answers { answer(.gone) }
+        return out
+    }
+
+    /// The Things the vault holds, read as the look is, by no pass that has been superseded. A
+    /// read that fails leaves the ones already drawn, and a file that is there and cannot be read,
+    /// one iCloud Drive has taken off this device, leaves what was read of it before.
+    private func readThings(from mirror: VaultMirror, generation mine: Int) async {
+        guard let folder = VaultPath(Thing.folder) else { return }
+        var texts: [VaultPath: String], unreadable: Set<VaultPath>, before: Int
+        repeat {
+            // A save that landed while this read was out is newer than what it read.
+            before = landed
+            guard let read = try? await mirror.texts(under: folder), mine == generation else { return }
+            (texts, unreadable) = read
+        } while before != landed
+        for thing in things {
+            for (name, text) in thing.files {
+                guard let path = VaultPath("\(Thing.folder)/\(thing.slug)/\(name)"), unreadable.contains(path) else { continue }
+                texts[path] = text
+            }
+        }
+        // And one still on its way is newer than both.
+        for (path, keep) in keeps where texts.keys.contains(where: { $0.components.starts(with: path.components.dropLast()) }) {
+            texts[path] = keep.text
+        }
+        let read = Thing.read(texts, unreadable: unreadable)
         if read != things { things = read }
     }
 
@@ -498,8 +597,7 @@ final class Memory {
         look = Look()
         lookReading = LookDocument.Reading(look: Look())
         places = PlacesDocument.Reading()
-        things = []
-        keeps = [:]
+        let saving = letGoOfThings()
         dropPresenter()
         // After the pass in flight has stopped, never during it: a folder taken away mid-write
         // is one a half-finished pass puts back. And only while this is still the newest thing
@@ -512,6 +610,7 @@ final class Memory {
         // let through in the middle of it would make the folder this is still deleting.
         stopping = Task { @MainActor [weak self] in
             _ = await winding?.value
+            await saving?.value
             await self?.awaitMove()
             guard let self, self.generation == generation else { return }
             await self.removeFolder()
@@ -526,6 +625,8 @@ final class Memory {
         // app's own container.
         try? bookmarks.clear()
         home = .local
+        // A login found gone rather than ended here has let go of nothing yet.
+        await letGoOfThings()?.value
         do {
             try await VaultMirror.removeFolder(at: localDirectory)
             lastError = nil
@@ -722,6 +823,8 @@ final class Memory {
         queued = false
         await running?.value
         await stopping?.value
+        // And so is a page's save: one after it waits for the folder to have moved.
+        await keeping?.value
         // The presenter names the folder it was made for, and this process is about to hold a
         // coordinated write over that folder from a queue of the migration's own.
         dropPresenter()

@@ -102,7 +102,7 @@ import TopoCoreTesting
     @Test func theTextsUnderAFolderAreItsOwnAndNoLinks() async throws {
         try await inTemporaryDirectory { directory in
             let mirror = VaultMirror(directory: directory, store: store, device: phone)
-            #expect(try await mirror.texts(under: VaultPath("things")!) == [:])
+            #expect(try await mirror.texts(under: VaultPath("things")!).files == [:])
             try write("out", to: "note.md", in: directory)
             for (name, text) in [("things/a/index.html", "in"), ("things/a/.hidden", "no")] {
                 let url = directory.appendingPathComponent(name)
@@ -111,7 +111,10 @@ import TopoCoreTesting
             }
             try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("things/a/link.md"),
                                                        withDestinationURL: directory.appendingPathComponent("note.md"))
-            #expect(try await mirror.texts(under: VaultPath("things")!) == [VaultPath("things/a/index.html")!: "in"])
+            try Data([0xFF, 0xFE, 0xFD]).write(to: directory.appendingPathComponent("things/a/blob"))
+            let read = try await mirror.texts(under: VaultPath("things")!)
+            #expect(read.files == [VaultPath("things/a/index.html")!: "in"])
+            #expect(read.unreadable.contains(VaultPath("things/a/blob")!), "what is there and cannot be read is no absence")
         }
     }
 
@@ -120,6 +123,10 @@ import TopoCoreTesting
         try await inTemporaryDirectory { directory in
             let mirror = VaultMirror(directory: directory, store: store, device: phone)
             let path = VaultPath("things/a/data.json")!
+            let nowhere = try await mirror.replace(path, expecting: nil, with: "1")
+            #expect(nowhere == .changed(nil), "a folder that has gone is not made again")
+            #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("things").path))
+            try FileManager.default.createDirectory(at: directory.appendingPathComponent("things/a"), withIntermediateDirectories: true)
             let made = try await mirror.replace(path, expecting: nil, with: "1")
             #expect(made == .written)
             let blind = try await mirror.replace(path, expecting: nil, with: "2")

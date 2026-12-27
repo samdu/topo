@@ -6,16 +6,19 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 
 - A page of the memory's own reaches no network: its scheme serves that Thing's files alone, its policy names no other source, and the navigation delegate refuses every address but its own.
 - A page writes one file, its own `data.json`, and never over text it had not read.
-- The folder is read and written only by a pass of `Memory`'s, through `VaultMirror`; a page is served from the snapshot the pass left.
+- The folder is read and written only by `Memory`, through `VaultMirror`; a page is served from the snapshot it holds.
+- `topo.save` is done only when the save is in the file.
 - `thing` is not on `RemoteCallRunner.allowed`.
 
 ## What one is
 
 A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any text files beside it, one level deep: the mirror carries text only. `ThingsSkill` in TopoTools tells the mind how to make one.
 
-**A page of its own** is at `topo-thing://<slug>/`, an origin no other Thing shares. `topo.load()`, `topo.save(value)` and the `topo:data` event are its whole bridge. Each save carries the text the page had read, since a newer one on its way to the page has not been seen; one made from anything but what the Thing holds is refused. One that is kept is drawn from at once and written by the next pass, before that pass asks iCloud for anything; if the file changed meanwhile, the file stands. Either way the page is handed what stands. A link off the page asks the person first.
+**A page of its own** is at `topo-thing://<slug>/`, an origin no other Thing shares. `topo.load()`, `topo.save(value)` and the `topo:data` event are its whole bridge. Each save carries the text the page had read, since a newer one on its way to the page has not been seen, and one made from anything but what the Thing holds is refused. One that is taken is drawn from at once and written at once (`Memory.keep`), whatever a pass is waiting on; `topo.save` is done when it is in the file. A save the folder cannot take yet, one being moved or out of reach, waits for the pass that finds it can. If the file changed meanwhile, the file stands, the save is refused and the page is handed what stands. A page has seen a change when it has looked at the event's `detail`; one that does not is loaded again.
 
-**A live page** is an `https` address in a web view. Every live page shares one store that is not kept (`ThingSession`), so a sign-in on one lasts until Topo is closed or the login ends. The main frame stays on its host.
+Its content policy names no source but its own address. Two ways off a page are not the policy's to refuse: a connection made ahead of a request, which a rule list blocks (`ThingHost.wall`), and a peer connection, whose constructor is taken away. A page is not opened until the rule list is on. A link off the page asks the person first.
+
+**A live page** is an `https` address in a web view. Every live page shares one store that is not kept (`ThingSession`), so a sign-in on one lasts until Topo is closed or the login ends. The main frame stays on its host. An address that only sends on to another host says so in place of a blank page.
 
 ## Where it goes
 
