@@ -440,9 +440,12 @@ final class ThingsTests: XCTestCase {
         let host = ThingHost(try thing(["index.html": "<script>topo.save({n: 1})</script>", "data.json": "[0]"]))
         var saves = 0
         host.keep = { _, _, answer in saves += 1; answer(.stands("[0]")) }
-        _ = try await opened(host)
+        // Held here, since the host does not keep it.
+        let web = try await opened(host)
         try await Task.sleep(for: .seconds(3))
         XCTAssertEqual(saves, 2)
+        let still = try await run("return document.readyState", in: web)
+        XCTAssertEqual(still, "complete")
     }
 
     /// A sign-in on a live page is there when it is opened again and on the next one, and goes with
