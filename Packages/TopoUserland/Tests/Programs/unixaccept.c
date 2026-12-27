@@ -2,11 +2,12 @@
 // bytes and read them back, printed as one line for GuestUnixSocketTests
 // (patches/ish/0021-unix-accept-peer-lock.patch): first with an accept that
 // blocks, then with a listener that does not, waited on with ppoll as an event
-// loop does. Before them, two datagram sockets, one connecting to the other
+// loop does, then with a queue shorter than the clients and nothing accepting
+// until it is full. Before them, two datagram sockets, one connecting to the other
 // twice, which reads the four bytes sent and nothing ahead of them. After them, a
 // server and its client that share one table of descriptors, as two threads do,
 // each closing its end while the other opens one, and last a socket closed under
-// another thread's connect. Each round has twenty seconds:
+// another thread's connect. Each round has twenty seconds, the last sixty:
 // an accept that holds the lock its connector needs, or a close needs, leaves
 // both parked, and every client after them. A client that reads back other bytes
 // than it sent was given the kernel's own. Every other client asks for a send
@@ -87,15 +88,21 @@ static void call(void) {
     leave(0);
 }
 
-static int round(int flags) {
-    name.path[12] = flags ? '2' : '1';
+// A queue shorter than the clients is full before anything accepts: a connect
+// that waited for room there, holding the lock accept needs, would park both.
+// The host's refuses at once instead (macOS 27.3; not measured on a phone).
+static int round(int flags, L queue) {
+    name.path[12] = queue < CLIENTS ? '5' : flags ? '2' : '1';
     L listener = sc(SOCKET, AF_UNIX, SOCK_STREAM | flags, 0, 0, 0);
-    if (listener < 0 || sc(BIND, listener, (L)&name, sizeof name, 0, 0) < 0 || sc(LISTEN, listener, 16, 0, 0, 0) < 0) {
+    if (listener < 0 || sc(BIND, listener, (L)&name, sizeof name, 0, 0) < 0 || sc(LISTEN, listener, queue, 0, 0, 0) < 0) {
         put("no listener\n");
         leave(2);
     }
     L server = fork();
-    if (server == 0) serve(listener);
+    if (server == 0) {
+        if (queue < CLIENTS) nap(300000000);
+        serve(listener);
+    }
     L clients[CLIENTS];
     for (int i = 0; i < CLIENTS; i++) {
         clients[i] = fork();
@@ -219,9 +226,11 @@ void _start(void) {
     put("datagram: ");
     int bad = datagrams();
     put(", blocking: ");
-    bad |= round(0);
+    bad |= round(0, 16);
     put(", polled: ");
-    bad |= round(SOCK_NONBLOCK);
+    bad |= round(SOCK_NONBLOCK, 16);
+    put(", full: ");
+    bad |= round(0, 4);
     put(", shared: ");
     bad |= shared();
     put(", closing: ");
