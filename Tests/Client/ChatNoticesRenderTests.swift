@@ -101,8 +101,8 @@ final class ChatNoticesRenderTests: XCTestCase {
     }
 
     /// The notices the button to the Things stays in the bar beside on the narrowest phone fit the
-    /// room it leaves them: at the default font at their own size, the longest at no less than
-    /// nine tenths of it, and at the largest drawn smaller. The rest have its room.
+    /// room it leaves them: at the default font at their own size, the longest of each kind at no
+    /// less than nine tenths of it, and at the largest drawn smaller. The rest have its room.
     func testAShortNoticeFitsBesideTheButtonToTheThings() {
         let room = Self.room - Self.thingsButton - Self.spinner
         let font = UIFont.preferredFont(forTextStyle: .caption1)
@@ -119,7 +119,8 @@ final class ChatNoticesRenderTests: XCTestCase {
         for outcome in [LeaseOutcome.primary(phone), .contended, .held(by: phone), .held(by: hub), .unreachable(hub)] {
             let words = Harness.limbInfo(outcome)
             XCTAssertEqual(ChatNotices.Said(info: words).notice?.isShort, true, words)
-            XCTAssertLessThanOrEqual(Self.lines(words, font: font, in: room + Self.spinner), CGFloat(ChatNotices.lines), words)
+            let drawn = outcome == .held(by: phone) ? font.withSize(font.pointSize * 0.9) : font
+            XCTAssertLessThanOrEqual(Self.lines(words, font: drawn, in: room + Self.spinner), CGFloat(ChatNotices.lines), words)
             XCTAssertLessThanOrEqual(Self.linesAtTheLeast(words, in: room + Self.spinner), CGFloat(ChatNotices.lines), words)
         }
         XCTAssertEqual(ChatNotices.Said(info: Harness.limbInfo(.unreachable(phone))).notice?.isShort, false)

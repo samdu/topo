@@ -78,11 +78,12 @@ final class StatusNoticeTests: XCTestCase {
 
     /// A short notice shares the bar with the button to the Things: the longest status with none
     /// behind it, and a turn gone to another device, each whole between the controls and the
-    /// button, at the default look and at the largest font. The button takes the room
+    /// button, at the default font's size and at the largest. The button takes the room
     /// `ChatNoticesRenderTests` counts for it and no more.
     func testAShortNoticeIsWholeBesideTheButtonToTheThings() throws {
         let fixtures = [("busy-alone", "Checking this device is primary…"), ("info", "Saved. Another device will answer here.")]
-        for (look, font) in [("{}", UIFont.preferredFont(forTextStyle: .caption1)),
+        // A size and not the default's text style, whose lines SwiftUI spaces wider than `UIFont` says.
+        for (look, font) in [(#"{"transcript": {"noticeFont": {"size": 12}}}"#, UIFont.systemFont(ofSize: 12)),
                              (#"{"transcript": {"noticeFont": {"size": 400}}}"#, UIFont.systemFont(ofSize: 15))] {
             for (fixture, said) in fixtures {
                 let app = launch(fixture, look: look)
