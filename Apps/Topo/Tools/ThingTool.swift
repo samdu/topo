@@ -12,6 +12,12 @@ struct ThingTool: Tool {
     /// Where Topo stands: a push or a turn behind the lock runs this with nothing on the screen.
     var state: @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState }
 
+    /// How long a hub's `show` waits for a Thing iCloud Drive has not brought yet, and how often it
+    /// looks. A hub whose vault is in iCloud Drive says `--arriving`, since it has just seen the Thing
+    /// on its side; any other name that is not here is answered at once.
+    var arrival: (bound: Duration, every: Duration) = (.seconds(15), .seconds(1))
+    static let arriving = "--arriving"
+
     let name = "thing"
     let summary = "the Things you made for the person: list them, or open one beside the chat"
     let usage = """
@@ -31,8 +37,18 @@ struct ThingTool: Tool {
             guard !Task.isCancelled else { return PhoneTool.late }
             await desk.show(nil)
             return .ok(await onScreen() ? "the shelf is open\n" : "the shelf \(Self.later)\n")
-        case ("show", 2):
-            let all = await things()
+        case ("show", 2), ("show", 3) where arguments.last == Self.arriving:
+            var all = await things()
+            if arguments.count == 3 {
+                let end = ContinuousClock.now + arrival.bound
+                while all.first(where: { $0.slug == arguments[1] }).map({ $0.trouble != nil }) ?? true, ContinuousClock.now < end {
+                    guard (try? await Task.sleep(for: arrival.every)) != nil else { return PhoneTool.late }
+                    all = await things()
+                }
+                if !all.contains(where: { $0.slug == arguments[1] }) {
+                    return .failed("topo: \(arguments[1]) has not reached the phone yet: iCloud Drive brings it when it brings it, so show it again in a while\n")
+                }
+            }
             guard let thing = all.first(where: { $0.slug == arguments[1] }) else {
                 return .failed("topo: there is no Thing named \(arguments[1]) in memory/things (\(all.isEmpty ? "there are none" : "there are: " + all.map(\.slug).joined(separator: ", ")))\n")
             }

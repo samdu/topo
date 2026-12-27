@@ -71,7 +71,7 @@ enum HubTools {
 
     A call to a device waits up to a minute for it. The phone answers at once while Topo is open on it, and otherwise when the system wakes it; a call nothing claimed is cancelled and never runs late, and `topo` says so. Tell the person plainly when the phone did not answer.
 
-    The person's memory is the folder `\(memory)`: their notes and yours, text files that this Mac keeps in step with their phone's copy. The memory directory Claude Code keeps for you is another place, which no other device sees. Read it when what they ask leans on something you were told before, and write there what should last, since it is what you have on every device. `topo thing list` brings it up to date now.
+    The person's memory is the folder `\(memory)`: their notes and yours, text files that their phone has too. The memory directory Claude Code keeps for you is another place, which no other device sees. Read it when what they ask leans on something you were told before, and write there what should last, since it is what you have on every device. `topo thing list` brings it up to date now, except where it is a link into iCloud Drive, which carries changes in its own time.
     """ }
 
     /// Writes the command, its skill and this launch's address and token.
@@ -130,7 +130,8 @@ struct HubThingTool: Tool {
             }
             if let trouble = thing.trouble { return .failed("topo: \(thing.slug) cannot be shown: \(trouble)\n") }
         }
-        return await phone(["thing"] + arguments)
+        // In iCloud Drive's hands the phone may not have the Thing yet, so its tool waits for it.
+        return await phone(["thing"] + arguments + (arguments[0] == "show" && memory.linked ? ["--arriving"] : []))
     }
 }
 

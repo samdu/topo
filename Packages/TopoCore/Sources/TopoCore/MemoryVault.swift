@@ -379,7 +379,7 @@ public enum VaultPlace: Hashable, Sendable {
         return .iCloudDrive(path)
     }
 
-    init?(url: String) {
+    public init?(url: String) {
         if url == "phone:" { self = .phone; return }
         guard url.hasPrefix(Self.scheme),
               let place = Self.iCloudDrive(at: url.dropFirst(Self.scheme.count).split(separator: "/", omittingEmptySubsequences: false).map(String.init))
