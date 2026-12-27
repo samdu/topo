@@ -211,6 +211,8 @@ fi
 [ "$hold_limit_s" -gt 0 ] || { echo "--limit is '$hold_limit': a time more than none, <n> minutes or <n>s, <n>m or <n>h" >&2; exit 2; }
 case "$SLOTS" in "" | *[!0-9]* | 0) echo "TOPO_VALIDATE_SLOTS is '$SLOTS': a count of checkouts, one or more" >&2; exit 2 ;; esac
 
+# bounded <seconds> <command…> — the command, ended by SIGALRM past the bound.
+bounded() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 died=""   # why the run ended early, for its PR
 die() { died="$*"; echo "error: $*" >&2; exit 2; }
 # Whether this Mac is kept out of validation: TOPO_VALIDATE_HERE=off for one run, or here.off in
@@ -1163,7 +1165,7 @@ if [ "$hold" = yes ]; then
   # hold's simulator go with it, the simulator once the command has ended; no signal cuts that short.
   timer="" hold_made="" hold_udid=""
   # The functions it calls are defined first, so a signal at any moment after this finds them.
-  sim() { perl -e 'alarm shift; exec @ARGV or exit 127' "$HOLD_SIM_BOUND" xcrun simctl "$@"; }
+  sim() { bounded "$HOLD_SIM_BOUND" xcrun simctl "$@"; }
   hold_devices() {  # the udids of the devices named for this hold; fails on a listing it could not read
     local listing
     listing="$(sim list devices --json 2>/dev/null)" || return 1
@@ -1362,23 +1364,26 @@ $from"
     [ "$from" != "~$logs" ] || from="$logs"
     body="$body Logs: \`$host:$from\`"
   fi
-  pr="$(perl -e 'alarm shift; exec @ARGV or exit 127' "$PR_BOUND" gh pr list --repo "$repo_slug" --head "$branch" --state open \
+  pr="$(bounded "$PR_BOUND" gh pr list --repo "$repo_slug" --head "$branch" --state open \
     --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)][0].number // empty' 2>/dev/null)" \
     || { echo "warning: could not ask GitHub for $branch's open PR, so its verdict is not said there." >&2; return 0; }
   [ -n "$pr" ] || return 0
-  if perl -e 'alarm shift; exec @ARGV or exit 127' "$PR_BOUND" \
-      gh api --silent -X POST "repos/$repo_slug/issues/$pr/comments" -f body="$body" > /dev/null 2>&1; then
+  if bounded "$PR_BOUND" gh api --silent -X POST "repos/$repo_slug/issues/$pr/comments" -f body="$body" > /dev/null 2>&1; then
     echo "said on #$pr: $headline at $short."
   else
     echo "warning: could not say the verdict on #$pr." >&2
   fi
 }
 on_origin="$already_pushed" statuses_posted=no
-due=yes   # from here the run answers for its suites, however it ends
+# From here the run answers for its suites, however it ends. A signal is an exit of 143 to the
+# run's end, its push and its posts included: with no trap of its own, bash runs the EXIT trap
+# with the status of the last command, and a run killed between two posts would say it passed.
+# bash takes the signal once the command it is on returns, so each call to GitHub is bounded.
+trap 'exit 143' TERM INT HUP
+due=yes
 
 if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
   mkdir -p "$cache/slots" "$logs_root"
-  trap 'exit 143' TERM INT HUP
   # This run's logs, beside the four newest of the commit's earlier runs: by name, which is
   # when each began, so the run in hand is never one of those removed, and before the suites,
   # so a run a signal ends is counted by the next. Only what is named as a run is touched.
@@ -1600,7 +1605,6 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
       release_slot
     fi
   done
-  trap - TERM INT HUP
   exec 6>&- 7>&-
   minutes=$(((SECONDS - started) / 60))
   # Every suite's result in the one file, as each call left its own.
@@ -1666,7 +1670,7 @@ post() {
   [ "${#said}" -le 140 ] || [ -z "${where-}" ] || said="$3 logs on $host"
   [ "${#said}" -le 140 ] || said="${said:0:137}..."
   for try in 1 2 3; do
-    if gh api --silent -X POST "repos/$repo_slug/statuses/$sha" \
+    if bounded "$PR_BOUND" gh api --silent -X POST "repos/$repo_slug/statuses/$sha" \
          -f context="$1" -f state="$2" -f description="$said" >/dev/null; then
       echo "posted $1: $2"
       return 0
@@ -1714,13 +1718,13 @@ statuses_posted=yes
 # A head validated after its push: `test` gave up waiting before these statuses existed.
 rerun_test() {
   local run job
-  run="$(gh api "repos/$repo_slug/actions/workflows/pr-validate.yaml/runs?head_sha=$sha&event=pull_request&per_page=100" \
+  run="$(bounded "$PR_BOUND" gh api "repos/$repo_slug/actions/workflows/pr-validate.yaml/runs?head_sha=$sha&event=pull_request&per_page=100" \
     --jq '[.workflow_runs[]] | sort_by(.created_at, .id) | last | select(. != null) | "\(.id) \(.status)"')" || return 0
   [ -n "$run" ] && [ "${run#* }" = completed ] || return 0
-  job="$(gh api "repos/$repo_slug/actions/runs/${run%% *}/jobs?filter=latest&per_page=100" \
+  job="$(bounded "$PR_BOUND" gh api "repos/$repo_slug/actions/runs/${run%% *}/jobs?filter=latest&per_page=100" \
     --jq '.jobs[] | select(.name == "test" and .conclusion == "failure") | .id')" || return 0
   [ -n "$job" ] || return 0
-  if gh run rerun --repo "$repo_slug" --job "$job"; then
+  if bounded "$PR_BOUND" gh run rerun --repo "$repo_slug" --job "$job"; then
     echo "re-ran the test job of run ${run%% *}, which had given up waiting for these statuses."
   else
     echo "warning: could not re-run the test job of run ${run%% *}; re-run it by hand (gh run rerun --job $job)." >&2

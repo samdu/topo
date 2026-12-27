@@ -74,7 +74,7 @@
 # And of the verdict a run says on the branch's open PR: one comment a run, its first line the
 # githubpr channel's marker, a line for each suite; `failed` for a red commit origin never gets;
 # `incomplete`, never `passed`, for a run whose suites passed and whose push or statuses did not
-# land, for one that gave up waiting and for one a signal ended, each suite with no result saying
+# land, for one that gave up waiting and for one a signal ended, in a suite or after them all, each suite with no result saying
 # so; a carry and a commit that needs no suite say it too; a branch with no PR, a fork's PR of the
 # same branch name, a refusal before the suites and a hold say nothing; and a comment that fails
 # or hangs changes no exit.
@@ -118,7 +118,12 @@ case "$*" in
     # What origin's branch held as the status was posted: GitHub refuses one for a commit it lacks.
     git ls-remote "$FAKE_ORIGIN" refs/heads/topic | cut -f1 >> "$GH_CALLS.origin"
     ;;
-  "api repos/samdu/topo/actions/workflows/pr-validate.yaml/runs?head_sha="*) printf '%s\n' "${FAKE_RUN-}" ;;
+  "api repos/samdu/topo/actions/workflows/pr-validate.yaml/runs?head_sha="*)
+    if [ -n "${FAKE_RUN_HOLD-}" ]; then
+      : > "$FAKE_RUN_HOLD.reached"
+      while [ -e "$FAKE_RUN_HOLD" ]; do perl -e "select(undef,undef,undef,0.1)"; done
+    fi
+    printf '%s\n' "${FAKE_RUN-}" ;;
   "api repos/samdu/topo/actions/runs/99/jobs?"*) printf '%s\n' "${FAKE_TEST_JOB-}" ;;
   "run rerun --repo samdu/topo --job 4242") ;;
   # A commit's statuses as GitHub's combined status (FAKE_STATUSES), through the script's --jq.
@@ -2906,6 +2911,38 @@ is "said, a signal: exits 143, incomplete" "$status:$(marker)" "143:incomplete "
 says "said, a signal: what had ended" "- \`topo_unit\`: pass"
 says "said, a signal: what had not" "- \`topo_ui\`: no result"
 says "said, a signal: says so" "stopped by a signal (exit 143)"
+rm -f "$GH_CALLS.said"
+# A signal once the suites are over, held at the first status: never a pass. A run of its suites, a
+# carry and one with no suite each have the trap.
+signalled_at_post() {  # signalled_at_post <case> [args]
+  local case="$1" pid; shift
+  : > "$work/say/post"; rm -f "$work/say/post.reached" "$GH_CALLS.said"
+  (cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_POST_HOLD="$work/say/post" scripts/validate-and-push.sh "$@" > "$work/say/post.out" 2>&1) &
+  pid=$!
+  for _ in $(seq 300); do [ -e "$work/say/post.reached" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+  kill "$pid"; rm -f "$work/say/post"
+  wait "$pid" && status=0 || status=$?
+  out="$(cat "$work/say/post.out")"
+  is "said, $case signalled as it posts: exits 143, incomplete" "$status:$(marker)" "143:incomplete "
+  says "said, $case signalled as it posts: its statuses are not all posted" "its statuses are not all posted."
+}
+git -C "$repo" push -q -f origin topic
+signalled_at_post "a run"
+says "said, a run signalled as it posts: the suites passed all the same" "- \`topo_unit\`: pass"
+FAKE_STATUSES="$(statuses "$(st topo_unit success full)" "$(st topo_ui success full)" "$(st others success full)")"
+export FAKE_STATUSES
+g -C "$repo" commit -q --allow-empty -m nothing; sha="$(git -C "$repo" rev-parse HEAD)"
+signalled_at_post "a carry"
+says "said, a carry signalled as it posts: what it carries" "- \`topo_unit\`: pass, carried from"
+unset FAKE_STATUSES
+# With no suite there is no post to hold it at: the look for a red test job is.
+: > "$work/say/look"; rm -f "$work/say/look.reached" "$GH_CALLS.said"
+(cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_RUN_HOLD="$work/say/look" scripts/validate-and-push.sh --suites none > "$work/say/look.out" 2>&1) &
+run=$!
+for _ in $(seq 300); do [ -e "$work/say/look.reached" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+kill "$run"; rm -f "$work/say/look"; wait "$run" && status=0 || status=$?
+out="$(cat "$work/say/look.out")"
+is "said, no suite and signalled as it ends: exits 143, incomplete" "$status:$(marker)" "143:incomplete "
 rm -f "$GH_CALLS.said"
 # Behind a sibling's slot until the wait runs out.
 sibling say other Apps/Client/SettingsView.swift
