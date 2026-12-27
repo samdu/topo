@@ -341,6 +341,9 @@ final class Memory {
                 try await ensureZone()
                 zoneReady = true
             }
+            // Before the sync, which can fail for as long as a record is damaged: a Mac told
+            // nothing would go on writing into the folder a move has left.
+            await sayPlace(generation: mine)
             if home.scope != nil {
                 // What iCloud Drive has taken off this device is asked for before the scan reads
                 // it; what has not arrived by the bound is left for the next pass, which is a file
@@ -364,7 +367,6 @@ final class Memory {
             await readPlaces(from: mirror, generation: mine)
             await writeKeeps(settled: true)
             await readThings(from: mirror, generation: mine)
-            await sayPlace(generation: mine)
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
             // did nothing after it, and nobody is waiting on what it was going to do, so
@@ -880,6 +882,8 @@ final class Memory {
             moveError = Self.describeMove(error)
             return moveError
         }
+        // At once and not at the next pass: until it is said, a Mac's mind writes into the old folder.
+        await sayPlace(generation: generation)
         // Against the new folder, from the baseline that came with it.
         await sync()
         return nil

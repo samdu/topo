@@ -535,9 +535,21 @@ final class VaultMigrationTests: XCTestCase {
 
         let refused = await memory.keepInICloudDrive(device.obsidianVault)
         XCTAssertNil(refused)
-        await memory.sync()
+        // As the move ends, with no pass after it.
         let moved = try await store.place()
         XCTAssertEqual(moved, .iCloudDrive(["iCloud~md~obsidian", "Documents", "Memory"]))
+    }
+
+    /// A damaged record stops every sync, and not the word of where the folder is.
+    func testThePhoneSaysWhereTheFolderIsWhileNoSyncSucceeds() async throws {
+        let device = makeDevice()
+        let database = InMemoryRecordDatabase()
+        _ = try await database.save(Record(type: Note.recordType, id: RecordID("note/other/1")))
+        let memory = memory(database, on: device)
+        await memory.sync()
+        XCTAssertNotNil(memory.lastError, "the sync went through, so this shows nothing")
+        let said = try await MemoryStore(database: database).place()
+        XCTAssertEqual(said, .phone)
     }
 
     /// There is nothing to carry out of a folder that cannot be reached, and nothing here may

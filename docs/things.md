@@ -8,6 +8,7 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 - A page writes one file, its own `data.json`, and never over text it had not read.
 - Topo's own reads and writes of the folder are `Memory`'s on the phone, and on the hub `HubMemory`'s reads, through `VaultMirror`; a page is served from the snapshot `Memory` holds.
 - `topo.save` is done only when the save is in the file.
+- `thing` is not on `RemoteCallRunner.allowed`.
 - The hub links to the vault and never syncs it: the phone's mirror keeps its baseline in that folder, and a second one there would take each one's changes for the other's deletions. Each record environment has a link of its own, since each has a phone, and a folder, of its own.
 
 ## What one is
@@ -28,7 +29,9 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 
 The hub's mind makes Things as the phone's does, in the same folder: with more than one device the vault is in iCloud Drive, and the hub keeps no copy of it. The phone says which folder it is (`VaultPlace`, the record `memory/home`), and `HubMemory` (`Packages/TopoMind`) links to it from the mind's working directory, as `memory` for a released hub and `memory-development` for a development-signed one. The link is made or moved as the hub starts, as the mind is asked a turn and at each `topo thing`. The hub syncs nothing and writes nothing in the vault's `.topo`, which is the phone's mirror's.
 
-Where there is no folder to link to, `topo thing` says why and the mind tells the person: the vault is still on the phone, and is moved from the Memory screen; its folder has not reached this Mac; or something that is not the hub's link has its name, which is left as it is. A link the person made themselves to a folder outside iCloud Drive stands.
+Where there is no folder to link to, `topo thing` says why and the mind tells the person: the vault is still on the phone, and is moved from the Memory screen; no phone has said where it is; its folder has not reached this Mac; macOS or its permissions keep the folder from this Mac, which is never read as an empty one; or something that is not the hub's link has its name, which is left as it is. A link the person made themselves to a folder outside iCloud Drive stands.
+
+A move of the vault does not wait for the hub's mind, as it does for the phone's own, so a note the mind writes while the vault moves can land in the folder it is leaving. It stays there: the next `topo thing list` names what was written in that folder since the phone was last known to keep the vault in it, and the mind puts it right. That is remembered until Topo Hub quits.
 
 The hub's skills give the folder by its whole path, since Claude Code keeps a memory directory of its own and a mind told only of "the memory" writes there. iCloud Drive carries a change in its own time, so what the mind reads can be older than what the person has just ticked.
 

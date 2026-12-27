@@ -66,7 +66,7 @@ final class HubMemoryTests: XCTestCase {
     func testTheLinkFollowsThePhonesFolder() async throws {
         let (mac, drive) = (folder(), folder())
         let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
-        await missing(hub, .onThePhone)
+        await missing(hub, .unsaid)
         let other = ["iCloud~md~obsidian", "Documents", "Notes"], absent = ["iCloud~md~obsidian", "Documents", "Later"]
         for (path, slug) in [(Self.path, "a"), (other, "b")] {
             try write("<p>", "things/\(slug)/index.html", in: vault(path, in: drive))
@@ -106,6 +106,80 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertEqual(seen.map(\.slug), ["theirs"])
     }
 
+    /// A folder this Mac may not read is said to be that, and never read as holding nothing: the
+    /// vault, the Things in it, or the folder above, which leaves the link where it was.
+    func testAFolderThatCannotBeReadIsNotAnEmptyOne() async throws {
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
+        let vault = vault(in: drive)
+        try write("<p>", "things/a/index.html", in: vault)
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        try await hub.vault()
+        for shut in [vault, vault.appending(path: "things"), vault.deletingLastPathComponent()] {
+            let path = shut.path(percentEncoded: false)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path) }
+            do { _ = try await hub.things(); XCTFail("read \(path)") } catch HubMemory.Missing.unreadable {}
+            XCTAssertTrue(isLink(mac), path)
+        }
+        let seen = try await hub.things()
+        XCTAssertEqual(seen.map(\.slug), ["a"])
+    }
+
+    /// A vault's folder that is a link leads out of the vaults' own folders, and is not followed.
+    func testAVaultThatIsALinkIsNotFollowed() async throws {
+        let (mac, drive, outside) = (folder(), folder(), folder())
+        try write("secret", "note.md", in: outside)
+        let vault = vault(in: drive)
+        try FileManager.default.createDirectory(at: vault.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: plain(vault), withDestinationPath: plain(outside))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        do { try await HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive).vault(); XCTFail("followed") } catch HubMemory.Missing.unreadable {}
+        XCTAssertFalse(isLink(mac))
+    }
+
+    /// A note written as the vault moved is in the folder it left: it is named until it is put
+    /// right, and what was there before is not.
+    func testWhatWasWrittenAsTheVaultMovedIsNamed() async throws {
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
+        let other = ["iCloud~md~obsidian", "Documents", "Notes"], old = vault(in: drive), new = vault(other, in: drive)
+        try write("before", "before.md", in: old)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: old.appending(path: "before.md").path(percentEncoded: false))
+        try write("moved", "moved.md", in: new)
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        try await hub.vault()
+        try write("mine", "notes/during.md", in: mac)
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)))
+        try await hub.vault()
+        let left = await hub.leftBehind()
+        XCTAssertTrue(try XCTUnwrap(left).contains("notes/during.md"), left ?? "")
+        XCTAssertFalse(try XCTUnwrap(left).contains("before.md"), left ?? "")
+        XCTAssertEqual(try text("notes/during.md", in: old), "mine")
+        try FileManager.default.removeItem(at: old.appending(path: "notes/during.md"))
+        let after = await hub.leftBehind()
+        XCTAssertNil(after)
+    }
+
+    /// An answer read before the vault moved and landing after a newer one does not lead the link back.
+    func testALateAnswerDoesNotLeadTheLinkBack() async throws {
+        let late = LateFetch(base: InMemoryRecordDatabase()), store = MemoryStore(database: late)
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
+        let other = ["iCloud~md~obsidian", "Documents", "Notes"]
+        for path in [Self.path, other] { try write("x", "note.md", in: vault(path, in: drive)) }
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        late.holdNext()
+        let first = Task { try await hub.vault() }
+        while !late.holding { await Task.yield() }
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)))
+        try await hub.vault()
+        late.release()
+        let found = try await first.value
+        XCTAssertEqual(plain(found), plain(vault(other, in: drive)))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: plain(mac)), plain(vault(other, in: drive)))
+    }
+
     func testManyAskingAtOnceAllFindIt() async throws {
         let (mac, drive) = (folder(), folder())
         let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
@@ -120,5 +194,26 @@ final class HubMemoryTests: XCTestCase {
     /// A development hub and a released one share a working directory and not their records.
     func testEachRecordEnvironmentHasALinkOfItsOwn() {
         XCTAssertNotEqual(HubMemory.folder(production: true), HubMemory.folder(production: false))
+    }
+}
+
+/// A database whose next fetch reads the store at once and answers only when let go.
+private final class LateFetch: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
+    private let lock = NSLock()
+    private var hold = false, waiter: CheckedContinuation<Void, Never>?
+
+    init(base: any RecordDatabase) { self.base = base }
+
+    var holding: Bool { lock.withLock { waiter != nil } }
+    func holdNext() { lock.withLock { hold = true } }
+    func release() { lock.withLock { defer { waiter = nil }; return waiter }?.resume() }
+
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+        let found = try await base.fetch(ids)
+        if lock.withLock({ defer { hold = false }; return hold }) {
+            await withCheckedContinuation { next in lock.withLock { waiter = next } }
+        }
+        return found
     }
 }

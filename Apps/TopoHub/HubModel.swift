@@ -501,7 +501,7 @@ final class HubModel {
             let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
                 UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
             }, previews: previews)
-            let folder = mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .isDirectory)
+            let folder = mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .notDirectory)
             let memory = HubMemory(folder: folder,
                                    store: MemoryStore(database: database), device: device)
             let service = try ToolService(tools: [

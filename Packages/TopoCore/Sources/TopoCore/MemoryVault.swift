@@ -372,7 +372,7 @@ public enum VaultPlace: Hashable, Sendable {
 
     /// The place a folder in iCloud Drive is, or nil for one the phone would not keep a vault in.
     /// Any writer of the private database can write the record, so what it names is judged here:
-    /// nothing leads out of the vaults' own folders.
+    /// it names a vault's own folder. A link put there is the reader's to refuse (`HubMemory`).
     public static func iCloudDrive(at path: [String]) -> VaultPlace? {
         guard path.count == 3, path.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") && !$0.contains("/") && !$0.contains("\0") }),
               [["iCloud~md~obsidian", "Documents"], ["com~apple~CloudDocs", "Obsidian"]].contains(Array(path.prefix(2))) else { return nil }
