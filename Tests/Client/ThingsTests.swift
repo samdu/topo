@@ -186,6 +186,25 @@ final class ThingsTests: XCTestCase {
         XCTAssertTrue(RemoteCallRunner.allowed.contains("thing"))
     }
 
+    /// All a Mac can do with it: name the Things and open one by its exact name. A path, inside
+    /// `things/` or out of it, opens nothing, and there is no verb that writes or deletes.
+    func testACallNamesAThingAndNeverAPath() async throws {
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
+        let all = Thing.read(texts(["things/a/index.html": "", "look.json": "{}", "private/note.md": "secret"]))
+        let tool = ThingTool(things: { all }, desk: desk)
+        for name in ["../look.json", "private/note.md", "things/a", "a/", "a/index.html", "/home/topo", ".", "..", ""] {
+            let reply = await tool.run(["show", name])
+            XCTAssertEqual(reply.status, ToolReply.failed, name)
+            XCTAssertNil(desk.open, name)
+        }
+        for verb in ["read", "write", "set", "delete", "remove"] {
+            let reply = await tool.run([verb, "a"])
+            XCTAssertEqual(reply.status, ToolReply.usage, verb)
+        }
+        let list = await tool.run(["list"])
+        XCTAssertEqual(list.text, "a\ta\ta page of its own\n")
+    }
+
     // MARK: The halves
 
     func testAnOpenDuoAndAnIPadHaveBothAndAClosedPhoneHasOne() {
