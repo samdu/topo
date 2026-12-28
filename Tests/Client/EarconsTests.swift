@@ -25,6 +25,9 @@ final class FakeCuePlayer: CuePlayer {
         return true
     }
 
+    /// `done` is the longest; the rest are one length here.
+    var length: Duration { .milliseconds(url.lastPathComponent.contains("done") ? 680 : 530) }
+
     private(set) var stops = 0
     func stop() {
         stops += 1
@@ -840,22 +843,39 @@ final class EarconsTests: XCTestCase {
         XCTAssertFalse(rig.audio.holding)
     }
 
-    /// What is left of a cue is judged by its own file's length, so the gate shut under a short
-    /// one is not held for the longest.
+    /// What is left of a cue is judged by its own player's length, so the gate shut under a short
+    /// one is not held for the longest; and each bundled cue's player knows its length.
     func testACueSoundsForItsOwnLength() async throws {
-        let rig = await rig()
-        let began = ContinuousClock.now
+        let plausible: ClosedRange<Duration> = .milliseconds(300) ... .milliseconds(750)
         for cue in Earcons.Cue.allCases {
             let url = try XCTUnwrap(Bundle(for: Earcons.self).url(forResource: cue.file, withExtension: "mp3"))
-            let sounds = try AVAudioPlayer(contentsOf: url).duration
-            XCTAssertEqual(cue.length / .seconds(1), sounds, accuracy: 0.03, "\(cue)")
+            let length = try EarconPlayer(url: url).length
+            XCTAssertTrue(plausible.contains(length), "\(cue) sounds for \(length)")
         }
+        let rig = await rig()
+        let began = ContinuousClock.now
         _ = rig.speaker.awaitReply("turn", readAloud: true)
         rig.earcons.now = { began }
         XCTAssertTrue(rig.earcons.play(.failed))
         XCTAssertEqual(rig.earcons.stillSounding, .milliseconds(680))
         rig.earcons.now = { began + .milliseconds(680) }
         XCTAssertNil(rig.earcons.stillSounding, "a short cue was held for a longer one's length")
+        rig.speaker.endAwaiting("turn", "the test is done")
+    }
+
+    /// A cue a press stops is over: nothing of it is still sounding, and what is left is the
+    /// microphone's own cue's.
+    func testACueStoppedByAPressIsNoLongerSounding() async throws {
+        let rig = await rig()
+        let began = ContinuousClock.now
+        _ = rig.speaker.awaitReply("turn", readAloud: true)
+        rig.earcons.now = { began }
+        XCTAssertTrue(rig.earcons.play(.done))
+        XCTAssertEqual(rig.earcons.stillSounding, .milliseconds(830))
+        rig.earcons.microphoneOpening()
+        XCTAssertNil(rig.earcons.stillSounding, "a stopped cue was still sounding")
+        XCTAssertTrue(rig.earcons.play(.listening))
+        XCTAssertEqual(rig.earcons.stillSounding, .milliseconds(680), "the stopped cue's end outlasted the one playing")
         rig.speaker.endAwaiting("turn", "the test is done")
     }
 
@@ -902,6 +922,7 @@ final class EarconsTests: XCTestCase {
             speakerCenter.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
             await drain()
             XCTAssertFalse(rig.audio.holding, "the reset left a hold standing")
+            XCTAssertNil(rig.earcons.stillSounding, "a cue the reset ended was still sounding")
         }
     }
 

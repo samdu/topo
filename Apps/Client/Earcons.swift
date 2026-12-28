@@ -11,6 +11,8 @@ protocol CuePlayer: AnyObject {
     func play(whenDone: @escaping @MainActor () -> Void) -> Bool
     /// Stops the cue where it is; its `whenDone` is not called.
     func stop()
+    /// How long the cue sounds from its start.
+    var length: Duration { get }
 }
 
 /// `AVAudioPlayer` as a `CuePlayer`, its own delegate: the player's finish is posted on whatever
@@ -46,6 +48,8 @@ final class EarconPlayer: NSObject, CuePlayer, AVAudioPlayerDelegate {
         whenDone = nil
         player.stop()
     }
+
+    var length: Duration { .seconds(player.duration) }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
@@ -87,16 +91,6 @@ final class Earcons {
         /// The bundled file's name, without its extension.
         var file: String { "earcon_\(rawValue)" }
 
-        /// How long the file sounds.
-        var length: Duration {
-            switch self {
-            case .listening: .milliseconds(370)
-            case .sent: .milliseconds(370)
-            case .done: .milliseconds(680)
-            case .failed: .milliseconds(530)
-            }
-        }
-
         /// What a press or a release that sends `heard` sounds: words went, or nothing did.
         static func sending(_ heard: String) -> Cue { heard.isEmpty ? .failed : .sent }
     }
@@ -131,9 +125,9 @@ final class Earcons {
     private var bounding: Task<Void, Never>?
     /// When the last cue began, for the go-ahead, which a cue that has just sounded stands in for.
     private var lastBegan: ContinuousClock.Instant?
-    /// When every cue begun is past its length and its reverb: one begun over another leaves that
-    /// one sounding, so this is the latest of their ends.
-    private var soundsUntil: ContinuousClock.Instant?
+    /// When each cue begun is past its length and its reverb: one begun over another leaves that
+    /// one sounding. A cue stopped, or dropped with its player, has no end here.
+    private var ends: [Cue: ContinuousClock.Instant] = [:]
     /// The clock that is read; a suite moves its own.
     var now: @MainActor () -> ContinuousClock.Instant = { .now }
     #if DEBUG
@@ -164,6 +158,7 @@ final class Earcons {
     /// the reset killed.
     func mediaServicesWereReset() {
         players = [:]
+        ends = [:]
         madeUnder = audio.resets
         if let playing { ended(playing, "the media server was reset") }
         AudioLog.say("media services reset: the earcons' players dropped")
@@ -175,6 +170,7 @@ final class Earcons {
     private func dropStale() {
         guard madeUnder != audio.resets else { return }
         players = [:]
+        ends = [:]
         madeUnder = audio.resets
         AudioLog.say("the earcons' players were made before a media services reset: dropped")
     }
@@ -223,8 +219,7 @@ final class Earcons {
         AudioLog.say("earcon \(cue) (\(route()))")
         let began = now()
         lastBegan = began
-        let end = began + cue.length + Self.reverb
-        soundsUntil = max(soundsUntil ?? end, end)
+        ends[cue] = began + player.length + Self.reverb
         #if DEBUG
         played.append(cue)
         #endif
@@ -245,8 +240,8 @@ final class Earcons {
 
     /// How long a cue may still be sounding, whichever ends last, or nil once all are heard out.
     var stillSounding: Duration? {
-        guard let soundsUntil else { return nil }
-        let left = soundsUntil - now()
+        guard let last = ends.values.max() else { return nil }
+        let left = last - now()
         return left > .zero ? left : nil
     }
 
@@ -257,6 +252,7 @@ final class Earcons {
     func microphoneOpening() {
         dropStale()
         for (cue, player) in players where cue != .listening { player.stop() }
+        ends = ends.filter { $0.key == .listening }
         guard let playing, playingCue != .listening else { return }
         ended(playing, "the microphone is opening")
     }
