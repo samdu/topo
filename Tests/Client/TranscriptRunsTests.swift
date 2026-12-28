@@ -140,7 +140,7 @@ final class TranscriptRunsTests: XCTestCase {
             print("[runs] the log's rows listed by each piece of a reply: \(first), then \(each)")
             XCTAssertEqual(each.reduce(0, +), 0, "a piece of the reply listed the log's rows: \(first), then \(each)")
             XCTAssertGreaterThanOrEqual(DebugRun.Runs.rows - rows, 10, "the reply's own row was not run")
-            XCTAssertLessThan(DebugRun.Runs.asked - asked, 10 * 40, "the log's rows were asked for with it")
+            XCTAssertLessThanOrEqual(DebugRun.Runs.asked - asked, 30, "the log's rows were asked for with it")
 
             let step = try await listed { live.work["n399"]?.insert(WorkStep(id: "c", kind: .thought(text: nil), at: 0), at: 1) }
             XCTAssertGreaterThan(step, 0, "a step under the person's turn did not reach the log's rows")
@@ -155,20 +155,88 @@ final class TranscriptRunsTests: XCTestCase {
         }
     }
 
-    /// The log's replies are laid out again, and its nonces searched again, once it or the steps change.
-    func testTheLogsLayoutIsKeptUntilItsTurnsOrStepsChange() {
+    /// A step taken partway through a paragraph is drawn after the words, and goes under the
+    /// person's turn, in the log's rows, once more words come: no turn and no step has changed.
+    func testAStepMovingUnderThePersonsTurnReachesTheLogsRows() async throws {
+        let work = ["n5": [WorkStep(id: "a", kind: .thought(text: nil), at: 8)]]
+        let before = TranscriptView(turns: turns(5), writing: writing("Some wor"), work: work, liveWork: "n5").laid
+        let after = TranscriptView(turns: turns(5), writing: writing("Some words here."), work: work, liveWork: "n5").laid
+        XCTAssertEqual(before.layouts["n5"]?.lead.map(\.id), [])
+        XCTAssertEqual(after.layouts["n5"]?.lead.map(\.id), ["a"])
+        try await hosting(turns(5)) { live, settle in
+            (live.liveWork, live.work, live.writing) = ("n5", work, writing("Some wor"))
+            for _ in 1...3 { try await settle() }
+            let listed = DebugRun.Runs.listed
+            live.writing = writing("Some words here.")
+            try await settle()
+            XCTAssertGreaterThan(DebugRun.Runs.listed, listed, "the step is drawn nowhere")
+        }
+    }
+
+    /// Whatever the log's rows are drawn from makes them another listing.
+    func testTheLogsRowsAreComparedByEverythingTheyDraw() {
+        let log = turns(4), step = [WorkStep(id: "a", kind: .thought(text: nil), at: 0)]
+        let ask: @MainActor (String, String) -> Void = { _, _ in }
+        func key(_ view: TranscriptView) -> LogKey { view.logKey(view.laid) }
+        let plain = key(TranscriptView(turns: log))
+        XCTAssertEqual(plain, key(TranscriptView(turns: log)))
+        XCTAssertEqual(plain, key(TranscriptView(turns: log, writing: writing("Words."))), "the reply being written is not the log's")
+        let others: [(String, TranscriptView)] = [
+            ("turns", TranscriptView(turns: turns(5))),
+            ("speaking", TranscriptView(turns: log, replay: Replay(speaking: true))),
+            ("a voice", TranscriptView(turns: log, replay: Replay(canSpeak: true))),
+            ("edit", TranscriptView(turns: log, actions: TurnActions(edit: { _ in }))),
+            ("ask again", TranscriptView(turns: log, line: LineActions(askAgain: { _ in }))),
+            ("stopped", TranscriptView(turns: log, stopped: [log[0].ref])),
+            ("a cue", TranscriptView(turns: log, cue: CodeBlockCue(reply: log[1].ref, number: 1, serial: 1))),
+            ("work", TranscriptView(turns: log, work: ["n1": step])),
+            ("live work", TranscriptView(turns: log, liveWork: "n1")),
+            ("what is open", TranscriptView(turns: log, workOpened: WorkOpened())),
+            ("a call in full", TranscriptView(turns: log, askStep: ask)),
+        ]
+        for (what, view) in others { XCTAssertNotEqual(plain, key(view), what) }
+    }
+
+    /// The log is gone through once and not again while it and the steps are the same, also after a
+    /// read has made an equal array of it: each keeper then holds that array, which the next piece
+    /// of a reply is compared with at once.
+    func testTheLogIsGoneThroughOnceForEachChange() throws {
+        func buffer(_ turns: [Turn]?) -> UnsafePointer<Turn>? { turns?.withUnsafeBufferPointer { $0.baseAddress } }
         let person = turn(1, .person, "Why?")
         let reply = Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 2), parents: [person.ref], role: .assistant,
                          text: "One.\n\nTwo.", at: person.at, nonce: "n2")
-        let step = WorkStep(id: "a", kind: .thought(text: nil), at: 4), kept = KeptLayouts()
-        XCTAssertNil(kept.log([person], work: ["n1": [step]]).layouts["n1"])
-        XCTAssertEqual(kept.log([person, reply], work: ["n1": [step]]).nonces[reply.ref], "n1", "a turn landed")
-        XCTAssertEqual(kept.log([person, reply], work: ["n1": [step, WorkStep(id: "b", kind: .thought(text: nil), at: 0)]]).layouts["n1"]?.lead.map(\.id), ["b"], "a step came")
-        _ = kept.log([person, reply], work: [:])
+        let step = WorkStep(id: "a", kind: .thought(text: nil), at: 4), work = ["n1": [step]], kept = KeptLayouts()
+        XCTAssertNil(kept.log([person], work: work).layouts["n1"])
+        let log = [person, reply], again = log.map { $0 }
+        XCTAssertNotEqual(buffer(log), buffer(again), "the second read is the first array")
+        XCTAssertEqual(kept.log(log, work: work).nonces[reply.ref], "n1", "a turn landed")
+        XCTAssertEqual(kept.walked, 2)
+        _ = kept.log(again, work: work)
+        XCTAssertEqual(kept.walked, 2, "the same log was laid out again")
+        XCTAssertEqual(buffer(kept.lastLog?.turns), buffer(again), "the layouts are kept against an array read before")
+
+        XCTAssertTrue(kept.holds("n2", in: log))
+        XCTAssertTrue(kept.holds("n2", in: again))
+        XCTAssertEqual(kept.walked, 3, "the same nonce was searched for again")
+        XCTAssertEqual(buffer(kept.lastHeld?.turns), buffer(again), "the nonce is kept against an array read before")
+        XCTAssertFalse(kept.holds("n2", in: [person]), "the log changed")
+        XCTAssertTrue(kept.holds("n1", in: log), "another nonce")
+        XCTAssertTrue(kept.holds(nil, in: log))
+        XCTAssertNil(kept.lastHeld, "the log is kept for a row that holds nothing")
+
+        func drawn(_ turns: [Turn]) -> LogDrawn {
+            let view = TranscriptView(turns: turns, work: work), laid = view.laid
+            return kept.log(view.logKey(laid), view.drawing(laid))
+        }
+        let first = drawn(log)
+        XCTAssertTrue(drawn(again) === first, "the same log was drawn as another")
+        XCTAssertEqual(buffer(first.key.turns), buffer(again), "the rows are kept against an array read before")
+        XCTAssertFalse(drawn([person]) === first)
+
+        let other = kept.log(log, work: ["n1": [step, WorkStep(id: "b", kind: .thought(text: nil), at: 0)]])
+        XCTAssertEqual(other.layouts["n1"]?.lead.map(\.id), ["b"], "a step came")
+        _ = kept.log(log, work: [:])
         XCTAssertNil(kept.lastLog, "the steps were kept past their end")
-        XCTAssertFalse(kept.holds("n2", in: [person]))
-        XCTAssertTrue(kept.holds("n2", in: [person, reply]), "the turn landed")
-        XCTAssertTrue(kept.holds("n1", in: [person, reply]), "another nonce")
     }
 
     /// 400 turns of many heights, so that what the lazy stack guesses of the unmade ones is wrong.

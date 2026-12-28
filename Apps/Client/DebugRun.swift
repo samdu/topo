@@ -899,7 +899,7 @@ extension DebugRun {
         /// How many rows the transcript has been asked for (`TranscriptView.drawn`), run or not.
         private(set) static var asked = 0
         static func rowAsked() { asked += 1 }
-        /// How many times the transcript has listed the log's rows (`LogRows`).
+        /// How many times the log's rows have been listed (`LogRows`).
         private(set) static var listed = 0
         static func logListed() { listed += 1 }
     }

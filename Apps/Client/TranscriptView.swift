@@ -60,7 +60,7 @@ struct TranscriptView: View {
     /// log carries its nonce, whose own work row is drawn under it instead, so a turn's work is
     /// drawn once.
     var rowWork: String? {
-        guard let rowNonce, !layouts.holds(rowNonce, in: turns) else { return nil }
+        guard !layouts.holds(rowNonce, in: turns) else { return nil }
         return rowNonce
     }
     @Environment(\.look) private var look
@@ -182,7 +182,7 @@ struct TranscriptView: View {
     }
 
     /// What the log's rows are drawn from, with this pass's layouts.
-    private func logKey(_ laid: Laid) -> LogKey {
+    func logKey(_ laid: Laid) -> LogKey {
         let log = layouts.log(turns, work: work).layouts
         return LogKey(turns: turns, work: work,
                       leads: laid.layouts.filter { log[$0.key] == nil }.mapValues { .init(steps: $0.lead, cut: $0.cut) },
@@ -191,9 +191,9 @@ struct TranscriptView: View {
                       asksAgain: line.askAgain != nil, asksSteps: askStep != nil)
     }
 
-    private func drawing(_ laid: Laid) -> RowDrawing {
+    func drawing(_ laid: Laid) -> RowDrawing {
         RowDrawing(laid: laid, work: work, liveWork: liveWork, workOpened: workOpened, askStep: askStep, replay: replay,
-                   actions: actions, cue: cue, stopped: stopped, line: line, made: made)
+                   actions: actions, cue: cue, stopped: stopped, askAgain: line.askAgain, made: made)
     }
 
     /// The row being written, as the transcript scrolls to it.
@@ -478,15 +478,17 @@ extension TurnRow.Between: Equatable {
 }
 
 /// Everything the log's rows are drawn from: of the actions, whether each is there, as a `TurnRow`
-/// is compared. The log's turns are compared at once while they are the harness's own array.
-fileprivate struct LogKey: Equatable {
+/// is compared. Two arrays that are one buffer are compared at once, and each read of the log makes an
+/// equal one that is not: so what is kept against the log's turns takes the array it was last
+/// compared with (`KeptLayouts`), and a log read again is gone through once and not at each piece.
+struct LogKey: Equatable {
     /// What a person's turn of the log takes from the layout of a reply the log does not have.
     struct Lead: Equatable {
         let steps: [WorkStep]
         let cut: Bool
     }
 
-    let turns: [Turn]
+    var turns: [Turn]
     let work: [String: [WorkStep]]
     let leads: [String: Lead]
     let cue: CodeBlockCue?
@@ -499,15 +501,12 @@ fileprivate struct LogKey: Equatable {
 /// The rows of the log and what draws them, one object for as long as its key is the same.
 @MainActor
 final class LogDrawn {
-    fileprivate let key: LogKey
+    fileprivate(set) var key: LogKey
     fileprivate let drawing: RowDrawing
     fileprivate let rows: [TranscriptView.Row]
 
     /// The log's turns, each of the person's followed by its work row where it has one.
     fileprivate init(_ key: LogKey, _ drawing: RowDrawing) {
-        #if DEBUG && os(iOS)
-        DebugRun.Runs.logListed()
-        #endif
         var rows: [TranscriptView.Row] = []
         rows.reserveCapacity(key.turns.count + key.work.count)
         for turn in key.turns {
@@ -529,6 +528,9 @@ private struct LogRows: View {
     let log: LogDrawn
 
     var body: some View {
+        #if DEBUG && os(iOS)
+        let _ = DebugRun.Runs.logListed()
+        #endif
         // One view to a row, whichever it is: over rows that may be one view or two, the lazy
         // stack makes every row of the log to count them, each time it runs.
         ForEach(log.rows) { row in
@@ -549,7 +551,7 @@ struct RowDrawing {
     let actions: TurnActions
     let cue: CodeBlockCue?
     let stopped: Set<TurnRef>
-    let line: LineActions
+    let askAgain: (@MainActor (TurnRef) -> Void)?
     let made: TranscriptView.MadeRows
 
     @ViewBuilder fileprivate func drawn(_ row: TranscriptView.Row) -> some View {
@@ -569,7 +571,7 @@ struct RowDrawing {
 
     /// The margin's ask-again for a turn whose reply has stopped, and nil for any other.
     private func askAgain(_ turn: Turn) -> (@MainActor () -> Void)? {
-        guard stopped.contains(turn.ref), let ask = line.askAgain else { return nil }
+        guard stopped.contains(turn.ref), let ask = askAgain else { return nil }
         let ref = turn.ref
         return { ask(ref) }
     }
@@ -607,6 +609,8 @@ final class KeptLayouts {
     private var kept: [String: (text: String, steps: [WorkStep], layout: ReplyLayout)] = [:]
     /// How many layouts have been worked out and not found kept, for the test that they are kept.
     private(set) var worked = 0
+    /// How many times the log has been gone through, for its layouts or for a nonce.
+    private(set) var walked = 0
 
     func of(_ text: String, steps: [WorkStep], for nonce: String) -> ReplyLayout {
         if let kept = kept[nonce], kept.text == text, kept.steps == steps { return kept.layout }
@@ -625,7 +629,11 @@ final class KeptLayouts {
             lastLog = nil
             return .init()
         }
-        if let lastLog, lastLog.turns == turns, lastLog.work == work { return lastLog.laid }
+        if let lastLog, lastLog.turns == turns, lastLog.work == work {
+            self.lastLog?.turns = turns
+            return lastLog.laid
+        }
+        walked += 1
         var laid = TranscriptView.Laid(), persons: [TurnRef: String] = [:]
         for turn in turns where turn.role == .person { persons[turn.ref] = turn.nonce }
         for turn in turns where turn.role == .assistant {
@@ -636,20 +644,32 @@ final class KeptLayouts {
     }
 
     /// Whether a turn of the log carries a nonce, as last found.
-    private var lastHeld: (turns: [Turn], nonce: String, holds: Bool)?
+    private(set) var lastHeld: (turns: [Turn], nonce: String, holds: Bool)?
 
-    func holds(_ nonce: String, in turns: [Turn]) -> Bool {
-        if let lastHeld, lastHeld.nonce == nonce, lastHeld.turns == turns { return lastHeld.holds }
+    /// Whether the row's turn is in the log, or there is none.
+    func holds(_ nonce: String?, in turns: [Turn]) -> Bool {
+        guard let nonce else {
+            lastHeld = nil
+            return true
+        }
+        if let lastHeld, lastHeld.nonce == nonce, lastHeld.turns == turns {
+            self.lastHeld?.turns = turns
+            return lastHeld.holds
+        }
+        walked += 1
         let holds = turns.contains { $0.nonce == nonce }
         lastHeld = (turns, nonce, holds)
         return holds
     }
 
     /// The log as last drawn, the same object while it is drawn from the same.
-    private var drawn: LogDrawn?
+    private(set) var drawn: LogDrawn?
 
-    @MainActor fileprivate func log(_ key: LogKey, _ drawing: RowDrawing) -> LogDrawn {
-        if let drawn, drawn.key == key { return drawn }
+    @MainActor func log(_ key: LogKey, _ drawing: RowDrawing) -> LogDrawn {
+        if let drawn, drawn.key == key {
+            drawn.key.turns = key.turns
+            return drawn
+        }
         let new = LogDrawn(key, drawing)
         drawn = new
         return new
