@@ -221,10 +221,10 @@ struct CompileCache {
     }
 
     /// The `LC_UUID` of the image this code is linked into. ld writes it from a hash of the
-    /// image, so any build that changes the code changes it. In a release build the image is the
-    /// main executable; in a debug build Xcode links the app's code into `Topo.debug.dylib`
-    /// beside a stub executable that barely changes, which is why this reads the image holding
-    /// this code rather than image zero.
+    /// image, so any build that changes the code changes it. In a release build, and in a debug
+    /// build for the simulator, the image is the main executable; in a debug build for a device
+    /// Xcode links the app's code into `Topo.debug.dylib` beside a stub executable that barely
+    /// changes, which is why this reads the image holding this code rather than image zero.
     static func imageUUID() -> String? {
         let header = #dsohandle.assumingMemoryBound(to: mach_header_64.self)
         guard header.pointee.magic == MH_MAGIC_64 else { return nil }
