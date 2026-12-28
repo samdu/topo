@@ -322,8 +322,8 @@ struct Takeover {
 /// goes into the log as a limb's turns and the login and the memory go; the surfaces and a
 /// connection's token go whether or not there was a login, since the app group and the keychain
 /// item are their own and outlive one. The epoch moves whether or not there was a login, and the
-/// registered teardowns run unless the login's end has run them already: a takeover's role change
-/// is what brings the viewer's screen up, so its arrival follows the takeover's own teardowns.
+/// registered teardowns run unless the login's end has run them already: at a launch nothing has,
+/// while the arrival a takeover's role change brings about follows the takeover's own teardowns.
 struct ViewerArrival {
     var moveEpoch: @MainActor () -> Void
     var forgetShares: @MainActor () -> Void
