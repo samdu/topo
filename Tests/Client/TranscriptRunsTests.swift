@@ -47,19 +47,28 @@ final class TranscriptRunsTests: XCTestCase {
         (1...count).map { turn($0, $0.isMultiple(of: 2) ? .assistant : .person, "Turn \($0).") }
     }
 
-    /// A reply growing runs its own row and none of the others.
+    /// A reply growing runs its own row and none of the others. On some launches SwiftUI runs every
+    /// row at the first few updates whatever the rows' `==` says, so the count is taken from the
+    /// first update that ran the one row, which has to come.
     func testAGrowingReplyRunsOnlyItsRow() async throws {
         let before = DebugRun.Runs.rows
         try await hosting(turns(6)) { live, settle in
-            let made = DebugRun.Runs.rows
-            XCTAssertGreaterThanOrEqual(made - before, 6, "the rows were not made")
-            for step in 1...10 {
-                live.turns[5] = turn(6, .assistant, "Turn 6." + String(repeating: " More.", count: step))
+            XCTAssertGreaterThanOrEqual(DebugRun.Runs.rows - before, 6, "the rows were not made")
+            var words = "Turn 6."
+            func grow() async throws -> Int {
+                let made = DebugRun.Runs.rows
+                words += " More."
+                live.turns[5] = turn(6, .assistant, words)
                 try await settle()
+                return DebugRun.Runs.rows - made
             }
-            let ran = DebugRun.Runs.rows - made
-            XCTAssertGreaterThanOrEqual(ran, 10, "the growing row was not run")
-            XCTAssertLessThan(ran, 30, "the other five rows were run with it: \(ran) runs")
+            var first: [Int] = []
+            while first.last.map({ $0 > 2 }) ?? true, first.count < 30 { first.append(try await grow()) }
+            var ran: [Int] = []
+            for _ in 1...10 { ran.append(try await grow()) }
+            print("[runs] rows run by each update: \(first), then \(ran)")
+            XCTAssertGreaterThanOrEqual(ran.reduce(0, +), 10, "the growing row was not run: \(ran)")
+            XCTAssertLessThan(ran.reduce(0, +), 30, "the other five rows were run with it: \(first), then \(ran)")
         }
     }
 

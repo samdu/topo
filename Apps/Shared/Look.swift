@@ -1040,9 +1040,7 @@ extension Look {
 }
 
 private struct LookKey: EnvironmentKey {
-    /// One look, and not one made at each read: two are equal and yet behind two pointers, and a
-    /// view that reads the look is run again for the second.
-    static let defaultValue = Look()
+    static var defaultValue: Look { Look() }
 }
 
 extension EnvironmentValues {
