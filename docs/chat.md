@@ -11,6 +11,7 @@ The transcript, the row the next turn is written in, the badge and settings shee
 - What changes at each frame of a scroll is read by the view that draws it and never in `ChatView`'s own body, which runs the whole screen again (`PaneEdges`). *The composer*
 - An action handed to a turn's row (`TurnRow`) captures the objects it acts on and nothing of the view that made it: a row is run again only when what it draws changes (`TurnRow`'s `==`), so it can hold an older copy's action. A value a row newly draws goes into that `==`. *The transcript*
 - Every row of the transcript's lazy stack is one view, whatever it draws (`TranscriptView.Row`): over rows that may be one view or two, the stack makes every row of the log to count them each time the transcript runs. *The transcript*
+- On the phone the transcript opens laid out from its end (`defaultScrollAnchor`), in a scroll view made when the first turns arrive, and is not scrolled there: a scroll is aimed by the heights the lazy stack guesses for rows it has not made, and can leave the screen blank or short of the end. *The transcript*
 
 ## The transcript
 

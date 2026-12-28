@@ -13,7 +13,18 @@ final class TranscriptRunsTests: XCTestCase {
              at: Date(timeIntervalSince1970: 1_700_000_000), nonce: "n\(sequence)")
     }
 
-    @Observable fileprivate final class Live { var turns: [Turn] = [] }
+    @MainActor @Observable fileprivate final class Live {
+        var turns: [Turn] = []
+        /// How much of the transcript is below the screen, as a watcher outside it was last told.
+        @ObservationIgnored var below: CGFloat = .infinity
+        @ObservationIgnored weak var window: UIWindow?
+
+        /// The transcript's own scroll view: the tallest content in the window.
+        func scrollView() -> UIScrollView? {
+            func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+            return window.flatMap { all($0).max { $0.contentSize.height < $1.contentSize.height } }
+        }
+    }
 
     fileprivate struct Hosted: View {
         let live: Live
@@ -21,6 +32,8 @@ final class TranscriptRunsTests: XCTestCase {
             // Actions made afresh each time, as the chat makes them.
             TranscriptView(turns: live.turns, replay: Replay(canSpeak: true, say: { _ in }),
                            actions: TurnActions(edit: { _ in }))
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height - $0.visibleRect.maxY }
+                    action: { _, below in live.below = below }
         }
     }
 
@@ -34,6 +47,7 @@ final class TranscriptRunsTests: XCTestCase {
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
         window.rootViewController = UIHostingController(rootView: Hosted(live: live))
         window.isHidden = false
+        live.window = window
         defer { window.isHidden = true }
         let settle: @MainActor () async throws -> Void = {
             window.layoutIfNeeded()
@@ -85,6 +99,26 @@ final class TranscriptRunsTests: XCTestCase {
             XCTAssertGreaterThan(more, 0, "the transcript was not run")
             XCTAssertLessThan(more, 5 * 200, "every row was asked for each time")
         }
+    }
+
+    /// A log read after the chat is drawn opens at its end, and what watches the scroll from
+    /// outside the transcript is told of the scroll view the turns are in.
+    func testALogReadAfterTheChatIsDrawnOpensAtItsEnd() async throws {
+        // Turns of many heights, so that what the lazy stack guesses of the unmade ones is wrong.
+        let log = turns(400).map { turn($0.ref.sequence, $0.role, String(repeating: "Some words. ", count: Int($0.ref.sequence * 37 % 90) + 1)) }
+        var below: [CGFloat] = [], told: [CGFloat] = []
+        for _ in 1...5 {
+            try await hosting([]) { live, settle in
+                live.turns = log
+                for _ in 1...4 { try await settle() }
+                let view = try XCTUnwrap(live.scrollView())
+                below.append(view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.maxY)
+                told.append(live.below)
+            }
+        }
+        print("[runs] below the screen on opening: \(below), told \(told)")
+        XCTAssertTrue(below.allSatisfy { abs($0) < 2 }, "opened short of the end: \(below)")
+        XCTAssertTrue(told.allSatisfy { abs($0) < 2 }, "the scroll's watcher was not told of the end: \(told)")
     }
 
     /// A step that arrives while the words stay the same is a new layout, and another row.
