@@ -675,6 +675,7 @@
 		C086A28B8AECEDAB61C9DE29 /* OpenURLTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EF8D46AAAD5C1D655276034 /* OpenURLTool.swift */; };
 		C08A5D6C1841DCA6CFD4BA4F /* GuestBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 402EB6E7D75092F33B78F15B /* GuestBridge.swift */; };
 		C133BF5CB55B8F346380C2C0 /* HomeTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB40574A451BCD56247E1E50 /* HomeTool.swift */; };
+		C14D9C50889B4A8056BBD257 /* TranscriptRunsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50F8E896BEF8E282313129EB /* TranscriptRunsTests.swift */; };
 		C15E491B290D026FDB32CD5E /* WatchPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95AD81AFFA232E00F34B0F30 /* WatchPreviewTests.swift */; };
 		C1756029A2D22427CAACE8AF /* TranscriptView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D888582E5FD9BE0365C2CB2B /* TranscriptView.swift */; };
 		C17B5E21DA727774B32167C1 /* AppRecords.swift in Sources */ = {isa = PBXBuildFile; fileRef = B47094841EAC83FE03AD69D6 /* AppRecords.swift */; };
@@ -1183,6 +1184,7 @@
 		4EFB3A55ECF2E11770887D4D /* KeeperSoundsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeeperSoundsTests.swift; sourceTree = "<group>"; };
 		4FC9FFAAA4BD7ABBD9C126D5 /* Markdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Markdown.swift; sourceTree = "<group>"; };
 		5078886E3789563E2D54815C /* GuestFileReadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestFileReadTests.swift; sourceTree = "<group>"; };
+		50F8E896BEF8E282313129EB /* TranscriptRunsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptRunsTests.swift; sourceTree = "<group>"; };
 		50FE4123A72BCC53B9AA9B7B /* licence-libarchive-in-this-position.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "licence-libarchive-in-this-position.txt"; sourceTree = "<group>"; };
 		512351EDA0497FF32B13C74E /* earcon_sent.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = earcon_sent.mp3; sourceTree = "<group>"; };
 		5158E6654D78DD98CFD07A20 /* licence-libarchive-text.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "licence-libarchive-text.txt"; sourceTree = "<group>"; };
@@ -2327,6 +2329,7 @@
 				DFDB28FD2CE691449A6664BD /* TimerToolTests.swift */,
 				DC6C5AB2616C520BFBDA88D2 /* TopoCloudKitTests.swift */,
 				DEC7918EC84D993DA25BD251 /* TrackerFetcherTests.swift */,
+				50F8E896BEF8E282313129EB /* TranscriptRunsTests.swift */,
 				F52168070427DC1C05968A95 /* TranscriptStoreTests.swift */,
 				37C72071D6B88AB32EF3BBFD /* TuningTests.swift */,
 				FAC35DB025A892998B944C54 /* TurnImageTests.swift */,
@@ -3834,6 +3837,7 @@
 				39A7F5C1A583CD0706F83AD6 /* TimerToolTests.swift in Sources */,
 				0B6117BD52D7105F53FF67C5 /* TopoCloudKitTests.swift in Sources */,
 				3B448DB8338390018A1988ED /* TrackerFetcherTests.swift in Sources */,
+				C14D9C50889B4A8056BBD257 /* TranscriptRunsTests.swift in Sources */,
 				246189E54D0EF499C6E0B93C /* TranscriptStoreTests.swift in Sources */,
 				E4B477BCEAFEA10585AC5B5A /* TuningTests.swift in Sources */,
 				1A33BCD1660B5B04E7A3DBE6 /* TurnImageTests.swift in Sources */,
