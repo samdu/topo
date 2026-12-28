@@ -848,9 +848,8 @@ extension DebugRun {
                            voice: Voice.State, mascot: MascotRoam.Report? = nil,
                            facing: MascotFacing = .left, clearance: CGFloat? = nil,
                            placed: Look.Mascot? = nil, overridePlacement: Look.Mascot.Placement? = nil,
-                           overridePin: CGPoint? = nil, presence: Double? = nil,
-                           contentBottom: CGFloat? = nil, jumpCrossings: Int = 0, opened: [URL] = [],
-                           guestHome: Bool = false, model: ClaudeModel? = nil) -> String {
+                           overridePin: CGPoint? = nil, jumpCrossings: Int = 0, opened: [URL] = [],
+                           guestHome: Bool = false, model: ClaudeModel? = nil) -> ChatReport {
         var report = ChatReport(spoken: spoken, error: error, speaker: speaker, voice: "\(voice)", mascot: mascot,
                                 facing: facing.rawValue, clearance: clearance.map(Double.init))
         func point(_ point: CGPoint) -> [Double] { [Double(point.x), Double(point.y)] }
@@ -858,8 +857,6 @@ extension DebugRun {
         report.pin = placed.map { point($0.pin) }
         report.overridePlacement = overridePlacement?.rawValue
         report.overridePin = overridePin.map(point)
-        report.presence = presence
-        report.contentBottom = contentBottom.map(Double.init)
         report.jumpCrossings = jumpCrossings
         report.opened = opened.map(\.absoluteString)
         report.guestHome = guestHome
@@ -874,6 +871,11 @@ extension DebugRun {
         case .notInLog, nil:
             break
         }
+        return report
+    }
+
+    /// `report` as the badge carries it.
+    static func encoded(_ report: ChatReport) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return (try? encoder.encode(report)).flatMap { String(data: $0, encoding: .utf8) } ?? "unencodable"

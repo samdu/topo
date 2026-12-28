@@ -58,11 +58,9 @@ struct ChatView: View {
     @State private var modelStop: CGRect?
     @State private var showSettings = false
     @State private var showDiagnostics = false
-    /// The two edges the pane's presence is read from, in the chat's own space: where the
-    /// transcript stops drawing, measured down from its own top edge, and where that top edge
-    /// and the pane's own are. Each is nil until something has measured it, and the pane is drawn
-    /// whole while any of them is.
-    @State private var contentBottomInTranscript: CGFloat?
+    /// The edges the pane's presence is read from, which a scroll moves at each of its frames: held
+    /// here and read by the pane alone (`PresentPane`), so a scroll does not run this view again.
+    @State private var paneEdges = PaneEdges()
     /// Whether the transcript is scrolled far enough above its end for the way back to be
     /// offered (`JumpToLatest`), and how many times it has been pressed.
     @State private var jumpShown = false
@@ -78,10 +76,8 @@ struct ChatView: View {
     /// Whether `TOPO_DEBUG_WORK=landing`'s reply has landed (`DebugRun.landing`).
     @State private var debugLanded = false
     #endif
-    @State private var transcriptTop: CGFloat?
     /// Topo stands nowhere, as his roam last reported.
     @State private var topoNowhere = false
-    @State private var paneTop: CGFloat?
     /// Where the memory's folder lives, and the control that moves it: the settings sheet's
     /// Memory section, and what the offer card above the composer opens.
     @State private var showMemory = false
@@ -491,19 +487,18 @@ struct ChatView: View {
                 // What the spoken-turn UI test decodes: the last spoken turn, its reply, and
                 // what the speaker did with it, as JSON (`DebugRun.ChatReport`).
                 .accessibilityIdentifier(DebugRun.chatReportIdentifier)
-                .accessibilityValue(DebugRun.chatReport(spoken: spokenNonce, turns: harness.turns,
-                                                        error: harness.error, speaker: speaker.report,
-                                                        voice: speaker.voice.state, mascot: mascotReport,
-                                                        facing: mascot.facing, clearance: look.mascot.clearance,
-                                                        placed: look.mascot,
-                                                        overridePlacement: Tuning.shared.placement,
-                                                        overridePin: Tuning.shared.pin,
-                                                        presence: panePresence,
-                                                        contentBottom: contentBottomInTranscript,
-                                                        jumpCrossings: jumpCrossings,
-                                                        opened: debugOpened,
-                                                        guestHome: GuestImages.Mounts.shared.home,
-                                                        model: harness.model))
+                .modifier(ChatReported(report: DebugRun.chatReport(spoken: spokenNonce, turns: harness.turns,
+                                                                   error: harness.error, speaker: speaker.report,
+                                                                   voice: speaker.voice.state, mascot: mascotReport,
+                                                                   facing: mascot.facing, clearance: look.mascot.clearance,
+                                                                   placed: look.mascot,
+                                                                   overridePlacement: Tuning.shared.placement,
+                                                                   overridePin: Tuning.shared.pin,
+                                                                   jumpCrossings: jumpCrossings,
+                                                                   opened: debugOpened,
+                                                                   guestHome: GuestImages.Mounts.shared.home,
+                                                                   model: harness.model),
+                                       edges: paneEdges, held: paneHeld))
                 #endif
         }
     }
@@ -583,14 +578,15 @@ struct ChatView: View {
     /// The transcript, and where its content ends and where its own top edge is.
     @ViewBuilder private func transcript(_ draft: Draft) -> some View {
         let queued = row.queued(in: harness)
-        let drawn = !shownTurns.isEmpty || draft.drawer == .row || !queued.before.isEmpty || !queued.after.isEmpty
-        let view = TranscriptView(turns: shownTurns, notice: harness.notice,
+        let turns = shownTurns
+        let drawn = !turns.isEmpty || draft.drawer == .row || !queued.before.isEmpty || !queued.after.isEmpty
+        let view = TranscriptView(turns: turns, notice: harness.notice,
                                   // Holding one of Topo's turns says it again, which is how a
                                   // typed turn's reply — never read aloud as it lands — is heard.
                                   replay: Replay(speaking: speaker.speaking,
                                                  canSpeak: speaker.voice.ready,
-                                                 say: { speaker.speak($0.text, reply: $0.ref) },
-                                                 stopSpeaking: { speaker.stop() }),
+                                                 say: { [speaker] in speaker.speak($0.text, reply: $0.ref) },
+                                                 stopSpeaking: { [speaker] in speaker.stop() }),
                                   actions: turnActions,
                                   draft: draft, queued: queued, line: lineActions, stopped: harness.repliesStopped,
                                   answer: row.answer(in: harness), cue: speaker.cue,
@@ -619,13 +615,13 @@ struct ChatView: View {
             // top edge. `contentOffset` is the content's y at the top of the scroll view's
             // frame, which reaches under the navigation bar; taking the top inset off puts
             // the number back at the edge of the frame this view was laid out in, which is
-            // what `transcriptTop` is measured for. The stack's own trailing padding comes
+            // what `PaneEdges.transcriptTop` is measured for. The stack's own trailing padding comes
             // off with it: those points are content and draw nothing, so a pane over them
             // is a pane over nothing.
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentSize.height - geometry.contentOffset.y
                     - geometry.contentInsets.top - look.transcript.spacing
-            } action: { _, bottom in contentBottomInTranscript = bottom }
+            } action: { _, bottom in paneEdges.contentBottom = bottom }
             // Whether the way back to the newest turn is offered: a `Bool` off the same geometry,
             // so the action runs when a scroll crosses the line and at none of its other frames.
             .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -637,20 +633,13 @@ struct ChatView: View {
                 jumpCrossings += 1
                 #endif
             }
-            .topEdge(in: Self.space) { transcriptTop = $0 }
+            .topEdge(in: Self.space) { paneEdges.transcriptTop = $0 }
+            .onChange(of: look.composer.presenceRise, initial: true) { _, rise in paneEdges.rise = rise }
     }
 
-    /// How much of a pane the pane is. One while any of the three edges is unmeasured, as a launch
-    /// has not measured them yet. One while the pane's field
-    /// holds focus, which is the keyboard asked for, whatever the geometry, and while Topo sits
-    /// on the glass.
-    private var panePresence: Double {
-        guard let contentBottomInTranscript, let transcriptTop, let paneTop else { return 1 }
-        return PanePresence.of(contentBottom: transcriptTop + contentBottomInTranscript,
-                               paneTop: paneTop, rise: look.composer.presenceRise,
-                               open: micState.open, keyboard: focused,
-                               holdsTopo: look.mascot.placement == .glass)
-    }
+    /// The pane is drawn whole whatever the transcript's geometry: the microphone is open, the
+    /// pane's field holds focus, which is the keyboard asked for, or Topo sits on the glass.
+    private var paneHeld: Bool { micState.open || focused || look.mascot.placement == .glass }
 
     /// What the composer's `+` offers: a file and a photo where the app made the attachments, the
     /// camera where the phone has one, the way to share the screen (the chat's own sheet), and
@@ -675,7 +664,8 @@ struct ChatView: View {
     /// geometry rather than worked out, so the offer card above it and the keyboard's rise move
     /// the edge the presence is read against.
     @ViewBuilder private func composer(_ draft: Draft, room: CGFloat?) -> some View {
-        let view = Composer(draft: draft, mic: micState, presence: panePresence,
+        let view = PresentPane(edges: paneEdges, held: paneHeld) { presence in
+                   Composer(draft: draft, mic: micState, presence: presence,
                             // Hold to talk and release to send; a tap opens the microphone until
                             // the next press. The session logic is `VoiceInput`'s and the routing
                             // `MicPress`'s; this only says where what a press hands back goes,
@@ -704,8 +694,9 @@ struct ChatView: View {
                             focused: { focused = $0 },
                             room: room,
                             jump: jumpShown ? { jumps += 1 } : nil)
+        }
             .environment(\.composerMenu, composerMenu)
-        view.topEdge(in: Self.space) { paneTop = $0 }
+        view.topEdge(in: Self.space) { paneEdges.paneTop = $0 }
     }
 
     /// What the chat's harness says of the model and the context, for Topo: the model the debug
@@ -817,7 +808,7 @@ struct ChatView: View {
     /// them over a turn on its way whether or not the item is there.
     private var turnActions: TurnActions {
         guard !row.sending(in: harness) else { return TurnActions() }
-        let take: @MainActor (Turn) -> Void = { row.edit($0, in: harness) }
+        let take: @MainActor (Turn) -> Void = { [row, harness] in row.edit($0, in: harness) }
         return TurnActions(edit: take)
     }
 
@@ -848,7 +839,7 @@ struct ChatView: View {
                 // Nothing is coming for a turn that was never said, so nothing waits for it.
                 speaker.endAwaiting(nonce, "the turn was cancelled")
             }
-        }, resend: resend, askAgain: { ref in Task { await harness.answerAgain(ref) } })
+        }, resend: resend, askAgain: { [harness] ref in Task { await harness.answerAgain(ref) } })
     }
 
     /// The margin's cancel beside the row's own turn: it comes off the line and its words go
@@ -988,6 +979,33 @@ extension ChatNotices.Said {
                   error: harness.error, info: harness.info)
     }
 }
+
+/// The composer's pane, handed the presence it is drawn at: the one view that reads the
+/// transcript's edges (`PaneEdges`), so what a scroll near the end runs again is the pane.
+private struct PresentPane<Pane: View>: View {
+    let edges: PaneEdges
+    let held: Bool
+    @ViewBuilder let pane: (Double) -> Pane
+
+    var body: some View { pane(edges.presence(held: held)) }
+}
+
+#if DEBUG
+/// The chat's report on the badge with the pane's edges put in it, here so that a scroll runs
+/// this modifier again and not the chat.
+private struct ChatReported: ViewModifier {
+    var report: DebugRun.ChatReport
+    let edges: PaneEdges
+    let held: Bool
+
+    func body(content: Content) -> some View {
+        var report = report
+        report.presence = edges.presence(held: held)
+        report.contentBottom = edges.reportedBottom.map(Double.init)
+        return content.accessibilityValue(DebugRun.encoded(report))
+    }
+}
+#endif
 
 private extension View {
     /// One view's top edge in a named space, reported as it moves. `onGeometryChange` rather

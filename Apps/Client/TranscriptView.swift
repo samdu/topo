@@ -70,6 +70,9 @@ struct TranscriptView: View {
     /// keyboard.
     @State private var height: CGFloat = 0
 
+    /// The replies' layouts as last worked out; a reference, so keeping one redraws nothing.
+    @State private var layouts = KeptLayouts()
+
     final class MadeRows {
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
@@ -95,7 +98,7 @@ struct TranscriptView: View {
                         ForEach(turns) { turn in
                             TurnRow(turn: turn, replay: replay, actions: actions,
                                     cue: cue?.reply == turn.ref ? cue : nil,
-                                    askAgain: askAgain(turn), between: between(turn, laid)).id(turn.ref)
+                                    askAgain: askAgain(turn), between: between(turn, laid)).equatable().id(turn.ref)
                                 .onAppear { made.turns.insert(turn.ref) }
                                 .onDisappear { made.turns.remove(turn.ref) }
                             if turn.role == .person { workRow(turn.nonce, laid) }
@@ -423,6 +426,44 @@ struct TurnRow: View {
     }
 }
 
+/// Whether a row would be drawn the same: what is drawn is compared, and of each action whether
+/// it is there. An action does the same thing whichever copy of the row holds it: it acts on objects
+/// that outlive the row and on the turn compared here. So a reply being written, or the chat run
+/// again for anything else, runs only the rows it changed.
+extension TurnRow: @MainActor Equatable {
+    static func == (a: TurnRow, b: TurnRow) -> Bool {
+        a.turn == b.turn && a.cue == b.cue && a.between == b.between
+            && (a.askAgain == nil) == (b.askAgain == nil)
+            && (a.actions.edit == nil) == (b.actions.edit == nil)
+            && a.replay.speaking == b.replay.speaking && a.replay.canSpeak == b.replay.canSpeak
+    }
+}
+
+extension TurnRow.Between: Equatable {
+    static func == (a: Self, b: Self) -> Bool {
+        a.live == b.live && a.held === b.held && (a.ask == nil) == (b.ask == nil) && a.layout == b.layout
+    }
+}
+
+/// Each reply's layout, by the nonce of the turn it answers, kept until its words or its steps
+/// change: the transcript lays every reply out each time it runs, and one layout walks the
+/// whole reply a character at a time.
+final class KeptLayouts {
+    private var kept: [String: (text: String, steps: [WorkStep], layout: ReplyLayout)] = [:]
+
+    func of(_ text: String, steps: [WorkStep], for nonce: String) -> ReplyLayout {
+        if let kept = kept[nonce], kept.text == text, kept.steps == steps { return kept.layout }
+        let layout = ReplyLayout.of(text, steps: steps)
+        kept[nonce] = (text, steps, layout)
+        return layout
+    }
+
+    /// Lets go of every layout but those of `nonces`.
+    func keep(_ nonces: Set<String>) {
+        if kept.count > nonces.count { kept = kept.filter { nonces.contains($0.key) } }
+    }
+}
+
 extension TranscriptView {
     /// The margin's ask-again for a turn whose reply has stopped, and nil for any other.
     fileprivate func askAgain(_ turn: Turn) -> (@MainActor () -> Void)? {
@@ -463,10 +504,11 @@ extension TranscriptView {
 
     var laid: Laid {
         var laid = Laid()
+        defer { layouts.keep(Set(laid.layouts.keys)) }
         guard !work.isEmpty else { return laid }
         func lay(_ reply: Turn, _ nonce: String?) {
             guard let nonce, let steps = work[nonce], !steps.isEmpty, laid.layouts[nonce] == nil else { return }
-            laid.layouts[nonce] = ReplyLayout.of(reply.text, steps: steps)
+            laid.layouts[nonce] = layouts.of(reply.text, steps: steps, for: nonce)
             laid.nonces[reply.ref] = nonce
         }
         var persons: [TurnRef: String] = [:]
