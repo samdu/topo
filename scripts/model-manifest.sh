@@ -183,7 +183,7 @@ claude-code|2.1.316|linux-arm64-musl
 # ever handed a token. The platform is linux_arm64, a static Go build that runs in the guest.
 onepassword_cache="https://cache.agilebits.com/dist/1P/op2/pkg"
 onepassword="
-op-cli|2.41.1|linux_arm64
+op-cli|2.44.0|linux_arm64
 "
 
 tmp="$(mktemp -d)"
