@@ -6,6 +6,7 @@ import TopoTurn
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+import os
 import XCTest
 
 @testable import Topo
