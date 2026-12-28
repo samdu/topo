@@ -131,8 +131,9 @@ final class Earcons {
     private var bounding: Task<Void, Never>?
     /// When the last cue began, for the go-ahead, which a cue that has just sounded stands in for.
     private var lastBegan: ContinuousClock.Instant?
-    /// Which cue that was.
-    private var lastCue = Cue.listening
+    /// When every cue begun is past its length and its reverb: one begun over another leaves that
+    /// one sounding, so this is the latest of their ends.
+    private var soundsUntil: ContinuousClock.Instant?
     /// The clock that is read; a suite moves its own.
     var now: @MainActor () -> ContinuousClock.Instant = { .now }
     #if DEBUG
@@ -220,8 +221,10 @@ final class Earcons {
             return false
         }
         AudioLog.say("earcon \(cue) (\(route()))")
-        lastBegan = now()
-        lastCue = cue
+        let began = now()
+        lastBegan = began
+        let end = began + cue.length + Self.reverb
+        soundsUntil = max(soundsUntil ?? end, end)
         #if DEBUG
         played.append(cue)
         #endif
@@ -240,10 +243,10 @@ final class Earcons {
         return now() - lastBegan < span
     }
 
-    /// How much of the last cue may still be sounding, or nil once it has been heard out.
+    /// How long a cue may still be sounding, whichever ends last, or nil once all are heard out.
     var stillSounding: Duration? {
-        guard let lastBegan else { return nil }
-        let left = lastCue.length + Self.reverb - (now() - lastBegan)
+        guard let soundsUntil else { return nil }
+        let left = soundsUntil - now()
         return left > .zero ? left : nil
     }
 

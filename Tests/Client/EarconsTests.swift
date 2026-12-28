@@ -859,6 +859,23 @@ final class EarconsTests: XCTestCase {
         rig.speaker.endAwaiting("turn", "the test is done")
     }
 
+    /// A cue begun over a longer one leaves it playing, so what is still sounding lasts until the
+    /// longer one's end.
+    func testACueBegunOverALongerOneSoundsUntilTheLongersEnd() async throws {
+        let rig = await rig()
+        let began = ContinuousClock.now
+        _ = rig.speaker.awaitReply("turn", readAloud: true)
+        rig.earcons.now = { began }
+        XCTAssertTrue(rig.earcons.play(.done))
+        rig.earcons.now = { began + .milliseconds(10) }
+        XCTAssertTrue(rig.earcons.play(.failed))
+        XCTAssertEqual(rig.cues.players.first?.stops, 0, "the first cue was stopped")
+        XCTAssertEqual(rig.earcons.stillSounding, .milliseconds(820), "the first cue's end was forgotten")
+        rig.earcons.now = { began + .milliseconds(830) }
+        XCTAssertNil(rig.earcons.stillSounding)
+        rig.speaker.endAwaiting("turn", "the test is done")
+    }
+
     /// The session's reset handler has run and the speaker's has not (each on a center of its
     /// own): the session is live again, and a cue or a press in between finds a player made before
     /// the reset. It is neither played nor stopped; the cue makes its own.
