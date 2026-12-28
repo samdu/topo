@@ -580,7 +580,8 @@ public actor NativeBrain: Brain {
         if let at = extra.lastIndex(of: "--settings"), at + 1 < extra.count {
             let value = extra[at + 1]
             // One that cannot be read is Claude Code's to refuse, and the mind is then started without it.
-            guard let data = value.hasPrefix("{") ? Data(value.utf8) : try? Data(contentsOf: URL(filePath: value, relativeTo: directory)),
+            let file = value.hasPrefix("/") ? URL(filePath: value) : directory.appending(path: value)
+            guard let data = value.hasPrefix("{") ? Data(value.utf8) : try? Data(contentsOf: file),
                   let theirs = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return extra }
             settings = theirs
             extra.removeSubrange(at...at + 1)
