@@ -59,7 +59,7 @@ final class TranscriptRunsTests: XCTestCase {
             }
             let ran = DebugRun.Runs.rows - made
             XCTAssertGreaterThanOrEqual(ran, 10, "the growing row was not run")
-            XCTAssertLessThan(ran, 30, "the other five rows were run with it")
+            XCTAssertLessThan(ran, 30, "the other five rows were run with it: \(ran) runs")
         }
     }
 
