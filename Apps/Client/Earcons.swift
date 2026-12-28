@@ -87,6 +87,16 @@ final class Earcons {
         /// The bundled file's name, without its extension.
         var file: String { "earcon_\(rawValue)" }
 
+        /// How long the file sounds.
+        var length: Duration {
+            switch self {
+            case .listening: .milliseconds(370)
+            case .sent: .milliseconds(420)
+            case .done: .milliseconds(680)
+            case .failed: .milliseconds(530)
+            }
+        }
+
         /// What a press or a release that sends `heard` sounds: words went, or nothing did.
         static func sending(_ heard: String) -> Cue { heard.isEmpty ? .failed : .sent }
     }
@@ -94,8 +104,8 @@ final class Earcons {
     /// How long a cue's hold stands at most: a player whose finish never comes is let go of here,
     /// so no hold outlives the cue it was taken for by more than this.
     static let bound: Duration = .seconds(2)
-    /// The longest cue (`done`, 0.68 s) and 0.15 s for its tail, Daphne's (`earconHold`).
-    static let cueLength: Duration = .milliseconds(830)
+    /// What a cue is given past its length for its reverb, Daphne's (`earconHold`).
+    static let reverb: Duration = .milliseconds(150)
 
     private let audio: AudioSession
     private let defaults: UserDefaults
@@ -121,6 +131,8 @@ final class Earcons {
     private var bounding: Task<Void, Never>?
     /// When the last cue began, for the go-ahead, which a cue that has just sounded stands in for.
     private var lastBegan: ContinuousClock.Instant?
+    /// Which cue that was.
+    private var lastCue = Cue.listening
     /// The clock that is read; a suite moves its own.
     var now: @MainActor () -> ContinuousClock.Instant = { .now }
     #if DEBUG
@@ -209,6 +221,7 @@ final class Earcons {
         }
         AudioLog.say("earcon \(cue) (\(route()))")
         lastBegan = now()
+        lastCue = cue
         #if DEBUG
         played.append(cue)
         #endif
@@ -230,7 +243,7 @@ final class Earcons {
     /// How much of the last cue may still be sounding, or nil once it has been heard out.
     var stillSounding: Duration? {
         guard let lastBegan else { return nil }
-        let left = Self.cueLength - (now() - lastBegan)
+        let left = lastCue.length + Self.reverb - (now() - lastBegan)
         return left > .zero ? left : nil
     }
 

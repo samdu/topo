@@ -357,10 +357,12 @@ enum QuietWait {
 
 /// The detector as the endpoint asks it: Silero through FluidAudio in the app, a script in the
 /// suite. `reset` begins a new stream, whose ends wait for `silence` with no speech; `feed` takes
-/// one chunk of `Endpoint.chunk` samples.
+/// one chunk of `Endpoint.chunk` samples and where in the stream it begins. The place it was last
+/// given is the same chunk over, its verdict never taken (a feed that threw, or had no verdict
+/// within `Conversation.feedLimit`): it is judged as the first time, whatever became of that feed.
 protocol VoiceDetector: AnyObject, Sendable {
     func reset(silence: TimeInterval) async
-    func feed(_ chunk: [Float]) async throws -> Endpoint.Event?
+    func feed(_ chunk: [Float], at place: Int) async throws -> Endpoint.Event?
 }
 
 #if canImport(FluidAudio)
@@ -370,26 +372,40 @@ protocol VoiceDetector: AnyObject, Sendable {
 actor SileroDetector: VoiceDetector {
     private let manager: VadManager
     private var stream: VadStreamState
+    /// The state the last chunk was fed from, which that chunk fed again starts from.
+    private var before: VadStreamState
+    /// Where that chunk began.
+    private var place: Int?
+    /// Counts feeds and resets, so a feed that ends after a later one began moves nothing.
+    private var asked = 0
     private var config = VadSegmentationConfig(minSilenceDuration: Endpoint.silence(judged: false))
 
     init(_ manager: VadManager) {
         self.manager = manager
         stream = VadStreamState.initial()
+        before = stream
     }
 
     func reset(silence: TimeInterval) async {
+        asked += 1
         stream = VadStreamState.initial()
+        before = stream
+        place = nil
         config = VadSegmentationConfig(minSilenceDuration: silence)
     }
 
     /// The silence the segmentation waits for now, read off its configuration.
     var silence: TimeInterval { config.minSilenceDuration }
 
-    func feed(_ chunk: [Float]) async throws -> Endpoint.Event? {
-        let result = try await manager.processStreamingChunk(chunk, state: stream, config: config)
-        // A verdict nobody waits for any more (`Conversation.feedLimit`) moves nothing: the chunk
-        // is fed again, from the state it was first fed from.
+    func feed(_ chunk: [Float], at place: Int) async throws -> Endpoint.Event? {
+        // One given up on before it began takes nothing from the feed that replaced it.
         try Task.checkCancellation()
+        if place == self.place { stream = before } else { before = stream }
+        self.place = place
+        asked += 1
+        let mine = asked
+        let result = try await manager.processStreamingChunk(chunk, state: stream, config: config)
+        guard mine == asked else { throw CancellationError() }
         stream = result.state
         guard let event = result.event else { return nil }
         switch event.kind {

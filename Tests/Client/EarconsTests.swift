@@ -840,6 +840,25 @@ final class EarconsTests: XCTestCase {
         XCTAssertFalse(rig.audio.holding)
     }
 
+    /// What is left of a cue is judged by its own file's length, so the gate shut under a short
+    /// one is not held for the longest.
+    func testACueSoundsForItsOwnLength() async throws {
+        let rig = await rig()
+        let began = ContinuousClock.now
+        for cue in Earcons.Cue.allCases {
+            let url = try XCTUnwrap(Bundle(for: Earcons.self).url(forResource: cue.file, withExtension: "mp3"))
+            let sounds = try AVAudioPlayer(contentsOf: url).duration
+            XCTAssertEqual(cue.length / .seconds(1), sounds, accuracy: 0.03, "\(cue)")
+        }
+        _ = rig.speaker.awaitReply("turn", readAloud: true)
+        rig.earcons.now = { began }
+        XCTAssertTrue(rig.earcons.play(.failed))
+        XCTAssertEqual(rig.earcons.stillSounding, .milliseconds(680))
+        rig.earcons.now = { began + .milliseconds(680) }
+        XCTAssertNil(rig.earcons.stillSounding, "a short cue was held for a longer one's length")
+        rig.speaker.endAwaiting("turn", "the test is done")
+    }
+
     /// The session's reset handler has run and the speaker's has not (each on a center of its
     /// own): the session is live again, and a cue or a press in between finds a player made before
     /// the reset. It is neither played nor stopped; the cue makes its own.

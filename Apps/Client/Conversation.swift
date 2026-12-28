@@ -458,8 +458,9 @@ final class Conversation {
                     let chunk = Array(samples[offset..<offset + Endpoint.chunk])
                     offset += Endpoint.chunk
                     self.detectingBy = serial
+                    let place = self.fedTo
                     let answer = await Bounded.within(feedWithin) { () -> Result<Endpoint.Event?, any Error>? in
-                        do { return .success(try await detector.feed(chunk)) } catch { return .failure(error) }
+                        do { return .success(try await detector.feed(chunk, at: place)) } catch { return .failure(error) }
                     }
                     if self.detectingBy == serial { self.detectingBy = nil }
                     guard !Task.isCancelled, self.on, self.voice.generation == mine else { return }

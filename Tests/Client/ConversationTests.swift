@@ -32,10 +32,10 @@ final class ScriptedDetector: VoiceDetector, @unchecked Sendable {
                 }
                 if now { continuation.resume() }
             }
-            lock.withLock { resets += 1; fed = 0; silenced.append(silence); staleLanded += 1 }
+            lock.withLock { resets += 1; fed = 0; place = nil; silenced.append(silence); staleLanded += 1 }
             return
         }
-        lock.withLock { resets += 1; fed = 0; silenced.append(silence) }
+        lock.withLock { resets += 1; fed = 0; place = nil; silenced.append(silence) }
     }
 
     /// The resets a cancelled task asked for, and those of them that have landed.
@@ -93,9 +93,16 @@ final class ScriptedDetector: VoiceDetector, @unchecked Sendable {
         waiting.forEach { $0.resume() }
     }
 
-    func feed(_ chunk: [Float]) async throws -> Endpoint.Event? {
+    /// The feeds that were the chunk before over again.
+    private var repeated = 0
+    private var place: Int?
+    var repeats: Int { lock.withLock { repeated } }
+
+    func feed(_ chunk: [Float], at place: Int) async throws -> Endpoint.Event? {
         let (event, waits, fails, hangs) = lock.withLock { () -> (Endpoint.Event?, Bool, Bool, Bool) in
             defer { fed += 1 }
+            if place == self.place { repeated += 1 }
+            self.place = place
             return (events[fed], holdAt == fed, failFrom.map { fed >= $0 } ?? false, hangFrom.map { fed >= $0 } ?? false)
         }
         if fails { throw Failed() }
@@ -1145,11 +1152,12 @@ final class ConversationTests: XCTestCase {
         let detector = ScriptedDetector([0: .start(0)])
         detector.hang(from: 1)
         defer { detector.letGo() }
-        let (conversation, voice, _) = await begun(detector, feedWithin: .milliseconds(50))
+        let (conversation, voice, _) = await begun(detector, feedWithin: .milliseconds(200))
         utterance(into: voice.sink)
         await settle("ended") { !conversation.on }
         XCTAssertEqual(detector.chunks, 1 + Conversation.failuresTolerated + 1,
                        "it ended other than at the first failure past its bound")
+        XCTAssertEqual(detector.repeats, Conversation.failuresTolerated, "a chunk fed again was not given its own place")
         XCTAssertEqual(ends, 1)
         await settle("sent") { self.sent.count == 1 }
         XCTAssertEqual(sent, ["turn the lights off"])
