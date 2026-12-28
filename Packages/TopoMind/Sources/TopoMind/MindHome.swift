@@ -55,22 +55,48 @@ public enum MindHome {
         let files = FileManager.default
         try files.createDirectory(at: work, withIntermediateDirectories: true)
         try files.createDirectory(at: config, withIntermediateDirectories: true)
-        let settings = config.appending(path: "settings.json")
-        var object: [String: Any] = [:]
-        if files.fileExists(atPath: settings.path) {
-            let data = try Data(contentsOf: settings)
-            guard let read = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw Unreadable(description: "\(settings.path) is not a JSON object")
-            }
-            object = read
-        }
-        let kept = object["claudeMdExcludes"] as? [String] ?? []
         let wanted = excludes(above: work)
-        let merged = kept + wanted.filter { !kept.contains($0) }
-        guard merged != kept || object["claudeMdExcludes"] == nil else { return }
-        object["claudeMdExcludes"] = merged
-        let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try data.write(to: settings, options: .atomic)
+        try settings(in: config) { object in
+            let kept = object["claudeMdExcludes"] as? [String] ?? []
+            object["claudeMdExcludes"] = kept + wanted.filter { !kept.contains($0) }
+        }
+    }
+
+    /// Lets the mind work in `folder` and in no other under `drive`, by its settings'
+    /// `additionalDirectories`: Claude Code judges a write by where a link leads, and denies one that
+    /// leads out of its directories. A running one reads the change within a second or so (2.1.358).
+    static func allow(_ folder: String?, under drive: String, config: URL) throws {
+        try settings(in: config) { object in
+            var permissions = object["permissions"] as? [String: Any] ?? [:]
+            let listed = permissions["additionalDirectories"] as? [String] ?? []
+            let wanted = listed.filter { !$0.hasPrefix(drive + "/") } + (folder.map { [$0] } ?? [])
+            guard wanted != listed else { return }
+            permissions["additionalDirectories"] = wanted
+            object["permissions"] = permissions
+        }
+    }
+
+    private static let writing = NSLock()
+
+    /// Changes the config directory's `settings.json`, and writes it only when that changed something.
+    private static func settings(in config: URL, _ change: (inout [String: Any]) -> Void) throws {
+        try writing.withLock {
+            let settings = config.appending(path: "settings.json")
+            var object: [String: Any] = [:]
+            if FileManager.default.fileExists(atPath: settings.path) {
+                let data = try Data(contentsOf: settings)
+                guard let read = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw Unreadable(description: "\(settings.path) is not a JSON object")
+                }
+                object = read
+            }
+            let before = object as NSDictionary
+            change(&object)
+            guard !before.isEqual(to: object) else { return }
+            try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            try data.write(to: settings, options: .atomic)
+        }
     }
 
     /// The memory files Claude Code would read in every directory above `work`, by absolute path.

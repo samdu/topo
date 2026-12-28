@@ -44,14 +44,16 @@ public actor HubMemory {
     }
 
     private let link: String
+    /// The mind's Claude Code config directory, whose settings let it into the vault.
+    private let config: URL
     private let store: MemoryStore
     private let device: DeviceID
     /// This Mac's iCloud Drive and the other apps' folders in it, `~/Library/Mobile Documents`.
     private let drive: URL
 
-    public init(folder: URL, store: MemoryStore, device: DeviceID,
+    public init(folder: URL, config: URL, store: MemoryStore, device: DeviceID,
                 drive: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents", directoryHint: .isDirectory)) {
-        (link, self.store, self.device, self.drive) = (Self.plain(folder), store, device, drive)
+        (link, self.config, self.store, self.device, self.drive) = (Self.plain(folder), config, store, device, drive)
     }
 
     /// The ask that ends last of those begun: the next waits for it, so what the phone said is
@@ -68,9 +70,12 @@ public actor HubMemory {
             _ = await before?.result
             let answer: Result<VaultPlace?, any Error>
             do { answer = .success(try await store.place()) } catch { answer = .failure(error) }
-            do { return try follow(answer) } catch let missing as Missing {
-                hold(missing)
-                throw missing
+            do { return try follow(answer) } catch {
+                if (try? FileManager.default.destinationOfSymbolicLink(atPath: link)) == nil {
+                    try? allow(nil)
+                    hold("\(error)")
+                }
+                throw error
             }
         }
         last = ask
@@ -81,8 +86,8 @@ public actor HubMemory {
     private func follow(_ answer: Result<VaultPlace?, any Error>) throws -> URL {
         let files = FileManager.default
         let leads = try? files.destinationOfSymbolicLink(atPath: link)
-        let ours = leads?.hasPrefix(Self.plain(drive) + "/") ?? false
-        if let leads, !ours {
+        if let leads, !leads.hasPrefix(Self.plain(drive) + "/") {
+            try allow(nil)
             let theirs = URL(filePath: leads, relativeTo: URL(filePath: link).deletingLastPathComponent()).standardizedFileURL
             do { try Self.readable(Self.plain(theirs)) } catch Missing.notArrived(let path) {
                 throw Missing.unreadable(path, why: "the link at \(link) leads there, and nothing is there now")
@@ -90,29 +95,52 @@ public actor HubMemory {
             return URL(filePath: Self.plain(theirs), directoryHint: .isDirectory)
         }
         if leads == nil, !holds, files.fileExists(atPath: link) { throw Missing.inTheWay(link) }
-        func standing(or missing: Missing) throws -> URL {
-            guard let leads else { throw missing }
-            try Self.readable(leads, plainUnder: (leads as NSString).deletingLastPathComponent)
-            return URL(filePath: leads, directoryHint: .isDirectory)
-        }
+        let place: String
         switch answer {
-        case .failure(let error): return try standing(or: .unasked("\(error)"))
-        case .success(nil): return try standing(or: .unsaid)
+        case .success(.iCloudDrive(let path)?): place = ([Self.plain(drive)] + path).joined(separator: "/")
         case .success(.phone?):
             // `unlink` takes a link away and never a folder.
-            if ours { unlink(link) }
+            if leads != nil { unlink(link) }
             throw Missing.onThePhone
-        case .success(.iCloudDrive(let path)?):
-            let vault = path.reduce(drive) { $0.appending(path: $1, directoryHint: .isDirectory) }
-            let place = Self.plain(vault)
-            do { try Self.readable(place, plainUnder: Self.plain(vault.deletingLastPathComponent())) } catch {
-                // A link left leading to where the vault was, or to a folder since swapped for a
-                // link, would have the mind write there. One this Mac may not read just now stands.
-                if ours, leads != place || !Self.isFolder(place) { unlink(link) }
-                throw error
+        case .success(nil):
+            guard let leads else { throw Missing.unsaid }
+            place = leads
+        case .failure(let error):
+            guard let leads else { throw Missing.unasked("\(error)") }
+            place = leads
+        }
+        do {
+            try plainFolder(place)
+            try Self.readable(place)
+        } catch {
+            // A link left leading to where the vault was, or through a link into somewhere else, would
+            // have the mind write there. A folder this Mac may not read just now is waited for.
+            if case Missing.unreadable = error, leads == place, (try? plainFolder(place)) != nil { throw error }
+            if leads != nil { unlink(link) }
+            throw error
+        }
+        try allow(place)
+        if leads != place { try point(at: place) }
+        return URL(filePath: place, directoryHint: .isDirectory)
+    }
+
+    private func allow(_ folder: String?) throws {
+        try MindHome.allow(folder, under: Self.plain(drive), config: config)
+    }
+
+    /// Throws where the folder, or one above it as far as iCloud Drive's own, is gone or is a link,
+    /// which would lead the mind out of the vaults' folders. One that cannot be looked at is neither.
+    private func plainFolder(_ place: String) throws {
+        var path = Self.plain(drive)
+        for name in place.dropFirst(path.count + 1).split(separator: "/") {
+            guard name != ".." else { throw Missing.unreadable(place, why: "it is no plain path") }
+            path += "/" + name
+            var info = stat()
+            if lstat(path, &info) != 0 {
+                if errno == ENOENT || errno == ENOTDIR { throw Missing.notArrived(place) }
+                return
             }
-            if leads != place { try point(at: place) }
-            return vault
+            guard info.st_mode & S_IFMT == S_IFDIR else { throw Missing.unreadable(place, why: "\(path) is not a folder itself") }
         }
     }
 
@@ -127,38 +155,13 @@ public actor HubMemory {
 
     /// A file at the link's name while there is no folder to link to, saying why: with nothing there
     /// the mind makes a folder of its own, which reaches no phone and stands in the link's way.
-    private func hold(_ missing: Missing) {
+    private func hold(_ why: String) {
         let files = FileManager.default
         let ours = holds, taken = files.fileExists(atPath: link)
         guard (try? files.destinationOfSymbolicLink(atPath: link)) == nil, ours || !taken else { return }
         try? files.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        try? Data("\(Self.held)\(missing)\n".utf8).write(to: URL(filePath: link), options: .atomic)
-    }
-
-    /// The vault's folder for a turn, for Claude Code to be let into (`NativeBrain.Configuration.folders`):
-    /// where the phone says it is now, so a turn that follows a move works in the new one. A turn
-    /// waits no longer than `bound` for that, and then has the folder the link leads to.
-    public func folders(within bound: Duration = .seconds(3)) async -> [String] {
-        let (answers, answer) = AsyncStream.makeStream(of: [String].self)
-        // Not a task group, which would wait for an ask that takes no cancelling.
-        let asking = Task {
-            let found = try? await vault()
-            answer.yield(found.map { [Self.plain($0)] } ?? [])
-        }
-        let waiting = Task {
-            try await Task.sleep(for: bound)
-            answer.yield(standing())
-        }
-        defer { asking.cancel(); waiting.cancel() }
-        for await folders in answers { return folders }
-        return []
-    }
-
-    /// Where the link leads, as it is now.
-    private func standing() -> [String] {
-        guard let leads = try? FileManager.default.destinationOfSymbolicLink(atPath: link) else { return [] }
-        let folder = Self.plain(URL(filePath: leads, relativeTo: URL(filePath: link).deletingLastPathComponent()).standardizedFileURL)
-        return (try? Self.readable(folder)) == nil ? [] : [folder]
+        let line = why.split(whereSeparator: \.isNewline).joined(separator: " ")
+        try? Data("\(Self.held)\(line)\n".utf8).write(to: URL(filePath: link), options: .atomic)
     }
 
     /// Puts the link in place in one step, so the name is never empty for the mind to make a folder at.
@@ -173,24 +176,9 @@ public actor HubMemory {
         }
     }
 
-    /// Whether a folder itself is there, not a link to one, whoever may read it.
-    private static func isFolder(_ path: String) -> Bool {
-        var info = stat()
-        return lstat(path, &info) == 0 ? info.st_mode & S_IFMT == S_IFDIR : errno != ENOENT && errno != ENOTDIR
-    }
-
     /// Throws unless the folder can be listed: one that macOS or its permissions keep from this Mac
     /// would otherwise read as holding nothing.
-    private static func readable(_ path: String, plainUnder parent: String? = nil) throws {
-        for name in parent.map({ [$0, path] }) ?? [] {
-            var info = stat()
-            if lstat(name, &info) != 0 {
-                if errno == ENOENT || errno == ENOTDIR { throw Missing.notArrived(path) }
-                throw Missing.unreadable(path, why: String(cString: strerror(errno)))
-            }
-            // A link here would lead the mind out of the vaults' own folders.
-            guard info.st_mode & S_IFMT == S_IFDIR else { throw Missing.unreadable(path, why: "\(name) is not a folder itself") }
-        }
+    private static func readable(_ path: String) throws {
         guard let open = opendir(path) else {
             if errno == ENOENT || errno == ENOTDIR { throw Missing.notArrived(path) }
             throw Missing.unreadable(path, why: String(cString: strerror(errno)))

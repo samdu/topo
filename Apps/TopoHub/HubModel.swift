@@ -502,8 +502,9 @@ final class HubModel {
                 UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
             }, previews: previews)
             let folder = mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .notDirectory)
-            let memory = HubMemory(folder: folder,
-                                   store: MemoryStore(database: database), device: device)
+            // Bounded, since each ask waits for the one before.
+            let memory = HubMemory(folder: folder, config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory,
+                                   store: MemoryStore(database: database.answering(within: 20)), device: device)
             let service = try ToolService(tools: [
                 HubThingTool(memory: memory),
                 CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
@@ -635,11 +636,6 @@ final class HubModel {
             pictureSweep?.cancel()
             pictureSweep = Task { await pictures.keepSweeping() }
         }
-        // Asked at each turn: the person may have moved the memory since the last.
-        made.folders = { [weak self] in
-            guard let memory = await self?.memory else { return [] }
-            return await memory.folders()
-        }
         let configuration = made
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory
@@ -650,6 +646,8 @@ final class HubModel {
             prepare: { try MindHome.prepare(work: work, config: config) },
             fetch: ClaudeFetch.applies(claude: configuration.claude, memory: store == .memory) ? HubMind.Fetch(ClaudeFetch(claude: configuration.claude)) : nil,
             model: { UserDefaults.standard.string(forKey: HubModel.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default },
+            // The person may have moved the memory since the last turn.
+            answering: { [weak self] in Task { @MainActor in self?.linkMemory() } },
             replied: { [database, device, store] reply in
                 // The reply's opening, as a notification on the person's devices: a device with
                 // Topo in front shows the reply itself and no banner (`ReplyPush`).
