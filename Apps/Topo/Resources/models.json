@@ -272,31 +272,31 @@
     },
     {
       "id": "claude-code",
-      "version": "2.1.316",
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.316/linux-arm64-musl/",
+      "version": "2.1.358",
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/linux-arm64-musl/",
       "files": [
         {
           "path": "claude",
-          "size": 311914480,
-          "sha256": "d774cb39055cff62af476af32702f1fc4f888a7e395a37434a95d6f5a98818a0"
+          "size": 341996568,
+          "sha256": "a2230d0f55f27861ab333ed08f6ca78b995e67e7834e4de0f19c07c3f909ae96"
         }
       ]
     },
     {
       "id": "op-cli",
-      "version": "2.41.1",
-      "url": "https://cache.agilebits.com/dist/1P/op2/pkg/v2.41.1/",
+      "version": "2.44.0",
+      "url": "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/",
       "files": [
         {
-          "path": "op_linux_arm64_v2.41.1.zip",
-          "size": 14993669,
-          "sha256": "89abd60c17d5c614066c20e6abed816449eb018c5e0679ed63d57071c7bee85e"
+          "path": "op_linux_arm64_v2.44.0.zip",
+          "size": 15478034,
+          "sha256": "8f16080e2a947bdc41b50c1169eb02c1b8a2aacda5a326ffbc67cc3833182c4a"
         }
       ],
       "binary": {
         "path": "op",
-        "size": 45220002,
-        "sha256": "5d5c03b7aed1537c23a4d4f58f379e59658b5eee8e7c6777e5859309590a2200"
+        "size": 46727330,
+        "sha256": "da0193192e9d03084c20a904a14623ccb0e445af5c1d684472168dfb027d23c0"
       }
     }
   ]

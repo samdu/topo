@@ -26,18 +26,18 @@ public struct OnePasswordPin: Sendable, Equatable {
     }
 
     /// The same release as the phone's `op-cli` entry in `models.json` (a test holds the two
-    /// together), hashed from 1Password's zips on 2026-12-05. Both builds are signed by AgileBits'
+    /// together), hashed from 1Password's zips on 2026-12-26. Both builds are signed by AgileBits'
     /// Developer ID (2BUA8C4S2C) and notarised.
     public static let arm64 = OnePasswordPin(
-        version: "2.41.1",
-        url: URL(string: "https://cache.agilebits.com/dist/1P/op2/pkg/v2.41.1/op_darwin_arm64_v2.41.1.zip")!,
-        size: 14_971_856, sha256: "2289771b68b521ee3dc1d63a013a6a1c5691e0c53e4c4fe79af8042b6ad3c7f5",
-        binarySize: 44_996_768, binarySHA256: "0573e90e4acc018a481d15cc8ad1496a0896ae4f6a34d30bbff9c957d269fced")
+        version: "2.44.0",
+        url: URL(string: "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_darwin_arm64_v2.44.0.zip")!,
+        size: 15_443_435, sha256: "b15f25d35c8738532ea9e3cc3fbdc53d69540e4bd7b54d2074fd561451a25f59",
+        binarySize: 46_411_920, binarySHA256: "a86ef2db10ab3b0776eb3fbd8bd7d32c3a608d85b7f5c45dcd733bb299c5caec")
     public static let x86_64 = OnePasswordPin(
-        version: "2.41.1",
-        url: URL(string: "https://cache.agilebits.com/dist/1P/op2/pkg/v2.41.1/op_darwin_amd64_v2.41.1.zip")!,
-        size: 16_327_612, sha256: "e77fc9a8ebb23c176fed7c56ea6e4a7184d2b89957e9a5d9a2feb724e7e0574b",
-        binarySize: 47_456_192, binarySHA256: "46bc48ce04f75ea6402608058630bd76a6f45c1ae008638f3a9f34f50e6d563a")
+        version: "2.44.0",
+        url: URL(string: "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_darwin_amd64_v2.44.0.zip")!,
+        size: 16_839_142, sha256: "a73a0a149320d5f8c46476518bcdd1e254e2aaf8328554988bb62ff359c19dea",
+        binarySize: 48_929_296, binarySHA256: "07c4d600b89318052b79b000d07477c8fd0e259fc9f3f965e9c82dbd39ce4970")
 
     /// This Mac's.
     public static var current: OnePasswordPin {

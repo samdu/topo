@@ -213,8 +213,8 @@ func settle() async {
         let signIn = await ready(login)
         signIn.start()
         await until("the login began") { login.attempts.count == 1 }
-        login.attempts[0].heard(.ended(.failed("Login failed: Invalid state parameter")))
-        await until("failed") { signIn.phase == .failed("Login failed: Invalid state parameter") }
+        login.attempts[0].heard(.ended(.failed("Couldn't log in: Invalid state parameter")))
+        await until("failed") { signIn.phase == .failed("Couldn't log in: Invalid state parameter") }
         signIn.start()
         await until("a second login") { login.attempts.count == 2 }
     }
