@@ -6,6 +6,8 @@ extension EnvironmentValues {
     @Entry var toThings: (@MainActor () -> Void)?
     /// Whether the chat's bar holds the way to the Things beside any notice (`ThingsPlan.leastBar`).
     @Entry var thingsFitBesideNotices = true
+    /// Whether the chat is on the screen, in front or beside the Things.
+    @Entry var chatIsShown = true
 }
 
 /// Where the Things and the chat go on a screen. Both stay in the tree in every arrangement, so
@@ -81,6 +83,7 @@ struct ThingsBeside<Chat: View>: View {
             things(both: both).modifier(ThingsShown(shown: plan != .chat))
             chat.environment(\.toThings, toThings(plan))
                 .environment(\.thingsFitBesideNotices, screen.width >= ThingsPlan.leastBar)
+                .environment(\.chatIsShown, plan != .things)
                 .modifier(ThingsShown(shown: plan != .things))
         }
     }

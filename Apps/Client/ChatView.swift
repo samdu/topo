@@ -25,6 +25,7 @@ struct ChatView: View {
     @Environment(\.look) private var look
     /// Brings the Things forward, while they are not beside the chat (`ThingsBeside`).
     @Environment(\.toThings) private var toThings
+    @Environment(\.chatIsShown) private var chatIsShown
     @Environment(\.thingsFitBesideNotices) private var thingsFitBesideNotices
     @Environment(\.scenePhase) private var scenePhase
     @Environment(Mascot.self) private var mascot
@@ -381,6 +382,8 @@ struct ChatView: View {
             guard inTheLog else { return }
             row.clearIfLanded(in: harness)
         }
+        // The Things have no field of the chat's in view, so nothing there would lower its keyboard.
+        .onChange(of: chatIsShown) { _, shown in if !shown { row.typing = false } }
         // The keyboard coming up ends a hands-free session: a person who has started typing is
         // not still talking. What was heard stays in the draft, to be finished by hand.
         .onChange(of: row.typing) { _, up in
