@@ -49,6 +49,7 @@ Where a doc opens with *Invariants*, those are the rules a change in its area mu
 | Transcript, draft row, badge, settings sheet, composer | `docs/chat.md` |
 | Topo on the glass | `docs/mascot.md` |
 | The vault on the phone, the mirror, `look.json`, moving homes | `docs/memory.md` |
+| Things: their folder, the page and what it may reach, where they go on each screen, `topo thing` | `docs/things.md` |
 | The CloudKit log and lease, the packages and their tests | `docs/cloudkit.md` |
 | App-wide events, their hooks and the listeners outside them | `docs/events.md` |
 | The PR check, the debug launch environment | `docs/testing.md` |

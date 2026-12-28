@@ -97,6 +97,49 @@ import TopoCoreTesting
         }
     }
 
+    /// One folder's text files by their vault paths: nothing beside it, nothing hidden and nothing
+    /// through a link.
+    @Test func theTextsUnderAFolderAreItsOwnAndNoLinks() async throws {
+        try await inTemporaryDirectory { directory in
+            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            #expect(try await mirror.texts(under: VaultPath("things")!).files == [:])
+            try write("out", to: "note.md", in: directory)
+            for (name, text) in [("things/a/index.html", "in"), ("things/a/.hidden", "no")] {
+                let url = directory.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: url)
+            }
+            try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("things/a/link.md"),
+                                                       withDestinationURL: directory.appendingPathComponent("note.md"))
+            try Data([0xFF, 0xFE, 0xFD]).write(to: directory.appendingPathComponent("things/a/blob"))
+            let read = try await mirror.texts(under: VaultPath("things")!)
+            #expect(read.files == [VaultPath("things/a/index.html")!: "in"])
+            #expect(read.unreadable.contains(VaultPath("things/a/blob")!), "what is there and cannot be read is no absence")
+        }
+    }
+
+    /// An app's own save is made only over what it had read.
+    @Test func aReplaceWritesOnlyOverWhatTheCallerRead() async throws {
+        try await inTemporaryDirectory { directory in
+            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            let path = VaultPath("things/a/data.json")!
+            let nowhere = try await mirror.replace(path, expecting: nil, with: "1")
+            #expect(nowhere == .changed(nil), "a folder that has gone is not made again")
+            #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("things").path))
+            try FileManager.default.createDirectory(at: directory.appendingPathComponent("things/a"), withIntermediateDirectories: true)
+            let made = try await mirror.replace(path, expecting: nil, with: "1")
+            #expect(made == .written)
+            let blind = try await mirror.replace(path, expecting: nil, with: "2")
+            #expect(blind == .changed("1"))
+            let read = try await mirror.replace(path, expecting: "1", with: "2")
+            #expect(read == .written)
+            let held = try await mirror.contents(at: path)
+            #expect(held == .text("2"))
+            let gone = try await mirror.replace(VaultPath("things/b/data.json")!, expecting: "1", with: "2")
+            #expect(gone == .changed(nil))
+        }
+    }
+
     /// A folder standing where the file goes is what it is, and not an empty file.
     @Test func aFolderStandingWhereTheFileGoesIsSaidToBeOne() async throws {
         try await inTemporaryDirectory { directory in
