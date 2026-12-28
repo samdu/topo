@@ -320,7 +320,7 @@ final class Conversation {
         }
         AudioLog.say("conversation: resumed \(inFront ? "in front" : "behind the lock")")
         // A feeder waiting on a verdict carries on once it has it: replaced, the verdict would be
-        // lost, and the detector, which has already judged that chunk, would not give it again.
+        // lost and that chunk judged over again.
         if !detecting { startFeeding(reset: fedTo == 0) }
         // A reply that waited while the microphone was suspended is judged now: `listening`
         // did not change, so nothing observed fires for it.
