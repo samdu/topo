@@ -131,7 +131,7 @@ final class TranscriptRunsTests: XCTestCase {
                 words += " More."
                 first.append(try await listed { live.writing = writing(words) })
             }
-            let rows = DebugRun.Runs.rows
+            let rows = DebugRun.Runs.rows, asked = DebugRun.Runs.asked
             var each: [Int] = []
             for _ in 1...10 {
                 words += " More."
@@ -140,6 +140,7 @@ final class TranscriptRunsTests: XCTestCase {
             print("[runs] the log's rows listed by each piece of a reply: \(first), then \(each)")
             XCTAssertEqual(each.reduce(0, +), 0, "a piece of the reply listed the log's rows: \(first), then \(each)")
             XCTAssertGreaterThanOrEqual(DebugRun.Runs.rows - rows, 10, "the reply's own row was not run")
+            XCTAssertLessThan(DebugRun.Runs.asked - asked, 10 * 40, "the log's rows were asked for with it")
 
             let step = try await listed { live.work["n399"]?.insert(WorkStep(id: "c", kind: .thought(text: nil), at: 0), at: 1) }
             XCTAssertGreaterThan(step, 0, "a step under the person's turn did not reach the log's rows")
