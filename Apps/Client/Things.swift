@@ -104,6 +104,8 @@ final class ThingsDesk {
     var shares: [String: Double] {
         didSet { defaults.set(shares, forKey: Self.sharesKey) }
     }
+    /// The chat's field has the keyboard, as its composer says.
+    var chatIsWritten = false
     /// Where only one fits, a closed phone: the Things rather than the chat. A launch is the chat.
     var inFront = false
     /// Where both fit: the chat has the whole screen. A launch has both.

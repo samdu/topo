@@ -709,7 +709,7 @@ struct ChatView: View {
                             },
                             micHeld: { micPress.hold() },
                             micReport: micReport,
-                            focused: { focused = $0 },
+                            focused: { focused = $0; ThingsDesk.shared.chatIsWritten = $0 },
                             room: room,
                             jump: jumpShown ? { jumps += 1 } : nil)
             .environment(\.composerMenu, composerMenu)

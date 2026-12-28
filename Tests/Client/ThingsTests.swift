@@ -730,9 +730,11 @@ final class ThingsTests: XCTestCase {
         let below = ThingsPlan.stacked.frames(in: bounds, share: try XCTUnwrap(ThingsPlan.stacked.share(at: 322, in: bounds)))
         XCTAssertEqual(below.chat.minY, 322, accuracy: 0.01)
         let short = CGRect(x: 0, y: 0, width: 669, height: 500)
-        let typing = ThingsPlan.stacked.frames(in: short, fold: CGRect(x: 0, y: 440, width: 669, height: 20))
+        let crossing = CGRect(x: 0, y: 440, width: 669, height: 20)
+        let typing = ThingsPlan.stacked.frames(in: short, fold: crossing, writing: true)
         XCTAssertEqual(typing.chat, CGRect(x: 0, y: 180, width: 669, height: 320), "under a keyboard the chat keeps its least, over the crease")
         XCTAssertEqual(typing.things.maxY, 180)
+        XCTAssertEqual(ThingsPlan.stacked.frames(in: short, fold: crossing).things.maxY, 440, "a Thing being written in keeps all to the crease")
         XCTAssertFalse(ThingsPlan.stacked.hasRoom(in: short))
         XCTAssertTrue(ThingsPlan.stacked.hasRoom(in: bounds))
     }

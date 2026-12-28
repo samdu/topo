@@ -53,14 +53,15 @@ enum ThingsPlan: Equatable {
     /// The two frames in `bounds`. `fold` is the crease, in the same space. With no `share` the two
     /// meet at the crease when it runs the way they are split, and at the middle otherwise; a
     /// `share` is the chat's part of the way they are split, and neither is given less than
-    /// `leastHalf`. Under a keyboard an upright Duo has not the room for both to have that, and the
-    /// chat being written in keeps it.
-    func frames(in bounds: CGRect, fold: CGRect? = nil, chatFirst: Bool = true, share: CGFloat? = nil) -> (things: CGRect, chat: CGRect) {
+    /// `leastHalf`. Under a keyboard an upright Duo has not the room for both to have that: the chat
+    /// keeps it while it is what is being written in (`writing`), and otherwise the two meet as with
+    /// no `share`, which leaves a Thing with the keyboard the most of what is left.
+    func frames(in bounds: CGRect, fold: CGRect? = nil, chatFirst: Bool = true, share: CGFloat? = nil, writing: Bool = false) -> (things: CGRect, chat: CGRect) {
         guard showsBoth else { return (bounds, bounds) }
         let (start, end) = extent(of: bounds)
         let first = self == .beside && chatFirst
         var (before, after) = crease(fold, in: bounds) ?? ((start + end) / 2, (start + end) / 2)
-        if !hasRoom(in: bounds), self == .stacked {
+        if writing, self == .stacked, !hasRoom(in: bounds) {
             before = max(end - Self.leastHalf, start)
             after = before
         } else if let share, let chat = held(share, of: end - start) {
@@ -82,8 +83,8 @@ enum ThingsPlan: Equatable {
     }
 
     /// Where the two meet, on the axis they are split along.
-    func boundary(in bounds: CGRect, fold: CGRect? = nil, chatFirst: Bool = true, share: CGFloat? = nil) -> CGFloat {
-        let (things, chat) = frames(in: bounds, fold: fold, chatFirst: chatFirst, share: share)
+    func boundary(in bounds: CGRect, fold: CGRect? = nil, chatFirst: Bool = true, share: CGFloat? = nil, writing: Bool = false) -> CGFloat {
+        let (things, chat) = frames(in: bounds, fold: fold, chatFirst: chatFirst, share: share, writing: writing)
         return self == .beside ? (min(things.maxX, chat.maxX) + max(things.minX, chat.minX)) / 2 : (things.maxY + chat.minY) / 2
     }
 
@@ -136,7 +137,8 @@ struct ThingsBeside<Chat: View>: View {
         let plan = ThingsPlan.plan(for: screen, inFront: desk.inFront, putAway: desk.putAway)
         let both = ThingsPlan.fitsBoth(screen)
         let fold = Self.fold(proxy)
-        return ThingsHalves(plan: plan, fold: fold, chatFirst: desk.chatFirst, share: desk.shares[plan.key].map { CGFloat($0) }) {
+        return ThingsHalves(plan: plan, fold: fold, chatFirst: desk.chatFirst, share: desk.shares[plan.key].map { CGFloat($0) },
+                            writing: desk.chatIsWritten) {
             things(both: both).modifier(ThingsShown(shown: plan != .chat))
             chat.environment(\.toThings, toThings(plan))
                 .environment(\.thingsFitBesideNotices, screen.width >= ThingsPlan.leastBar)
@@ -180,6 +182,7 @@ private struct ThingsHalves: Layout {
     var fold: CGRect?
     var chatFirst: Bool
     var share: CGFloat?
+    var writing: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -187,12 +190,12 @@ private struct ThingsHalves: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let fold = fold?.offsetBy(dx: bounds.minX, dy: bounds.minY)
-        let frames = plan.frames(in: bounds, fold: fold, chatFirst: chatFirst, share: share)
+        let frames = plan.frames(in: bounds, fold: fold, chatFirst: chatFirst, share: share, writing: writing)
         for (view, frame) in zip(subviews, [frames.things, frames.chat]) {
             view.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
         }
         guard subviews.count > 2 else { return }
-        let meet = plan.boundary(in: bounds, fold: fold, chatFirst: chatFirst, share: share)
+        let meet = plan.boundary(in: bounds, fold: fold, chatFirst: chatFirst, share: share, writing: writing)
         subviews[2].place(at: plan == .beside ? CGPoint(x: meet, y: bounds.midY) : CGPoint(x: bounds.midX, y: meet),
                           anchor: .center, proposal: .unspecified)
     }
