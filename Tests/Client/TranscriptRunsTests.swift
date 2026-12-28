@@ -55,7 +55,7 @@ final class TranscriptRunsTests: XCTestCase {
         try await hosting(turns(6)) { live, settle in
             XCTAssertGreaterThanOrEqual(DebugRun.Runs.rows - before, 6, "the rows were not made")
             var words = "Turn 6."
-            func grow() async throws -> Int {
+            @MainActor func grow() async throws -> Int {
                 let made = DebugRun.Runs.rows
                 words += " More."
                 live.turns[5] = turn(6, .assistant, words)
