@@ -36,7 +36,7 @@ public actor HubMemory {
             case .notArrived(let path):
                 "the person's memory is in iCloud Drive and its folder is not on this Mac yet (\(path)). It may still be on its way; if it stays away, ask them whether this Mac is signed in to the same Apple Account with iCloud Drive on"
             case .inTheWay(let path):
-                "there is a folder at \(path), where the link to the person's memory goes. Nothing in it reaches their phone. Tell them, and with their word move it to another name; do not delete it"
+                "there is something at \(path), where the link to the person's memory goes. Nothing in it reaches their phone. Tell them, and with their word move it to another name; do not delete it"
             case .unasked(let why):
                 "where the person's memory is could not be read from iCloud: \(why)"
             }
@@ -103,11 +103,9 @@ public actor HubMemory {
             if leads != nil { unlink(link) }
             throw Missing.onThePhone
         case .success(nil):
-            guard let leads else { throw Missing.unsaid }
-            place = leads
+            place = try standing(leads, or: .unsaid)
         case .failure(let error):
-            guard let leads else { throw Missing.unasked("\(error)") }
-            place = leads
+            place = try standing(leads, or: .unasked("\(error)"))
         }
         do {
             try plainFolder(place)
@@ -122,6 +120,18 @@ public actor HubMemory {
         try allow(place)
         if leads != place { try point(at: place) }
         return URL(filePath: place, directoryHint: .isDirectory)
+    }
+
+    /// Where the link from before leads, when that is a folder a phone could have named: any other in
+    /// iCloud Drive would let the mind into more than a vault, and its link goes.
+    private func standing(_ leads: String?, or missing: Missing) throws -> String {
+        guard let leads else { throw missing }
+        let path = leads.dropFirst(Self.plain(drive).count + 1).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard VaultPlace.iCloudDrive(at: path) != nil else {
+            unlink(link)
+            throw missing
+        }
+        return leads
     }
 
     private func allow(_ folder: String?) throws {

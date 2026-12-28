@@ -227,6 +227,37 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "not json")
     }
 
+    /// Claude Code misses settings written in the moment it starts, so every look writes them again.
+    func testEveryLookWritesTheSettingsAgain() async throws {
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
+        let path = config(mac).appending(path: "settings.json").path(percentEncoded: false)
+        func file() throws -> Int? { try FileManager.default.attributesOfItem(atPath: path)[.systemFileNumber] as? Int }
+        try write("x", "note.md", in: vault(in: drive))
+        for place in [try XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), .phone] {
+            try await store.setPlace(place)
+            _ = try? await hub.vault()
+            let (first, text) = (try file(), try String(contentsOfFile: path, encoding: .utf8))
+            _ = try? await hub.vault()
+            XCTAssertNotEqual(try file(), first)
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), text)
+        }
+    }
+
+    /// With nothing said, a link into iCloud Drive that is no vault's folder is not worked in.
+    func testAStandingLinkThatIsNoVaultIsLetGo() async throws {
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
+        let wide = drive.appending(path: "com~apple~CloudDocs", directoryHint: .isDirectory)
+        try write("private", "tax.md", in: wide)
+        try FileManager.default.createDirectory(at: mac.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: plain(mac), withDestinationPath: plain(wide))
+        await missing(hub, .unsaid)
+        XCTAssertFalse(isLink(mac))
+        XCTAssertEqual(try allowed(mac), [])
+        XCTAssertEqual(try text("tax.md", in: wide), "private")
+    }
+
     /// A reason of several lines makes one line of the hub's file, which it goes on taking for its own.
     func testAReasonOfSeveralLinesIsStillTheHubsFile() async throws {
         let late = LateFetch(base: InMemoryRecordDatabase()), store = MemoryStore(database: late)

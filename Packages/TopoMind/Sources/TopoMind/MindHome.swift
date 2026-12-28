@@ -64,9 +64,11 @@ public enum MindHome {
 
     /// Lets the mind work in `folder` and in no other under `drive`, by its settings'
     /// `additionalDirectories`: Claude Code judges a write by where a link leads, and denies one that
-    /// leads out of its directories. A running one reads the change within a second or so (2.1.358).
+    /// leads out of its directories. A running one reads the file within a second or so of its being
+    /// written (2.1.358), but not one written in the moment it starts: so this writes it every time,
+    /// changed or not, and what a start missed is read at the next look.
     static func allow(_ folder: String?, under drive: String, config: URL) throws {
-        try settings(in: config) { object in
+        try settings(in: config, always: true) { object in
             var permissions = object["permissions"] as? [String: Any] ?? [:]
             let listed = permissions["additionalDirectories"] as? [String] ?? []
             let wanted = listed.filter { !$0.hasPrefix(drive + "/") } + (folder.map { [$0] } ?? [])
@@ -78,8 +80,9 @@ public enum MindHome {
 
     private static let writing = NSLock()
 
-    /// Changes the config directory's `settings.json`, and writes it only when that changed something.
-    private static func settings(in config: URL, _ change: (inout [String: Any]) -> Void) throws {
+    /// Changes the config directory's `settings.json`, and unless `always` writes it only when that
+    /// changed something. One that is not there is not made for nothing.
+    private static func settings(in config: URL, always: Bool = false, _ change: (inout [String: Any]) -> Void) throws {
         try writing.withLock {
             let settings = config.appending(path: "settings.json")
             var object: [String: Any] = [:]
@@ -92,7 +95,7 @@ public enum MindHome {
             }
             let before = object as NSDictionary
             change(&object)
-            guard !before.isEqual(to: object) else { return }
+            guard !before.isEqual(to: object) || always && !object.isEmpty else { return }
             try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
             let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             try data.write(to: settings, options: .atomic)
