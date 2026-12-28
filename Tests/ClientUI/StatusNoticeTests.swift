@@ -71,6 +71,30 @@ final class StatusNoticeTests: XCTestCase {
             }
             try holdInTheBar(app, texts, fixture)
             whole(texts, in: UIFont.systemFont(ofSize: 15), fixture)
+            XCTAssertFalse(app.buttons["chat-things"].exists, "\(fixture): the button to the Things keeps the room a long notice needs")
+            app.terminate()
+        }
+    }
+
+    /// A short notice shares the bar with the button to the Things: the longest status with none
+    /// behind it, and a turn gone to another device, each whole between the controls and the
+    /// button at the largest font. The button takes the room `ChatNoticesRenderTests` counts for
+    /// it and no more, and that suite holds them in it at the default font.
+    func testAShortNoticeIsWholeBesideTheButtonToTheThings() throws {
+        let fixtures = [("busy-alone", "Checking this device is primary…"), ("info", "Saved. Another device will answer here.")]
+        for (fixture, said) in fixtures {
+            let app = launch(fixture, look: #"{"transcript": {"noticeFont": {"size": 400}}}"#)
+            let texts = try words(app, fixture)
+            XCTAssertEqual(texts.map(\.label), [said])
+            try holdInTheBar(app, texts, fixture)
+            whole(texts, in: UIFont.systemFont(ofSize: 15), fixture)
+            let things = app.buttons["chat-things"]
+            XCTAssertTrue(things.exists, "\(fixture): no button to the Things beside a short notice")
+            XCTAssertLessThanOrEqual(app.buttons["topo-debug-chat"].frame.minX - things.frame.minX, 53.5,
+                                     "the button at \(things.frame) takes more of the bar than is counted for it")
+            for text in texts {
+                XCTAssertLessThanOrEqual(text.frame.maxX, things.frame.minX, "\(fixture): \(text.frame) runs into the button at \(things.frame)")
+            }
             app.terminate()
         }
     }
@@ -135,7 +159,8 @@ final class StatusNoticeTests: XCTestCase {
     /// system's, and is not read off the pixels here. Words that fit the bar's two lines in `font` at the
     /// text's width are drawn as many lines tall as they take. Words that do not are drawn
     /// smaller, so shorter than two lines of `font` — a notice cut short by the line limit is
-    /// exactly two tall — and they fit the two lines at the least the bar draws them.
+    /// exactly two tall — and they fit the two lines at the least the bar draws them, and are
+    /// drawn no shorter than the lines they take there.
     private func whole(_ texts: [XCUIElement], in font: UIFont, _ fixture: String) {
         for text in texts {
             let said = "\(fixture): \"\(text.label)\" at \(text.frame)"
@@ -149,6 +174,8 @@ final class StatusNoticeTests: XCTestCase {
                               "\(said) takes \(lines) lines at its font and is two of them tall: cut short and not drawn smaller")
             let least = Self.lines(text.label, in: font.withSize(font.pointSize * Self.leastScale), wide: text.frame.width)
             XCTAssertLessThanOrEqual(least, 2, "\(said) does not fit two lines at the least the bar draws it")
+            XCTAssertGreaterThan(text.frame.height, least * font.lineHeight * Self.leastScale - 1,
+                                 "\(said) takes \(least) lines at the least the bar draws it and is shorter than them: cut short")
         }
     }
 

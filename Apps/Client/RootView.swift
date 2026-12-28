@@ -50,7 +50,7 @@ struct RootView: View {
             if signIn.phase != .signedIn {
                 SignInView().environment(\.turnImageFiles, nil)
             } else {
-                ChatView()
+                ThingsBeside { ChatView() }
             }
         }
         #elseif os(watchOS)

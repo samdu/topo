@@ -1,0 +1,35 @@
+/// The skill that says how to make a Thing (`docs/things.md`).
+public enum ThingsSkill {
+    public static let phone = """
+    ---
+    name: things
+    description: How to make, change and read a Thing, a page or small tool of the person's own that stays open beside the chat on their phone or iPad - a packing list, a tracker, a board, a dashboard, an interface over their agents, servers or home, or a web page they want kept there. Use whenever the person asks for a Thing, for something to keep open, tick off or glance at, or about one they have.
+    ---
+
+    # things
+
+    A Thing is the folder `/home/topo/memory/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at half the screen or a phone's width, in light and dark.
+
+    `thing.json` says what it is called and its mark, an SF Symbol's name:
+
+        {"title": "Packing", "symbol": "suitcase"}
+
+    Then it is one of two kinds.
+
+    **A page of its own:** `index.html` beside it, with any `.css`, `.js` or `.svg` text files it uses in the same folder, no folders inside. It must work in airplane mode: it can load nothing from any network, so put everything it needs in the folder, draw pictures as SVG, and use no sound, WebGL, WebAssembly or `FileReader`. No `alert`, `confirm` or `prompt`. What it keeps is a JSON value of at most 256 KB in `data.json`, through the `topo` object every such page has:
+
+        const kept = await topo.load()        // what was saved, or null
+        await topo.save({items: [...]})       // keep a value; done when it is on the phone, and it syncs
+        addEventListener('topo:data', e => draw(e.detail))   // it changed from outside the page
+
+    Load before the first save, show nothing they can tick or type into until `topo.load()` has answered, and always listen for `topo:data` and put its `detail` in place of the whole of what the page holds, null included: a save made from an older value than the one kept is refused (the promise rejects) and the event brings the one that stands, and a page that does not look at `detail` is loaded again on every change. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, and write it to change what the page shows, which the open page is told of when the memory is next read; `topo thing show NAME` reads it now. Read it just before you write it, and keep the shape the page expects. A dashboard over something you can reach (sessions, servers, the home) is a page that draws `data.json`, and you refresh that file when they ask.
+
+    **A live page:** `"url": "https://…"` in `thing.json`, and no `index.html`. It is that address itself, kept beside the chat, and needs whatever network it needs. Use it when what they want already exists as a page, a dashboard on their own network included; it stays on that host, and it is not signed in between launches.
+
+    Make it look like it belongs: system font, `color-scheme: light dark`, a viewport meta tag, targets at least 44 points tall, text at least 16 px in fields, no title of its own since the bar has it, and layouts that work from 320 to 700 points wide.
+
+    When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. Run it after a change too; an open page is loaded again when its files change.
+
+    To take one away, delete its folder, when the person has asked for that.
+    """
+}
