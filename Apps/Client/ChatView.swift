@@ -596,7 +596,7 @@ struct ChatView: View {
                                   answer: row.answer(in: harness), cue: speaker.cue,
                                   work: shownWork, liveWork: look.work.shown ? work?.live : nil,
                                   writingWork: look.work.shown ? shownWriting : nil, workOpened: work?.opened,
-                                  askStep: look.work.shown ? work.map { work in { work.ask($1, of: $0) } } : nil, rowNonce: row.sent,
+                                  askStep: look.work.shown ? askStep : nil, rowNonce: row.sent,
                                   jumps: jumps)
             // Until the first read of the log returns, the empty page says it is being read. A
             // read that failed says so in the bar, and the loop's next pass reads again.
@@ -742,6 +742,12 @@ struct ChatView: View {
         let ref = harness.guestWriting == nil ? Self.streamingRef : Self.writingRef
         return harness.turns + behind + [Turn(ref: ref, parents: [], role: .assistant, text: writing, at: Date(),
                                               nonce: TranscriptView.writingNonce)]
+    }
+
+    /// Asks the hub for a call in full, by the turn's nonce and the call's id.
+    private var askStep: (@MainActor (String, String) -> Void)? {
+        guard let work else { return nil }
+        return { nonce, id in work.ask(id, of: nonce) }
     }
 
     /// The nonce of the turn the reply being written answers: the hub's stream the row draws

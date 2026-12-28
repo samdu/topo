@@ -484,7 +484,7 @@ extension TranscriptView {
         let layout = laid.layouts[nonce]
         if let steps = layout?.lead ?? work[nonce], !steps.isEmpty {
             WorkRow(steps: steps, live: liveWork == nonce && layout?.cut != true,
-                    ask: askStep.map { ask in { ask(nonce, $0) } }, held: workOpened).mascotObstacle().id(Self.workID(nonce))
+                    ask: ask(of: nonce), held: workOpened).mascotObstacle().id(Self.workID(nonce))
         }
         #endif
     }
@@ -529,10 +529,16 @@ extension TranscriptView {
         return laid
     }
 
+    /// Asks for one of the calls of the turn with this nonce, by the call's id.
+    private func ask(of nonce: String) -> (@MainActor (String) -> Void)? {
+        guard let askStep else { return nil }
+        return { id in askStep(nonce, id) }
+    }
+
     /// The steps drawn between this reply's words, when any are.
     fileprivate func between(_ reply: Turn, _ laid: Laid) -> TurnRow.Between? {
         guard reply.role == .assistant, let nonce = laid.nonces[reply.ref], let layout = laid.layouts[nonce], layout.cut else { return nil }
-        return TurnRow.Between(layout: layout, live: liveWork == nonce, ask: askStep.map { ask in { ask(nonce, $0) } },
+        return TurnRow.Between(layout: layout, live: liveWork == nonce, ask: ask(of: nonce),
                                held: workOpened)
     }
 }
