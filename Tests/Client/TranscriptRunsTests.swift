@@ -15,6 +15,9 @@ final class TranscriptRunsTests: XCTestCase {
 
     @MainActor @Observable fileprivate final class Live {
         var turns: [Turn] = []
+        var writing: Turn?
+        var work: [String: [WorkStep]] = [:]
+        var liveWork: String?
         var jumps = 0
         /// How much of the transcript is below the screen, as a watcher outside it was last told.
         @ObservationIgnored var below: CGFloat = .infinity
@@ -31,8 +34,8 @@ final class TranscriptRunsTests: XCTestCase {
         let live: Live
         var body: some View {
             // Actions made afresh each time, as the chat makes them.
-            TranscriptView(turns: live.turns, replay: Replay(canSpeak: true, say: { _ in }),
-                           actions: TurnActions(edit: { _ in }), jumps: live.jumps)
+            TranscriptView(turns: live.turns, writing: live.writing, replay: Replay(canSpeak: true, say: { _ in }),
+                           actions: TurnActions(edit: { _ in }), work: live.work, liveWork: live.liveWork, jumps: live.jumps)
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height - $0.visibleRect.maxY }
                     action: { _, below in live.below = below }
         }
@@ -102,6 +105,71 @@ final class TranscriptRunsTests: XCTestCase {
         }
     }
 
+    private func writing(_ words: String) -> Turn {
+        Turn(ref: TurnRef(device: DeviceID("writing"), sequence: 0), parents: [], role: .assistant, text: words,
+             at: Date(), nonce: TranscriptView.writingNonce)
+    }
+
+    /// A reply being written lists none of the log's rows, however long the log and whatever steps
+    /// are laid out between its words. What the log's rows do draw lists them: a step before the
+    /// reply's first word, which stands under the person's turn, and a turn landing.
+    func testAReplyBeingWrittenLeavesTheLogsRowsAlone() async throws {
+        try await hosting(turns(399)) { live, settle in
+            live.liveWork = "n399"
+            live.work = ["n399": [WorkStep(id: "a", kind: .thought(text: nil), at: 0), WorkStep(id: "b", kind: .thought(text: nil), at: 4)]]
+            var words = "One.\n\nTwo."
+            live.writing = writing(words)
+            try await settle()
+            @MainActor func listed(_ change: () -> Void) async throws -> Int {
+                let before = DebugRun.Runs.listed
+                change()
+                try await settle()
+                return DebugRun.Runs.listed - before
+            }
+            var first: [Int] = []
+            while first.last != 0, first.count < 100 {
+                words += " More."
+                first.append(try await listed { live.writing = writing(words) })
+            }
+            let rows = DebugRun.Runs.rows
+            var each: [Int] = []
+            for _ in 1...10 {
+                words += " More."
+                each.append(try await listed { live.writing = writing(words) })
+            }
+            print("[runs] the log's rows listed by each piece of a reply: \(first), then \(each)")
+            XCTAssertEqual(each.reduce(0, +), 0, "a piece of the reply listed the log's rows: \(first), then \(each)")
+            XCTAssertGreaterThanOrEqual(DebugRun.Runs.rows - rows, 10, "the reply's own row was not run")
+
+            let step = try await listed { live.work["n399"]?.insert(WorkStep(id: "c", kind: .thought(text: nil), at: 0), at: 1) }
+            XCTAssertGreaterThan(step, 0, "a step under the person's turn did not reach the log's rows")
+            let landed = try await listed {
+                live.writing = nil
+                live.turns.append(Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 400), parents: [turns(399)[398].ref],
+                                       role: .assistant, text: words, at: Date(), nonce: "n400"))
+            }
+            XCTAssertGreaterThan(landed, 0, "the landed reply was not listed")
+            for _ in 1...4 { try await settle() }
+            XCTAssertEqual(below(try XCTUnwrap(live.scrollView())), 0, accuracy: 16, "the landed reply is not at the end")
+        }
+    }
+
+    /// The log's replies are laid out again, and its nonces searched again, once it or the steps change.
+    func testTheLogsLayoutIsKeptUntilItsTurnsOrStepsChange() {
+        let person = turn(1, .person, "Why?")
+        let reply = Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 2), parents: [person.ref], role: .assistant,
+                         text: "One.\n\nTwo.", at: person.at, nonce: "n2")
+        let step = WorkStep(id: "a", kind: .thought(text: nil), at: 4), kept = KeptLayouts()
+        XCTAssertNil(kept.log([person], work: ["n1": [step]]).layouts["n1"])
+        XCTAssertEqual(kept.log([person, reply], work: ["n1": [step]]).nonces[reply.ref], "n1", "a turn landed")
+        XCTAssertEqual(kept.log([person, reply], work: ["n1": [step, WorkStep(id: "b", kind: .thought(text: nil), at: 0)]]).layouts["n1"]?.lead.map(\.id), ["b"], "a step came")
+        _ = kept.log([person, reply], work: [:])
+        XCTAssertNil(kept.lastLog, "the steps were kept past their end")
+        XCTAssertFalse(kept.holds("n2", in: [person]))
+        XCTAssertTrue(kept.holds("n2", in: [person, reply]), "the turn landed")
+        XCTAssertTrue(kept.holds("n1", in: [person, reply]), "another nonce")
+    }
+
     /// 400 turns of many heights, so that what the lazy stack guesses of the unmade ones is wrong.
     private var long: [Turn] {
         turns(400).map { turn($0.ref.sequence, $0.role, String(repeating: "Some words. ", count: Int($0.ref.sequence * 37 % 90) + 1)) }
@@ -164,6 +232,25 @@ final class TranscriptRunsTests: XCTestCase {
         XCTAssertEqual(two, ReplyLayout.of(words, steps: [first, second]))
         XCTAssertNotEqual(one, two)
         XCTAssertNotEqual(TurnRow.Between(layout: one, live: true), TurnRow.Between(layout: two, live: true))
+    }
+
+    /// A reply's layout is worked out once and again only for other words or steps, or once let go of.
+    func testAReplysLayoutIsWorkedOutOnlyWhenItsWordsOrStepsChange() {
+        let kept = KeptLayouts(), words = "One.\n\nTwo."
+        let first = WorkStep(id: "a", kind: .thought(text: nil), at: 4), second = WorkStep(id: "b", kind: .thought(text: nil), at: 9)
+        for _ in 1...3 { _ = kept.of(words, steps: [first], for: "n") }
+        XCTAssertEqual(kept.worked, 1, "the same words and steps were laid out again")
+        _ = kept.of(words + " More.", steps: [first], for: "n")
+        XCTAssertEqual(kept.worked, 2, "other words")
+        _ = kept.of(words + " More.", steps: [first, second], for: "n")
+        XCTAssertEqual(kept.worked, 3, "other steps")
+        _ = kept.of(words, steps: [first], for: "m")
+        XCTAssertEqual(kept.worked, 4, "another reply")
+        kept.keep(["m"])
+        _ = kept.of(words, steps: [first], for: "m")
+        XCTAssertEqual(kept.worked, 4, "a layout kept was let go of")
+        _ = kept.of(words + " More.", steps: [first, second], for: "n")
+        XCTAssertEqual(kept.worked, 5, "a layout let go of was still there")
     }
 
     /// Everything a row draws makes it another row, and an action only by being there or not.

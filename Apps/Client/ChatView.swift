@@ -582,9 +582,9 @@ struct ChatView: View {
     /// The transcript, and where its content ends and where its own top edge is.
     @ViewBuilder private func transcript(_ draft: Draft) -> some View {
         let queued = row.queued(in: harness)
-        let turns = shownTurns
-        let drawn = !turns.isEmpty || draft.drawer == .row || !queued.before.isEmpty || !queued.after.isEmpty
-        let view = TranscriptView(turns: turns, notice: harness.notice,
+        let turns = shownTurns, writing = shownReply
+        let drawn = !turns.isEmpty || writing != nil || draft.drawer == .row || !queued.before.isEmpty || !queued.after.isEmpty
+        let view = TranscriptView(turns: turns, writing: writing, notice: harness.notice,
                                   // Holding one of Topo's turns says it again, which is how a
                                   // typed turn's reply — never read aloud as it lands — is heard.
                                   replay: Replay(speaking: speaker.speaking,
@@ -730,20 +730,32 @@ struct ChatView: View {
     }
 
     /// The turns the transcript draws: the log's, or in a debug build launched with
-    /// `TOPO_DEBUG_TRANSCRIPT` the fixture it names.
+    /// `TOPO_DEBUG_TRANSCRIPT` the fixture it names. The harness's own array where nothing is
+    /// drawn after it, which the transcript compares with the last at once.
     private var shownTurns: [Turn] {
         #if DEBUG
         if let fixture = DebugRun.transcript() {
-            return DebugRun.lands() ? DebugRun.landing(fixture, landed: debugLanded, writing: Self.writingRef) : fixture
+            guard DebugRun.lands() else { return fixture }
+            return DebugRun.landing(fixture, landed: debugLanded, writing: Self.writingRef).filter { $0.nonce != TranscriptView.writingNonce }
         }
         #endif
         let behind = row.behind(in: harness)
+        return behind.isEmpty ? harness.turns : harness.turns + behind
+    }
+
+    /// The reply being written, drawn after them.
+    private var shownReply: Turn? {
+        #if DEBUG
+        if let fixture = DebugRun.transcript() {
+            guard DebugRun.lands() else { return nil }
+            return DebugRun.landing(fixture, landed: debugLanded, writing: Self.writingRef).last { $0.nonce == TranscriptView.writingNonce }
+        }
+        #endif
         // What is being written for words not in the log yet is drawn under those words.
-        guard let writing = harness.writing, !writing.isEmpty, !harness.writingAhead else { return harness.turns + behind }
+        guard let writing = harness.writing, !writing.isEmpty, !harness.writingAhead else { return nil }
         // The guest's own reply's row reads its pictures from the guest; a hub's stream's row reads none.
         let ref = harness.guestWriting == nil ? Self.streamingRef : Self.writingRef
-        return harness.turns + behind + [Turn(ref: ref, parents: [], role: .assistant, text: writing, at: Date(),
-                                              nonce: TranscriptView.writingNonce)]
+        return Turn(ref: ref, parents: [], role: .assistant, text: writing, at: Date(), nonce: TranscriptView.writingNonce)
     }
 
     /// Asks the hub for a call in full, by the turn's nonce and the call's id.

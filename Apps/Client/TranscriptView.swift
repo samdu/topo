@@ -6,6 +6,9 @@ import TopoCore
 /// between them is the `Look` each platform defaults to.
 struct TranscriptView: View {
     let turns: [Turn]
+    /// The reply being written, drawn as the newest turn: apart from the log's, so that a piece of
+    /// text arriving leaves the log's rows alone (`LogRows`).
+    var writing: Turn?
     var notice: String?
     /// What holding a turn offers. The default offers nothing, which is what a screen with no
     /// voice behind it — the watch, the television, a viewer — shows.
@@ -57,7 +60,7 @@ struct TranscriptView: View {
     /// log carries its nonce, whose own work row is drawn under it instead, so a turn's work is
     /// drawn once.
     var rowWork: String? {
-        guard let rowNonce, !turns.contains(where: { $0.nonce == rowNonce }) else { return nil }
+        guard let rowNonce, !layouts.holds(rowNonce, in: turns) else { return nil }
         return rowNonce
     }
     @Environment(\.look) private var look
@@ -95,9 +98,8 @@ struct TranscriptView: View {
                                 .mascotObstacle()
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        // One view to a row, whichever it is: over rows that may be one view or two,
-                        // the lazy stack makes every row of the log to count them, each time it runs.
-                        ForEach(rows(laid)) { row in
+                        LogRows(key: logKey(laid), rows: { rows(laid) }, drawn: { drawn($0, laid) }).equatable()
+                        ForEach(writing.map { [Row(kind: .turn($0), id: AnyHashable($0.ref))] } ?? []) { row in
                             VStack(alignment: .leading, spacing: 0) { drawn(row, laid) }
                         }
                     }
@@ -125,7 +127,7 @@ struct TranscriptView: View {
             // Where Topo may stand, on a screen that draws him: the frame the turns scroll in.
             .mascotVisible()
             .onAppear { scroll(proxy, animated: false) }
-            .onChange(of: turns.last?.ref) { _, _ in scroll(proxy, animated: true) }
+            .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
             .onChange(of: draft?.drawer) { _, _ in scroll(proxy, animated: true) }
             // Only while the row draws them: words typed in the pane's field move nothing here,
@@ -165,19 +167,35 @@ struct TranscriptView: View {
             // The chat is drawn before the log is read. The scroll view the log's turns arrive in is
             // a new one, which opens at their end: a scroll to the end of an old one is aimed by the
             // heights the lazy stack guesses for rows it has not made, and can stop short.
-            .id(turns.isEmpty)
+            .id(newest == nil)
         }
     }
 
+    /// The newest turn drawn in the lazy stack.
+    private var newest: Turn? { writing ?? turns.last }
+
     /// One row of the lazy stack, known by what the transcript scrolls to it by.
-    private struct Row: Identifiable {
+    fileprivate struct Row: Identifiable {
         enum Kind { case turn(Turn), work(nonce: String) }
         let kind: Kind
         let id: AnyHashable
     }
 
+    /// What the log's rows are drawn from, with this pass's layouts.
+    private func logKey(_ laid: Laid) -> LogKey {
+        let log = layouts.log(turns, work: work).layouts
+        return LogKey(turns: turns, work: work,
+                      leads: laid.layouts.filter { log[$0.key] == nil }.mapValues { .init(steps: $0.lead, cut: $0.cut) },
+                      cue: cue, stopped: stopped, liveWork: liveWork, opened: workOpened.map { ObjectIdentifier($0) },
+                      speaking: replay.speaking, canSpeak: replay.canSpeak, edits: actions.edit != nil,
+                      asksAgain: line.askAgain != nil, asksSteps: askStep != nil)
+    }
+
     /// The log's turns, each of the person's followed by its work row where it has one.
     private func rows(_ laid: Laid) -> [Row] {
+        #if DEBUG && os(iOS)
+        let _ = DebugRun.Runs.logListed()
+        #endif
         var rows: [Row] = []
         rows.reserveCapacity(turns.count + work.count)
         for turn in turns {
@@ -238,7 +256,7 @@ struct TranscriptView: View {
         if let row = workEnd(rowWork) { return row }
         if draft?.drawer == .row { return AnyHashable(Self.draftID) }
         if let last = queued.before.last { return end(of: last) }
-        guard let last = turns.last else { return nil }
+        guard let last = newest else { return nil }
         return (last.role == .person ? workEnd(last.nonce) : nil) ?? AnyHashable(last.ref)
     }
 
@@ -254,7 +272,7 @@ struct TranscriptView: View {
 
     static func workID(_ nonce: String) -> String { "work-\(nonce)" }
 
-    /// The nonce of the reply being written, drawn as the newest turn (`ChatView.shownTurns`).
+    /// The nonce of the reply being written, drawn as the newest turn (`ChatView.shownReply`).
     static let writingNonce = "writing"
 
     /// The words of every reply drawn below the log's turns, top to bottom: each grows as the
@@ -487,17 +505,86 @@ extension TurnRow.Between: Equatable {
     }
 }
 
+/// Everything the log's rows are drawn from: of the actions, whether each is there, as a `TurnRow`
+/// is compared. The log's turns are compared at once while they are the harness's own array.
+private struct LogKey: Equatable {
+    /// What a person's turn of the log takes from the layout of a reply the log does not have.
+    struct Lead: Equatable {
+        let steps: [WorkStep]
+        let cut: Bool
+    }
+
+    let turns: [Turn]
+    let work: [String: [WorkStep]]
+    let leads: [String: Lead]
+    let cue: CodeBlockCue?
+    let stopped: Set<TurnRef>
+    let liveWork: String?
+    let opened: ObjectIdentifier?
+    let speaking, canSpeak, edits, asksAgain, asksSteps: Bool
+}
+
+/// The rows of the log, a view of their own so that a reply being written after them neither lists
+/// them nor has SwiftUI compare them: they are run again when what they are drawn from changes.
+private struct LogRows<Drawn: View>: View, Equatable {
+    let key: LogKey
+    let rows: () -> [TranscriptView.Row]
+    @ViewBuilder let drawn: (TranscriptView.Row) -> Drawn
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.key == b.key }
+
+    var body: some View {
+        // One view to a row, whichever it is: over rows that may be one view or two, the lazy
+        // stack makes every row of the log to count them, each time it runs.
+        ForEach(rows()) { row in
+            VStack(alignment: .leading, spacing: 0) { drawn(row) }
+        }
+    }
+}
+
 /// Each reply's layout, by the nonce of the turn it answers, kept until its words or its steps
 /// change: the transcript lays every reply out each time it runs, and one layout walks the
 /// whole reply a character at a time.
 final class KeptLayouts {
     private var kept: [String: (text: String, steps: [WorkStep], layout: ReplyLayout)] = [:]
+    /// How many layouts have been worked out and not found kept, for the test that they are kept.
+    private(set) var worked = 0
 
     func of(_ text: String, steps: [WorkStep], for nonce: String) -> ReplyLayout {
         if let kept = kept[nonce], kept.text == text, kept.steps == steps { return kept.layout }
         let layout = ReplyLayout.of(text, steps: steps)
+        worked += 1
         kept[nonce] = (text, steps, layout)
         return layout
+    }
+
+    /// The replies of the log laid out, kept while its turns and the steps are the same, and let go
+    /// of with the steps: a step in full can hold a token, and a login's end takes them all.
+    private(set) var lastLog: (turns: [Turn], work: [String: [WorkStep]], laid: TranscriptView.Laid)?
+
+    func log(_ turns: [Turn], work: [String: [WorkStep]]) -> TranscriptView.Laid {
+        guard !work.isEmpty else {
+            lastLog = nil
+            return .init()
+        }
+        if let lastLog, lastLog.turns == turns, lastLog.work == work { return lastLog.laid }
+        var laid = TranscriptView.Laid(), persons: [TurnRef: String] = [:]
+        for turn in turns where turn.role == .person { persons[turn.ref] = turn.nonce }
+        for turn in turns where turn.role == .assistant {
+            laid.lay(turn, turn.parents.compactMap { persons[$0] }.first { work[$0]?.isEmpty == false }, work, self)
+        }
+        lastLog = (turns, work, laid)
+        return laid
+    }
+
+    /// Whether a turn of the log carries a nonce, as last found.
+    private var lastHeld: (turns: [Turn], nonce: String, holds: Bool)?
+
+    func holds(_ nonce: String, in turns: [Turn]) -> Bool {
+        if let lastHeld, lastHeld.nonce == nonce, lastHeld.turns == turns { return lastHeld.holds }
+        let holds = turns.contains { $0.nonce == nonce }
+        lastHeld = (turns, nonce, holds)
+        return holds
     }
 
     /// Lets go of every layout but those of `nonces`.
@@ -542,28 +629,22 @@ extension TranscriptView {
     struct Laid {
         var layouts: [String: ReplyLayout] = [:]
         var nonces: [TurnRef: String] = [:]
+
+        /// Lays a reply out with the steps of the turn of this nonce, unless an earlier reply was.
+        mutating func lay(_ reply: Turn, _ nonce: String?, _ work: [String: [WorkStep]], _ kept: KeptLayouts) {
+            guard let nonce, let steps = work[nonce], !steps.isEmpty, layouts[nonce] == nil else { return }
+            layouts[nonce] = kept.of(reply.text, steps: steps, for: nonce)
+            nonces[reply.ref] = nonce
+        }
     }
 
     var laid: Laid {
-        var laid = Laid()
+        var laid = layouts.log(turns, work: work)
         defer { layouts.keep(Set(laid.layouts.keys)) }
         guard !work.isEmpty else { return laid }
-        func lay(_ reply: Turn, _ nonce: String?) {
-            guard let nonce, let steps = work[nonce], !steps.isEmpty, laid.layouts[nonce] == nil else { return }
-            laid.layouts[nonce] = layouts.of(reply.text, steps: steps, for: nonce)
-            laid.nonces[reply.ref] = nonce
-        }
-        var persons: [TurnRef: String] = [:]
-        for turn in turns where turn.role == .person { persons[turn.ref] = turn.nonce }
-        for turn in turns where turn.role == .assistant {
-            if turn.nonce == Self.writingNonce {
-                lay(turn, writingWork ?? liveWork)
-            } else {
-                lay(turn, turn.parents.compactMap { persons[$0] }.first { work[$0]?.isEmpty == false })
-            }
-        }
-        for turn in queued.before + queued.after { if let reply = turn.reply { lay(reply, turn.nonce) } }
-        if let answer { lay(answer, rowWork ?? rowNonce) }
+        if let writing { laid.lay(writing, writingWork ?? liveWork, work, layouts) }
+        for turn in queued.before + queued.after { if let reply = turn.reply { laid.lay(reply, turn.nonce, work, layouts) } }
+        if let answer { laid.lay(answer, rowWork ?? rowNonce, work, layouts) }
         return laid
     }
 
