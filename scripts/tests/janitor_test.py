@@ -1239,6 +1239,8 @@ class Stuck(unittest.TestCase):
         self.assertEqual(janitor.carried_slots(slots), {7: (other, "integration"), 8: (HEAD, "integration"), 9: ("1234567", "pr-9")})
         prs = [pr(), pr(number=8), pr(number=12)]
         self.assertEqual([(p_["number"], c, sl) for p_, c, sl in janitor.decide_slots(prs, slots)], [(7, other, "integration")])
+        # A prototype build is no PR's device build, though it lists the PRs it carries.
+        self.assertEqual(janitor.carried_slots([{**batch, "slot": "prototype", "prototype": True}]), {})
         # Its own pr-7 build, newer than the batch, is the one #7 is tested on.
         self.assertEqual(janitor.decide_slots(prs, [slots[1], batch]), [])
         self.assertEqual(janitor.served_slots(slots), {7: HEAD[:7], 9: "1234567"}, "the batch is no PR's own slot")

@@ -17,6 +17,8 @@
 #      and --suites naming topo_ui or all, run it whole.
 #      --suites and --lane override the choice, for a head whose `test` job names a status this
 #      choice left out (the two read different diffs once main has moved under the branch).
+#      --suites also takes `launch`, the app opened once, which no path selects, `all` leaves
+#      out and `test` never asks for: publish-topo.sh --prototype reads its status.
 #      With `topo_ui` and its microphone part chosen it asks whether this shell holds the microphone grant the audio
 #      lane needs, and exits 2 at once when it does not, as a shell started over ssh never
 #      does, unless this Mac is kept out (step 3): such a run is started in a session of its own
@@ -176,6 +178,9 @@ POST_RETRY="${POST_RETRY:-3}"   # seconds before a status is posted again, times
 SUITES=(topo_unit topo_ui others scripts)
 # What `--suites all` runs: `others` runs the tests `scripts` is.
 EVERY=(topo_unit topo_ui others)
+# What --suites may name: those, and `launch`, which no path selects and `all` leaves out: the
+# app opened once, for a prototype build (docs/process.md, *A prototype build*).
+NAMED=("${SUITES[@]}" launch)
 
 push=yes
 after_verdict=no
@@ -382,7 +387,7 @@ if [ "$hold" = no ]; then
       chosen=()
       for suite in $suites_arg; do
         case " ${chosen[*]-} " in *" $suite "*) continue ;; esac
-        case " ${SUITES[*]} " in *" $suite "*) chosen+=("$suite") ;; *) die "no such suite '$suite': one of ${SUITES[*]}, all or none." ;; esac
+        case " ${NAMED[*]} " in *" $suite "*) chosen+=("$suite") ;; *) die "no such suite '$suite': one of ${NAMED[*]}, all or none." ;; esac
       done
       ;;
   esac

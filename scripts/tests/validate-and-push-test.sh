@@ -690,6 +690,12 @@ validate --suites topo_ui
 is "off both lists, --suites topo_ui: topo_ui whole" "$status:$(recorded suites)" "0:topo_ui"
 validate --suites scripts
 is "--suites scripts: the scripts' tests alone" "$(recorded suites)" scripts
+# launch, which no path selects: run when named, its own status, and never by `all` (above).
+validate --suites "launch topo_unit"
+is "--suites launch: it runs, in the order asked for" "$status:$(recorded suites)" "0:launch topo_unit"
+is "--suites launch: its own status" "$(posted)" "local/launch=success local/topo_unit=success "
+FAKE_MIC=0 validate --suites launch
+is "--suites launch: no microphone grant asked for" "$status:$(recorded suites)" "0:launch"
 # --suites and --lane override the choice.
 scratch override Apps/TopoHub/HubApp.swift
 validate --suites "topo_ui others" --lane full
