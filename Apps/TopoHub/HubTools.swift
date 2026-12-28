@@ -71,7 +71,7 @@ enum HubTools {
 
     A call to a device waits up to a minute for it. The phone answers at once while Topo is open on it, and otherwise when the system wakes it; a call nothing claimed is cancelled and never runs late, and `topo` says so. Tell the person plainly when the phone did not answer.
 
-    The person's memory is the folder `\(memory)`: their notes and yours, text files in their iCloud Drive that their phone opens too. If nothing is at that path, never make a folder there: run `topo thing list`, which links it or says why it cannot, and tell them that. Read that folder when what they ask leans on something you were told before, and write in it what should last, since it is what you have on every device; the memory directory Claude Code keeps for you is another place, which no other device sees. After they have moved their memory, `topo thing list` also names what was written into the old folder meanwhile. iCloud Drive carries changes in its own time, so something the person changed on their phone a moment ago may not be here yet.
+    The person's memory is the folder `\(memory)`: their notes and yours, text files in their iCloud Drive that their phone opens too. If nothing is at that path, never make a folder there: run `topo thing list`, which links it or says why it cannot, and tell them that. Read that folder when what they ask leans on something you were told before, and write in it what should last, since it is what you have on every device; the memory directory Claude Code keeps for you is another place, which no other device sees. iCloud Drive carries changes in its own time, so something the person changed on their phone a moment ago may not be here yet.
     """ }
 
     /// Writes the command, its skill and this launch's address and token.
@@ -112,8 +112,7 @@ struct HubThingTool: Tool {
         guard arguments == ["list"] else { return .usage("topo: thing takes list\n\n\(usage)\n") }
         do {
             let all = try await memory.things()
-            let left = await memory.leftBehind().map { "\n\($0)\n" } ?? ""
-            return .ok((all.isEmpty ? "no Things yet\n" : all.map(\.line).joined(separator: "\n") + "\n") + left)
+            return .ok(all.isEmpty ? "no Things yet\n" : all.map(\.line).joined(separator: "\n") + "\n")
         } catch {
             return .failed("topo: \(error)\n")
         }

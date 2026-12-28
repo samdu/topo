@@ -137,9 +137,23 @@ private final class Asks: @unchecked Sendable {
             let reply = try await brain.answer(request(asked))
             await brain.landed(turn("mac", n, .assistant, reply.text, parents: [asked.ref]), nonce: request(asked).nonce)
             #expect(rig.launches.count == launches)
-            #expect(rig.launches.last?.suffix(2) == ["--add-dir", folder])
+            #expect(rig.launches.last?.suffix(2) == ["--settings", #"{"permissions":{"additionalDirectories":["\#(folder)"]}}"#])
             before = asked.ref
         }
         await brain.shutdown()
+    }
+
+    /// Claude Code takes the last `--settings` alone, so the document's and the folders' are one.
+    @Test func theDocumentsSettingsAndTheFoldersAreOne() throws {
+        let rig = try Rig()
+        let theirs = #"{"model":"x","permissions":{"additionalDirectories":["/a"],"deny":["WebFetch"]}}"#
+        try Data(theirs.utf8).write(to: rig.work.appending(path: "mine.json"))
+        let both = #"{"model":"x","permissions":{"additionalDirectories":["/a","/v"],"deny":["WebFetch"]}}"#
+        for given in [theirs, "mine.json"] {
+            let made = NativeBrain.letting(into: ["/v"], ["--mcp-config", "m", "--settings", given, "--channels", "c"], from: rig.work)
+            #expect(made == ["--settings", both, "--mcp-config", "m", "--channels", "c"])
+        }
+        #expect(NativeBrain.letting(into: [], ["--settings", theirs], from: rig.work) == ["--settings", theirs])
+        #expect(NativeBrain.letting(into: ["/v"], ["--settings", "gone.json"], from: rig.work) == ["--settings", "gone.json"])
     }
 }

@@ -88,11 +88,11 @@ public actor NativeBrain: Brain {
         /// More arguments for Claude Code, asked for as a turn is about to be handed over
         /// (`MindLaunch`): a process started with others is replaced then.
         public var extraArguments: @Sendable () -> [String] = { [] }
-        /// Folders outside the working directory the mind may work in (`--add-dir`), asked for with
+        /// Folders outside the working directory the mind may work in (`letting(into:)`), asked for with
         /// `extraArguments` and as they are now: Claude Code judges a write by where a link leads,
         /// and denies one that leads out of its directories. They are the hub's, and stay when the
         /// document's arguments are refused.
-        public var folders: @Sendable () -> [String] = { [] }
+        public var folders: @Sendable () async -> [String] = { [] }
         /// Fetches the file a turn names from the record the phone saved beside it
         /// (`TurnAttachment.fetch`), bounded; the hub sets it over its database. Nil: a file a turn
         /// names is left where the turn says it is.
@@ -571,6 +571,27 @@ public actor NativeBrain: Brain {
         return arguments
     }
 
+    /// `extra` with `folders` among the settings' `additionalDirectories`, which let Claude Code into
+    /// their files alone: `--add-dir` would load a folder's own `.claude` skills, commands and agents
+    /// too. Of two `--settings` it takes the last (2.1.358), so the document's own is made one with ours.
+    static func letting(into folders: [String], _ extra: [String], from directory: URL) -> [String] {
+        guard !folders.isEmpty else { return extra }
+        var extra = extra, settings: [String: Any] = [:]
+        if let at = extra.lastIndex(of: "--settings"), at + 1 < extra.count {
+            let value = extra[at + 1]
+            // One that cannot be read is Claude Code's to refuse, and the mind is then started without it.
+            guard let data = value.hasPrefix("{") ? Data(value.utf8) : try? Data(contentsOf: URL(filePath: value, relativeTo: directory)),
+                  let theirs = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return extra }
+            settings = theirs
+            extra.removeSubrange(at...at + 1)
+        }
+        var permissions = settings["permissions"] as? [String: Any] ?? [:]
+        permissions["additionalDirectories"] = (permissions["additionalDirectories"] as? [String] ?? []) + folders
+        settings["permissions"] = permissions
+        guard let data = try? JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes]) else { return extra }
+        return ["--settings", String(decoding: data, as: UTF8.self)] + extra
+    }
+
     /// The process's whole environment: the few variables of this one in `inherited`, the
     /// configuration's own, and `CLAUDE_CONFIG_DIR` last.
     public static func environment(for configuration: Configuration,
@@ -611,7 +632,9 @@ public actor NativeBrain: Brain {
         // What the document asks for now, read once: the process started below stands for these,
         // whether it runs with them or without them after they failed, and a document changed
         // while it started is the next turn's to find.
-        let asked = configuration.extraArguments(), folders = configuration.folders()
+        let folders = await configuration.folders()
+        try current(epoch)
+        let asked = configuration.extraArguments()
         var extra = asked
         if let resident, !resident.stalled, !resident.process.hasExited, resident.model == model,
            resident.extra == extra, resident.folders == folders { return resident.process }
@@ -638,7 +661,7 @@ public actor NativeBrain: Brain {
                 process = try MindProcess(executable: configuration.claude.path,
                                           arguments: Self.arguments(model: model, resume: session,
                                                                     permissionMode: configuration.permissionMode)
-                                              + folders.flatMap { ["--add-dir", $0] } + extra,
+                                              + Self.letting(into: folders, extra, from: configuration.workingDirectory),
                                           environment: Self.environment(for: configuration),
                                           directory: configuration.workingDirectory.path, lifeline: true)
             } catch {

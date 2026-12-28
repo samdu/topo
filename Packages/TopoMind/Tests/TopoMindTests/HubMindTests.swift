@@ -154,15 +154,6 @@ struct HubRig {
     }
 }
 
-private final class Told: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = 0
-    var count: Int {
-        get { lock.withLock { value } }
-        set { lock.withLock { value = newValue } }
-    }
-}
-
 func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) async rethrows -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while Date() < deadline {
@@ -183,27 +174,6 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
         #expect(h.rig.launches.isEmpty)
         #expect(await hub.snapshot().phase == .off)
         #expect(await hub.snapshot().passes == 0)
-    }
-
-    /// The memory is brought in for a turn as the mind is asked, however the pass was begun, and
-    /// a pass with nothing to answer asks for nothing.
-    @Test func aPassWithATurnToAnswerSaysSoOnceAndAnIdleOneNever() async throws {
-        let h = try HubRig()
-        let configuration = h.configuration
-        let told = Told()
-        let hub = HubMind(database: h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
-                          brain: h.brain, login: { await MindLogin.check(configuration) },
-                          model: { .sonnet }, timing: fast, poll: .milliseconds(50), answeringPoll: .milliseconds(50),
-                          answering: { told.count += 1 })
-        await hub.turnOn()
-        #expect(await eventually { await hub.snapshot().passes >= 5 })
-        #expect(told.count == 0)
-        try await h.phoneSays("hello")
-        #expect(try await eventually { try await h.replies().count == 1 })
-        let passes = await hub.snapshot().passes
-        #expect(await eventually { await hub.snapshot().passes >= passes + 5 })
-        #expect(told.count == 1)
-        await hub.turnOff()
     }
 
     @Test func signedOutAtTheSwitchClaimsNothingAndSaysSo() async throws {

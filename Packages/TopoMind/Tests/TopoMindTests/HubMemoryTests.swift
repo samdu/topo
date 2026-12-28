@@ -70,14 +70,12 @@ final class HubMemoryTests: XCTestCase {
         // The name is held, so the mind makes no folder there that would stand in the link's way.
         XCTAssertThrowsError(try FileManager.default.createDirectory(at: mac.appending(path: "things"), withIntermediateDirectories: true))
         XCTAssertTrue(try String(contentsOfFile: plain(mac), encoding: .utf8).contains("has not said where"))
-        XCTAssertEqual(HubMemory.folders(at: mac), [])
         let other = ["iCloud~md~obsidian", "Documents", "Notes"], absent = ["iCloud~md~obsidian", "Documents", "Later"]
         for (path, slug) in [(Self.path, "a"), (other, "b")] {
             try write("<p>", "things/\(slug)/index.html", in: vault(path, in: drive))
             try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: path)))
             let seen = try await hub.things()
             XCTAssertEqual(seen.map(\.slug), [slug])
-            XCTAssertEqual(HubMemory.folders(at: mac), [plain(vault(path, in: drive))])
         }
         try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: absent)))
         await missing(hub, .notArrived(plain(vault(absent, in: drive))))
@@ -143,38 +141,8 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertFalse(isLink(mac))
     }
 
-    /// What the mind writes in the old folder after the vault has moved is named until it is put
-    /// right, however often the phone's old word was read again meanwhile and whatever launch asks.
-    /// What the move carried is not.
-    func testWhatWasWrittenAsTheVaultMovedIsNamed() async throws {
-        let (mac, drive) = (folder(), folder())
-        let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
-        let other = ["iCloud~md~obsidian", "Documents", "Notes"], old = vault(in: drive), new = vault(other, in: drive)
-        try write("before", "before.md", in: old)
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: old.appending(path: "before.md").path(percentEncoded: false))
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
-        try await hub.vault()
-        try write("carried", "carried.md", in: mac)
-        try write("carried", "carried.md", in: new)
-        try write("mine", "notes/during.md", in: mac)
-        // The phone could not say it had moved: the old word stands, and is read again.
-        try await hub.vault()
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)))
-        try await hub.vault()
-        for asked in [hub, HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)] {
-            try await asked.vault()
-            let said = await asked.leftBehind()
-            let left = try XCTUnwrap(said)
-            XCTAssertTrue(left.contains("notes/during.md"), left)
-            XCTAssertFalse(left.contains("before.md") || left.contains("carried.md"), left)
-        }
-        XCTAssertEqual(try text("notes/during.md", in: old), "mine")
-        try write("mine", "notes/during.md", in: new)
-        let after = await hub.leftBehind()
-        XCTAssertNil(after)
-    }
-
-    /// An answer read before the vault moved and landing after a newer one does not lead the link back.
+    /// An answer read before the vault moved, landing after a newer ask began, does not lead the link
+    /// back: the newer ask reads only once the older has been followed.
     func testALateAnswerDoesNotLeadTheLinkBack() async throws {
         let late = LateFetch(base: InMemoryRecordDatabase()), store = MemoryStore(database: late)
         let (mac, drive) = (folder(), folder())
@@ -186,11 +154,64 @@ final class HubMemoryTests: XCTestCase {
         let first = Task { try await hub.vault() }
         while !late.holding { await Task.yield() }
         try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)))
-        try await hub.vault()
+        let asked = late.fetches
+        let second = Task { try await hub.vault() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(late.fetches, asked)
         late.release()
-        let found = try await first.value
+        _ = try await first.value
+        let found = try await second.value
         XCTAssertEqual(plain(found), plain(vault(other, in: drive)))
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: plain(mac)), plain(vault(other, in: drive)))
+    }
+
+    /// The first turn after the person moves the memory as they were told to has its folder, and one
+    /// that iCloud keeps waiting goes on with the folder from before.
+    func testATurnHasTheFolderThePhoneSaysNow() async throws {
+        let late = LateFetch(base: InMemoryRecordDatabase()), store = MemoryStore(database: late)
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
+        let other = ["iCloud~md~obsidian", "Documents", "Notes"]
+        for path in [Self.path, other] { try write("x", "note.md", in: vault(path, in: drive)) }
+        try await store.setPlace(.phone)
+        let none = await hub.folders()
+        XCTAssertEqual(none, [])
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        let first = await hub.folders()
+        XCTAssertEqual(first, [plain(vault(in: drive))])
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)))
+        late.holdNext()
+        let waited = await hub.folders(within: .milliseconds(100))
+        XCTAssertEqual(waited, [plain(vault(in: drive))])
+        late.release()
+        let after = await hub.folders()
+        XCTAssertEqual(after, [plain(vault(other, in: drive))])
+    }
+
+    /// A vault swapped for a link once it was linked is no longer led to, whether or not iCloud answers.
+    func testAVaultSwappedForALinkIsLetGo() async throws {
+        let (mac, drive, outside) = (folder(), folder(), folder())
+        let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: drive)
+        try write("x", "note.md", in: vault(in: drive))
+        try write("secret", "note.md", in: outside)
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        try await hub.vault()
+        try FileManager.default.removeItem(at: vault(in: drive))
+        try FileManager.default.createSymbolicLink(atPath: plain(vault(in: drive)), withDestinationPath: plain(outside))
+        let folders = await hub.folders()
+        XCTAssertEqual(folders, [])
+        XCTAssertFalse(isLink(mac))
+    }
+
+    /// Words somebody added to the hub's own file at the link's name are theirs, and stay.
+    func testWordsAddedToTheHeldFileStay() async throws {
+        let mac = folder()
+        let hub = HubMemory(folder: mac, store: store, device: DeviceID("hub"), drive: folder())
+        await missing(hub, .unsaid)
+        let words = try String(contentsOfFile: plain(mac), encoding: .utf8) + "- eggs\n"
+        try Data(words.utf8).write(to: URL(filePath: plain(mac)))
+        await missing(hub, .inTheWay(plain(mac)))
+        XCTAssertEqual(try String(contentsOfFile: plain(mac), encoding: .utf8), words)
     }
 
     func testManyAskingAtOnceAllFindIt() async throws {
@@ -214,15 +235,17 @@ final class HubMemoryTests: XCTestCase {
 private final class LateFetch: ForwardingDatabase, @unchecked Sendable {
     let base: any RecordDatabase
     private let lock = NSLock()
-    private var hold = false, waiter: CheckedContinuation<Void, Never>?
+    private var hold = false, count = 0, waiter: CheckedContinuation<Void, Never>?
 
     init(base: any RecordDatabase) { self.base = base }
 
+    var fetches: Int { lock.withLock { count } }
     var holding: Bool { lock.withLock { waiter != nil } }
     func holdNext() { lock.withLock { hold = true } }
     func release() { lock.withLock { defer { waiter = nil }; return waiter }?.resume() }
 
     func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+        lock.withLock { count += 1 }
         let found = try await base.fetch(ids)
         if lock.withLock({ defer { hold = false }; return hold }) {
             await withCheckedContinuation { next in lock.withLock { waiter = next } }
