@@ -691,6 +691,7 @@ is "off both lists, --suites topo_ui: topo_ui whole" "$status:$(recorded suites)
 validate --suites scripts
 is "--suites scripts: the scripts' tests alone" "$(recorded suites)" scripts
 # launch, which no path selects: run when named, its own status, and never by `all` (above).
+scratch launch Apps/Client/Quiet.swift
 validate --suites "launch topo_unit"
 is "--suites launch: it runs, in the order asked for" "$status:$(recorded suites)" "0:launch topo_unit"
 is "--suites launch: its own status" "$(posted)" "local/launch=success local/topo_unit=success "
