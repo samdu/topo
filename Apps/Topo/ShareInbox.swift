@@ -163,6 +163,10 @@ final class ShareInbox {
         return data
     }
 
+    /// Where a share's file is read and written into the home: both block, so neither runs on the
+    /// cooperative pool.
+    nonisolated static let placingQueue = DispatchQueue(label: "zone.hexagon.topo.share-inbox", qos: .userInitiated)
+
     /// Takes a share's file back out of the home.
     nonisolated static func unplace(_ share: Share, under home: URL) {
         guard let name = share.file else { return }
@@ -174,11 +178,15 @@ final class ShareInbox {
     nonisolated static func place(_ share: Share, from store: ShareStore, under home: URL) async -> Placed? {
         guard let source = store.attachment(of: share), let name = share.file else { return nil }
         let folders = [folder, share.nonce.lowercased()]
-        let made = await Task.detached(priority: .userInitiated) { () -> Bool? in
-            guard let data = try? Data(contentsOf: source, options: .mappedIfSafe), data.count <= Share.fileLimit else { return nil }
-            try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-            return (try? HomeFile.create(data, named: name, in: folders, under: home)).map { $0 == .created }
-        }.value
+        let made = await withCheckedContinuation { (answer: CheckedContinuation<Bool?, Never>) in
+            placingQueue.async {
+                guard let data = try? Data(contentsOf: source, options: .mappedIfSafe), data.count <= Share.fileLimit else {
+                    return answer.resume(returning: nil)
+                }
+                try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+                answer.resume(returning: (try? HomeFile.create(data, named: name, in: folders, under: home)).map { $0 == .created })
+            }
+        }
         return made.map { Placed(path: ([ClaudeLauncher.home] + folders + [name]).joined(separator: "/"), made: $0) }
     }
 

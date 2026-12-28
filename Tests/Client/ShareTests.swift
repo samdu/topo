@@ -1043,6 +1043,23 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(store.shares(), [])
     }
 
+    /// The read and the write of a share's file block, so they run on the inbox's own queue: with
+    /// that queue held, nothing reaches the home.
+    func testAFileIsPutInTheHomeOnTheInboxsOwnQueue() async throws {
+        try store.open(files: true)
+        let kept = share(.file, file: "a.pdf", bytes: 3)
+        try store.keep(kept, attachment: try attachment("a.pdf", Data([1, 2, 3])))
+        let store = store, home = home
+        ShareInbox.placingQueue.suspend()
+        let placing = Task { await ShareInbox.place(kept, from: store, under: home) }
+        try? await Task.sleep(for: .milliseconds(500))
+        let early = FileManager.default.fileExists(atPath: home.appendingPathComponent("shared").path)
+        ShareInbox.placingQueue.resume()
+        let placed = await placing.value
+        XCTAssertFalse(early, "the file was put in the home off the inbox's queue")
+        XCTAssertEqual(placed?.made, true)
+    }
+
     func testAFilePlacedByADrainThatWasKilledIsNotPlacedTwice() async throws {
         try store.open(files: true)
         let data = Data(repeating: 9, count: 10)
