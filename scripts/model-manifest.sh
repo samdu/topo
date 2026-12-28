@@ -149,7 +149,7 @@ smart-turn-v3|samthehugenerd/Smart-Turn-Topo|2f07bf86005994dd804d467d5008e1ce9a5
 # CDN, so Topo distributes none of it; the fakefs is made from it on the phone
 # (Packages/TopoUserland).
 direct="
-alpine-minirootfs|https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/|alpine-minirootfs-3.22.7-aarch64.tar.gz
+alpine-minirootfs|https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/|alpine-minirootfs-3.25.1-aarch64.tar.gz
 "
 
 # id | repository URL | packages: Alpine's own packages for the guest, each `<name>-<version>.apk`
@@ -162,7 +162,7 @@ alpine-minirootfs|https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/|
 # the minirootfs installed, at a version that meets the dependency's constraint. The repository keeps only the newest build of each package, so a package
 # superseded upstream is a bump here and a re-run, or its URL answers 404.
 packages="
-alpine-bash|https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/|bash-5.2.37-r0 readline-8.2.13-r1 libncursesw-6.5_p20250503-r0 ncurses-terminfo-base-6.5_p20250503-r0
+alpine-bash|https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/|bash-5.3.9-r2 readline-8.3.3-r1 libncursesw-6.6_p20261114-r0 ncurses-terminfo-base-6.6_p20261114-r0
 "
 
 # id | version | platform: Claude Code, from the release distribution the official installer reads
@@ -183,7 +183,7 @@ claude-code|2.1.358|linux-arm64-musl
 # ever handed a token. The platform is linux_arm64, a static Go build that runs in the guest.
 onepassword_cache="https://cache.agilebits.com/dist/1P/op2/pkg"
 onepassword="
-op-cli|2.41.1|linux_arm64
+op-cli|2.44.0|linux_arm64
 "
 
 tmp="$(mktemp -d)"

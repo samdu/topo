@@ -14,57 +14,89 @@ import SwiftUI
 /// look of the screen it is compiled for, and `Look(.watch)`, `Look(.tv)` and `Look(.phone)` are
 /// reachable from any of them — which is how one screen's transcript is drawn under another's
 /// look, in a preview or in a render.
-struct Look: Equatable, Sendable {
-    var transcript: Transcript
-    /// What Topo's words are drawn as when they are more than a paragraph: headings, lists,
-    /// quotes, rules and code.
-    var markdown: Markdown
-    /// The person's own turn, which is enclosed.
-    var bubble: Enclosure
-    /// Topo's turn, which is not: the same fields set to nothing, so the words sit in the column
-    /// as plain text. It is a field rather than a branch in the view, so a look that wants Topo's
-    /// side drawn differently says so here and no view changes.
-    var plain: Enclosure
-    /// The glass a cabochon is cut from. One value, so the mark in the navigation bar and the
-    /// microphone are poured from the same slab.
-    var jewel: Jewel
-    /// How a mark is pressed into a cabochon. One value, so the octopus in the bar and the
-    /// microphone in the well are cut to the same depth.
-    var press: Press
-    /// The mark at the trailing edge of the navigation bar.
-    var badge: Badge
-    /// The sheet the badge opens.
-    var settings: Settings
-    /// The lozenge under the transcript, and the microphone set into it.
-    var composer: Composer
-    /// The person's next turn: the field it is written in, in the glass, and the row it is drawn
-    /// in at the end of the transcript.
-    var draft: Draft
-    /// The controls at the leading edge of the navigation bar.
-    var bar = Bar()
-    /// Topo himself, over the chat.
-    var mascot: Mascot
-    /// What the models the chat offers are called.
-    var mind = Mind()
-    /// What stands in the transcript's place until the log has been read.
-    var reading = Reading()
-    /// The bars that show what a new install is still fetching and preparing.
-    var setup = Setup()
-    /// The row under a person's turn saying what the guest did before it answered.
-    var work = Work()
+///
+/// The values are held behind one pointer, copied when a copy is changed. A view that reads the
+/// look keeps it in itself, every modifier around that view keeps the view, and SwiftUI builds
+/// them all on the main thread's stack, which an iPhone gives 1008 KB: held inline, the look's
+/// kilobytes are there once for each of them, and the chat alone runs the stack out.
+@dynamicMemberLookup
+struct Look: Equatable, Sendable, CustomReflectable {
+    private var held: Held
 
-    init(_ screen: Screen = .current) {
-        transcript = Transcript(screen)
-        markdown = Markdown(screen)
-        bubble = .bubble(screen)
-        plain = .plain
-        jewel = Jewel()
-        press = Press()
-        badge = Badge()
-        settings = Settings()
-        composer = Composer()
-        draft = Draft(screen)
-        mascot = Mascot()
+    init(_ screen: Screen = .current) { held = Held(Values(screen)) }
+
+    subscript<Value>(dynamicMember value: WritableKeyPath<Values, Value>) -> Value {
+        get { held.values[keyPath: value] }
+        set {
+            if !isKnownUniquelyReferenced(&held) { held = Held(held.values) }
+            held.values[keyPath: value] = newValue
+        }
+    }
+
+    /// The values and not the pointer: what a look is walked by, field by field.
+    var customMirror: Mirror { Mirror(reflecting: held.values) }
+
+    static func == (a: Look, b: Look) -> Bool { a.held === b.held || a.held.values == b.held.values }
+
+    /// Changed only by the one look that holds it, so no two threads ever change one.
+    private final class Held: @unchecked Sendable {
+        var values: Values
+        init(_ values: Values) { self.values = values }
+    }
+
+    /// What a look holds: `look.composer` is this one's.
+    struct Values: Equatable, Sendable {
+        var transcript: Transcript
+        /// What Topo's words are drawn as when they are more than a paragraph: headings, lists,
+        /// quotes, rules and code.
+        var markdown: Markdown
+        /// The person's own turn, which is enclosed.
+        var bubble: Enclosure
+        /// Topo's turn, which is not: the same fields set to nothing, so the words sit in the column
+        /// as plain text. It is a field rather than a branch in the view, so a look that wants Topo's
+        /// side drawn differently says so here and no view changes.
+        var plain: Enclosure
+        /// The glass a cabochon is cut from. One value, so the mark in the navigation bar and the
+        /// microphone are poured from the same slab.
+        var jewel: Jewel
+        /// How a mark is pressed into a cabochon. One value, so the octopus in the bar and the
+        /// microphone in the well are cut to the same depth.
+        var press: Press
+        /// The mark at the trailing edge of the navigation bar.
+        var badge: Badge
+        /// The sheet the badge opens.
+        var settings: Settings
+        /// The lozenge under the transcript, and the microphone set into it.
+        var composer: Composer
+        /// The person's next turn: the field it is written in, in the glass, and the row it is drawn
+        /// in at the end of the transcript.
+        var draft: Draft
+        /// The controls at the leading edge of the navigation bar.
+        var bar = Bar()
+        /// Topo himself, over the chat.
+        var mascot: Mascot
+        /// What the models the chat offers are called.
+        var mind = Mind()
+        /// What stands in the transcript's place until the log has been read.
+        var reading = Reading()
+        /// The bars that show what a new install is still fetching and preparing.
+        var setup = Setup()
+        /// The row under a person's turn saying what the guest did before it answered.
+        var work = Work()
+
+        init(_ screen: Screen = .current) {
+            transcript = Transcript(screen)
+            markdown = Markdown(screen)
+            bubble = .bubble(screen)
+            plain = .plain
+            jewel = Jewel()
+            press = Press()
+            badge = Badge()
+            settings = Settings()
+            composer = Composer()
+            draft = Draft(screen)
+            mascot = Mascot()
+        }
     }
 
     /// The three screens the client is drawn on.
