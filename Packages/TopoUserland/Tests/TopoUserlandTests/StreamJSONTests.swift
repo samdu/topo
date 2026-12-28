@@ -9,7 +9,7 @@ final class StreamJSONTests: XCTestCase {
         try Recording.lines(name).flatMap(StreamJSON.events(in:))
     }
 
-    /// A turn recorded from the guest's launch on the pinned Claude Code (2.1.316, `ClaudeLauncher`'s
+    /// A turn recorded from the guest's launch on Claude Code 2.1.316 (`ClaudeLauncher`'s
     /// arguments, `--thinking-display summarized`): the thinking block carries words, and none of
     /// them reach what is written or the reply, which are the text deltas and text blocks alone.
     func testASummarizedThoughtIsNeitherWrittenNorReplied() throws {

@@ -235,68 +235,68 @@
     },
     {
       "id": "alpine-minirootfs",
-      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/",
       "files": [
         {
-          "path": "alpine-minirootfs-3.22.7-aarch64.tar.gz",
-          "size": 3971679,
-          "sha256": "7e9b34ff3304381909e566e2c93de450664ccc724191261423974fc121c11623"
+          "path": "alpine-minirootfs-3.25.1-aarch64.tar.gz",
+          "size": 4048131,
+          "sha256": "ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964"
         }
       ]
     },
     {
       "id": "alpine-bash",
-      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/",
       "files": [
         {
-          "path": "bash-5.2.37-r0.apk",
-          "size": 499996,
-          "sha256": "411e1fec2dccd603bc9f23586f7b8df2211613ece49b20c71c17412ab2667c44"
+          "path": "bash-5.3.9-r2.apk",
+          "size": 542094,
+          "sha256": "f66ab988732e7c6bcf2c109515be8ea88b36fa78b496a1b84aa014a2da774569"
         },
         {
-          "path": "readline-8.2.13-r1.apk",
-          "size": 123568,
-          "sha256": "334af29dbf6b5a71a87af4d6a58e2967a8f711a51d00093de0e1498daf83ceb2"
+          "path": "readline-8.3.3-r1.apk",
+          "size": 129706,
+          "sha256": "cb6835c250e155df7dc6a183e676a01c7e8858c08119769c167dd64a397e79da"
         },
         {
-          "path": "libncursesw-6.5_p20250503-r0.apk",
-          "size": 161279,
-          "sha256": "419b375e8a4345e7172b1f0f3a3c57db61374f5408cdb875d9e860bd4c243aca"
+          "path": "libncursesw-6.6_p20261114-r0.apk",
+          "size": 163842,
+          "sha256": "33a6a5597ced274e2db7de049b19a186444e166b405037646bf69e2280caa170"
         },
         {
-          "path": "ncurses-terminfo-base-6.5_p20250503-r0.apk",
-          "size": 21749,
-          "sha256": "3d37403e0b5ab9eb0c1ce269444e4a385faec9fe6af452c1c6956806b13d2bd6"
+          "path": "ncurses-terminfo-base-6.6_p20261114-r0.apk",
+          "size": 22566,
+          "sha256": "cd4968a52a48151b77f4b836dfe66e0126f84d8291c7253e2de8df69095cf478"
         }
       ]
     },
     {
       "id": "claude-code",
-      "version": "2.1.316",
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.316/linux-arm64-musl/",
+      "version": "2.1.358",
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/linux-arm64-musl/",
       "files": [
         {
           "path": "claude",
-          "size": 311914480,
-          "sha256": "d774cb39055cff62af476af32702f1fc4f888a7e395a37434a95d6f5a98818a0"
+          "size": 341996568,
+          "sha256": "a2230d0f55f27861ab333ed08f6ca78b995e67e7834e4de0f19c07c3f909ae96"
         }
       ]
     },
     {
       "id": "op-cli",
-      "version": "2.41.1",
-      "url": "https://cache.agilebits.com/dist/1P/op2/pkg/v2.41.1/",
+      "version": "2.44.0",
+      "url": "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/",
       "files": [
         {
-          "path": "op_linux_arm64_v2.41.1.zip",
-          "size": 14993669,
-          "sha256": "89abd60c17d5c614066c20e6abed816449eb018c5e0679ed63d57071c7bee85e"
+          "path": "op_linux_arm64_v2.44.0.zip",
+          "size": 15478034,
+          "sha256": "8f16080e2a947bdc41b50c1169eb02c1b8a2aacda5a326ffbc67cc3833182c4a"
         }
       ],
       "binary": {
         "path": "op",
-        "size": 45220002,
-        "sha256": "5d5c03b7aed1537c23a4d4f58f379e59658b5eee8e7c6777e5859309590a2200"
+        "size": 46727330,
+        "sha256": "da0193192e9d03084c20a904a14623ccb0e445af5c1d684472168dfb027d23c0"
       }
     }
   ]
