@@ -138,7 +138,7 @@ In the iOS app's bundle: Topo's own code (GPL-3.0, `LICENSE`); the iSH fork with
 
 The voice's weights, Phonon 40m English with the Friendly Octopus voice (CC BY-NC 4.0), and the ear's, Parakeet Ultra in FluidInference's Core ML build (CC-BY-4.0), are conveyed by Topo: as Apple-hosted asset packs in a TestFlight or App Store build, and inside the app in a build from the install page (`docs/install.md`).
 
-Downloaded on the phone after install, from the maker's own server at the pin in `Apps/Topo/Resources/models.json`, into Application Support: the CTC spotter's weights (CC-BY-4.0), the Alpine 3.22.7 minirootfs (BusyBox, apk-tools and the base layout GPL-2.0-only, musl MIT, OpenSSL 3.5.9 Apache-2.0, `ca-certificates-bundle` MPL-2.0 and MIT, zlib), Alpine's bash, readline and ncurses (GPL-3.0-or-later and X11), Claude Code (Anthropic's terms) and the 1Password CLI (AgileBits' terms).
+Downloaded on the phone after install, from the maker's own server at the pin in `Apps/Topo/Resources/models.json`, into Application Support: the CTC spotter's weights (CC-BY-4.0), the Alpine 3.25.1 minirootfs (BusyBox, apk-tools and the base layout GPL-2.0-only, musl MIT, OpenSSL 3.5.10 Apache-2.0, `ca-certificates-bundle` MPL-2.0 and MIT, zlib), Alpine's bash, readline and ncurses (GPL-3.0-or-later and X11), Claude Code (Anthropic's terms) and the 1Password CLI (AgileBits' terms).
 
 ### GPL-3.0 and the App Store
 
@@ -157,7 +157,7 @@ What the waiver asks in return is the rest of the GPL, and for an object-code ap
 - **Modified files** carry "prominent notices stating that you modified it, and giving a relevant date" (§5(a)): `THIRD-PARTY`'s `Modified` line under the fork names each patch, what it touches and the dates of the commits that added and changed it; `topo_ish.c` and `topo_vaultfs.m` say in their heads which of the fork's files they follow and under what terms.
 - **Installation Information** is not owed. §6 asks for it only when the object code is conveyed "as part of a transaction in which the right of possession and use of the User Product is transferred to the recipient", and an app download transfers no device.
 
-What Topo downloads it does not convey: the phone fetches each piece from the maker's server, so the source offer for BusyBox, apk-tools, bash and the rest is Alpine's (https://gitlab.alpinelinux.org/alpine/aports, 3.22-stable), and the device builds its fakefs from them for its own use. That holds only while they stay downloads. None of the GPL-2.0-only pieces has a waiver, so the rootfs or the shell moved into the bundle is GPL code under the store's terms with nobody's permission.
+What Topo downloads it does not convey: the phone fetches each piece from the maker's server, so the source offer for BusyBox, apk-tools, bash and the rest is Alpine's (https://gitlab.alpinelinux.org/alpine/aports, 3.25-stable), and the device builds its fakefs from them for its own use. That holds only while they stay downloads. None of the GPL-2.0-only pieces has a waiver, so the rootfs or the shell moved into the bundle is GPL code under the store's terms with nobody's permission.
 
 ### The permissive licences and the model weights
 
