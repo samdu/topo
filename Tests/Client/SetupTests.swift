@@ -201,6 +201,48 @@ final class SetupTests: XCTestCase {
         XCTAssertNotNil(fraction(hasRootfs: false))
     }
 
+    /// The same launch through the parts themselves: the chat's first frame, before anything has
+    /// been prepared, on a phone with its fakefs whole, Claude Code downloaded and a new rootfs
+    /// pinned that it does not have. No meter; and with no fakefs the same downloads draw one.
+    func testAWholeFakefsUnderANewRootfsPinDrawsNoMeter() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("topo-setup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        func file(_ name: String) throws -> URL {
+            let url = base.appendingPathComponent(name)
+            try Data("abc".utf8).write(to: url)
+            return url
+        }
+        let digest = try ModelStore.sha256(of: file("digest"))
+        let manifest = ModelManifest(models: [ModelManifest.rootfs, ModelManifest.shell, ModelManifest.claudeCode].map {
+            .init(id: $0, repo: "example/\($0)", revision: String(repeating: "0", count: 40),
+                  files: [.init(path: "file", size: 3, sha256: digest)])
+        })
+        let store = ModelStore(root: base.appendingPathComponent("Models", isDirectory: true))
+        let claude = try XCTUnwrap(manifest.model(ModelManifest.claudeCode))
+        try store.admit(file("claude"), as: claude.files[0], of: claude)
+        let suite = "topo-setup-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        // Nothing here starts a download, so the session makes no request.
+        let downloads = ModelDownloads(store: store, manifest: .success(manifest), configuration: .ephemeral, defaults: defaults)
+        XCTAssertEqual(downloads.status(for: ModelManifest.claudeCode), .present)
+        XCTAssertEqual(downloads.status(for: ModelManifest.rootfs), .absent)
+
+        let whole = RootfsInstaller(directory: base.appendingPathComponent("Whole"), importer: MakesADirectory())
+        try whole.install(rootfs: RootfsLayer(file: file("rootfs"), pin: RootfsPin(size: 3, sha256: digest)), packages: [])
+        let ear = Ear(vocabulary: Vocabulary(defaults: defaults), downloads: downloads)
+        let voice = Voice(defaults: defaults)
+        func lines(_ installer: RootfsInstaller) -> [Setup.Line] {
+            Setup.lines(userland: Userland(installer: installer), ear: ear, voice: voice, downloads: downloads)
+        }
+        let updated = lines(whole)
+        XCTAssertEqual(updated.first?.state, .waiting(ModelDownloads.downloaded))
+        XCTAssertFalse(Setup.standing(updated, stood: false), "a launch after a new rootfs pin drew the meter: \(updated)")
+        let new = lines(RootfsInstaller(directory: base.appendingPathComponent("None"), importer: MakesADirectory()))
+        XCTAssertTrue(Setup.standing(new, stood: false), "a phone with no fakefs has an install to draw: \(new)")
+    }
+
     /// A download that failed is a failure on the meter, in the downloads' own words for why,
     /// though the part is still waiting on it.
     func testAFailedDownloadIsAFailure() {
@@ -274,5 +316,11 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(DebugRun.standsIn(["TOPO_DEBUG_EAR": "loading"]))
         XCTAssertTrue(DebugRun.standsIn(["TOPO_DEBUG_VOICE": "loading"]))
         XCTAssertFalse(DebugRun.standsIn(["TOPO_DEBUG_EAR": ""]))
+    }
+}
+
+private struct MakesADirectory: FakefsImporter {
+    func makeFakefs(from rootfs: URL, packages: [URL], at directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 }
