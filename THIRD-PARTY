@@ -65,7 +65,7 @@ Use: The CTC model that spots the vocabulary in the audio (parakeet-ctc-110m, 98
 
 ## ptts (PhononTTS)
 Licence: MIT or Apache-2.0, at the user's choice (the texts at the end of this file; both are in `Packages/PhononTTS/` as the release has them), © Gradium
-Where: https://github.com/gradium-ai/xn-ptts at tag v0.6.0: its Swift package's `Phonon.swift`, vendored unchanged as `Packages/PhononTTS/Sources/PhononTTS/Phonon.swift`, and the release's compiled core, `PhononCore.xcframework.zip`, fetched by `scripts/fetch-phonon.sh` at the checksum the tag's `Package.swift` names. The package's `PhononPlayer.swift` and `PhononModels.swift` are left out. The core, `libptts_ffi.a` in each slice, statically links Gradium's Rust runtime and the crates it depends on, each under the licences crates.io records for the version linked (read off the slice's own build paths), and Topo takes Apache-2.0 wherever it is one of them: ahash, base64, bit-set, bit-vec, crossbeam-deque, crossbeam-epoch, crossbeam-utils, daachorse, esaxx-rs, half, itertools, itoa, log, memmap2, monostate, num-traits, objc2-core-foundation, objc2-core-ml, objc2-metal, once_cell, ppv-lite86, rand, rand_chacha, rand_distr, rayon, rayon-core, regex, regex-automata, regex-syntax, safetensors, serde, serde_core, serde_json, smallvec, spm_precompiled, tokenizers, unicode-normalization-alignments, unicode-segmentation, uuid and xn (Gradium's). aho-corasick, byteorder and memchr are the Unlicense or MIT, taken under the Unlicense, which asks for no notice. Eighteen are MIT alone, under the MIT text at the end of this file: bytes (© 2018 Carl Lerche), compact_str (© 2021 Parker Timmerman), dyn-stack and xn-gemm-common, xn-gemm-f16, xn-gemm-f32 and xn-gemm-f64 (© 2022 and © 2021 sarah), ebur128 (© 2011 Jan Kokemüller, © 2020 Sebastian Dröge), fancy-regex (© 2015 The Fancy Regex Authors), nom (© 2014-2019 Geoffroy Couprie), sysctl (© 2017 Johannes Lundberg), tracing and tracing-core (© 2019 Tokio Contributors), libm (the rust-lang/libm authors, whose MIT text carries no copyright line), and objc2, objc2-encode, objc2-foundation and block2 (Mads Marquart, whose MIT text at that release carries no copyright line). No crate in it is under the GPL
+Where: https://github.com/gradium-ai/xn-ptts at tag v0.10.1: its Swift package's `Phonon.swift`, vendored unchanged as `Packages/PhononTTS/Sources/PhononTTS/Phonon.swift`, and the release's compiled core, `PhononCore.xcframework.zip`, fetched by `scripts/fetch-phonon.sh` at the checksum the tag's `Package.swift` names. The package's `PhononPlayer.swift` and `PhononModels.swift` are left out. The core, `libptts_ffi.a` in each slice, statically links Gradium's Rust runtime and the crates it depends on, each under the licences crates.io records for the version linked (read off the slice's own build paths), and Topo takes Apache-2.0 wherever it is one of them: ahash, base64, bit-set, bit-vec, crossbeam-deque, crossbeam-epoch, crossbeam-utils, daachorse, esaxx-rs, half, itertools, itoa, log, memmap2, monostate, num-integer, num-traits, objc2-core-foundation, objc2-core-ml, objc2-metal, once_cell, ppv-lite86, primal-check, rand, rand_chacha, rand_distr, rayon, rayon-core, regex, regex-automata, regex-syntax, rustfft, safetensors, serde, serde_core, serde_json, smallvec, spm_precompiled, strength_reduce, tokenizers, transpose, unicode-normalization-alignments, unicode-segmentation, uuid and xn (Gradium's). aho-corasick, byteorder and memchr are the Unlicense or MIT, taken under the Unlicense, which asks for no notice. Twenty are MIT alone, under the MIT text at the end of this file: bytes (© 2018 Carl Lerche), compact_str (© 2021 Parker Timmerman), dyn-stack and xn-gemm-common, xn-gemm-f16, xn-gemm-f32 and xn-gemm-f64 (© 2022 and © 2021 sarah), ebur128 (© 2011 Jan Kokemüller, © 2020 Sebastian Dröge), fancy-regex (© 2015 The Fancy Regex Authors), nom (© 2014-2019 Geoffroy Couprie), realfft and rubato (© 2020 Henrik Enquist), sysctl (© 2017 Johannes Lundberg), tracing and tracing-core (© 2019 Tokio Contributors), libm (the rust-lang/libm authors, whose MIT text carries no copyright line), and objc2, objc2-encode, objc2-foundation and block2 (Mads Marquart, whose MIT text at that release carries no copyright line). xn carries Arm's KleidiAI, C and assembly compiled into the core: Apache-2.0, © 2024-2026 Arm Limited and/or its affiliates. No crate in it is under the GPL
 Use: Runs Phonon on the phone (`Apps/Client/Voice.swift`): loads the voice's bundle from Topo's own copy of it, on the Neural Engine, and makes a sentence as a stream of 80 ms frames that Topo plays through its own queue. Linked into the iOS app only.
 
 ## Phonon 40m English
@@ -90,13 +90,13 @@ Where: https://github.com/libarchive/libarchive at fc6563f5130d8a7ee1fc27c0e55ba
 Use: Reads the rootfs tarball and the Alpine packages, and writes the one archive they are combined into (`topo_ish_combine`), for the fork's fakefs importer (`tools/fakefs.c`). Built by `scripts/build-ish.sh` with no crypto library and no XML reader, and linked into the iOS app with the fork.
 
 ## Alpine Linux minirootfs
-Licence: Each package's own, as its `L:` line in the rootfs's `lib/apk/db/installed` says: alpine-baselayout, alpine-baselayout-data, apk-tools, libapk2, busybox, busybox-binsh, ssl_client and scanelf GPL-2.0-only; musl, alpine-keys and alpine-release MIT; musl-utils MIT AND BSD-2-Clause AND GPL-2.0-or-later; libcrypto3 and libssl3 (OpenSSL 3.5.9) Apache-2.0, © the OpenSSL Project Authors; ca-certificates-bundle MPL-2.0 AND MIT; zlib Zlib
-Where: https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.7-aarch64.tar.gz, pinned by size and sha256 in `Apps/Topo/Resources/models.json`; Alpine's sources for it are https://gitlab.alpinelinux.org/alpine/aports on the 3.22-stable branch
+Licence: Each package's own, as its `L:` line in the rootfs's `lib/apk/db/installed` says: alpine-baselayout, alpine-baselayout-data, apk-tools, libapk, busybox, busybox-binsh, ssl_client and scanelf GPL-2.0-only; musl, alpine-keys and alpine-release MIT; musl-utils MIT AND BSD-2-Clause AND GPL-2.0-or-later; libcrypto3 and libssl3 (OpenSSL 3.5.10) Apache-2.0, © the OpenSSL Project Authors; ca-certificates-bundle MPL-2.0 AND MIT; zlib Zlib
+Where: https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-minirootfs-3.25.1-aarch64.tar.gz, pinned by size and sha256 in `Apps/Topo/Resources/models.json`; Alpine's sources for it are https://gitlab.alpinelinux.org/alpine/aports on the 3.25-stable branch
 Use: The guest's root filesystem (4 MB). Not in the bundle: Topo downloads it from Alpine into the app's Application Support on the first run, checks it against the pinned digest, and makes a fakefs of it there with the fork's importer.
 
 ## Alpine Linux packages: bash, readline, libncursesw, ncurses-terminfo-base
 Licence: bash and readline GPL-3.0-or-later, © the Free Software Foundation; ncurses MIT-style (X11), © Thomas E. Dickey and the Free Software Foundation
-Where: https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/ — `bash-5.2.37-r0.apk`, `readline-8.2.13-r1.apk`, `libncursesw-6.5_p20250503-r0.apk`, `ncurses-terminfo-base-6.5_p20250503-r0.apk`, each pinned by size and sha256 in `Apps/Topo/Resources/models.json`; their sources are Alpine's aports, as the rootfs's are
+Where: https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/ — `bash-5.3.9-r2.apk`, `readline-8.3.3-r1.apk`, `libncursesw-6.6_p20261114-r0.apk`, `ncurses-terminfo-base-6.6_p20261114-r0.apk`, each pinned by size and sha256 in `Apps/Topo/Resources/models.json`; their sources are Alpine's aports, as the rootfs's are
 Use: The guest's shell, which Claude Code's Bash tool runs in (4 MB installed). Not in the bundle: Topo downloads them from Alpine beside the rootfs, checks each against its pinned digest, and lays their files into the same fakefs.
 
 ## Claude Code
@@ -106,8 +106,8 @@ Use: The guest's Claude Code, Anthropic's native `linux-arm64-musl` build (312 M
 
 ## 1Password CLI
 Licence: 1Password's terms of service (https://1password.com/legal/terms-of-service), © AgileBits Inc.
-Where: https://cache.agilebits.com/dist/1P/op2/pkg/v2.41.1/op_linux_arm64_v2.41.1.zip, the zip and the `op` inside it each pinned by size and sha256 in `Apps/Topo/Resources/models.json`
-Use: The guest's `op` (45 MB), which the app runs with the person's service-account token for `topo secret`. Not in the bundle: Topo downloads the zip from 1Password into the app's Application Support when a token is first checked, extracts `op` in the guest, and makes it executable only at its pin.
+Where: https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_linux_arm64_v2.44.0.zip, the zip and the `op` inside it each pinned by size and sha256 in `Apps/Topo/Resources/models.json`
+Use: The guest's `op` (47 MB), which the app runs with the person's service-account token for `topo secret`. Not in the bundle: Topo downloads the zip from 1Password into the app's Application Support when `op` is first needed at its pin, extracts `op` in the guest, and makes it executable only at its pin.
 
 ## XcodeGen
 Licence: MIT, © Yonas Kolb
@@ -116,7 +116,7 @@ Use: Generates `Topo.xcodeproj` and `Womble/Womble.xcodeproj` from `project.yml`
 
 ## Sparkle
 Licence: MIT, © Andy Matuschak, Elgato Systems GmbH, Kornel Lesiński, Mayur Pawashe, C.W. Betts, Petroules Corporation and Big Nerd Ranch. It carries bsdiff and bspatch (BSD-2-Clause, © Colin Percival), sais-lite (MIT, © Yuta Mori), ed25519 (zlib, © Orson Peters) and SUSignatureVerifier's base (BSD-2-Clause, © Mark Hamlin). Its whole licence file is at the end of this file.
-Where: https://github.com/sparkle-project/Sparkle 2.10.1 (ab7d7129), the prebuilt `Sparkle.xcframework` its `Package.swift` pins by checksum
+Where: https://github.com/sparkle-project/Sparkle 2.11.1 (7653e0fd), the prebuilt `Sparkle.xcframework` its `Package.swift` pins by checksum
 Use: Topo Hub's updates (`Apps/TopoHub/HubUpdates.swift`, `docs/hub.md`, *Updates*): asks the feed, verifies the image's EdDSA signature, downloads it, and replaces and relaunches the app; linked into the macOS hub alone. Its `generate_appcast` and `sign_update` tools write and sign the feed in `scripts/hub-release.sh` and ship in nothing.
 
 ## Licence text: Apache License 2.0
@@ -272,7 +272,7 @@ Text: Apache License
    END OF TERMS AND CONDITIONS
 
 ## Licence text: the MIT licence
-Licence: MIT, for simd-adler32, nom, ordered-float and generic-array, whose copyright lines are in the NemoTextProcessing entry, for the eighteen MIT crates in PhononCore, whose copyright lines are in the ptts entry, and for ptts (one of its two choices; © Gradium, as its entry says), whose `LICENSE-MIT` is this text with no copyright line
+Licence: MIT, for simd-adler32, nom, ordered-float and generic-array, whose copyright lines are in the NemoTextProcessing entry, for the twenty MIT crates in PhononCore, whose copyright lines are in the ptts entry, and for ptts (one of its two choices; © Gradium, as its entry says), whose `LICENSE-MIT` is this text with no copyright line
 Text: Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
 "Software"), to deal in the Software without restriction, including
@@ -545,7 +545,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Licence text: Sparkle
-Licence: Sparkle's LICENSE at 2.10.1, whole
+Licence: Sparkle's LICENSE at 2.11.1, whole
 Text: Copyright (c) 2006-2013 Andy Matuschak.
 Copyright (c) 2009-2013 Elgato Systems GmbH.
 Copyright (c) 2011-2014 Kornel Lesiński.
