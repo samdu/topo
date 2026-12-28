@@ -95,13 +95,10 @@ struct TranscriptView: View {
                                 .mascotObstacle()
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        ForEach(turns) { turn in
-                            TurnRow(turn: turn, replay: replay, actions: actions,
-                                    cue: cue?.reply == turn.ref ? cue : nil,
-                                    askAgain: askAgain(turn), between: between(turn, laid)).equatable().id(turn.ref)
-                                .onAppear { made.turns.insert(turn.ref) }
-                                .onDisappear { made.turns.remove(turn.ref) }
-                            if turn.role == .person { workRow(turn.nonce, laid) }
+                        // One view to a row, whichever it is: over rows that may be one view or two,
+                        // the lazy stack makes every row of the log to count them, each time it runs.
+                        ForEach(rows(laid)) { row in
+                            VStack(alignment: .leading, spacing: 0) { drawn(row, laid) }
                         }
                     }
                     ForEach(queued.before) { queued($0, laid) }
@@ -165,6 +162,40 @@ struct TranscriptView: View {
                 // back where the scroll to the row left it, with the block off the screen again.
                 DispatchQueue.main.async { proxy.scrollTo(place, anchor: nil) }
             }
+        }
+    }
+
+    /// One row of the lazy stack, known by what the transcript scrolls to it by.
+    private struct Row: Identifiable {
+        enum Kind { case turn(Turn), work(nonce: String) }
+        let kind: Kind
+        let id: AnyHashable
+    }
+
+    /// The log's turns, each of the person's followed by its work row where it has one.
+    private func rows(_ laid: Laid) -> [Row] {
+        var rows: [Row] = []
+        rows.reserveCapacity(turns.count + work.count)
+        for turn in turns {
+            rows.append(Row(kind: .turn(turn), id: AnyHashable(turn.ref)))
+            #if os(iOS)
+            if turn.role == .person, !(laid.layouts[turn.nonce]?.lead ?? work[turn.nonce] ?? []).isEmpty {
+                rows.append(Row(kind: .work(nonce: turn.nonce), id: AnyHashable(Self.workID(turn.nonce))))
+            }
+            #endif
+        }
+        return rows
+    }
+
+    @ViewBuilder private func drawn(_ row: Row, _ laid: Laid) -> some View {
+        switch row.kind {
+        case .turn(let turn):
+            TurnRow(turn: turn, replay: replay, actions: actions, cue: cue?.reply == turn.ref ? cue : nil,
+                    askAgain: askAgain(turn), between: between(turn, laid)).equatable()
+                .onAppear { made.turns.insert(turn.ref) }
+                .onDisappear { made.turns.remove(turn.ref) }
+        case .work(let nonce):
+            workRow(nonce, laid)
         }
     }
 
