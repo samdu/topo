@@ -2135,6 +2135,25 @@ until_true reached "$work/line/b.hold" || fail "the line: the later run never ha
 release "$work/line/b.hold"; wait "$b"; is "the line: the later run exits 0" "$?" 0
 is "the line: empty when all are done" "$(tickets)" ""
 
+# A run that names launch goes ahead of one that came before it, and stops no suite.
+begin "$repo" "$work/line/first" "$work/line/first.hold" FAKE_HOLD_SUITE=topo_unit
+first=$run
+waiter "$theirs" a LOCK_POLL=1; a=$run
+until_true has_ticket "$a" || fail "launch in the line: the run before it has no ticket: $(cat "$work/line/a.out")"
+: > "$work/line/l.hold"
+(cd "$later" && exec env PATH="$work/bin:$PATH" FAKE_SUITES=held FAKE_RECORD="$work/line/l" FAKE_HOLD="$work/line/l.hold" LOCK_POLL=1 scripts/validate-and-push.sh --suites launch > "$work/line/l.out" 2>&1) &
+l=$!
+until_true has_ticket "$l" || fail "launch in the line: it has no ticket: $(cat "$work/line/l.out")"
+is "launch in the line: before the run that came first" "$(tickets)" "$(ticket_of "$l") $(ticket_of "$a") "
+[ ! -s "$work/line/l.hold" ] && ok "launch in the line: the suite running goes on" || fail "launch in the line: it ran beside the suite that had the checkout"
+release "$work/line/first.hold"
+until_true reached "$work/line/l.hold" || fail "launch in the line: it never had the checkout: $(cat "$work/line/l.out")"
+[ ! -s "$work/line/a.hold" ] && ok "launch in the line: it has the checkout next" || fail "launch in the line: the run before it went first"
+release "$work/line/l.hold"; wait "$l"; is "launch in the line: exits 0" "$?" 0
+until_true reached "$work/line/a.hold" || fail "launch in the line: the run behind it never had the checkout: $(cat "$work/line/a.out")"
+release "$work/line/a.hold"; wait "$a"; wait "$first" 2>/dev/null
+is "launch in the line: empty when all are done" "$(tickets)" ""
+
 # What is in the line and is not a run that waits holds nobody: a ticket of a pid that is
 # gone, one of a pid that began at another time, one of no length and one of one line are
 # each removed; a file of another name is left; and a ticket of a live process ahead is
