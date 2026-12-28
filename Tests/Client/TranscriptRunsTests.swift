@@ -15,14 +15,17 @@ final class TranscriptRunsTests: XCTestCase {
 
     @MainActor @Observable fileprivate final class Live {
         var turns: [Turn] = []
+        var jumps = 0
         /// How much of the transcript is below the screen, as a watcher outside it was last told.
         @ObservationIgnored var below: CGFloat = .infinity
         @ObservationIgnored weak var window: UIWindow?
 
         /// The transcript's own scroll view: the tallest content in the window.
-        func scrollView() -> UIScrollView? {
+        func scrollView() -> UIScrollView? { scrollViews().max { $0.contentSize.height < $1.contentSize.height } }
+
+        func scrollViews() -> [UIScrollView] {
             func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-            return window.flatMap { all($0).max { $0.contentSize.height < $1.contentSize.height } }
+            return window.map(all) ?? []
         }
     }
 
@@ -31,7 +34,7 @@ final class TranscriptRunsTests: XCTestCase {
         var body: some View {
             // Actions made afresh each time, as the chat makes them.
             TranscriptView(turns: live.turns, replay: Replay(canSpeak: true, say: { _ in }),
-                           actions: TurnActions(edit: { _ in }))
+                           actions: TurnActions(edit: { _ in }), jumps: live.jumps)
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height - $0.visibleRect.maxY }
                     action: { _, below in live.below = below }
         }
@@ -101,24 +104,56 @@ final class TranscriptRunsTests: XCTestCase {
         }
     }
 
-    /// A log read after the chat is drawn opens at its end, and what watches the scroll from
-    /// outside the transcript is told of the scroll view the turns are in.
+    /// 400 turns of many heights, so that what the lazy stack guesses of the unmade ones is wrong.
+    private func log(ending last: String) -> [Turn] {
+        turns(399).map { turn($0.ref.sequence, $0.role, String(repeating: "Some words. ", count: Int($0.ref.sequence * 37 % 90) + 1)) }
+            + [turn(400, .assistant, last)]
+    }
+
+    /// A log read after the chat is drawn opens at its end, whatever its last reply holds, and what
+    /// watches the scroll from outside the transcript is told of the scroll view the turns are in.
+    /// A block wider than the column opens at its first column.
     func testALogReadAfterTheChatIsDrawnOpensAtItsEnd() async throws {
-        // Turns of many heights, so that what the lazy stack guesses of the unmade ones is wrong.
-        let log = turns(400).map { turn($0.ref.sequence, $0.role, String(repeating: "Some words. ", count: Int($0.ref.sequence * 37 % 90) + 1)) }
-        var below: [CGFloat] = [], told: [CGFloat] = []
-        for _ in 1...5 {
-            try await hosting([]) { live, settle in
-                live.turns = log
-                for _ in 1...4 { try await settle() }
-                let view = try XCTUnwrap(live.scrollView())
-                below.append(view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.maxY)
-                told.append(live.below)
+        let wide = String(repeating: "wide ", count: 60)
+        let endings = [("words", "Some words.", 0), ("a code block", "Here:\n\n```\n\(wide)\n```", 1),
+                       ("a table", "Here:\n\n| a | b | c | d |\n|---|---|---|---|\n| \(wide) | \(wide) | \(wide) | \(wide) |", 1)]
+        for (name, last, sideways) in endings {
+            for _ in 1...3 {
+                try await hosting([]) { live, settle in
+                    live.turns = log(ending: last)
+                    for _ in 1...4 { try await settle() }
+                    let view = try XCTUnwrap(live.scrollView())
+                    XCTAssertEqual(below(view), 0, accuracy: 2, "\(name): opened short of the end")
+                    XCTAssertEqual(live.below, 0, accuracy: 2, "\(name): the scroll's watcher was not told of the end")
+                    let inner = live.scrollViews().filter { $0 !== view && $0.contentSize.width > $0.bounds.width + 1 }
+                    XCTAssertEqual(inner.count, sideways, "\(name): what scrolls sideways")
+                    for block in inner { XCTAssertEqual(block.contentOffset.x + block.adjustedContentInset.left, 0, accuracy: 1, "\(name): opened scrolled sideways") }
+                }
             }
         }
-        print("[runs] below the screen on opening: \(below), told \(told)")
-        XCTAssertTrue(below.allSatisfy { abs($0) < 2 }, "opened short of the end: \(below)")
-        XCTAssertTrue(told.allSatisfy { abs($0) < 2 }, "the scroll's watcher was not told of the end: \(told)")
+    }
+
+    /// The scroll view the log's turns arrived in is the one later scrolls move: a new turn is
+    /// followed, and the way back goes to the end.
+    func testAnOpenedTranscriptFollowsANewTurnAndTheWayBack() async throws {
+        try await hosting([]) { live, settle in
+            live.turns = log(ending: "Some words.")
+            for _ in 1...4 { try await settle() }
+            let view = try XCTUnwrap(live.scrollView())
+            live.turns.append(turn(401, .person, String(repeating: "A new turn. ", count: 40)))
+            for _ in 1...6 { try await settle() }
+            XCTAssertEqual(below(view), 0, accuracy: 16, "the new turn was not followed")
+            view.setContentOffset(CGPoint(x: 0, y: view.contentOffset.y - 600), animated: false)
+            try await settle()
+            XCTAssertGreaterThan(below(view), 500, "the transcript was not scrolled away from its end")
+            live.jumps += 1
+            for _ in 1...6 { try await settle() }
+            XCTAssertEqual(below(view), 0, accuracy: 16, "the way back did not reach the end")
+        }
+    }
+
+    private func below(_ view: UIScrollView) -> CGFloat {
+        view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.maxY
     }
 
     /// A step that arrives while the words stay the same is a new layout, and another row.

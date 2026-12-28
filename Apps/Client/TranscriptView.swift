@@ -115,6 +115,9 @@ struct TranscriptView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 #if os(iOS)
                 .background(alignment: .top) { lowering }
+                // The anchor the transcript opens at reaches every scroll view inside it: a wide
+                // code block or table opens at its first column, not its middle.
+                .defaultScrollAnchor(.topLeading, for: .initialOffset)
                 #endif
             }
             #if os(iOS)

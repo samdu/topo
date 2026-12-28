@@ -792,8 +792,7 @@ final class MascotGeometryTests: XCTestCase {
         let canvas: MascotCanvas?
     }
 
-    /// `atEnd` scrolls the transcript to its end, where the chat rests; a hosted window does not
-    /// run the chat's own scroll to the newest turn.
+    /// `atEnd` puts the transcript at its very end, where the chat rests, once its rows are laid out.
     private func stage(_ turns: [Turn], mascot: Look.Mascot?, size: CGSize? = nil, atEnd: Bool = false,
                        until ready: ((MascotField) -> Bool)? = nil) throws -> Stage {
         let screen = size ?? screen
