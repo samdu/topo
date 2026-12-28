@@ -188,6 +188,9 @@ struct TranscriptView: View {
     }
 
     @ViewBuilder private func drawn(_ row: Row, _ laid: Laid) -> some View {
+        #if DEBUG && os(iOS)
+        let _ = DebugRun.Runs.rowAsked()
+        #endif
         switch row.kind {
         case .turn(let turn):
             TurnRow(turn: turn, replay: replay, actions: actions, cue: cue?.reply == turn.ref ? cue : nil,

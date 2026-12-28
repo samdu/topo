@@ -990,8 +990,17 @@ final class PaneEdges {
     private(set) var reportedBottom: CGFloat?
     #endif
 
-    /// How much of a pane the pane is: whole while it is `held`, whatever the geometry.
-    func presence(held: Bool) -> Double { held ? 1 : share }
+    /// What draws the pane whole whatever the geometry (`PanePresence.of`): the microphone open,
+    /// its field holding focus, Topo on the glass.
+    struct Holds: Equatable {
+        var open = false, keyboard = false, topo = false
+    }
+
+    /// How much of a pane the pane is: the share, by the one rule that also says what holds it.
+    func presence(_ holds: Holds) -> Double {
+        PanePresence.of(contentBottom: share, paneTop: 0, rise: 1, open: holds.open, keyboard: holds.keyboard,
+                        holdsTopo: holds.topo)
+    }
 
     private func settle() {
         #if DEBUG

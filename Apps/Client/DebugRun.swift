@@ -816,7 +816,7 @@ extension DebugRun {
         /// newest turn is offered at (`JumpToLatest`): once each way, however many frames a scroll
         /// took.
         var jumpCrossings = 0
-        /// How many times the chat, and any row of the transcript, has been run since the launch:
+        /// How many times the chat, and any turn's row (`TurnRow`), has been run since the launch:
         /// what a scroll must not add to for each of its frames.
         var runs: [Int] = []
         /// The addresses a tap on a reply's link asked to be opened, in order, over a fixture
@@ -896,6 +896,9 @@ extension DebugRun {
         private(set) static var rows = 0
         static func chatRan() { chat += 1 }
         static func rowRan() { rows += 1 }
+        /// How many rows the transcript has been asked for (`TranscriptView.drawn`), run or not.
+        private(set) static var asked = 0
+        static func rowAsked() { asked += 1 }
     }
 
     /// `held` as the badge carries it, with what moves at every frame.

@@ -24,30 +24,68 @@ final class TranscriptRunsTests: XCTestCase {
         }
     }
 
-    /// A reply growing runs its own row and none of the others.
-    func testAGrowingReplyRunsOnlyItsRow() async throws {
+    /// `turns` in a window of their own while `body` runs, given what lays them out and waits.
+    private func hosting(_ turns: [Turn], _ body: (Live, () async throws -> Void) async throws -> Void) async throws {
         let live = Live()
-        live.turns = (1...6).map { turn($0, $0.isMultiple(of: 2) ? .assistant : .person, "Turn \($0).") }
+        live.turns = turns
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
         window.rootViewController = UIHostingController(rootView: Hosted(live: live))
         window.isHidden = false
         defer { window.isHidden = true }
-        func settle() async throws {
+        let settle = {
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(200))
         }
         try await settle()
-        let made = DebugRun.Runs.rows
-        XCTAssertGreaterThanOrEqual(made, 6, "the rows were not made")
-        for step in 1...10 {
-            live.turns[5] = turn(6, .assistant, "Turn 6." + String(repeating: " More.", count: step))
-            try await settle()
+        try await body(live, settle)
+    }
+
+    private func turns(_ count: Int64) -> [Turn] {
+        (1...count).map { turn($0, $0.isMultiple(of: 2) ? .assistant : .person, "Turn \($0).") }
+    }
+
+    /// A reply growing runs its own row and none of the others.
+    func testAGrowingReplyRunsOnlyItsRow() async throws {
+        let before = DebugRun.Runs.rows
+        try await hosting(turns(6)) { live, settle in
+            let made = DebugRun.Runs.rows
+            XCTAssertGreaterThanOrEqual(made - before, 6, "the rows were not made")
+            for step in 1...10 {
+                live.turns[5] = turn(6, .assistant, "Turn 6." + String(repeating: " More.", count: step))
+                try await settle()
+            }
+            let ran = DebugRun.Runs.rows - made
+            XCTAssertGreaterThanOrEqual(ran, 10, "the growing row was not run")
+            XCTAssertLessThan(ran, 30, "the other five rows were run with it")
         }
-        let ran = DebugRun.Runs.rows - made
-        XCTAssertGreaterThanOrEqual(ran, 10, "the growing row was not run")
-        XCTAssertLessThan(ran, 30, "the other five rows were run with it")
+    }
+
+    /// A reply growing at the end of a long transcript asks for the rows near the screen, not
+    /// for every row of the log: each row is one view, so the lazy stack makes none to count them.
+    func testAGrowingReplyDoesNotAskForEveryRowOfALongTranscript() async throws {
+        try await hosting(turns(400)) { live, settle in
+            let asked = DebugRun.Runs.asked
+            for step in 1...5 {
+                live.turns[399] = turn(400, .assistant, "Turn 400." + String(repeating: " More.", count: step))
+                try await settle()
+            }
+            let more = DebugRun.Runs.asked - asked
+            XCTAssertGreaterThan(more, 0, "the transcript was not run")
+            XCTAssertLessThan(more, 5 * 200, "every row was asked for each time")
+        }
+    }
+
+    /// A step that arrives while the words stay the same is a new layout, and another row.
+    func testAStepArrivingUnderTheSameWordsIsLaidOutAgain() {
+        let words = "One.\n\nTwo.\n\nThree.", kept = KeptLayouts()
+        let first = WorkStep(id: "a", kind: .thought(text: nil), at: 4), second = WorkStep(id: "b", kind: .thought(text: nil), at: 10)
+        let one = kept.of(words, steps: [first], for: "n"), two = kept.of(words, steps: [first, second], for: "n")
+        XCTAssertEqual(one, ReplyLayout.of(words, steps: [first]))
+        XCTAssertEqual(two, ReplyLayout.of(words, steps: [first, second]))
+        XCTAssertNotEqual(one, two)
+        XCTAssertNotEqual(TurnRow.Between(layout: one, live: true), TurnRow.Between(layout: two, live: true))
     }
 
     /// Everything a row draws makes it another row, and an action only by being there or not.
@@ -77,17 +115,19 @@ final class TranscriptRunsTests: XCTestCase {
     func testThePaneSharesWhatItsEdgesComeTo() {
         let edges = PaneEdges()
         edges.rise = 48
-        XCTAssertEqual(edges.presence(held: false), 1)
+        XCTAssertEqual(edges.presence(.init()), 1)
         edges.contentBottom = 600
         edges.transcriptTop = 100
-        XCTAssertEqual(edges.presence(held: false), 1, "the pane's own edge is not measured")
+        XCTAssertEqual(edges.presence(.init()), 1, "the pane's own edge is not measured")
         edges.paneTop = 700
-        XCTAssertEqual(edges.presence(held: false), 0)
-        XCTAssertEqual(edges.presence(held: true), 1)
+        XCTAssertEqual(edges.presence(.init()), 0)
+        XCTAssertEqual(edges.presence(.init(open: true)), 1)
+        XCTAssertEqual(edges.presence(.init(keyboard: true)), 1)
+        XCTAssertEqual(edges.presence(.init(topo: true)), 1)
         edges.contentBottom = 624
-        XCTAssertEqual(edges.presence(held: false), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(edges.presence(.init()), 0.5, accuracy: 0.0001)
         edges.rise = 96
-        XCTAssertEqual(edges.presence(held: false), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(edges.presence(.init()), 0.25, accuracy: 0.0001)
     }
 
     /// A scroll that leaves the share as it is tells nobody of itself.
@@ -98,7 +138,7 @@ final class TranscriptRunsTests: XCTestCase {
         edges.paneTop = 700
         edges.contentBottom = 5000
         nonisolated(unsafe) var told = 0
-        withObservationTracking { _ = edges.presence(held: false) } onChange: { told += 1 }
+        withObservationTracking { _ = edges.presence(.init()) } onChange: { told += 1 }
         for bottom in stride(from: 4990.0, to: 2000, by: -10) { edges.contentBottom = bottom }
         XCTAssertEqual(told, 0)
         edges.contentBottom = 600

@@ -59,7 +59,7 @@ struct ChatView: View {
     @State private var showSettings = false
     @State private var showDiagnostics = false
     /// The edges the pane's presence is read from, which a scroll moves at each of its frames: held
-    /// here and read by the pane alone (`PresentPane`), so a scroll does not run this view again.
+    /// here and read by the pane (`PresentPane`) and a debug build's report, so a scroll does not run this view again.
     @State private var paneEdges = PaneEdges()
     /// Whether the transcript is scrolled far enough above its end for the way back to be
     /// offered (`JumpToLatest`), and how many times it has been pressed.
@@ -502,7 +502,7 @@ struct ChatView: View {
                                                                    opened: debugOpened,
                                                                    guestHome: GuestImages.Mounts.shared.home,
                                                                    model: harness.model),
-                                       mascot: mascotReport, edges: paneEdges, held: paneHeld))
+                                       mascot: mascotReport, edges: paneEdges, holds: paneHolds))
                 #endif
         }
     }
@@ -643,7 +643,9 @@ struct ChatView: View {
 
     /// The pane is drawn whole whatever the transcript's geometry: the microphone is open, the
     /// pane's field holds focus, which is the keyboard asked for, or Topo sits on the glass.
-    private var paneHeld: Bool { micState.open || focused || look.mascot.placement == .glass }
+    private var paneHolds: PaneEdges.Holds {
+        .init(open: micState.open, keyboard: focused, topo: look.mascot.placement == .glass)
+    }
 
     /// What the composer's `+` offers: a file and a photo where the app made the attachments, the
     /// camera where the phone has one, the way to share the screen (the chat's own sheet), and
@@ -668,7 +670,7 @@ struct ChatView: View {
     /// geometry rather than worked out, so the offer card above it and the keyboard's rise move
     /// the edge the presence is read against.
     @ViewBuilder private func composer(_ draft: Draft, room: CGFloat?) -> some View {
-        let view = PresentPane(edges: paneEdges, held: paneHeld) { presence in
+        let view = PresentPane(edges: paneEdges, holds: paneHolds) { presence in
                    Composer(draft: draft, mic: micState, presence: presence,
                             // Hold to talk and release to send; a tap opens the microphone until
                             // the next press. The session logic is `VoiceInput`'s and the routing
@@ -990,14 +992,14 @@ extension ChatNotices.Said {
     }
 }
 
-/// The composer's pane, handed the presence it is drawn at: the one view that reads the
+/// The composer's pane, handed the presence it is drawn at: the view that reads the
 /// transcript's edges (`PaneEdges`), so what a scroll near the end runs again is the pane.
 private struct PresentPane<Pane: View>: View {
     let edges: PaneEdges
-    let held: Bool
+    let holds: PaneEdges.Holds
     @ViewBuilder let pane: (Double) -> Pane
 
-    var body: some View { pane(edges.presence(held: held)) }
+    var body: some View { pane(edges.presence(holds)) }
 }
 
 #if DEBUG
@@ -1009,10 +1011,10 @@ private struct ChatReported: ViewModifier {
     let report: DebugRun.HeldReport
     let mascot: DebugRun.MascotReported
     let edges: PaneEdges
-    let held: Bool
+    let holds: PaneEdges.Holds
 
     func body(content: Content) -> some View {
-        content.accessibilityValue(DebugRun.encoded(report, mascot: mascot.report, presence: edges.presence(held: held),
+        content.accessibilityValue(DebugRun.encoded(report, mascot: mascot.report, presence: edges.presence(holds),
                                                     contentBottom: edges.reportedBottom))
     }
 }
