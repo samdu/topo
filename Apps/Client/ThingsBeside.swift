@@ -8,6 +8,8 @@ extension EnvironmentValues {
     @Entry var thingsFitBesideNotices = true
     /// Whether the screen has room for the Things and the chat at once (`ThingsPlan.fitsBoth`).
     @Entry var thingsFitBesideChat = false
+    /// Whether the chat is on the screen, in front or beside the Things.
+    @Entry var chatIsShown = true
 }
 
 /// Where the Things and the chat go on a screen. Both stay in the tree in every arrangement, so
@@ -143,6 +145,7 @@ struct ThingsBeside<Chat: View>: View {
             chat.environment(\.toThings, toThings(plan))
                 .environment(\.thingsFitBesideNotices, screen.width >= ThingsPlan.leastBar)
                 .environment(\.thingsFitBesideChat, both)
+                .environment(\.chatIsShown, plan != .things)
                 .modifier(ThingsShown(shown: plan != .things))
             if plan.showsBoth {
                 ThingsDivider(plan: plan, bounds: CGRect(origin: .zero, size: proxy.size), fold: fold, desk: desk)
