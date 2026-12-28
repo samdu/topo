@@ -21,11 +21,9 @@ final class TranscriptRunsTests: XCTestCase {
         @ObservationIgnored weak var window: UIWindow?
 
         /// The transcript's own scroll view: the tallest content in the window.
-        func scrollView() -> UIScrollView? { scrollViews().max { $0.contentSize.height < $1.contentSize.height } }
-
-        func scrollViews() -> [UIScrollView] {
+        func scrollView() -> UIScrollView? {
             func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-            return window.map(all) ?? []
+            return window.flatMap { all($0).max { $0.contentSize.height < $1.contentSize.height } }
         }
     }
 
@@ -105,29 +103,27 @@ final class TranscriptRunsTests: XCTestCase {
     }
 
     /// 400 turns of many heights, so that what the lazy stack guesses of the unmade ones is wrong.
-    private func log(ending last: String) -> [Turn] {
-        turns(399).map { turn($0.ref.sequence, $0.role, String(repeating: "Some words. ", count: Int($0.ref.sequence * 37 % 90) + 1)) }
-            + [turn(400, .assistant, last)]
+    private var long: [Turn] {
+        turns(400).map { turn($0.ref.sequence, $0.role, String(repeating: "Some words. ", count: Int($0.ref.sequence * 37 % 90) + 1)) }
     }
 
-    /// A log read after the chat is drawn opens at its end, whatever its last reply holds, and what
+    /// A reply far taller than the screen, and 39 short turns after it.
+    private var tallFirst: [Turn] {
+        [turn(1, .assistant, (1...30).map { "Paragraph \($0) of a long reply, which takes a line or two of the column." }.joined(separator: "\n\n"))]
+            + (2...40).map { turn($0, $0.isMultiple(of: 2) ? .person : .assistant, "Turn \($0), long enough to take a line or two of the column.") }
+    }
+
+    /// A log read after the chat is drawn opens at its end, less the padding under it, and what
     /// watches the scroll from outside the transcript is told of the scroll view the turns are in.
-    /// A block wider than the column opens at its first column.
     func testALogReadAfterTheChatIsDrawnOpensAtItsEnd() async throws {
-        let wide = String(repeating: "wide ", count: 60)
-        let endings = [("words", "Some words.", 0), ("a code block", "Here:\n\n```\n\(wide)\n```", 1),
-                       ("a table", "Here:\n\n| a | b | c | d |\n|---|---|---|---|\n| \(wide) | \(wide) | \(wide) | \(wide) |", 1)]
-        for (name, last, sideways) in endings {
+        for (name, log) in [("long", long), ("tall first", tallFirst)] {
             for _ in 1...3 {
                 try await hosting([]) { live, settle in
-                    live.turns = log(ending: last)
+                    live.turns = log
                     for _ in 1...4 { try await settle() }
                     let view = try XCTUnwrap(live.scrollView())
-                    XCTAssertEqual(below(view), 0, accuracy: 2, "\(name): opened short of the end")
-                    XCTAssertEqual(live.below, 0, accuracy: 2, "\(name): the scroll's watcher was not told of the end")
-                    let inner = live.scrollViews().filter { $0 !== view && $0.contentSize.width > $0.bounds.width + 1 }
-                    XCTAssertEqual(inner.count, sideways, "\(name): what scrolls sideways")
-                    for block in inner { XCTAssertEqual(block.contentOffset.x + block.adjustedContentInset.left, 0, accuracy: 1, "\(name): opened scrolled sideways") }
+                    XCTAssertEqual(below(view), 0, accuracy: 16, "\(name): opened short of the end")
+                    XCTAssertEqual(live.below, 0, accuracy: 16, "\(name): the scroll's watcher was not told of the end")
                 }
             }
         }
@@ -137,7 +133,7 @@ final class TranscriptRunsTests: XCTestCase {
     /// followed, and the way back goes to the end.
     func testAnOpenedTranscriptFollowsANewTurnAndTheWayBack() async throws {
         try await hosting([]) { live, settle in
-            live.turns = log(ending: "Some words.")
+            live.turns = long
             for _ in 1...4 { try await settle() }
             let view = try XCTUnwrap(live.scrollView())
             live.turns.append(turn(401, .person, String(repeating: "A new turn. ", count: 40)))

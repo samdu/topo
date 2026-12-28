@@ -115,9 +115,6 @@ struct TranscriptView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 #if os(iOS)
                 .background(alignment: .top) { lowering }
-                // The anchor the transcript opens at reaches every scroll view inside it: a wide
-                // code block or table opens at its first column, not its middle.
-                .defaultScrollAnchor(.topLeading, for: .initialOffset)
                 #endif
             }
             #if os(iOS)
@@ -127,13 +124,7 @@ struct TranscriptView: View {
             #endif
             // Where Topo may stand, on a screen that draws him: the frame the turns scroll in.
             .mascotVisible()
-            #if os(iOS)
-            // Laid out from its end, not scrolled there: a scroll is aimed by the heights a lazy
-            // stack guesses for rows it has not made, and can stop short of the end or past every row.
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            #else
             .onAppear { scroll(proxy, animated: false) }
-            #endif
             .onChange(of: turns.last?.ref) { _, _ in scroll(proxy, animated: true) }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
             .onChange(of: draft?.drawer) { _, _ in scroll(proxy, animated: true) }
@@ -171,11 +162,10 @@ struct TranscriptView: View {
                 // back where the scroll to the row left it, with the block off the screen again.
                 DispatchQueue.main.async { proxy.scrollTo(place, anchor: nil) }
             }
-            #if os(iOS)
-            // The chat is drawn before the log is read, and a scroll view opens once: the one the
-            // log's turns arrive in is a new one, which opens at their end.
+            // The chat is drawn before the log is read. The scroll view the log's turns arrive in is
+            // a new one, which opens at their end: a scroll to the end of an old one is aimed by the
+            // heights the lazy stack guesses for rows it has not made, and stops short.
             .id(turns.isEmpty)
-            #endif
         }
     }
 
