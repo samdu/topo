@@ -174,17 +174,24 @@ final class ShareInbox {
     }
 
     /// The share's image or file in the guest's home, and its path there; nil when it could not
-    /// be put there. A file already at the name is the one an earlier drain put there.
-    nonisolated static func place(_ share: Share, from store: ShareStore, under home: URL) async -> Placed? {
+    /// be put there. A file already at the name is the one an earlier drain put there. `read` and
+    /// `write` are the two that block, handed in by the suite to see where each runs.
+    nonisolated static func place(
+        _ share: Share, from store: ShareStore, under home: URL,
+        read: @escaping @Sendable (URL) throws -> Data = { try Data(contentsOf: $0, options: .mappedIfSafe) },
+        write: @escaping @Sendable (Data, String, [String], URL) throws -> HomeFile.Outcome = {
+            try HomeFile.create($0, named: $1, in: $2, under: $3)
+        }
+    ) async -> Placed? {
         guard let source = store.attachment(of: share), let name = share.file else { return nil }
         let folders = [folder, share.nonce.lowercased()]
         let made = await withCheckedContinuation { (answer: CheckedContinuation<Bool?, Never>) in
             placingQueue.async {
-                guard let data = try? Data(contentsOf: source, options: .mappedIfSafe), data.count <= Share.fileLimit else {
+                guard let data = try? read(source), data.count <= Share.fileLimit else {
                     return answer.resume(returning: nil)
                 }
                 try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-                answer.resume(returning: (try? HomeFile.create(data, named: name, in: folders, under: home)).map { $0 == .created })
+                answer.resume(returning: (try? write(data, name, folders, home)).map { $0 == .created })
             }
         }
         return made.map { Placed(path: ([ClaudeLauncher.home] + folders + [name]).joined(separator: "/"), made: $0) }
