@@ -164,7 +164,7 @@ struct TranscriptView: View {
             }
             // The chat is drawn before the log is read. The scroll view the log's turns arrive in is
             // a new one, which opens at their end: a scroll to the end of an old one is aimed by the
-            // heights the lazy stack guesses for rows it has not made, and stops short.
+            // heights the lazy stack guesses for rows it has not made, and can stop short.
             .id(turns.isEmpty)
         }
     }
