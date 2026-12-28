@@ -1,0 +1,12 @@
+import TopoTools
+
+/// The tools behind the hub's `topo` (`docs/hub.md`, *The mind's reach*), in the order `topo help`
+/// lists them. The app makes each one and this puts them in the table, here because the app has no
+/// tests of its own: a tool the app does not hand over does not compile, and one left out of the
+/// list fails `HubToolTableTests`.
+public enum HubToolTable {
+    public static func tools(calendar: any Tool, reminders: any Tool, device: any Tool, activity: any Tool, notify: any Tool,
+                             devices: any Tool, inbox: any Tool, widget: any Tool, notes: any Tool, secret: any Tool) -> [any Tool] {
+        [calendar, reminders, device, activity, notify, devices, inbox, widget, notes, secret]
+    }
+}
