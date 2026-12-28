@@ -76,8 +76,6 @@ struct TranscriptView: View {
     final class MadeRows {
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
-        /// The transcript has just opened and nothing has moved it off its end since.
-        var opening = false
     }
 
     var body: some View {
@@ -127,22 +125,6 @@ struct TranscriptView: View {
             // Where Topo may stand, on a screen that draws him: the frame the turns scroll in.
             .mascotVisible()
             .onAppear { scroll(proxy, animated: false) }
-            #if os(iOS)
-            // The pane under the transcript finds its height in the first moments of a launch, after
-            // the scroll to the end: the end is kept clear of it until then, or until a finger or the
-            // voice moves the transcript.
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { _, _ in
-                if made.opening { scroll(proxy, animated: false) }
-            }
-            .onScrollPhaseChange { _, phase in
-                if phase == .tracking || phase == .interacting { made.opening = false }
-            }
-            .task {
-                made.opening = true
-                try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled { made.opening = false }
-            }
-            #endif
             .onChange(of: turns.last?.ref) { _, _ in scroll(proxy, animated: true) }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
             .onChange(of: draft?.drawer) { _, _ in scroll(proxy, animated: true) }
@@ -164,7 +146,6 @@ struct TranscriptView: View {
             // block once it says it has been made — however tall the row, and wherever in it.
             .onChange(of: cue?.serial) { _, _ in
                 guard let cue else { return }
-                made.opening = false
                 guard made.turns.contains(cue.reply) else {
                     made.pending = cue.place
                     proxy.scrollTo(cue.reply, anchor: nil)

@@ -16,8 +16,6 @@ final class TranscriptRunsTests: XCTestCase {
     @MainActor @Observable fileprivate final class Live {
         var turns: [Turn] = []
         var jumps = 0
-        /// How tall the pane under the transcript is.
-        var pane: CGFloat = 100
         /// How much of the transcript is below the screen, as a watcher outside it was last told.
         @ObservationIgnored var below: CGFloat = .infinity
         @ObservationIgnored weak var window: UIWindow?
@@ -37,8 +35,6 @@ final class TranscriptRunsTests: XCTestCase {
                            actions: TurnActions(edit: { _ in }), jumps: live.jumps)
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height - $0.visibleRect.maxY }
                     action: { _, below in live.below = below }
-                // Outside the watcher, as the chat has it.
-                .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: live.pane) }
         }
     }
 
@@ -130,17 +126,6 @@ final class TranscriptRunsTests: XCTestCase {
                     XCTAssertEqual(live.below, 0, accuracy: 16, "\(name): the scroll's watcher was not told of the end")
                 }
             }
-        }
-    }
-
-    /// The pane under the transcript growing just after the opening leaves the end clear of it.
-    func testThePaneGrowingAsTheTranscriptOpensLeavesItsEndClear() async throws {
-        try await hosting([]) { live, settle in
-            live.turns = long
-            try await settle()
-            live.pane += 60
-            for _ in 1...4 { try await settle() }
-            XCTAssertEqual(below(try XCTUnwrap(live.scrollView())), 0, accuracy: 16, "the pane covers the end")
         }
     }
 
