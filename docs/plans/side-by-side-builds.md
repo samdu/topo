@@ -137,7 +137,7 @@ Sam has named two builds that are for somebody and not for everybody: a per-pers
 - **Its source.** A branch that carries the feature, its entitlement and its usage string, kept up to date by merging main in. It is never opened as a PR into main, so the janitor has nothing to merge, and main's project gains neither the capability nor the code.
 - **Who gets it.** Nobody by itself: no merge and no schedule cuts one. A session cuts it when Sam asks, into a slot of its own whose link is given to that person, or pushes it to a device he names. For anybody's phone but his own that takes his word each time, for the signing as for the install.
 - **Records.** It is development-signed, so it reads Development's records on the Apple ID of whoever holds the phone. A tester's are their own: empty, or what an earlier development build of Topo left there. Sam's Flic build would join Topo Test's conversation as another device.
-- **When it is not needed.** A feature that may ship in Topo is an ordinary PR, tested in Topo Test from its slot and then merged. Flic support is that if its library's licence allows it beside the GPL code in Topo, which `docs/roadmap.md` leaves to Sam; if not, it is a build of his own. The proposed Topo house build, for what cannot pass App Review, can take an identity by the same setting.
+- **When it is not needed.** A feature that may ship in Topo is an ordinary PR, tested in Topo Test from its slot and then merged. Flic support is not one: by Sam's decision Topo leaves Flic to Daphne (`docs/roadmap.md`, *A standing call*), so with Topo it could only be a build of his own. The proposed Topo house build, for what cannot pass App Review, can take an identity by the same setting.
 
 ## What Sam does once
 
