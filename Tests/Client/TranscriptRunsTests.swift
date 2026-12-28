@@ -25,7 +25,8 @@ final class TranscriptRunsTests: XCTestCase {
     }
 
     /// `turns` in a window of their own while `body` runs, given what lays them out and waits.
-    private func hosting(_ turns: [Turn], _ body: (Live, () async throws -> Void) async throws -> Void) async throws {
+    private func hosting(_ turns: [Turn],
+                         _ body: @MainActor (Live, @MainActor () async throws -> Void) async throws -> Void) async throws {
         let live = Live()
         live.turns = turns
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -34,7 +35,7 @@ final class TranscriptRunsTests: XCTestCase {
         window.rootViewController = UIHostingController(rootView: Hosted(live: live))
         window.isHidden = false
         defer { window.isHidden = true }
-        let settle = {
+        let settle: @MainActor () async throws -> Void = {
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(200))
         }

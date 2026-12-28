@@ -233,7 +233,7 @@ final class DebugRunTests: XCTestCase {
 
     /// The chat's debug report carries the facing `Mascot` hands the engine, as the word the
     /// engine reads, under `facing` in its JSON.
-    func testTheChatReportSaysTheFacing() throws {
+    @MainActor func testTheChatReportSaysTheFacing() throws {
         for facing in MascotFacing.allCases {
             let raw = DebugRun.encoded(DebugRun.chatReport(spoken: nil, turns: [], error: nil, speaker: Speaker.Report(),
                                           voice: .ready, facing: facing))
