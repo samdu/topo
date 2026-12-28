@@ -91,7 +91,7 @@ final class Earcons {
         var length: Duration {
             switch self {
             case .listening: .milliseconds(370)
-            case .sent: .milliseconds(420)
+            case .sent: .milliseconds(370)
             case .done: .milliseconds(680)
             case .failed: .milliseconds(530)
             }
