@@ -72,8 +72,10 @@ final class EarconPlayer: NSObject, CuePlayer, AVAudioPlayerDelegate {
 /// go of between the two. With nothing held — `listening` at a press in front — a cue holds
 /// nothing, so a claim change waits on no cue; and under nothing but the cue before it, it lets
 /// that one's hold go, so cues cannot keep the process alive by themselves. Nothing but `listening`
-/// is played into an open microphone, and a cue still sounding as one opens is stopped
-/// (`microphoneOpening`). The players are handles into mediaserverd: the speaker tells of a media
+/// is played into an open microphone, and a cue still sounding as a press opens one is stopped
+/// (`microphoneOpening`); one still sounding as a conversation opens the microphone again is
+/// heard out, being that moment's tone, with the conversation's gate shut under it
+/// (`stillSounding`). The players are handles into mediaserverd: the speaker tells of a media
 /// services reset (`mediaServicesWereReset`), after it has dropped its own queue, and they are
 /// dropped and nothing built, so the next cue makes its own afresh. Lifted from Daphne's `Earcons`,
 /// per `THIRD-PARTY`. Main only.
@@ -92,6 +94,8 @@ final class Earcons {
     /// How long a cue's hold stands at most: a player whose finish never comes is let go of here,
     /// so no hold outlives the cue it was taken for by more than this.
     static let bound: Duration = .seconds(2)
+    /// The longest cue (`done`, 0.68 s) and 0.15 s for its tail, Daphne's (`earconHold`).
+    static let cueLength: Duration = .milliseconds(830)
 
     private let audio: AudioSession
     private let defaults: UserDefaults
@@ -103,6 +107,9 @@ final class Earcons {
     /// Whether a microphone is open or opening; `Speaker` answers it.
     var microphoneOpen: @MainActor () -> Bool = { false }
     private var players: [Cue: any CuePlayer] = [:]
+    /// The reset count the players were made under (`AudioSession.resets`): one made before a
+    /// reset is a dead handle however live the session is now.
+    private var madeUnder = 0
     /// The cue being played, by serial, so a finish or a bound of an earlier one moves nothing.
     private var playing: Int?
     /// Which cue that is, so a microphone opening stops anything but its own.
@@ -134,6 +141,7 @@ final class Earcons {
         self.bundle = bundle
         self.makePlayer = makePlayer
         self.sleep = sleep
+        madeUnder = audio.resets
     }
 
     /// iOS reset the media server, and the speaker has dropped its queue: the players were
@@ -143,8 +151,19 @@ final class Earcons {
     /// the reset killed.
     func mediaServicesWereReset() {
         players = [:]
+        madeUnder = audio.resets
         if let playing { ended(playing, "the media server was reset") }
         AudioLog.say("media services reset: the earcons' players dropped")
+    }
+
+    /// Asked before any cached player is touched. The session counts a reset at its notification,
+    /// before the speaker has dropped the players here, so a cue in between finds them made under
+    /// an earlier count and drops them rather than speaking to them (as `KeeperSounds.dropStale`).
+    private func dropStale() {
+        guard madeUnder != audio.resets else { return }
+        players = [:]
+        madeUnder = audio.resets
+        AudioLog.say("the earcons' players were made before a media services reset: dropped")
     }
 
     /// Sounds `cue`, and says whether it was played. Nothing is played with the setting off,
@@ -163,6 +182,7 @@ final class Earcons {
             AudioLog.say("earcon \(cue) refused: \(error)")
             return false
         }
+        dropStale()
         guard let player = player(for: cue) else { return false }
         serial += 1
         let mine = serial
@@ -207,11 +227,19 @@ final class Earcons {
         return now() - lastBegan < span
     }
 
-    /// A microphone is opening (`Speaker.microphoneOpening`): every cue still sounding is
+    /// How much of the last cue may still be sounding, or nil once it has been heard out.
+    var stillSounding: Duration? {
+        guard let lastBegan else { return nil }
+        let left = Self.cueLength - (now() - lastBegan)
+        return left > .zero ? left : nil
+    }
+
+    /// A press is opening a microphone (`Speaker.microphoneOpening`): every cue still sounding is
     /// stopped — the one playing and any it was begun over — so none is heard by the
     /// microphone, `listening` excepted, which is the microphone's own; and the hold goes with
     /// the one playing.
     func microphoneOpening() {
+        dropStale()
         for (cue, player) in players where cue != .listening { player.stop() }
         guard let playing, playingCue != .listening else { return }
         ended(playing, "the microphone is opening")

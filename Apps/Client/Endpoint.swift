@@ -387,6 +387,9 @@ actor SileroDetector: VoiceDetector {
 
     func feed(_ chunk: [Float]) async throws -> Endpoint.Event? {
         let result = try await manager.processStreamingChunk(chunk, state: stream, config: config)
+        // A verdict nobody waits for any more (`Conversation.feedLimit`) moves nothing: the chunk
+        // is fed again, from the state it was first fed from.
+        try Task.checkCancellation()
         stream = result.state
         guard let event = result.event else { return nil }
         switch event.kind {
