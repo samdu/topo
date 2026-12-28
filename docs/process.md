@@ -92,7 +92,7 @@ A failure that keeps to one Mac gets a diagnosis assigned at its first or second
 
 A `- [ ] device: …` box is a claim only a physical device can show. It is worded for a person holding the device: what to do there, and what they should then see. A box that wants more than one verification says how many, `- [ ] device(2): …`: the count sits in the box it governs, a box without one wants one, and both forms are unchecked boxes to the merge, so nothing about the merge gate reads the number.
 
-A box is for behaviour Topo's own change in that PR puts at risk. An upstream pin bump gets none for upstream's own behaviour changes, which upstream has tested.
+A box is for behaviour Topo's own change in that PR puts at risk. An upstream pin bump gets none for upstream's own behaviour changes, which are upstream's to test.
 
 Sam tests a PR once, when it is all ready. So a PR's device build is cut only once the PR is otherwise final:
 
