@@ -89,8 +89,9 @@ struct ChatView: View {
     #if DEBUG
     /// The last spoken turn's nonce, for the badge's debug report.
     @State private var spokenNonce: String?
-    /// Where Topo stands, for the badge's debug report.
-    @State private var mascotReport: MascotRoam.Report?
+    /// Where Topo stands, for the badge's debug report, which reports each of his frames: read by
+    /// the badge alone.
+    @State private var mascotReport = DebugRun.MascotReported()
     #endif
 
     /// How long the answering loop waits between passes. Five seconds, except in a debug build
@@ -110,6 +111,9 @@ struct ChatView: View {
     /// own curve and reaches its end with it, and the transcript is laid out once for both.
     var body: some View {
         GeometryReader { screen in
+            #if DEBUG
+            let _ = DebugRun.Runs.chatRan()
+            #endif
             let keyboard = KeyboardInset.isUp(bottom: screen.safeAreaInsets.bottom, resting: restingBottomInset)
             // The keyboard's top edge is the bottom of this reader's frame while it is up.
             chat(keyboard: keyboard, keyboardTop: keyboard ? screen.frame(in: .global).maxY : nil)
@@ -489,7 +493,7 @@ struct ChatView: View {
                 .accessibilityIdentifier(DebugRun.chatReportIdentifier)
                 .modifier(ChatReported(report: DebugRun.chatReport(spoken: spokenNonce, turns: harness.turns,
                                                                    error: harness.error, speaker: speaker.report,
-                                                                   voice: speaker.voice.state, mascot: mascotReport,
+                                                                   voice: speaker.voice.state,
                                                                    facing: mascot.facing, clearance: look.mascot.clearance,
                                                                    placed: look.mascot,
                                                                    overridePlacement: Tuning.shared.placement,
@@ -498,7 +502,7 @@ struct ChatView: View {
                                                                    opened: debugOpened,
                                                                    guestHome: GuestImages.Mounts.shared.home,
                                                                    model: harness.model),
-                                       edges: paneEdges, held: paneHeld))
+                                       mascot: mascotReport, edges: paneEdges, held: paneHeld))
                 #endif
         }
     }
@@ -779,7 +783,7 @@ struct ChatView: View {
             Task { @MainActor in
                 if topoNowhere != report.hidden { topoNowhere = report.hidden }
                 #if DEBUG
-                mascotReport = report
+                mascotReport.report = report
                 #endif
             }
         }
@@ -991,18 +995,19 @@ private struct PresentPane<Pane: View>: View {
 }
 
 #if DEBUG
-/// The chat's report on the badge with the pane's edges put in it, here so that a scroll runs
-/// this modifier again and not the chat.
+/// The chat's report on the badge with what moves at every frame put in it — where Topo stands,
+/// the pane's edges, the runs counted — here so that a frame runs this modifier again and not the
+/// chat. The report is held behind a pointer (`DebugRun.HeldReport`): it is kilobytes, and what is
+/// kept inline on this screen is copied through the main thread's stack.
 private struct ChatReported: ViewModifier {
-    var report: DebugRun.ChatReport
+    let report: DebugRun.HeldReport
+    let mascot: DebugRun.MascotReported
     let edges: PaneEdges
     let held: Bool
 
     func body(content: Content) -> some View {
-        var report = report
-        report.presence = edges.presence(held: held)
-        report.contentBottom = edges.reportedBottom.map(Double.init)
-        return content.accessibilityValue(DebugRun.encoded(report))
+        content.accessibilityValue(DebugRun.encoded(report, mascot: mascot.report, presence: edges.presence(held: held),
+                                                    contentBottom: edges.reportedBottom))
     }
 }
 #endif

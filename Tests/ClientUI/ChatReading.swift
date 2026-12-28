@@ -17,6 +17,8 @@ enum ChatReading {
         var presence: Double?
         var contentBottom: Double?
         var jumpCrossings: Int?
+        /// How many times the chat, then any of the transcript's rows, has been run.
+        var runs: [Int]?
         /// The addresses taps on a reply's links asked to be opened, in order.
         var opened: [String]?
         /// Whether the guest's home is mounted in this launch.

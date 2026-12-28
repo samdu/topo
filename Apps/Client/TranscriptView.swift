@@ -45,7 +45,7 @@ struct TranscriptView: View {
     /// What is open of the rows, held across the reply being drawn again (`TurnWork.opened`).
     var workOpened: WorkOpened?
     /// Asks for a hub's call in full as its line opens, by the turn's nonce and the call's id.
-    var askStep: ((_ nonce: String, _ id: String) -> Void)?
+    var askStep: (@MainActor (_ nonce: String, _ id: String) -> Void)?
     /// The nonce of the turn the row holds, whose work is drawn between the row and its answer
     /// until the log has the turn (`rowWork`).
     var rowNonce: String?
@@ -286,7 +286,7 @@ struct TurnRow: View {
         let layout: ReplyLayout
         /// The reply is being written: the newest of its steps is live.
         let live: Bool
-        var ask: ((String) -> Void)?
+        var ask: (@MainActor (String) -> Void)?
         var held: WorkOpened?
     }
 
@@ -306,6 +306,9 @@ struct TurnRow: View {
     private var bare: Bool { enclosure.drawsNothing }
 
     var body: some View {
+        #if DEBUG && os(iOS)
+        let _ = DebugRun.Runs.rowRan()
+        #endif
         VStack(alignment: mine ? .trailing : .leading, spacing: look.transcript.captionSpacing) {
             if batch != nil {
                 Text("INBOX")
@@ -427,11 +430,12 @@ struct TurnRow: View {
 }
 
 /// Whether a row would be drawn the same: what is drawn is compared, and of each action whether
-/// it is there. An action does the same thing whichever copy of the row holds it: it acts on objects
-/// that outlive the row and on the turn compared here. So a reply being written, or the chat run
-/// again for anything else, runs only the rows it changed.
-extension TurnRow: @MainActor Equatable {
-    static func == (a: TurnRow, b: TurnRow) -> Bool {
+/// it is there. So a row keeps the actions of the copy it was last drawn from: an action captures
+/// the objects it acts on and nothing of the view that made it, whose values would be old by the
+/// time it runs. A reply being written, or the chat run again for anything else, then runs only
+/// the rows it changed.
+extension TurnRow: Equatable {
+    nonisolated static func == (a: TurnRow, b: TurnRow) -> Bool {
         a.turn == b.turn && a.cue == b.cue && a.between == b.between
             && (a.askAgain == nil) == (b.askAgain == nil)
             && (a.actions.edit == nil) == (b.actions.edit == nil)

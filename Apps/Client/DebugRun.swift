@@ -816,6 +816,9 @@ extension DebugRun {
         /// newest turn is offered at (`JumpToLatest`): once each way, however many frames a scroll
         /// took.
         var jumpCrossings = 0
+        /// How many times the chat, and any row of the transcript, has been run since the launch:
+        /// what a scroll must not add to for each of its frames.
+        var runs: [Int] = []
         /// The addresses a tap on a reply's link asked to be opened, in order, over a fixture
         /// transcript (`TOPO_DEBUG_TRANSCRIPT`), where they are recorded and not opened.
         var opened: [String] = []
@@ -845,12 +848,12 @@ extension DebugRun {
     static let chatReportIdentifier = "topo-debug-chat"
 
     static func chatReport(spoken: String?, turns: [Turn], error: String?, speaker: Speaker.Report,
-                           voice: Voice.State, mascot: MascotRoam.Report? = nil,
+                           voice: Voice.State,
                            facing: MascotFacing = .left, clearance: CGFloat? = nil,
                            placed: Look.Mascot? = nil, overridePlacement: Look.Mascot.Placement? = nil,
                            overridePin: CGPoint? = nil, jumpCrossings: Int = 0, opened: [URL] = [],
-                           guestHome: Bool = false, model: ClaudeModel? = nil) -> ChatReport {
-        var report = ChatReport(spoken: spoken, error: error, speaker: speaker, voice: "\(voice)", mascot: mascot,
+                           guestHome: Bool = false, model: ClaudeModel? = nil) -> HeldReport {
+        var report = ChatReport(spoken: spoken, error: error, speaker: speaker, voice: "\(voice)", mascot: nil,
                                 facing: facing.rawValue, clearance: clearance.map(Double.init))
         func point(_ point: CGPoint) -> [Double] { [Double(point.x), Double(point.y)] }
         report.placement = placed?.placement.rawValue
@@ -871,11 +874,39 @@ extension DebugRun {
         case .notInLog, nil:
             break
         }
-        return report
+        return HeldReport(report)
     }
 
-    /// `report` as the badge carries it.
-    static func encoded(_ report: ChatReport) -> String {
+    /// A report behind a pointer, since a view that holds one keeps it whole on the stack.
+    final class HeldReport {
+        let report: ChatReport
+        init(_ report: ChatReport) { self.report = report }
+    }
+
+    /// Where Topo stands, as his canvas last said.
+    @MainActor @Observable
+    final class MascotReported {
+        var report: MascotRoam.Report?
+    }
+
+    /// How many times the chat and the transcript's rows have been run (`ChatReport.runs`).
+    @MainActor
+    enum Runs {
+        private(set) static var chat = 0
+        private(set) static var rows = 0
+        static func chatRan() { chat += 1 }
+        static func rowRan() { rows += 1 }
+    }
+
+    /// `held` as the badge carries it, with what moves at every frame.
+    @MainActor
+    static func encoded(_ held: HeldReport, mascot: MascotRoam.Report? = nil, presence: Double? = nil,
+                        contentBottom: CGFloat? = nil) -> String {
+        var report = held.report
+        report.mascot = mascot
+        report.presence = presence
+        report.contentBottom = contentBottom.map(Double.init)
+        report.runs = [Runs.chat, Runs.rows]
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return (try? encoder.encode(report)).flatMap { String(data: $0, encoding: .utf8) } ?? "unencodable"

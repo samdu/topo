@@ -84,8 +84,8 @@ final class PanePresenceTests: XCTestCase {
     }
 
     /// The rise is a parameter of the mapping, so the look's value reaches what is drawn: one
-    /// geometry, two rises, two answers. That the chat hands it `look.composer.presenceRise` is
-    /// by reading `ChatView.panePresence`, not by this test.
+    /// geometry, two rises, two answers. That the chat hands `PaneEdges`
+    /// `look.composer.presenceRise` is by reading `ChatView`, not by this test.
     func testTheRiseChangesTheValueAtOneGeometry() {
         let geometry = paneTop + 24
         XCTAssertEqual(PanePresence.of(contentBottom: geometry, paneTop: paneTop,
