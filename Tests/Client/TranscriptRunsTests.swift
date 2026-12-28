@@ -63,7 +63,7 @@ final class TranscriptRunsTests: XCTestCase {
                 return DebugRun.Runs.rows - made
             }
             var first: [Int] = []
-            while first.last.map({ $0 > 2 }) ?? true, first.count < 30 { first.append(try await grow()) }
+            while !(1...2).contains(first.last ?? 0), first.count < 30 { first.append(try await grow()) }
             var ran: [Int] = []
             for _ in 1...10 { ran.append(try await grow()) }
             print("[runs] rows run by each update: \(first), then \(ran)")
