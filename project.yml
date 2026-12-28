@@ -249,6 +249,13 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID)
         # The bundles' embed writes into the product's resources folder (postBuildScripts above).
         ENABLE_USER_SCRIPT_SANDBOXING: false
+        # The main thread's stack an iPhone gives, on the simulator, which gives 8 MB unless told: a
+        # screen that runs it out crashes in every suite that opens the app and not first on a phone.
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(inherited) -Wl,-stack_size,0xfc000"
+        # A main executable alone takes that flag, so a debug build is one, with no dylib beside it.
+        # Xcode's canvas wants the dylib for its previews: take these two settings out of a local
+        # checkout to use it.
+        "ENABLE_DEBUG_DYLIB[sdk=iphonesimulator*]": false
         TOPO_SOURCE_COMMIT: ""
         TOPO_CHANNEL: ""
         # YES copies the voice's bundle (build/phonon, scripts/phonon-bundles.sh) and the ear's
