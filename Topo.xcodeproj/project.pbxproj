@@ -593,6 +593,7 @@
 		A80108F5A130859F4C15CA59 /* Speakable.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF519B4570159A5CED371583 /* Speakable.swift */; };
 		A80AAFDB7F75D142FA415516 /* TurnMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 246C14F0F1DA59FAADD12F66 /* TurnMenuTests.swift */; };
 		A81D71D03ADA533A62626D6A /* GuestClockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5781A49D54D87338285451F9 /* GuestClockTests.swift */; };
+		A834AE75ED1C4C814BC54D67 /* licence-torchaudio.txt in Resources */ = {isa = PBXBuildFile; fileRef = 65299A3EE1B83C409FC6BDB0 /* licence-torchaudio.txt */; };
 		A84F4654C8C62B71D6789CF7 /* topo-mark.svg in Resources */ = {isa = PBXBuildFile; fileRef = DA2F71250BCF75762D3A1DB2 /* topo-mark.svg */; };
 		A85264CF73659A257A17CADC /* smartturn-mel.bin in Resources */ = {isa = PBXBuildFile; fileRef = 71F5E06A856671194323534F /* smartturn-mel.bin */; };
 		A861E04568B9169AD4FC67B0 /* MemoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCD2D48725224C0E601F432D /* MemoryTests.swift */; };
@@ -645,6 +646,7 @@
 		B3B84E525F90B0060529D896 /* GuestClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 771746CA069BC2B3B60EC32C /* GuestClock.swift */; };
 		B46557E73FBBE19C40C5DD82 /* PreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04E4B3F7C874326969488C2C /* PreviewSheet.swift */; };
 		B498E850916A3AB35E26B4DB /* MusicToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A157CDB225E83113D566E6A /* MusicToolTests.swift */; };
+		B4C10836C03EE51B12062420 /* licence-torchaudio.txt in Resources */ = {isa = PBXBuildFile; fileRef = 65299A3EE1B83C409FC6BDB0 /* licence-torchaudio.txt */; };
 		B4E8ACBD15DF4D8ABC6C3127 /* TopoMascot in Frameworks */ = {isa = PBXBuildFile; productRef = DE995C34BD989EFC03D1C76C /* TopoMascot */; };
 		B4F9B93DE9603D8CA5C352EA /* VoiceInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 175EA8671E9C84024DDB99D4 /* VoiceInput.swift */; };
 		B630AF198CFBDA95BC965D15 /* ConnectedGlyph.swift in Sources */ = {isa = PBXBuildFile; fileRef = E50B079C5145D2763C1CD2C4 /* ConnectedGlyph.swift */; };
@@ -1250,6 +1252,7 @@
 		631F54F3CC1F646736B81799 /* SurfacePages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfacePages.swift; sourceTree = "<group>"; };
 		639E8B56AE56DB4807D9EFA0 /* PlacesDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlacesDocument.swift; sourceTree = "<group>"; };
 		649A32DB00E91758914258B0 /* WatchSurfaceSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSurfaceSyncTests.swift; sourceTree = "<group>"; };
+		65299A3EE1B83C409FC6BDB0 /* licence-torchaudio.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "licence-torchaudio.txt"; sourceTree = "<group>"; };
 		654B51AFE386B93FAE966734 /* licence-bsd-2-clause-daily.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "licence-bsd-2-clause-daily.txt"; sourceTree = "<group>"; };
 		654D33CC62A8C821EACD662C /* TopoHubApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopoHubApp.swift; sourceTree = "<group>"; };
 		6631EE45BF498BF29CE5CE56 /* ShareSheetModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheetModel.swift; sourceTree = "<group>"; };
@@ -2572,6 +2575,7 @@
 				F2F66E48EF5DF3901770D5FE /* licence-libarchive-unicode-tables.txt */,
 				2C2027C9D3BD0D942AAE112C /* licence-libarchive-xxhash.txt */,
 				858B4313326A782140396AD3 /* licence-mit-nom.txt */,
+				65299A3EE1B83C409FC6BDB0 /* licence-torchaudio.txt */,
 			);
 			path = licences;
 			sourceTree = "<group>";
@@ -3170,6 +3174,7 @@
 				E0BA063092821FBE13C4A13B /* licence-libarchive-unicode-tables.txt in Resources */,
 				8894FED4ACCAE7A74DFB79BD /* licence-libarchive-xxhash.txt in Resources */,
 				F0FA4363EEBF5E551B6D571E /* licence-mit-nom.txt in Resources */,
+				A834AE75ED1C4C814BC54D67 /* licence-torchaudio.txt in Resources */,
 				04DE19F82F096AD6241DF10D /* swim-js.json in Resources */,
 				DCA08A7F96BB7A3522DDA5BC /* systemExtraLarge-dark.png in Resources */,
 				31E4748EF8789BA41382B09F /* systemExtraLarge-light.png in Resources */,
@@ -3257,6 +3262,7 @@
 				ABEB31488EE7F3EA35BDD112 /* licence-libarchive-unicode-tables.txt in Resources */,
 				1E22AA5C9ED66B7FDDC7ECD9 /* licence-libarchive-xxhash.txt in Resources */,
 				77877FC67766FC00F446FC85 /* licence-mit-nom.txt in Resources */,
+				B4C10836C03EE51B12062420 /* licence-torchaudio.txt in Resources */,
 				B16823C950B580D616761BB3 /* purple-elephants.wav in Resources */,
 				7BDA9DB9966A795F063C0FB0 /* smartturn-mel-chirp.bin in Resources */,
 				F0BF0A7464F42FDE6594F4A9 /* systemExtraLarge.json in Resources */,
@@ -5194,7 +5200,7 @@
 			repositoryURL = "https://github.com/FluidInference/FluidAudio";
 			requirement = {
 				kind = exactVersion;
-				version = 0.18.5;
+				version = 0.18.8;
 			};
 			traits = (
 				NemoTextProcessing,

@@ -92,6 +92,8 @@ A failure that keeps to one Mac gets a diagnosis assigned at its first or second
 
 A `- [ ] device: …` box is a claim only a physical device can show. It is worded for a person holding the device: what to do there, and what they should then see. A box that wants more than one verification says how many, `- [ ] device(2): …`: the count sits in the box it governs, a box without one wants one, and both forms are unchecked boxes to the merge, so nothing about the merge gate reads the number.
 
+A box is for behaviour Topo's own change in that PR puts at risk. An upstream pin bump gets none for upstream's own behaviour changes, which are upstream's to test.
+
 Sam tests a PR once, when it is all ready. So a PR's device build is cut only once the PR is otherwise final:
 
 - up to date with main: no conflict, and nothing on main since its base that touches what a box tests;
@@ -164,6 +166,8 @@ A defect the plan itself mandated is still a defect: it is reported as Important
 ## Rulings
 
 Where the item, the plan and the spec do not settle a question, the PM decides and keeps going rather than stalling on Sam. Every decision is one ledger line — what was decided, why, and what it costs if it is wrong. This is also the only place pushback on a reviewer lives: a finding is overruled only as a recorded ruling with its cost written down.
+
+Leaving out of a release something the repo owner named for it is not a ruling: it is a question put to them before the release is cut, never only a note on the ledger or in a report.
 
 ## The retro rule
 
