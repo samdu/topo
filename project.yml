@@ -68,7 +68,7 @@ packages:
     exactVersion: "2.11.1"
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
-    exactVersion: "0.18.5"
+    exactVersion: "0.18.8"
     # The traits, named, so the set the ear is built with is the project's and not the package's
     # default of the day. The default set at this pin less `TTS`: the voice is Phonon's
     # (PhononTTS below), so FluidAudio's speech synthesis is left out of the build. Read again at
@@ -662,8 +662,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.userlandtests
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-  # The memory brake on a stale sample, in a process of its own again: its feeds put the kernel in
-  # footprint mode for the life of the process, which a simulator's sampler cannot keep fresh.
+  # The memory brake on a stale sample, in a process of its own again: its feeds are
+  # stale or near the line, for every guest program in the process.
   TopoUserlandBrakeTests:
     type: bundle.unit-test
     platform: iOS

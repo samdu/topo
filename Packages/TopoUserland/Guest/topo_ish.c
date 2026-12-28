@@ -368,10 +368,11 @@ int topo_ish_spawn(const char *path, const char *const *argv, const char *const 
         goto fail;
     }
     int pid = task->pid;
-    // A guest task's thread, and every thread it forks, inherits the mask of the thread that
-    // starts it — here a GCD worker, which blocks SIGUSR1. SIGUSR1 is how iSH interrupts a task
-    // parked in a host call (a nanosleep, a read), so with it blocked a signal, SIGKILL included,
-    // never reaches a task that is not running guest code. The task is started with it open.
+    // A guest task's thread inherits the mask of the thread that starts it — here a GCD worker,
+    // which blocks SIGUSR1. SIGUSR1 is how iSH interrupts a task parked in a host call (a
+    // nanosleep, a read), so with it blocked a signal, SIGKILL included, never reaches a task that
+    // is not running guest code. The kernel opens it as each task thread starts; the task is
+    // started with it open as well, so none is missed before that.
     sigset_t usr1, mask;
     sigemptyset(&usr1);
     sigaddset(&usr1, SIGUSR1);

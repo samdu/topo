@@ -505,21 +505,21 @@ final class HubModel {
             // Bounded, since each ask waits for the one before.
             let memory = HubMemory(folder: folder, config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory,
                                    store: MemoryStore(database: database.answering(within: 20)), device: device)
-            let service = try ToolService(tools: [
-                HubThingTool(memory: memory),
-                CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
-                RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
-                phoneCalls,
+            let service = try ToolService(tools: HubToolTable.tools(
+                thing: HubThingTool(memory: memory),
+                calendar: CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
+                reminders: RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
+                device: phoneCalls,
                 // The person's Live Activities: started and previewed by a call to the phone, moved by posts.
-                HubActivityTool(hub: device, database: database, phone: { await phoneCalls.run(["iphone"] + $0) }),
-                AlertTool(hub: device, database: database),
-                DevicesTool(devices: everyDevice),
-                InboxTool(hear: { [weak self] text in await self?.hubMind?.hear(text) ?? false }),
-                widgets,
+                activity: HubActivityTool(hub: device, database: database, phone: { await phoneCalls.run(["iphone"] + $0) }),
+                notify: AlertTool(hub: device, database: database),
+                devices: DevicesTool(devices: everyDevice),
+                inbox: InboxTool(hear: { [weak self] text in await self?.hubMind?.hear(text) ?? false }),
+                widget: widgets,
                 // The person's notes, read by a script the Notes app answers. Making the tool asks
                 // for nothing: the first call's Apple event raises macOS's Automation prompt, and
                 // the script is ended at its bound whether or not the person has answered.
-                NotesTool(store: ScriptedNotes(run: { environment in
+                notes: NotesTool(store: ScriptedNotes(run: { environment in
                     let ran = await InboxService.shell(
                         ScriptedNotes.command, in: FileManager.default.temporaryDirectory,
                         environment: environment.merging(["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]) { given, _ in given },
@@ -528,9 +528,9 @@ final class HubModel {
                 })),
                 // `op` on this Mac, with the token read from the keychain at each call; the hub has
                 // no sign-out whose refused clear would stand (`refusal`).
-                SecretTool(store: connections.store, onePassword: MacOnePassword(), refusal: { nil },
-                           requests: connections.secrets, connectIn: SecretTool.hub),
-            ], token: token, bound: .seconds(190))
+                secret: SecretTool(store: connections.store, onePassword: MacOnePassword(), refusal: { nil },
+                                   requests: connections.secrets, connectIn: SecretTool.hub)
+            ), token: token, bound: .seconds(190))
             let port = try await service.start()
             try HubTools.install(port: port, token: token, root: mindRoot,
                                  config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory,

@@ -6,7 +6,7 @@ import TopoUserland
 /// zeroing the upper half for the 64-bit forms, and the unallocated 1D arrangement of each still an
 /// illegal instruction. ugrep's line numbering, which Claude Code's Bash tool runs as `grep`, reaches SQABS.
 ///
-/// SMOV to a general register (`patches/ish/0009-smov.patch`) likewise: a negative and a positive
+/// SMOV to a general register (the fork's own) likewise: a negative and a positive
 /// element of every size, from both halves of the vector, sign-extended to Wd with the register's
 /// upper half zeroed and to Xd, and the two unallocated forms (Wd from an S element, Xd from a D)
 /// still illegal instructions. Claude Code's Bun reaches SMOV Wd, Vn.H[0] in a turn.
@@ -243,11 +243,10 @@ final class GuestSimdTests: XCTestCase {
         XCTAssertEqual(exit.status, 0)
     }
 
-    /// LD1–LD4 and ST1–ST4 (single structure) on halfword lanes
-    /// (`patches/ish/0015-ld1-single-h-lane.patch`): every lane of LD1 and ST1 plain and post-indexed
+    /// LD1–LD4 and ST1–ST4 (single structure) on halfword lanes: every lane of LD1 and ST1 plain and post-indexed
     /// by an immediate and by a register, each post-indexed case going once more through the address
     /// it wrote back, LD2–LD4 and ST2–ST4 with every register's lane read, and the unallocated form
-    /// with size<0> set still an illegal instruction. An H lane is Q:S:size<1>; read from size<0>,
+    /// with size<0> set still an illegal instruction (`patches/ish/0015-ld1-single-h-lane.patch`). An H lane is Q:S:size<1>; read from size<0>,
     /// lanes 1, 3, 5 and 7 land one element low. Bun's BoringSSL gathers with LD1 {Vt.H}[1..3] in
     /// ML-KEM's NTT, so with the lane wrong TLS 1.3's X25519MLKEM768 share decrypts wrong and
     /// Claude Code cannot reach its auth hosts itself.

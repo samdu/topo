@@ -173,7 +173,7 @@ alpine-bash|https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/|bash-5.3.9
 # its own updater off, since the updater's TLS never completes a handshake under the emulator.
 releases="https://downloads.claude.ai/claude-code-releases"
 claude="
-claude-code|2.1.316|linux-arm64-musl
+claude-code|2.1.358|linux-arm64-musl
 "
 
 # id | version | platform: 1Password's CLI, `op`, as the zip 1Password's own install instructions
@@ -183,7 +183,7 @@ claude-code|2.1.316|linux-arm64-musl
 # ever handed a token. The platform is linux_arm64, a static Go build that runs in the guest.
 onepassword_cache="https://cache.agilebits.com/dist/1P/op2/pkg"
 onepassword="
-op-cli|2.41.1|linux_arm64
+op-cli|2.44.0|linux_arm64
 "
 
 tmp="$(mktemp -d)"
