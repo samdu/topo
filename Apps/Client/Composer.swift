@@ -223,6 +223,9 @@ struct Composer: View {
             if let share = menu.shareScreen {
                 Button("Share your screen", systemImage: look.composer.flank.screen, action: share)
             }
+            if let show = menu.showThings {
+                Button("Show Things", systemImage: ChatBar.thingsMark, action: show)
+            }
         } label: {
             // Laid out in the slot the plan gives it and no larger, so a mark larger than its
             // slot is cut at the slot's edge and stands over nothing.
@@ -1013,6 +1016,8 @@ struct ComposerMenu {
     var takePhoto: (@MainActor () -> Void)?
     /// The way to share the screen with Topo: the sheet holding the system's broadcast button.
     var shareScreen: (@MainActor () -> Void)?
+    /// The way to the Things, where they are not beside the chat.
+    var showThings: (@MainActor () -> Void)?
 }
 
 private struct ComposerMenuKey: EnvironmentKey {
