@@ -35,9 +35,10 @@ final class TranscriptRunsTests: XCTestCase {
             // Actions made afresh each time, as the chat makes them.
             TranscriptView(turns: live.turns, replay: Replay(canSpeak: true, say: { _ in }),
                            actions: TurnActions(edit: { _ in }), jumps: live.jumps)
-                .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: live.pane) }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height - $0.visibleRect.maxY }
                     action: { _, below in live.below = below }
+                // Outside the watcher, as the chat has it.
+                .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: live.pane) }
         }
     }
 
