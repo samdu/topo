@@ -507,6 +507,8 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// Ends what the page as it was had asked for.
     func end() {
         fetches.values.forEach { $0.cancel() }
+        // One waiting on 1Password ends when that does, and holds no place meanwhile.
+        fetches = [:]
         let kept = declined
         questions.forEach { $0.answer(nil) }
         // Ended is not declined.

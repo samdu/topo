@@ -155,7 +155,11 @@ struct ThingFetch: Sendable {
                 } else {
                     throw ThingRefusal(words: key.item == nil ? "no key has been given for \(address.host)" : "the person has not allowed the key in 1Password for \(address.host)")
                 }
-                if let item = key.item { given = try await secrets.value(of: item) }
+                if let item = key.item {
+                    given = try await secrets.value(of: item)
+                    // It may have been taken back while 1Password was read, or the page have gone.
+                    guard (try? keys.has(reach, of: slug)) == true, !Task.isCancelled else { throw ThingRefusal(words: "the key in 1Password is no longer allowed") }
+                }
                 // Asked after the wait: the Thing may name something else by now.
                 guard thing().slug == slug, thing().reaches.contains(reach) else { throw ThingRefusal(words: "this Thing has changed") }
                 request.setValue(key.prefix + given, forHTTPHeaderField: key.header)

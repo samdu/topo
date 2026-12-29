@@ -278,26 +278,29 @@ final class ThingFetchTests: XCTestCase {
         private let lock = NSLock()
         private var asked: [String] = []
         private var field = OnePasswordExit(status: 0, output: "s3cret", errors: "")
-        private var shown = OnePasswordExit(status: 0, output: #"{"id":"\#(itemID)","title":"One | two","category":"API_CREDENTIAL","vault":{"id":"\#(vaultID)","name":"Home"},"fields":[{"id":"credential","label":"credential","type":"CONCEALED","value":"s3cret"}]}"#, errors: "")
-        let store = InMemoryConnectionStore()
+        private var shown = OnePasswordExit(status: 0, output: #"{"id":"\#(itemID)","title":"One","category":"API_CREDENTIAL","vault":{"id":"\#(vaultID)","name":"Home"},"fields":[{"id":"credential","label":"credential","type":"CONCEALED","value":"s3cret"}]}"#, errors: "")
+        let store = InMemoryConnectionStore(), requests = SecretRequests()
+        /// Runs as a read is made, before it answers.
+        nonisolated(unsafe) var during: @Sendable () -> Void = {}
         /// The first word or two of each run, and what it named.
         var calls: [String] { lock.withLock { asked } }
         var reads: [String] { calls.filter { $0.hasPrefix("read") } }
         func set(field: OnePasswordExit) { lock.withLock { self.field = field } }
         func set(shown: OnePasswordExit) { lock.withLock { self.shown = shown } }
         func connect(_ token: String?) throws {
-            if let token { try store.save(Connection(token: token, account: "Home"), for: .onePassword) } else { try store.clear(.onePassword) }
+            if let token { try store.save(Connection(token: token, account: "Home"), for: .onePassword) } else { requests.clearing { try? store.clear(.onePassword) } }
         }
         func run(_ arguments: [String], token: String) async throws -> OnePasswordExit {
-            lock.withLock {
+            during()
+            return lock.withLock {
                 asked.append("\(arguments[0]) \(arguments.last ?? "")")
                 return arguments[0] == "read" ? field : shown
             }
         }
-        func secrets() throws -> ThingSecrets {
+        func secrets(again: TimeInterval = 0) throws -> ThingSecrets {
             try connect("ops_1")
-            let tool = SecretTool(store: store, onePassword: self, leftBehind: .isolated())
-            return ThingSecrets(token: { [store] in (try? store.load(.onePassword))?.token }, secret: { await tool.run($0) })
+            let tool = SecretTool(store: store, onePassword: self, leftBehind: .isolated(), requests: requests)
+            return ThingSecrets(again: again, connection: { [store, requests] in (try? store.load(.onePassword)).map { "\(requests.clears) \($0.token)" } }, secret: { await tool.run($0) })
         }
     }
 
@@ -394,7 +397,7 @@ final class ThingFetchTests: XCTestCase {
         var put: [ThingQuestion] = []
         host.ask = { if let question = $0 { put.append(question); try? question.give(self.item) } }
         let web = try await opened(host)
-        let there = OnePasswordExit(status: 0, output: #"{"id":"\#(Self.itemID)","title":"One | two","category":"LOGIN","vault":{"id":"\#(Self.vaultID)","name":"Home"}}"#, errors: "")
+        let there = OnePasswordExit(status: 0, output: #"{"id":"\#(Self.itemID)","title":"One","category":"LOGIN","vault":{"id":"\#(Self.vaultID)","name":"Home"}}"#, errors: "")
         vault.set(shown: OnePasswordExit(status: 1, output: "", errors: "[ERROR] 2026/12/29 isn't an item in the vault\n"))
         let refused = try await run("try { await topo.fetch('https://one.example/1'); return 'sent' } catch (error) { return String(error) }", in: web)
         XCTAssertTrue(refused?.contains("isn't an item") ?? false, refused ?? "nothing")
@@ -403,9 +406,63 @@ final class ThingFetchTests: XCTestCase {
         vault.set(shown: there)
         let both = try await run("return (await Promise.allSettled([topo.fetch('https://one.example/1'), topo.fetch('https://one.example/2')])).map(one => one.status).join(' ')", in: web)
         XCTAssertEqual(both, "fulfilled fulfilled")
-        XCTAssertEqual(put.map(\.names), [ThingSecrets.Named(vault: "Home", item: "One | two", field: "credential")])
+        XCTAssertEqual(put.map(\.names), [ThingSecrets.Named(vault: "Home", item: "One", field: "credential")])
         XCTAssertEqual(vault.reads, ["read " + item])
         XCTAssertEqual(StubServer.seen.map { $0.headers["X-Key"] }, ["k s3cret", "k s3cret"])
+    }
+
+    /// The same token connected again reads again, and one let go of during a read is not sent.
+    func testWhatWasReadIsNotUsedAfterAClearOrOnceTakenBack() async throws {
+        let vault = Vault(), mine = try thing(inOnePassword(item)), address = mine.reaches[0].address
+        try kept.keys.set(item, of: "a", for: address)
+        var fetch = fetch
+        fetch.secrets = try vault.secrets()
+        let ask = ThingAsk(url: URL(string: "https://one.example/a")!)
+        _ = try await fetch.answer(ask, for: { mine }, ask: { _ in nil })
+        try vault.connect(nil)
+        try vault.connect("ops_1")
+        _ = try await fetch.answer(ask, for: { mine }, ask: { _ in nil })
+        XCTAssertEqual(vault.reads.count, 2)
+        // A sign-out leaves a synced token where it is.
+        vault.requests.clearing {}
+        let keys = kept.keys
+        vault.during = { try? keys.set(nil, of: "a", for: address) }
+        do {
+            _ = try await fetch.answer(ask, for: { mine }, ask: { _ in nil })
+            XCTFail("sent once taken back")
+        } catch { XCTAssertTrue(error is ThingRefusal) }
+        XCTAssertEqual(vault.reads.count, 3)
+        XCTAssertEqual(StubServer.seen.count, 2)
+    }
+
+    /// A page that asks without end does not have `op` run without end.
+    func testARefusalStandsForAWhile() async throws {
+        let vault = Vault(), mine = try thing(inOnePassword(item))
+        try kept.keys.set(item, of: "a", for: mine.reaches[0].address)
+        var fetch = fetch
+        fetch.secrets = try vault.secrets(again: 30)
+        StubServer.reset(["https://one.example/a": (401, [:], Data())])
+        for _ in 0..<5 { _ = try await fetch.answer(ThingAsk(url: URL(string: "https://one.example/a")!), for: { mine }, ask: { _ in nil }) }
+        XCTAssertEqual(vault.reads.count, 1)
+        try vault.connect(nil)
+        try vault.connect("ops_1")
+        vault.set(field: OnePasswordExit(status: 1, output: "", errors: "[ERROR] no such field\n"))
+        for _ in 0..<5 { _ = try? await fetch.answer(ThingAsk(url: URL(string: "https://one.example/a")!), for: { mine }, ask: { _ in nil }) }
+        XCTAssertEqual(vault.reads.count, 2)
+    }
+
+    func testAPastedReferenceIsNoKeyAndAllowsNothing() throws {
+        let pasted = ThingQuestion(slug: "a", title: "Mine", reach: try thing(keyed).reaches[0], keys: kept.keys)
+        XCTAssertThrowsError(try pasted.give(item))
+        XCTAssertFalse(try kept.keys.has(try thing(inOnePassword(item)).reaches[0], of: "a"))
+        XCTAssertEqual(kept.accounts, [])
+    }
+
+    func testANameWithTheSeparatorInItIsShownWhole() async throws {
+        let vault = Vault(), secrets = try vault.secrets()
+        vault.set(shown: OnePasswordExit(status: 0, output: #"{"id":"\#(Self.itemID)","title":"One","category":"LOGIN","vault":{"id":"\#(Self.vaultID)","name":"Work | Mine"}}"#, errors: ""))
+        let names = try await secrets.names(of: item)
+        XCTAssertEqual(names, .init(vault: Self.vaultID, item: "One | LOGIN | Work | Mine", field: "credential"))
     }
 
     func testAQuestionsTitleIsOneShortLine() throws {
