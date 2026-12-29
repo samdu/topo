@@ -267,7 +267,7 @@ final class ThingFetchTests: XCTestCase {
 
     // MARK: A key in 1Password
 
-    private static let vaultID = String(repeating: "v", count: 26), itemID = String(repeating: "i", count: 26)
+    nonisolated private static let vaultID = String(repeating: "v", count: 26), itemID = String(repeating: "i", count: 26)
     private let item = "op://\(vaultID)/\(itemID)/credential"
     private func inOnePassword(_ item: String) -> String {
         #"[{"to": "https://one.example", "for": "usage", "key": {"name": "One key", "header": "X-Key", "prefix": "k ", "item": "\#(item)"}}]"#
