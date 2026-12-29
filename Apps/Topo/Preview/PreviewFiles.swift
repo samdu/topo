@@ -1,7 +1,7 @@
 import Foundation
 import TopoUserland
 
-/// Where a preview's pictures go: `previews/` in the guest's home, through `HomeFile`, each under
+/// Where a preview's pictures and a Thing's (`ThingCamera`) go: `previews/` in the guest's home, through `HomeFile`, each under
 /// a name never used before, `<UTC to the second>-<slot>-<surface>-<8 random hex>.png`, never over
 /// a file already there (a name taken is drawn again). The folder is the guest's as much as the
 /// app's, so only names of that pattern are ever taken away, one at a time with no link followed:
@@ -44,7 +44,7 @@ enum PreviewFiles {
         guard let cut = middle.lastIndex(of: "-") else { return false }
         let surface = middle[middle.index(after: cut)...]
         return WidgetDocument.isSlot(String(middle[..<cut])) && (1...40).contains(surface.count)
-            && surface.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) && $0.isASCII }
+            && surface.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII }
     }
 
     private static let stamp = Date.ISO8601FormatStyle(dateSeparator: .omitted, dateTimeSeparator: .standard,

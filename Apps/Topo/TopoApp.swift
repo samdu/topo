@@ -84,6 +84,15 @@ struct TopoApp: App {
         // them asks for nothing: each permission is asked for by the first call that needs it.
         let connections = Connections()
         _connections = State(initialValue: connections)
+        memory.agents = ThingAgents(home: GuestResident.homeDirectory, secrets: { [store = connections.store] in
+            await GuestResident.shared.secrets(connections: store)
+        })
+        let secrets = SecretTool(store: connections.store, onePassword: GuestOnePassword(installBound: GuestOnePassword.toolBound),
+                                 leftBehind: connections.leftBehind, requests: connections.secrets)
+        Task { [store = connections.store, leftBehind = connections.leftBehind, requests = connections.secrets] in
+            await ThingSecrets.shared.use(connection: { leftBehind.words == nil ? (try? store.load(.onePassword)).map { "\(requests.clears) \($0.token)" } : nil },
+                                          secret: { await secrets.run($0) })
+        }
         let broker = PermissionBroker()
         let eventKit = EventKitStore()
         let location = LocationPermission()
@@ -104,8 +113,7 @@ struct TopoApp: App {
             notify,
             ContactsTool(directory: ContactStoreDirectory(), authorizer: ContactsAuthorizer(), broker: broker),
             GitHubTool(store: connections.store, leftBehind: connections.leftBehind),
-            SecretTool(store: connections.store, onePassword: GuestOnePassword(installBound: GuestOnePassword.toolBound), leftBehind: connections.leftBehind,
-                       requests: connections.secrets),
+            secrets,
             LocationTool(locator: CoreLocationLocator(permission: location), authorizer: LocationAuthorizer(permission: location),
                          broker: broker, places: { memory.places }),
             MapsTool.standard(permission: location, broker: broker),
@@ -113,7 +121,9 @@ struct TopoApp: App {
             PhotosTool(library: PhotoKitLibrary(), authorizer: PhotosAuthorizer(), broker: broker),
             MusicTool(service: AppleMusicService(), authorizer: MusicAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
-            ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared),
+            ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared,
+                      agents: { await memory.agents(of: $0) }, putBack: { await GuestResident.shared.putBack($0, from: memory) }, file: { await memory.file($0, of: $1) },
+                      place: { await memory.place($0, pinned: $1, archived: $2) }, delete: { await memory.deleteThing($0) }),
             ScreenTool(),
             // A preview's canvas is the chat's as the look it wears lays it out.
             WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
@@ -160,6 +170,10 @@ struct TopoApp: App {
             RemoteCallRunner.shared.watch(while: { harness?.hubAtWork ?? false })
         }
         // A limb's turn that names a file shared or attached here carries it for the hub's mind.
+        harness.openThing = {
+            guard let slug = ThingsDesk.shared.open, let thing = memory.things.first(where: { $0.slug == slug }) else { return nil }
+            return OpenThing(slug: slug, title: thing.title)
+        }
         harness.attachmentData = { ShareInbox.fileData(nonce: $0.nonce, name: $0.name) }
         harness.nudge = { lease, mark, frames in
             guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return false }

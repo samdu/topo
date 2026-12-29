@@ -20,6 +20,16 @@ final class SpokenTurnFixtureTests: XCTestCase {
         XCTAssertEqual(try turn(role: "assistant", text: text).words, text)
     }
 
+    /// The Thing the person had open is what the mind is told, not what was said.
+    func testTheOpenThingIsNotDrawn() throws {
+        let url = try XCTUnwrap(Bundle(for: Marker.self).url(forResource: "spoken-turn", withExtension: "json"))
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: String])
+        let words = try XCTUnwrap(json["openWords"]), text = try XCTUnwrap(json["openText"])
+        XCTAssertEqual(try turn(role: "person", text: text).words, words)
+        XCTAssertEqual(try turn(role: "person", text: XCTUnwrap(json["openSpokenText"])).words, words)
+        XCTAssertEqual(try turn(role: "person", text: "\\" + text).words, text, "typed in the form")
+    }
+
     /// As TopoCore reads it: text that is backslashes then the mark's form
     /// reads with one backslash fewer, whoever wrote it.
     func testBackslashesBeforeTheMarksFormLoseOne() throws {

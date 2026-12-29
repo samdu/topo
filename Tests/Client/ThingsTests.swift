@@ -36,7 +36,7 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(read.map(\.trouble), [nil, nil])
         XCTAssertEqual(read[0].address?.absoluteString, "https://example.com/map/")
         XCTAssertEqual(read[1].symbol, "suitcase")
-        XCTAssertEqual(Set(read[1].files.keys), ["index.html", "thing.json"])
+        XCTAssertEqual(Set(read[1].files.keys), ["index.html", "thing.json", "deep/x.js"])
     }
 
     func testAThingThatCannotBeShownSaysWhy() throws {
@@ -58,10 +58,11 @@ final class ThingsTests: XCTestCase {
     // MARK: The page
 
     func testAPageIsServedItsOwnFilesAndNoOthers() throws {
-        let thing = try thing(["index.html": "home", "app.js": "1"])
+        let thing = try thing(["index.html": "home", "app.js": "1", "css/deep/a.css": "p {}"])
         func name(_ url: String) -> String? { ThingHost.file(for: URL(string: url)!, of: thing)?.name }
         XCTAssertEqual(name("topo-thing://a/"), "index.html")
         XCTAssertEqual(name("topo-thing://a/app.js?v=2"), "app.js")
+        XCTAssertEqual(name("topo-thing://a/css/deep/a.css"), "css/deep/a.css")
         for url in ["topo-thing://b/", "topo-thing://a/../look.json", "topo-thing://a/%2e%2e/look.json", "topo-thing://a/data.json", "https://a/index.html"] {
             XCTAssertNil(name(url), url)
         }
@@ -133,6 +134,103 @@ final class ThingsTests: XCTestCase {
         let second = await keep("[1,2]", over: "[1]", in: memory)
         XCTAssertEqual(second, .kept)
         XCTAssertEqual(data(in: vault), "[1,2]")
+    }
+
+    func testTheShelfHasThePinnedFirstAndThenTheLastChanged() throws {
+        func at(_ day: Double) -> Date { Date(timeIntervalSince1970: day * 86400) }
+        let files = ["things/a/index.html": "", "things/b/index.html": "", "things/b/data.json": "[]", "things/c/index.html": "", "things/c/shelf.json": Thing.placed(pinned: false, archived: true),
+                     "things/d/index.html": "", "things/d/shelf.json": Thing.placed(pinned: true, archived: false), "things/e/index.html": "", "things/e/shelf.json": "[1]"]
+        let days = ["things/a/index.html": 5.0, "things/b/index.html": 1, "things/b/data.json": 6, "things/c/index.html": 4, "things/c/shelf.json": 9,
+                    "things/d/index.html": 2, "things/e/index.html": 5]
+        let read = Thing.read(texts(files), changed: Dictionary(uniqueKeysWithValues: days.map { (VaultPath($0.key)!, at($0.value)) }))
+        XCTAssertEqual(read.map(\.slug), ["d", "b", "a", "e", "c"])
+        XCTAssertEqual(read.map(\.pinned), [true, false, false, false, false])
+        XCTAssertEqual(read.map(\.archived), [false, false, false, false, true])
+        XCTAssertEqual(read[4].changed, at(4), "its place on the shelf is no change to it")
+        XCTAssertNil(read[4].source["shelf.json"], "nor a reason to load its page again")
+    }
+
+    /// Pinned and archived are in its folder, one leaves the other be, and a deleted one goes with
+    /// its keys and is not brought back by a sync.
+    func testAThingIsPinnedPutAwayAndDeleted() async throws {
+        let about = #"{"title": "A", "connects": [{"to": "https://one.example", "for": "x", "key": {"name": "k", "header": "X-Key"}}]}"#
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/thing.json": about, "things/b/index.html": "<p>"])
+        let memory = memory(vault)
+        await memory.sync()
+        func a() -> Thing? { memory.things.first { $0.slug == "a" } }
+        let pinned = await memory.place("a", pinned: true)
+        let archived = await memory.place("a", archived: true)
+        XCTAssertTrue(pinned && archived)
+        XCTAssertEqual(a()?.pinned, true)
+        XCTAssertEqual(a()?.archived, true)
+        let back = await memory.place("a", archived: false)
+        XCTAssertTrue(back)
+        XCTAssertEqual(a()?.archived, false)
+        XCTAssertEqual(a()?.pinned, true)
+        let none = await memory.place("none", pinned: true)
+        XCTAssertFalse(none)
+
+        nonisolated(unsafe) var gone: [String] = []
+        let keys = ThingKeys(read: { _ in nil }, write: { _, _ in }, delete: { gone.append($0) })
+        let deleted = await memory.deleteThing("a", keys: keys)
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(gone, ["a https://one.example"])
+        XCTAssertEqual(memory.things.map(\.slug), ["b"])
+        await memory.sync()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a").path))
+        XCTAssertEqual(memory.things.map(\.slug), ["b"])
+    }
+
+    func testTheToolPutsAThingInItsPlace() async throws {
+        let one = try thing(["index.html": ""])
+        nonisolated(unsafe) var did: [String] = []
+        var tool = ThingTool(things: { [one] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()), agents: { _ in [] }, putBack: { _ in nil })
+        tool.place = { slug, pinned, archived in did.append("\(slug) \(pinned.map(String.init) ?? "-") \(archived.map(String.init) ?? "-")"); return true }
+        tool.delete = { did.append("delete \($0)"); return false }
+        for what in ["pin", "unpin", "archive", "unarchive"] {
+            let reply = await tool.run([what, "a"])
+            XCTAssertEqual(reply.status, 0, what)
+        }
+        let refused = await tool.run(["delete", "a"])
+        XCTAssertNotEqual(refused.status, 0)
+        let none = await tool.run(["delete", "b"])
+        XCTAssertNotEqual(none.status, 0)
+        XCTAssertEqual(did, ["a true -", "a false -", "a - true", "a - false", "delete a"])
+    }
+
+    /// A page draws a picture from a folder of its own, is given its bytes, and is loaded again
+    /// when the picture changes.
+    func testAPageHasItsPicturesAndFolders() async throws {
+        let vault = try folder(["things/a/index.html": "<script type=module src=js/a.js></script>", "things/a/js/a.js": "window.ran = true"])
+        func picture(_ side: CGFloat) -> Data {
+            UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: { let one = UIGraphicsImageRendererFormat(); one.scale = 1; return one }())
+                .pngData { UIColor.red.setFill(); $0.fill(CGRect(x: 0, y: 0, width: side, height: side)) }
+        }
+        let url = vault.appending(path: "things/a/img/one.png")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try picture(7).write(to: url)
+        let memory = memory(vault)
+        await memory.sync()
+        let thing = try XCTUnwrap(memory.things.first), host = ThingHost(thing)
+        XCTAssertEqual(Array(thing.others.keys), ["img/one.png"])
+        host.other = { await memory.file($0, of: $1) }
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 300), configuration: host.configuration())
+        web.navigationDelegate = host
+        host.web = web
+        let loaded = expectation(description: "loaded")
+        host.failed = { if $0 == nil { loaded.fulfill() } }
+        host.follow(thing, attempt: 0)
+        await fulfillment(of: [loaded], timeout: 30)
+        host.failed = { _ in }
+        let drawn = try await web.callAsyncJavaScript("""
+        const size = src => new Promise(done => { const i = new Image(); i.onload = () => done(i.naturalWidth); i.onerror = () => done(0); i.src = src; });
+        const bytes = (await (await fetch('img/one.png')).arrayBuffer()).byteLength;
+        return [await size('img/one.png'), await size('img/none.png'), bytes, window.ran === true].join(' ');
+        """, arguments: [:], in: nil, contentWorld: .page) as? String
+        XCTAssertEqual(drawn, "7 0 \(picture(7).count) true")
+        try picture(9).write(to: url)
+        await memory.sync()
+        XCTAssertNotEqual(memory.things.first?.source, thing.source, "a page is loaded again when its picture changes")
     }
 
     /// A pass can wait on iCloud for as long as iCloud likes, and a save does not wait with it.
@@ -548,29 +646,14 @@ final class ThingsTests: XCTestCase {
         XCTAssertTrue(heard.isOn, "with no wall the listener hears it, or this test shows nothing")
     }
 
-    /// In the page and in every kind of frame it can make: one with no address, one whose load is
-    /// refused and which keeps its first empty document, one with a document of its own, and one
-    /// on the page's address.
-    func testNoWindowAPageCanReachHasAPeerConnection() async throws {
+    /// What a game or a chart is made with is there: the page is closed off, and not cut down.
+    func testAPageHasWhatAGameIsMadeWith() async throws {
         let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
         let kinds = try await run("""
-        const found = [typeof window.RTCPeerConnection, typeof window.webkitRTCPeerConnection];
-        for (const [name, value] of [['', ''], ['src', 'https://x.invalid/'], ['srcdoc', '<p>'], ['src', 'topo-thing://a/']]) {
-          const frame = document.createElement('iframe');
-          if (name) frame.setAttribute(name, value);
-          document.body.append(frame);
-          found.push(typeof frame.contentWindow?.RTCPeerConnection);
-          await new Promise(done => setTimeout(done, 300));
-          let later = 'undefined';
-          try { later = typeof frame.contentWindow?.RTCPeerConnection; } catch {}
-          found.push(later);
-        }
-        return found.filter(kind => kind !== 'undefined').length + ' of ' + found.length;
+        const module = await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+        return [document.createElement('canvas').getContext('webgl2') !== null, typeof AudioContext, typeof FileReader, module instanceof WebAssembly.Module].join(' ');
         """, in: web)
-        XCTAssertEqual(kinds, "0 of 10")
-
-        let plain = try await run("return typeof RTCPeerConnection", in: WKWebView(frame: .zero))
-        XCTAssertEqual(plain, "function", "a web view with no such care has one, or this test shows nothing")
+        XCTAssertEqual(kinds, "true function function true")
     }
 
     /// A page that saves before it has loaded and listens for nothing is refused, loaded again
@@ -656,7 +739,7 @@ final class ThingsTests: XCTestCase {
     func testTheToolShowsAThingAndSaysWhatIsWrongWithOne() async throws {
         let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
         let all = [try thing(["index.html": ""]), try thing(["thing.json": "{"], slug: "broken")]
-        let tool = ThingTool(things: { all }, desk: desk, state: { .active })
+        let tool = ThingTool(things: { all }, desk: desk, agents: { _ in [] }, putBack: { _ in nil }, state: { .active })
         let shown = await tool.run(["show", "a"])
         XCTAssertEqual(shown.status, ToolReply.ok, shown.text)
         XCTAssertEqual(desk.open, "a")
@@ -667,6 +750,8 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(desk.open, "a", "a refusal opens nothing")
         let list = await tool.run(["list"])
         XCTAssertTrue(list.text.contains("broken\tbroken\tcannot be shown"), list.text)
+        XCTAssertTrue(shown.text.contains("no AGENTS.md"), shown.text)
+        XCTAssertTrue(list.text.contains("it has no AGENTS.md"), list.text)
         let misused = await tool.run([])
         XCTAssertEqual(misused.status, ToolReply.usage)
     }
@@ -677,7 +762,7 @@ final class ThingsTests: XCTestCase {
         let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
         let all = [try thing(["index.html": ""])]
         for state in [UIApplication.State.background, .inactive] {
-            let tool = ThingTool(things: { all }, desk: desk, state: { state })
+            let tool = ThingTool(things: { all }, desk: desk, agents: { _ in [] }, putBack: { _ in nil }, state: { state })
             for call in [["show", "a"], ["shelf"]] {
                 let reply = await tool.run(call)
                 XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
@@ -685,10 +770,23 @@ final class ThingsTests: XCTestCase {
                 XCTAssertFalse(reply.text.hasPrefix("open"), reply.text)
             }
         }
-        let front = ThingTool(things: { all }, desk: desk, state: { .active })
+        let front = ThingTool(things: { all }, desk: desk, agents: { _ in [] }, putBack: { _ in nil }, state: { .active })
         let shown = await front.run(["show", "a"])
         XCTAssertTrue(shown.text.hasPrefix("open: "), shown.text)
         XCTAssertEqual(desk.open, "a")
+    }
+
+    /// The brief is for whoever works on the Thing: with one the tool asks for none, and writing it
+    /// loads no page again.
+    func testABriefIsReadByTheToolAndLoadsNothingAgain() async throws {
+        let bare = try thing(["index.html": ""])
+        let briefed = try thing(["index.html": "", "AGENTS.md": "What to pack."])
+        XCTAssertEqual(bare.source, briefed.source)
+        XCTAssertFalse(try thing(["index.html": "", "AGENTS.md": " \n"]).isBriefed)
+        let tool = ThingTool(things: { [briefed] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()),
+                             agents: { _ in [] }, putBack: { _ in nil })
+        let list = await tool.run(["list"])
+        XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
     }
 
     /// The hub may not open one on the phone: `thing` is no tool of a remote call's.

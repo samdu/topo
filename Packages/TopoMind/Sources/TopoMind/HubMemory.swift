@@ -24,6 +24,8 @@ public actor HubMemory {
         case inTheWay(String)
         /// Where the vault is could not be asked, and no link stands from before.
         case unasked(String)
+        case noThing(String)
+        case unwritten(String, why: String)
 
         public var description: String {
             switch self {
@@ -39,6 +41,10 @@ public actor HubMemory {
                 "there is something at \(path), where the link to the person's memory goes. Nothing in it reaches their phone. Tell them, and with their word move it to another name; do not delete it"
             case .unasked(let why):
                 "where the person's memory is could not be read from iCloud: \(why)"
+            case .noThing(let slug):
+                "there is no Thing named \(slug); topo thing list has them all"
+            case .unwritten(let slug, let why):
+                "it was not done to \(slug): \(why)"
             }
         }
     }
@@ -197,15 +203,44 @@ public actor HubMemory {
         closedir(open)
     }
 
-    /// The Things the memory holds, read as they are on this Mac now.
-    public func things() async throws -> [Thing] {
+    /// Pins a Thing or puts it away, or takes either back. Throws why it could not be.
+    public func place(_ slug: String, pinned: Bool? = nil, archived: Bool? = nil) async throws {
         let vault = try await vault()
+        guard let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.shelf)") else { throw Missing.noThing(slug) }
+        // Another device's, come in meanwhile, is read again and written over once.
+        for _ in 0..<2 {
+            guard let thing = try await things(in: vault).first(where: { $0.slug == slug }) else { throw Missing.noThing(slug) }
+            let text = Thing.placed(pinned: pinned ?? thing.pinned, archived: archived ?? thing.archived)
+            switch try await mirror(vault).replace(path, expecting: thing.files[Thing.shelf], with: text) {
+            case .written: return
+            case .changed: continue
+            case .blocked(let why): throw Missing.unwritten(slug, why: why)
+            }
+        }
+        throw Missing.unwritten(slug, why: "it is being changed elsewhere; try again")
+    }
+
+    /// Takes a Thing's folder away with all it holds. iCloud Drive takes it from the phone, whose
+    /// sync takes it from the store.
+    public func delete(_ slug: String) async throws {
+        let vault = try await vault()
+        guard try await things(in: vault).contains(where: { $0.slug == slug }), let folder = VaultPath("\(Thing.folder)/\(slug)") else { throw Missing.noThing(slug) }
+        guard try await mirror(vault).remove(folder: folder) else { throw Missing.unwritten(slug, why: "its folder is not one that can be taken away") }
+    }
+
+    /// The Things the memory holds, read as they are on this Mac now.
+    public func things() async throws -> [Thing] { try await things(in: vault()) }
+
+    /// It is never synced: the vault is the phone's to mirror.
+    private func mirror(_ vault: URL) -> VaultMirror { VaultMirror(directory: vault, store: store, device: device) }
+
+    private func things(in vault: URL) async throws -> [Thing] {
         guard let things = VaultPath(Thing.folder) else { return [] }
         do { try Self.readable(Self.plain(vault) + "/" + Thing.folder) } catch Missing.notArrived { return [] }
         // The mirror's coordinated read, which has iCloud Drive bring a file it has taken off this
-        // Mac. It is never synced: the vault is the phone's to mirror.
-        let read = try await VaultMirror(directory: vault, store: store, device: device).texts(under: things)
-        return Thing.read(read.files, unreadable: read.unreadable)
+        // Mac.
+        let read = try await mirror(vault).texts(under: things)
+        return Thing.read(read.files, unreadable: read.unreadable, others: read.others, changed: read.changed)
     }
 
     /// A path ending in a slash names what a link points at, not the link.

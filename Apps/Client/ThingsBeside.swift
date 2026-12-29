@@ -2,6 +2,8 @@
 import SwiftUI
 
 extension EnvironmentValues {
+    /// The half this is in is on screen.
+    @Entry var thingIsShown = true
     /// Brings the Things forward, or nil while they are already beside the chat.
     @Entry var toThings: (@MainActor () -> Void)?
     /// Whether the chat's bar holds the way to the Things beside any notice (`ThingsPlan.leastBar`).
@@ -85,10 +87,16 @@ struct ThingsBeside<Chat: View>: View {
         }
     }
 
-    private func things(both: Bool) -> ThingsView {
-        ThingsView(things: memory.things, desk: desk,
+    private func things(both: Bool) -> some View {
+        let memory = memory, desk = desk
+        return ThingsView(things: memory.things, desk: desk,
                    keep: { memory.keep($0, over: $1, for: $2, answer: $3) },
                    toChat: { desk.toChat(both: both) })
+            .environment(\.thingRecords, ThingRecords(agents: { await memory.agents(of: $0) },
+                                                      transcript: { await memory.transcript(of: $0) },
+                                                      file: { await memory.file($0, of: $1) },
+                                                      place: { await memory.place($0, pinned: $1, archived: $2) },
+                                                      delete: { await memory.deleteThing($0) }))
     }
 
     private func toThings(_ plan: ThingsPlan) -> (@MainActor () -> Void)? {
@@ -107,7 +115,7 @@ private struct ThingsShown: ViewModifier {
     var shown: Bool
 
     func body(content: Content) -> some View {
-        content.opacity(shown ? 1 : 0).allowsHitTesting(shown).accessibilityHidden(!shown)
+        content.environment(\.thingIsShown, shown).opacity(shown ? 1 : 0).allowsHitTesting(shown).accessibilityHidden(!shown)
     }
 }
 

@@ -71,6 +71,30 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertEqual(try text(".topo/mirror.json", in: vault), "{}")
     }
 
+    /// The mind pins, archives and deletes in the phone's own folder, one leaving the other be.
+    func testAThingIsPinnedPutAwayAndDeleted() async throws {
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
+        let vault = vault(in: drive)
+        for name in ["things/a/index.html", "things/a/.agents/one.jsonl", "things/b/index.html"] { try write("<p>", name, in: vault) }
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        try await hub.place("b", pinned: true)
+        try await hub.place("b", archived: true)
+        try await hub.place("b", archived: false)
+        let seen = try await hub.things()
+        XCTAssertEqual(seen.map(\.slug), ["b", "a"])
+        XCTAssertEqual(seen.map(\.pinned), [true, false])
+        XCTAssertEqual(seen.map(\.archived), [false, false])
+        XCTAssertEqual(try text("things/b/shelf.json", in: vault), Thing.placed(pinned: true, archived: false))
+        try await hub.delete("a")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a").path))
+        XCTAssertEqual(try text("things/b/index.html", in: vault), "<p>")
+        for slug in ["a", "../b", ""] {
+            do { try await hub.delete(slug); XCTFail("deleted \(slug)") } catch { XCTAssertEqual(error as? HubMemory.Missing, .noThing(slug)) }
+            do { try await hub.place(slug, pinned: true); XCTFail("pinned \(slug)") } catch { XCTAssertEqual(error as? HubMemory.Missing, .noThing(slug)) }
+        }
+    }
+
     /// The link follows the phone's folder, goes when the memory is back on the phone or its folder is
     /// not here, and takes no file with it.
     func testTheLinkFollowsThePhonesFolder() async throws {
