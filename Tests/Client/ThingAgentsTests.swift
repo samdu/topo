@@ -1,0 +1,99 @@
+import TopoCore
+import TopoCoreTesting
+import TopoTools
+import XCTest
+@testable import Topo
+
+/// The transcripts of a Thing's agents: kept from the guest's home, put back into it, and what
+/// `topo thing` says of them.
+@MainActor
+final class ThingAgentsTests: XCTestCase {
+    private var root: URL!
+    private var agents: ThingAgents { ThingAgents(home: root.appending(path: "home")) }
+    private var vault: URL { root.appending(path: "vault") }
+    private let then = Date(timeIntervalSince1970: 1_800_000_000)
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appending(path: "topo-thing-agents-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: vault.appending(path: "things/packing"), withIntermediateDirectories: true)
+        try Data("<p>".utf8).write(to: vault.appending(path: "things/packing/index.html"))
+    }
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+
+    private func session(_ name: String) -> URL { root.appending(path: "home/.claude/projects/-home-topo/\(name)/subagents") }
+
+    private func write(_ id: String, in name: String = "S1", for description: String, _ transcript: String, at date: Date, finished: Bool = true) throws {
+        let folder = session(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: folder.deletingLastPathComponent().appendingPathExtension("jsonl"))
+        let file = folder.appending(path: "agent-\(id).jsonl")
+        try Data(transcript.utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path(percentEncoded: false))
+        try Data(#"{"agentType":"general-purpose","description":"\#(description)","finished":\#(finished)}"#.utf8)
+            .write(to: folder.appending(path: "agent-\(id).meta.json"))
+    }
+
+    private func mirror() -> VaultMirror {
+        VaultMirror(directory: vault, store: MemoryStore(database: InMemoryRecordDatabase()), device: DeviceID("phone"))
+    }
+
+    /// Kept once done or still for a minute, again when it has grown, and never for an agent of
+    /// no Thing, or of one there is none of.
+    func testTranscriptsAreKeptOnceTheirAgentIsDoneOrStill() async throws {
+        let mirror = mirror()
+        try write("done", for: "things/packing: a list", "one", at: then)
+        try write("busy", for: "things/packing: a bag", "one", at: then, finished: false)
+        try write("other", for: "look up the weather", "one", at: then)
+        try write("gone", for: "things/gone: a list", "one", at: then)
+        await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(5))
+        var kept = try await mirror.agents(of: "packing")
+        XCTAssertEqual(kept.map(\.id), ["done"])
+        XCTAssertEqual(kept.first?.purpose, "a list")
+        await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(61))
+        kept = try await mirror.agents(of: "packing")
+        XCTAssertEqual(Set(kept.map(\.id)), ["done", "busy"])
+        try write("done", for: "things/packing: a list", "one two", at: then.addingTimeInterval(100))
+        await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(101))
+        kept = try await mirror.agents(of: "packing")
+        let newest = try XCTUnwrap(kept.first)
+        XCTAssertEqual(newest.id, "done")
+        let transcript = try await mirror.transcript(of: newest)
+        XCTAssertEqual(transcript.map { String(decoding: $0, as: UTF8.self) }, "one two")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/gone").path))
+    }
+
+    /// Put back beside the conversation that asks, by the names Claude Code gave them, and never
+    /// over one it has that is as new.
+    func testAnAgentIsPutBackWhereTheConversationFindsIt() throws {
+        try write("new", in: "S2", for: "look up the weather", "", at: then)
+        let agent = try XCTUnwrap(ThingAgent(id: "a1", about: #"{"description":"things/packing: a list"}"#, changed: then, bytes: 3))
+        try agents.putBack(agent, transcript: Data("one".utf8), in: "S2")
+        XCTAssertEqual(agents.working().map(\.agent), [agent])
+        let file = session("S2").appending(path: "agent-a1.jsonl")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "one")
+        try Data("one two".utf8).write(to: file)
+        try agents.putBack(agent, transcript: Data("one".utf8), in: "S2")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "one two", "newer words were written over")
+        XCTAssertThrowsError(try agents.putBack(agent, transcript: Data(), in: "S9"))
+        XCTAssertThrowsError(try agents.putBack(agent, transcript: Data(), in: "../S2"))
+    }
+
+    func testTheToolListsAgentsAndPutsOneBack() async throws {
+        let agent = try XCTUnwrap(ThingAgent(id: "a1", about: #"{"description":"things/packing: a list","isFork":true}"#, changed: then, bytes: 3))
+        let thing = try XCTUnwrap(Thing.read([XCTUnwrap(VaultPath("things/packing/index.html")): "<p>"]).first)
+        let name = "topo.tests.agents.\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
+        var back: [String] = []
+        let tool = ThingTool(things: { [thing] }, desk: ThingsDesk(defaults: UserDefaults(suiteName: name)!, login: LoginLife()),
+                             agents: { $0 == "packing" ? [agent] : nil }, putBack: { back.append($0.id); return nil })
+        let listed = await tool.run(["agents", "packing"])
+        XCTAssertTrue(listed.text.contains("a1\t") && listed.text.contains("a fork\ta list"), listed.text)
+        let ready = await tool.run(["resume", "packing", "a1"])
+        XCTAssertTrue(ready.text.contains("SendMessage to a1"), ready.text)
+        XCTAssertEqual(back, ["a1"])
+        let unknown = await tool.run(["resume", "packing", "a2"])
+        XCTAssertNotEqual(unknown.status, 0)
+        XCTAssertEqual(back, ["a1"])
+    }
+}

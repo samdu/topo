@@ -7,6 +7,7 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 - A page of the memory's own loads nothing from elsewhere: its scheme serves that Thing's files alone, its policy names no other source, and the navigation delegate refuses every address but its own. What it asks through `topo.fetch` the app sends, to the addresses `thing.json` names and no other.
 - A key goes to the address the person gave it for, for the Thing they gave it to, and is never in the memory, in a page or in a tool's answer.
 - A page writes one file, its own `data.json`, and never over text it had not read.
+- An agent's transcript is never sent to the store, and a page is not handed one.
 - The folder is read and written only by `Memory`, through `VaultMirror`; a page is served from the snapshot it holds.
 - `topo.save` is done only when the save is in the file.
 - `thing` is not on `RemoteCallRunner.allowed`.
@@ -18,6 +19,10 @@ A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is 
 `AGENTS.md` is its brief: what it is for, what was decided and how its data is laid out. Every Thing is to have one, and one without is shown all the same; `topo thing` says it is missing. Changing it does not load the page again.
 
 The skill has Topo hand the work on a Thing to one agent, in the background, so the conversation stays free. Topo chooses whether that is a fork of itself or a new agent, and its model and effort. What the agent reports goes to Topo and not to the chat.
+
+**Transcripts.** `agents/` in a Thing's folder holds the two files Claude Code keeps of each agent that worked on it, by their own names. An agent is a Thing's by the description it was started with, `things/<slug>: <what for>`, which the skill asks for (`ThingAgent`); one started without it is not kept. `Memory` copies them out of the guest's home (`ThingAgents`) at most once a minute, once the agent is done or its transcript has lain still for a minute, which is how one cut off with its process is kept. `VaultMirror` leaves `agents/` out of the store both ways, since transcripts run to many megabytes; a move of the memory's folder carries it.
+
+`topo thing resume` puts an agent back in the folder of the session the guest is in, where `SendMessage` finds it by its id. A fork's transcript begins with a reference to the conversation it came from and not with its words, so it remembers that conversation only on a device that still has its transcript; the brief is what carries the rest. Seen with Claude Code 2.1.358 on Linux. The layout is not one Claude Code documents.
 
 **A page of its own** is at `topo-thing://<slug>/`, an origin no other Thing shares. `topo.load()`, `topo.save(value)`, the `topo:data` event and `topo.fetch` are its whole bridge. Each save carries the text the page had read, since a newer one on its way to the page has not been seen, and one made from anything but what the Thing holds is refused. One that is taken is drawn from at once and written at once (`Memory.keep`), whatever a pass is waiting on; `topo.save` is done when it is in the file. A save the folder cannot take yet, one being moved or out of reach, waits for the pass that finds it can. If the file changed meanwhile, the file stands, the save is refused and the page is handed what stands. A page has seen a change when it has looked at the event's `detail`; one that does not is loaded again, once for the same text until it takes one in or a save of its own is kept. One refused again over the same text is handed what stands once a second.
 

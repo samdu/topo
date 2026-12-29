@@ -482,6 +482,24 @@ final class StartOnce<Value: Sendable> {
 /// `GuestResident` once the userland is on the phone, and the one `GuestSession` from then on.
 /// Until the rootfs and Claude Code are both fetched nothing is started and a turn is refused with
 /// the userland's own status line, which is what the chat shows.
+extension GuestResident {
+    /// Puts a Thing's agent where the conversation the guest is in finds it, answering why it
+    /// could not.
+    func putBack(_ agent: ThingAgent, from memory: Memory) async -> String? {
+        guard let session = Self.sessionFile.load() else { return "there is no conversation to put it in yet" }
+        guard let transcript = await memory.transcript(of: agent) else { return "its transcript cannot be read now" }
+        let agents = ThingAgents(home: Self.homeDirectory)
+        do {
+            try await Task.detached { try agents.putBack(agent, transcript: transcript, in: session) }.value
+            return nil
+        } catch ThingAgents.Trouble.noSession {
+            return "the conversation's own transcript was not found"
+        } catch {
+            return "its transcript could not be written"
+        }
+    }
+}
+
 struct ResidentConversation: GuestConversation {
     var home: URL { GuestResident.homeDirectory }
 

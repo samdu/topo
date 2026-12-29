@@ -76,6 +76,7 @@ struct TopoApp: App {
         work.follow(harness)
         _work = State(initialValue: work)
         let memory = Memory.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone)
+        memory.agents = ThingAgents(home: GuestResident.homeDirectory)
         _memory = State(initialValue: memory)
         // The guest's mount of the memory follows the same home the mirror runs against.
         GuestResident.shared.memory = memory
@@ -113,7 +114,8 @@ struct TopoApp: App {
             PhotosTool(library: PhotoKitLibrary(), authorizer: PhotosAuthorizer(), broker: broker),
             MusicTool(service: AppleMusicService(), authorizer: MusicAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
-            ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared),
+            ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared,
+                      agents: { await memory.agents(of: $0) }, putBack: { await GuestResident.shared.putBack($0, from: memory) }),
             ScreenTool(),
             // A preview's canvas is the chat's as the look it wears lays it out.
             WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
