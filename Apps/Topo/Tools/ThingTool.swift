@@ -35,7 +35,7 @@ struct ThingTool: Tool {
             if let trouble = thing.trouble { return .failed("topo: \(thing.slug) cannot be shown: \(trouble)\n") }
             guard !Task.isCancelled else { return PhoneTool.late }
             await desk.show(thing.slug)
-            return .ok("open: \(thing.title)\n")
+            return .ok("open: \(thing.title)\n" + (thing.isBriefed ? "" : "It has no \(Thing.brief) yet, which every Thing has: write it.\n"))
         default:
             return .usage("topo: thing takes list, show NAME or shelf\n\n\(usage)\n")
         }
@@ -44,6 +44,6 @@ struct ThingTool: Tool {
     private static func line(_ thing: Thing) -> String {
         let what = thing.trouble.map { "cannot be shown: \($0)" } ?? thing.address?.absoluteString
             ?? (thing.reaches.isEmpty ? "a page of its own" : "a page of its own, connected to " + thing.reaches.map(\.address.text).joined(separator: ", "))
-        return "\(thing.slug)\t\(thing.title)\t\(what)"
+        return "\(thing.slug)\t\(thing.title)\t\(what)\(thing.isBriefed ? "" : "; it has no \(Thing.brief)")"
     }
 }
