@@ -179,6 +179,8 @@ struct ThingsBeside<Chat: View>: View {
                 .modifier(ThingsShown(shown: plan != .things))
             if plan.showsBoth {
                 ThingsDivider(plan: plan, bounds: CGRect(origin: .zero, size: proxy.size), fold: fold, folded: folded, desk: desk)
+                    // Turned under a finger, it is another line and the drag is over.
+                    .id(plan.key)
             }
         }
         .coordinateSpace(.named(ThingsDivider.space))
@@ -307,6 +309,8 @@ private struct ThingsDivider: View {
         DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
             .updating($from) { _, from, _ in from = from ?? meet }
             .onChanged { value in
+                // A drag under way as the device folds, or as a keyboard takes the room, sets nothing.
+                guard !folded, plan.hasRoom(in: bounds) else { return }
                 let moved = plan == .beside ? value.translation.width : value.translation.height
                 desk.shares[plan.key] = plan.share(at: (from ?? meet) + moved, in: bounds, fold: fold, chatFirst: desk.chatFirst).map { Double($0) }
             }
@@ -318,13 +322,14 @@ private struct ThingsDivider: View {
 }
 
 /// Where the divider answers a finger: the whole of its breadth about the handle, and two thirds of
-/// it along the rest of the line, so what is at the edge of a page or a turn is still reached.
+/// it along the rest of the line, less on the chat's side where the chat's bar begins at the line.
 private struct DividerReach: Shape {
     var across: Bool
     var handle: CGFloat
 
     func path(in rect: CGRect) -> Path {
-        var path = Path(across ? rect.insetBy(dx: rect.width / 6, dy: 0) : rect.insetBy(dx: 0, dy: rect.height / 6))
+        var path = Path(across ? rect.insetBy(dx: rect.width / 6, dy: 0)
+                               : CGRect(x: rect.minX, y: rect.minY + rect.height / 6, width: rect.width, height: rect.height * 11 / 24))
         path.addRect(across ? rect.insetBy(dx: 0, dy: max(rect.height / 2 - handle, 0)) : rect.insetBy(dx: max(rect.width / 2 - handle, 0), dy: 0))
         return path
     }
