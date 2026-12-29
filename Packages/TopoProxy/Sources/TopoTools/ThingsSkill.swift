@@ -1,20 +1,22 @@
 /// The skill that says how to make a Thing (`docs/things.md`).
 public enum ThingsSkill {
     public static let phone = text(memory: "/home/topo/memory",
-        described: " Begin the agent's `description` with `things/NAME:` and what it is for, as in `things/packing: add a wash bag`: its transcript is kept with the Thing by that, and the person can read it.",
-        resumed: " `topo thing agents NAME` lists the ones there were; to go on with one that SendMessage does not find, run `topo thing resume NAME ID` first. A fork may have forgotten the conversation it came from by then, so tell it what matters.",
+        work: "**Who does the work.** When you are the one talking with the person, you do not make or change a Thing yourself. Hand it to an agent, with your Agent tool and in the background, tell the person in a few words that it is under way, and stay free to answer them. How is yours to choose: a fork of yourself when what they want is in the conversation already, a new agent when a clean start is better, and the model and effort the work needs. Each Thing has one agent at a time. While one is at work on it, send that one anything more they ask for, with SendMessage, and never start a second. Begin the agent's `description` with `things/NAME:` and what it is for, as in `things/packing: add a wash bag`: its transcript is kept with the Thing by that, and the person can read it. To pick the Thing up again later, go on with its last agent or start a new one, whichever suits, unless the person says. `topo thing agents NAME` lists the ones there were; to go on with one that SendMessage does not find, run `topo thing resume NAME ID` first. A fork may have forgotten the conversation it came from by then, so tell it what matters. Tell the agent what they asked for in their words, the folder, that it is this Thing's agent, and to use this skill. What it reports is for you: check it, and tell the person what they need in your own words. Reading a Thing to answer a question, and changing a value in `data.json` they ask you to, you do yourself.\n\nIf you were handed a Thing to work on, you are its agent: do the work here yourself, start no other agent for it, and report back briefly.",
         now: "; `topo thing show NAME` reads it now",
         finish: "When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. For a change to one they already have, `topo thing list` says whether anything is wrong with it, and an open page is loaded again when its files change, so nothing need be put in front of them.")
 
-    /// `memory` is the whole path this hub links the memory at. The transcripts of a Thing's agents are
-    /// kept by the phone alone, so nothing here speaks of them.
+    /// `memory` is the whole path this hub links the memory at. The work is done in
+    /// the turn: what an agent in the background reports after it is dropped here (`NativeBrain.listen`),
+    /// and the transcripts of a Thing's agents are kept by the phone alone.
     public static func hub(memory: String) -> String {
-        text(memory: memory, first: "\n\nBefore you make or change one, run `topo thing list`. If it says the memory cannot be reached, make nothing, there or anywhere else, and tell the person what it said.", finish: "When its files are written, run `topo thing list`: it reads them and says what is wrong with one. You cannot open a Thing on the person's screen from this Mac. Tell them its title and that it is among their Things, behind the grid button in Topo, once iCloud Drive has brought it to their phone, which can take a while. An open page is loaded again when its files change.")
+        text(memory: memory, first: "\n\nBefore you make or change one, run `topo thing list`. If it says the memory cannot be reached, make nothing, there or anywhere else, and tell the person what it said.",
+            work: "**Who does the work.** Make or change a Thing yourself, in the turn it is asked for, and do not hand it to an agent in the background: from this Mac you cannot tell the person when one has finished.",
+            finish: "When its files are written, run `topo thing list`: it reads them and says what is wrong with one. You cannot open a Thing on the person's screen from this Mac. Tell them its title and that it is among their Things, behind the grid button in Topo, once iCloud Drive has brought it to their phone, which can take a while. An open page is loaded again when its files change.")
     }
 
     /// `memory` is the folder's whole path: Claude Code has a memory directory of its own, and told only
     /// of "the memory" a mind writes there.
-    private static func text(memory: String, first: String = "", described: String = "", resumed: String = "", now: String = "", finish: String) -> String { """
+    private static func text(memory: String, first: String = "", work: String, now: String = "", finish: String) -> String { """
     ---
     name: things
     description: How to make, change and read a Thing, a page or small tool of the person's own that stays open beside the chat on their phone or iPad - a packing list, a tracker, a board, a dashboard, an interface over their agents, servers or home, or a web page they want kept there. Use whenever the person asks for a Thing, for something to keep open, tick off or glance at, or about one they have.
@@ -24,9 +26,7 @@ public enum ThingsSkill {
 
     A Thing is the folder `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 320 points up, in light and dark.\(first)
 
-    **Who does the work.** When you are the one talking with the person, you do not make or change a Thing yourself. Hand it to an agent, with your Agent tool and in the background, tell the person in a few words that it is under way, and stay free to answer them. How is yours to choose: a fork of yourself when what they want is in the conversation already, a new agent when a clean start is better, and the model and effort the work needs. Each Thing has one agent at a time. While one is at work on it, send that one anything more they ask for, with SendMessage, and never start a second.\(described) To pick the Thing up again later, go on with its last agent or start a new one, whichever suits, unless the person says.\(resumed) Tell the agent what they asked for in their words, the folder, that it is this Thing's agent, and to use this skill. What it reports is for you: check it, and tell the person what they need in your own words. Reading a Thing to answer a question, and changing a value in `data.json` they ask you to, you do yourself.
-
-    If you were handed a Thing to work on, you are its agent: do the work here yourself, start no other agent for it, and report back briefly.
+    \(work)
 
     **`AGENTS.md`** is the Thing's brief, and every Thing has one. Read it before anything else. It says what the Thing is for, what the person asked for and decided, the shape of `data.json`, and what the next agent would otherwise get wrong, in a page or less. Bring it up to date before you finish, saying what is true now and not what changed, and write one for a Thing that has none. No key or password goes in it.
 
