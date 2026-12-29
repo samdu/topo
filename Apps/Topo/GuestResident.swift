@@ -689,7 +689,8 @@ extension GuestResident {
             (#"ops_eyJ[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
             (#"AKIA[0-9A-Z]{16}"#, "AKIA[redacted]"),
             (#"xox[abprs]-[A-Za-z0-9\-]+"#, "xox-[redacted]"),
-            (starts + #"ops_[A-Za-z0-9_\-.=]{20,}"#, "ops_[redacted]"),
+            // All in lower case it is a name (`ops_total`): a token is base64.
+            (starts + #"ops_(?![a-z_]+(?![A-Za-z0-9]))[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
             (starts + #"sk-[A-Za-z0-9_\-]{20,}"#, "sk-[redacted]"),
             (#"(?i)(x-api-key[\\'"]*\s*[:=]\s*[\\'"]*)[^\s\\'"]+"#, "$1[redacted]"),
             // One cut short has no end line.
