@@ -104,11 +104,6 @@ final class ThingsDesk {
     var shares: [String: Double] {
         didSet { defaults.set(shares, forKey: Self.sharesKey) }
     }
-    /// The chat's share where the two are split as `plan` has them, or nil for the crease or the
-    /// middle. A device part folded has them meet at its crease, and open again as they were.
-    func share(for plan: ThingsPlan, folded: Bool) -> CGFloat? {
-        folded ? nil : shares[plan.key].map { CGFloat($0) }
-    }
     /// The chat's field has the keyboard, as its composer says.
     var chatIsWritten = false
     /// Where only one fits, a closed phone: the Things rather than the chat. A launch is the chat.
