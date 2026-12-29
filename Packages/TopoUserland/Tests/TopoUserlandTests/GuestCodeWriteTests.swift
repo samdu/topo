@@ -70,11 +70,11 @@ final class GuestCodeWriteTests: XCTestCase {
         try await runCodeshare("codeshare-swp")
     }
 
-    /// The same with each writer following its store with DC CVAU, DSB, IC IVAU, DSB and ISB, as
-    /// ARM asks of code that writes code: its IC IVAU drops the page's blocks under the lock they
-    /// are compiled under, so one a runner was compiling as the store landed is dropped too
-    /// (`patches/ish/0013-ic-ivau-under-lock.patch`). Of the three, the only one whose mismatch
-    /// breaks hardware's own rule.
+    /// The same with each writer storing through a second mapping of the page, whose stores the
+    /// code mark never sees, and following each store with DC CVAU, DSB, IC IVAU, DSB and ISB, as
+    /// ARM asks of code that writes code. The IC IVAU alone drops the page's blocks, under the lock
+    /// they are compiled under, so one a runner was compiling as the store landed is dropped too
+    /// (`patches/ish/0013-ic-ivau-under-lock.patch`).
     func testAStoreFollowedByICIVAUIsWhatTheWriterRunsNext() async throws {
         try await runCodeshare("codeshare-ivau")
     }
@@ -92,7 +92,8 @@ final class GuestCodeWriteTests: XCTestCase {
         let point = "/opt/\(name)-\(UUID().uuidString.prefix(8))"
         try Guest.shared.mount(dir, at: point)
 
-        let exit = try await Guest.shared.run("\(point)/\(name)")
+        // From its own directory: `codeshare-ivau` keeps its code in a file there.
+        let exit = try await Guest.shared.run("/bin/sh", ["-c", "cd \(point) && exec ./\(name)"])
         XCTAssertEqual(exit.output, "rounds=20000 writers=4 runners=4 lanes=0,0,0,0 mismatches=0\n", exit.errors,
                        file: file, line: line)
         XCTAssertEqual(exit.status, 0, file: file, line: line)
