@@ -2121,8 +2121,11 @@ final class Harness {
             guard self.login == login else { return }
             clearPassFailure()
         } catch TurnRunnerError.displaced {
-            // Another device took the lease as the reply was ready; it answers.
+            // Another device took the lease as the reply was ready; it answers. The refusal is
+            // iCloud's answer to this pass, so a line saying the last one failed is no longer true.
+            guard self.login == login else { return }
             dropWriting()
+            clearPassFailure()
         } catch is CancellationError {
             return
         } catch {
