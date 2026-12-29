@@ -29,11 +29,11 @@ protocol TurnJudge: AnyObject, Sendable {
 ///
 /// Four things differ from Daphne's, each because Topo's surroundings do:
 ///
-/// - **Core ML.** Daphne runs pipecat's int8 ONNX export through ONNX Runtime; the phone runs the
-///   FP16 package as Core ML on the CPU and the Neural Engine (`.cpuAndNeuralEngine`: the model
-///   runs behind the lock, and iOS ends a background process that submits GPU work). The package
-///   is compiled on the phone the first time it is loaded and the compiled model kept in Caches
-///   (`compiled(_:in:)`), keyed by the package's bytes, so a new package compiles afresh and a
+/// - **Compiled on the phone.** Both run the same FP16 package on the CPU and the Neural Engine
+///   (`.cpuAndNeuralEngine`: the model runs behind the lock, and iOS ends a background process
+///   that submits GPU work). Xcode compiles Daphne's into her app; Topo's is a download (below),
+///   so it is compiled on the phone the first time it is loaded and the compiled model kept in
+///   Caches (`compiled(_:in:)`), keyed by the package's bytes, so a new package compiles afresh and a
 ///   purged cache only costs a compile. A kept compile is loaded only once its own bytes match
 ///   the digest written beside it after the compile: Core ML crashes, past any `catch`, on a
 ///   compile missing or damaged in part, so one the system half-purged is compiled again instead.
