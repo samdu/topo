@@ -55,6 +55,8 @@ public enum ThingsSkill {
 
     An address that takes a key names it with `key`: the app asks the person for it the first time, keeps it in their iCloud Keychain and adds it to requests to that address alone. Never ask for a key in the chat, never write one in a file, and never put one in a page: you cannot read it and do not need to.
 
+    When the key is in the person's 1Password, have the app take it from there and not from them: add `"item": "op://VAULT/ITEM/FIELD"` to `key`, beside its `name` and `header`. `topo secret list` finds the item, and `topo secret show ITEM VAULT` ends each field's line with that reference; do not `topo secret get` it, since you do not need its value. The person is asked once whether this Thing may use it, and the app reads it as the page asks. Look there first whenever 1Password is connected, and leave `item` out only when it is not or has no such key.
+
     **A live page:** `"url": "https://…"` in `thing.json`, and no `index.html`. It is that address itself, kept beside the chat, and needs whatever network it needs. Use it when what they want already exists as a page, a dashboard on their own network included; it stays on that host, and it is not signed in between launches.
 
     Make it look like it belongs: system font, `color-scheme: light dark`, a viewport meta tag, targets at least 44 points tall, text at least 16 px in fields, no title of its own since the bar has it, and layouts that work from 320 to 700 points wide.

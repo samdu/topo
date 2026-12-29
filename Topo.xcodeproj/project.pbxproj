@@ -56,6 +56,7 @@
 		0CB9C6F0BF69A4125ADF0F51 /* Memory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41AECABE45D12B711410A2ED /* Memory.swift */; };
 		0CFB47440669A422BE4D1FD1 /* earcon_sent.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 512351EDA0497FF32B13C74E /* earcon_sent.mp3 */; };
 		0D0A5BDC2F2B2F1BD734492C /* licence-bsd-2-clause-daily.txt in Resources */ = {isa = PBXBuildFile; fileRef = 654B51AFE386B93FAE966734 /* licence-bsd-2-clause-daily.txt */; };
+		0D3BF71895EFFEF12C51DD3A /* ThingSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58A234197796EE7083C86B75 /* ThingSecrets.swift */; };
 		0DCFC3F004EB0451F4574F2B /* URLFetch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DD43E6FD01B492DF26F56CA /* URLFetch.swift */; };
 		0ECA84ECF98B4AF429B6B600 /* ScreenWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 996EA9E8F3A45CAAB86EE482 /* ScreenWatch.swift */; };
 		0F18DAF1CCB4AF3DD9F0532E /* DownloadWatchdog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE401C13B7D8F3D497875DFC /* DownloadWatchdog.swift */; };
@@ -303,6 +304,7 @@
 		51CD906D875E7BCC4AFF3C53 /* bloop_act.wav in Resources */ = {isa = PBXBuildFile; fileRef = 9022C77BA5D9021AB8DE508A /* bloop_act.wav */; };
 		52021D1826882776ED14DBA7 /* TrackerFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA0F84CF5DA417C5BF19EB29 /* TrackerFetcher.swift */; };
 		522009A0F2242A782A610600 /* Composer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A383104A833CDB1DFF33D305 /* Composer.swift */; };
+		5223A8B284E7785943E65300 /* ThingSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58A234197796EE7083C86B75 /* ThingSecrets.swift */; };
 		525CF069E985418F523B38D8 /* GuestProcessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADD47684E7A549D7237FC46F /* GuestProcessTests.swift */; };
 		5266073D3EDF719493DE1B17 /* LookDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B5ACB9C8CE65EA4689A78C9 /* LookDocument.swift */; };
 		52E7F94C1E26D5AD0B6CA111 /* ShareIntake.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40819CF6083939579F503702 /* ShareIntake.swift */; };
@@ -724,6 +726,7 @@
 		C6533550A01BE60476257107 /* MascotGeometryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1EB8233D6C5D8507C7D34F2 /* MascotGeometryTests.swift */; };
 		C66ECBF53D8F849FA6442A18 /* PerfRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9821C547C8C88D0A2C6D265A /* PerfRun.swift */; };
 		C692650BD02929FBC5ED0563 /* Speakable.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF519B4570159A5CED371583 /* Speakable.swift */; };
+		C77808A7A6BEFC2F98AACAAB /* ThingSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58A234197796EE7083C86B75 /* ThingSecrets.swift */; };
 		C7A5E80BD0AE7624BF0ADF0C /* RecordRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96CB2E5CB9CB248FD7D8ABC9 /* RecordRouteTests.swift */; };
 		C7B7F92C7AAC8A7B931060AF /* GuestVaultMountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 055408BFEC002888603D7515 /* GuestVaultMountTests.swift */; };
 		C8541D133A3FFF3D9B476D06 /* WidgetTaps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97C54B7B9BC536CF0E22E7A6 /* WidgetTaps.swift */; };
@@ -1245,6 +1248,7 @@
 		5802016304EA9EA5BD32F0CC /* bloop_return.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = bloop_return.wav; sourceTree = "<group>"; };
 		588781B8314DD6D53044210F /* accessoryInline.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = accessoryInline.json; sourceTree = "<group>"; };
 		588D7D72475FA079919F45A1 /* PresentationInsetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationInsetTests.swift; sourceTree = "<group>"; };
+		58A234197796EE7083C86B75 /* ThingSecrets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThingSecrets.swift; sourceTree = "<group>"; };
 		58F7E9A81BD1A92E931F7BEF /* ActivityDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityDocumentTests.swift; sourceTree = "<group>"; };
 		594F7C6A041FCD7F623CEA79 /* TopoBroadcast.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = TopoBroadcast.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		5990B1776EC4BC101510B22E /* TopoAuth */ = {isa = PBXFileReference; lastKnownFileType = folder; name = TopoAuth; path = Packages/TopoAuth; sourceTree = SOURCE_ROOT; };
@@ -2112,6 +2116,7 @@
 				F79E4CA919927FD2A82A9A71 /* ThingPage.swift */,
 				012C214B147EDCBC150235C7 /* Things.swift */,
 				F8B64307DD629602E6D2C9D6 /* ThingsBeside.swift */,
+				58A234197796EE7083C86B75 /* ThingSecrets.swift */,
 				7A7D0E8F4EFAD907F9B00E30 /* ThingsView.swift */,
 				2093D9815FF009868258903B /* TopoBadge.swift */,
 				00266AD0F77CC8178D3BABA9 /* TranscriptStore.swift */,
@@ -3507,6 +3512,7 @@
 				844DEE37D51D2221E485206C /* ThingDetails.swift in Sources */,
 				E2BA099BF96493D030D468F0 /* ThingFetch.swift in Sources */,
 				02200459519B5A8CE68A818B /* ThingPage.swift in Sources */,
+				C77808A7A6BEFC2F98AACAAB /* ThingSecrets.swift in Sources */,
 				5E1FDFB368FFC628D4620D51 /* Things.swift in Sources */,
 				7626448D17653CA679D2CD4F /* ThingsBeside.swift in Sources */,
 				97A121B37BED32E20BED7217 /* ThingsView.swift in Sources */,
@@ -3761,6 +3767,7 @@
 				572EAF4AB72AD7FFADA633D0 /* ThingDetails.swift in Sources */,
 				5CF6232EC4AA46D40DAA0DDB /* ThingFetch.swift in Sources */,
 				14CF88F8DE7E406CF19E4AAC /* ThingPage.swift in Sources */,
+				5223A8B284E7785943E65300 /* ThingSecrets.swift in Sources */,
 				3F6E722F1D7682B38038412E /* Things.swift in Sources */,
 				28F057F565604DA056C22526 /* ThingsBeside.swift in Sources */,
 				EC002705528BFB2CD2DDE1D5 /* ThingsView.swift in Sources */,
@@ -4154,6 +4161,7 @@
 				CAB8049546F8573C7289AC47 /* ThingDetails.swift in Sources */,
 				291363C50AFB3E0D3D00B07A /* ThingFetch.swift in Sources */,
 				06B498C70ACA7963E0D679A5 /* ThingPage.swift in Sources */,
+				0D3BF71895EFFEF12C51DD3A /* ThingSecrets.swift in Sources */,
 				B6534457EDC32BC12BC30502 /* ThingTool.swift in Sources */,
 				DD9DCFA8CC95BD9F1F8059A6 /* Things.swift in Sources */,
 				FB8DD71D64C23ECAC279381A /* ThingsBeside.swift in Sources */,

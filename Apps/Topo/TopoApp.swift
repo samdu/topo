@@ -87,6 +87,12 @@ struct TopoApp: App {
         memory.agents = ThingAgents(home: GuestResident.homeDirectory, secrets: { [store = connections.store] in
             await GuestResident.shared.secrets(connections: store)
         })
+        let secrets = SecretTool(store: connections.store, onePassword: GuestOnePassword(installBound: GuestOnePassword.toolBound),
+                                 leftBehind: connections.leftBehind, requests: connections.secrets)
+        Task { [store = connections.store, leftBehind = connections.leftBehind] in
+            await ThingSecrets.shared.use(token: { leftBehind.words == nil ? (try? store.load(.onePassword))?.token : nil },
+                                          read: { await secrets.run(["get", $0]) })
+        }
         let broker = PermissionBroker()
         let eventKit = EventKitStore()
         let location = LocationPermission()
@@ -107,8 +113,7 @@ struct TopoApp: App {
             notify,
             ContactsTool(directory: ContactStoreDirectory(), authorizer: ContactsAuthorizer(), broker: broker),
             GitHubTool(store: connections.store, leftBehind: connections.leftBehind),
-            SecretTool(store: connections.store, onePassword: GuestOnePassword(installBound: GuestOnePassword.toolBound), leftBehind: connections.leftBehind,
-                       requests: connections.secrets),
+            secrets,
             LocationTool(locator: CoreLocationLocator(permission: location), authorizer: LocationAuthorizer(permission: location),
                          broker: broker, places: { memory.places }),
             MapsTool.standard(permission: location, broker: broker),

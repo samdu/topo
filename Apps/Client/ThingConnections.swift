@@ -25,7 +25,7 @@ final class ThingQuestion: Identifiable {
         if answered { one.resume(returning: nil) } else { waiting.append(one) }
     }
 
-    /// Keeps the key for this Thing at this address, then answers with it.
+    /// Keeps the key for this Thing at this address, or the reference of one in 1Password, then answers with it.
     func give(_ key: String) throws {
         guard !answered else { return }
         try keys.set(key, of: slug, for: reach.address)
@@ -53,35 +53,47 @@ struct ThingKeySheet: View {
             Form {
                 Section("Sent only to") { Text(question.reach.address.text).accessibilityIdentifier("thing-key-address") }
                 Section {
-                    SecureField(question.reach.key?.name ?? "Key", text: $key)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("thing-key")
+                    if let item {
+                        LabeledContent("Vault", value: item[0])
+                        LabeledContent("Item", value: item[1])
+                        LabeledContent("Field", value: item[2...].joined(separator: " › "))
+                    } else {
+                        SecureField(question.reach.key?.name ?? "Key", text: $key)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("thing-key")
+                    }
                 } header: {
-                    Text("Use your \(question.reach.key?.name ?? "key") for \(question.title)?").textCase(nil)
+                    Text(item == nil ? "Use your \(question.reach.key?.name ?? "key") for \(question.title)?"
+                         : "Use this from 1Password for \(question.title)?").textCase(nil)
                 } footer: {
-                    Text(trouble ?? "It is kept in your iCloud Keychain, and Topo can't read it.")
+                    Text(trouble ?? (item == nil ? "It is kept in your iCloud Keychain, and Topo can't read it."
+                                     : "It is read from 1Password when \(question.title) needs it, and not kept. You are asked this once."))
                 }
             }
             .navigationTitle("Key needed")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Not now") { question.answer(nil) } }
-                ToolbarItem(placement: .confirmationAction) { Button("Use it", action: give).disabled(trimmed.isEmpty) }
+                ToolbarItem(placement: .confirmationAction) { Button(item == nil ? "Use it" : "Allow", action: give).disabled(item == nil && trimmed.isEmpty)
+                        .accessibilityIdentifier("thing-key-give") }
             }
         }
         .presentationDetents([.medium, .large])
         .onDisappear { question.answer(nil) }
     }
 
+    /// The parts of where 1Password has it: its vault, its item, and a field or a section and a field.
+    private var item: [String]? { question.reach.key?.item?.dropFirst(5).split(separator: "/").map(String.init) }
+
     /// On one line, as a header is: a paste may have wrapped it.
     private var trimmed: String { key.components(separatedBy: .controlCharacters.union(.newlines)).joined().trimmingCharacters(in: .whitespaces) }
 
     private func give() {
         do {
-            try question.give(trimmed)
+            try question.give(question.reach.key?.item ?? trimmed)
         } catch {
-            trouble = "It could not be kept in the keychain, so it was not used."
+            trouble = "Your answer could not be kept in the keychain, so the key was not used."
         }
     }
 }
@@ -103,9 +115,9 @@ struct ThingConnections: View {
                     Text(reach.address.text).font(.footnote).foregroundStyle(.secondary)
                     if let key = reach.key {
                         if held.contains(reach.address) {
-                            Button("Remove your \(key.name)", role: .destructive) { remove(reach.address) }.font(.footnote)
+                            Button(key.item == nil ? "Remove your \(key.name)" : "Stop using your \(key.name) from 1Password", role: .destructive) { remove(reach.address) }.font(.footnote)
                         } else if trouble == nil {
-                            Text("Asks for your \(key.name)").font(.footnote).foregroundStyle(.secondary)
+                            Text(key.item == nil ? "Asks for your \(key.name)" : "Asks to use your \(key.name) from 1Password").font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -120,7 +132,7 @@ struct ThingConnections: View {
 
     private func read() {
         do {
-            held = try Set(thing.reaches.filter { $0.key != nil }.map(\.address).filter { try keys.key(of: thing.slug, for: $0) != nil })
+            held = try Set(thing.reaches.filter { try $0.key != nil && keys.has($0, of: thing.slug) }.map(\.address))
         } catch {
             trouble = "The keys could not be read from the keychain."
         }

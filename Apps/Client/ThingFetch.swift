@@ -8,6 +8,8 @@ import TopoIdentity
 /// The keys the person has given their Things, each for one Thing at one address and an item of its
 /// own in iCloud Keychain, in the group the connections' tokens sync in, so two devices that write at
 /// once write different items. None is ever in the memory, handed to a page or answered by a tool.
+/// For a key in the person's 1Password what is kept is its reference, which says they allowed that
+/// one there, and `ThingSecrets` reads the key.
 struct ThingKeys: Sendable {
     var read: @Sendable (_ account: String) throws -> Data?
     var write: @Sendable (_ account: String, Data) throws -> Void
@@ -34,7 +36,7 @@ struct ThingKeys: Sendable {
                                           kSecMatchLimit: kSecMatchLimitAll, kSecReturnData: true] as CFDictionary, &found)
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess, let items = found as? [Data] else { throw ControlSecrets.Failure(status: status) }
-        return items.map { String(decoding: $0, as: UTF8.self) }
+        return items.map { String(decoding: $0, as: UTF8.self) }.filter { !ThingReach.Key.isItem($0) }
     }
 
     /// Takes the ones on this device alone, a build's with no sync group. A synced one is every
@@ -49,6 +51,17 @@ struct ThingKeys: Sendable {
 
     func key(of slug: String, for address: ThingAddress) throws -> String? {
         try read(Self.account(slug, address)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Whether the person has given `reach` its key, or allowed the one it names in 1Password.
+    func has(_ reach: ThingReach, of slug: String) throws -> Bool { try kept(for: reach, of: slug) != nil }
+
+    /// The key kept for `reach`, or for one in 1Password its reference once that is allowed. One
+    /// kept for what the Thing named before is neither.
+    func kept(for reach: ThingReach, of slug: String) throws -> String? {
+        guard let kept = try key(of: slug, for: reach.address) else { return nil }
+        if let item = reach.key?.item { return kept == item ? kept : nil }
+        return ThingReach.Key.isItem(kept) ? nil : kept
     }
 
     func set(_ key: String?, of slug: String, for address: ThingAddress) throws {
@@ -111,10 +124,11 @@ struct ThingFetch: Sendable {
     private static let hops = 5
 
     var keys = ThingKeys.keychain
+    var secrets = ThingSecrets.shared
     var configuration: @Sendable () -> URLSessionConfiguration = { .ephemeral }
 
     /// `ask` is asked for the key of an address that takes one and has none yet, and answers with it
-    /// or with nil. `thing` is read at each hop, so an address taken out of it is no longer reached.
+    /// or with nil; for one in 1Password it is asked whether that may be used, and answers with its reference. `thing` is read at each hop, so an address taken out of it is no longer reached.
     @MainActor
     func answer(_ asked: ThingAsk, for thing: @MainActor () -> Thing, ask: @MainActor (ThingReach) async -> String?) async throws -> ThingAnswer {
         var asked = asked
@@ -132,15 +146,22 @@ struct ThingFetch: Sendable {
             for (name, value) in asked.headers { request.setValue(value, forHTTPHeaderField: name) }
             if let key = reach.key {
                 let kept: String?
-                do { kept = try keys.key(of: slug, for: address) } catch { throw ThingRefusal(words: "the key for \(address.host) could not be read") }
-                let given: String?
-                if let kept { given = kept } else { given = await ask(reach) }
-                guard let given else { throw ThingRefusal(words: "no key has been given for \(address.host)") }
+                do { kept = try keys.kept(for: reach, of: slug) } catch { throw ThingRefusal(words: "the key for \(address.host) could not be read") }
+                var given: String
+                if let kept {
+                    given = kept
+                } else if let answer = await ask(reach) {
+                    given = answer
+                } else {
+                    throw ThingRefusal(words: "no key has been given for \(address.host)")
+                }
+                if let item = key.item { given = try await secrets.value(of: item) }
                 // Asked after the wait: the Thing may name something else by now.
                 guard thing().slug == slug, thing().reaches.contains(reach) else { throw ThingRefusal(words: "this Thing has changed") }
                 request.setValue(key.prefix + given, forHTTPHeaderField: key.header)
             }
             let (answer, next) = try await send(request, on: session)
+            if answer.status == 401, let item = reach.key?.item { await secrets.forget(item) }
             guard let next else { return answer }
             if answer.status == 303 || (answer.status < 303 && asked.method == "POST") {
                 (asked.method, asked.body) = (asked.method == "HEAD" ? "HEAD" : "GET", nil)
