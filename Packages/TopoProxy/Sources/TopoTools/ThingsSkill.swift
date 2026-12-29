@@ -47,6 +47,8 @@ public enum ThingsSkill {
 
     Make it look like it belongs: system font, `color-scheme: light dark`, a viewport meta tag, targets at least 44 points tall, text at least 16 px in fields, no title of its own since the bar has it, and layouts that work from 320 to 700 points wide.
 
+    **Look at it as you build.** `topo thing draw NAME` draws the whole page, with nothing left to scroll, at a narrow phone's width, the width it has on this screen and an iPad's, without the person seeing it, and prints a picture for each piece and what runs past the edge or is cut short. Read every picture, mend what looks wrong, and draw it again; do it in both `--appearance light` and `dark` before you say it is done. It is the real page asking its real addresses, but saves nothing. When the person asks about what is in front of them, `topo thing look NAME` pictures the page they have open as it stands, scrolled-away parts included. Both need Topo to be on the screen.
+
     When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. For a change to one they already have, `topo thing list` says whether anything is wrong with it, and an open page is loaded again when its files change, so nothing need be put in front of them.
 
     To take one away, delete its folder, when the person has asked for that.

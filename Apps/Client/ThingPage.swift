@@ -77,6 +77,7 @@ private struct ThingWeb: UIViewRepresentable {
         web.isInspectable = true
         #endif
         host.web = web
+        ThingHost.opened[thing.slug] = ThingHost.Opened(host: host)
         return web
     }
 
@@ -93,6 +94,7 @@ private struct ThingWeb: UIViewRepresentable {
 
     static func dismantleUIView(_ web: WKWebView, coordinator: ThingHost) {
         web.stopLoading()
+        if ThingHost.opened[coordinator.thing.slug]?.host === coordinator { ThingHost.opened[coordinator.thing.slug] = nil }
         coordinator.end()
         web.configuration.userContentController.removeAllScriptMessageHandlers()
     }
@@ -217,6 +219,15 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
       });
     })();
     """
+
+    struct Opened { weak var host: ThingHost? }
+    /// The pages in the person's view of the Things, for a picture of one (`ThingCamera`).
+    static var opened: [String: Opened] = [:]
+    var isPictured = false
+    /// Drawn for the mind and not opened by the person, who is asked nothing.
+    var isDrawing = false
+    /// Loaded, with nothing it asked for still out.
+    var isReady: Bool { shown && fetches.isEmpty && reading.isEmpty }
 
     private(set) var thing: Thing
     weak var web: WKWebView?
@@ -506,6 +517,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// 1Password is looked up first, so what they are asked has its names and is there to be read.
     private func key(for reach: ThingReach, of thing: Thing) async throws -> String? {
         guard !Task.isCancelled, !declined.contains(reach.address) else { return nil }
+        guard !isDrawing else { throw ThingRefusal(words: "the person has not given or allowed the key for \(reach.address.host) yet; they are asked when they open this Thing") }
         var names: ThingSecrets.Named?
         if let item = reach.key?.item {
             names = try await fetch.secrets.names(of: item)
