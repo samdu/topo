@@ -59,7 +59,7 @@ enum ThingsPlan: Equatable {
     /// The two frames in `bounds`. `fold` is the crease, in the same space. With no `share` the two
     /// meet at the crease when it runs the way they are split, and at the middle otherwise; a
     /// `share` is the chat's part of the way they are split, and neither is given less than
-    /// `leastHalf`. Under a keyboard an upright Duo has not the room for both to have that: the chat
+    /// `leastHalf` where there is that for each. Under a keyboard an upright Duo has not the room for both to have that: the chat
     /// keeps it while it is what is being written in (`writing`), and otherwise the two meet as with
     /// no `share`, which leaves a Thing with the keyboard the most of what is left.
     func frames(in bounds: CGRect, fold: CGRect? = nil, chatFirst: Bool = true, share: CGFloat? = nil, writing: Bool = false) -> (things: CGRect, chat: CGRect) {
@@ -181,8 +181,9 @@ struct ThingsBeside<Chat: View>: View {
                 .modifier(ThingsShown(shown: plan != .things))
             if plan.showsBoth {
                 ThingsDivider(plan: plan, bounds: CGRect(origin: .zero, size: proxy.size), fold: fold, folded: folded, desk: desk)
-                    // Turned under a finger, it is another line and the drag is over.
-                    .id(plan.key)
+                    // Turned under a finger, it is another line and the drag is over: an iPad has them
+                    // side by side both ways up.
+                    .id("\(plan.key) \(screen.width > screen.height)")
             }
         }
         .coordinateSpace(.named(ThingsDivider.space))
