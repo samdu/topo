@@ -56,7 +56,7 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     /// and not on its text, so what is kept is JSON still; a line that is not, the last of an
     /// agent cut off, is left out. A secret `hide` does not know that a command printed some
     /// other way stays.
-    public static func withoutSecrets(_ transcript: Data, hide: (String) -> String) -> Data {
+    public static func withoutSecrets(_ transcript: Data, hide: @escaping (String) -> String) -> Data {
         var cleaning = Cleaning(hide: hide)
         var kept = Data()
         for line in transcript.split(separator: UInt8(ascii: "\n")) {
@@ -71,7 +71,7 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     }
 
     /// The agent with `hide` over what is said about it; nil when that no longer names its Thing.
-    public func withoutSecrets(hide: (String) -> String) -> ThingAgent? {
+    public func withoutSecrets(hide: @escaping (String) -> String) -> ThingAgent? {
         guard let read = (try? JSONSerialization.jsonObject(with: Data(about.utf8))) as? [String: Any] else { return nil }
         var cleaning = Cleaning(hide: hide)
         guard let data = try? JSONSerialization.data(withJSONObject: cleaning.entry(read), options: [.withoutEscapingSlashes, .sortedKeys]) else { return nil }
