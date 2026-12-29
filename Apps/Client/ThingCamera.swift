@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TopoCore
 import WebKit
 
 /// A Thing's page as pictures the mind can Read: the whole of it with nothing left to scroll, cut
