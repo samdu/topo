@@ -275,7 +275,10 @@ struct ChatControls {
     var openDiagnostics: () -> Void
 
     @ToolbarContentBuilder var items: some ToolbarContent {
+        // Each on its own piece of glass, as in the chat's bar.
+        ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItem(placement: .topBarTrailing) { ChatBar.Mute(readsAloud: readsAloud, setReadsAloud: setReadsAloud) }.inSideStrip()
+        ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItem(placement: .topBarTrailing) { ChatBar.ModelButton(chosen: model, open: modelsOpen, setOpen: setModelsOpen) }.inSideStrip()
         ToolbarItem(placement: .topBarTrailing) { TopoBadge(openSettings: openSettings, openDiagnostics: openDiagnostics) }
             .sharedBackgroundVisibility(.hidden).inSideStrip()
