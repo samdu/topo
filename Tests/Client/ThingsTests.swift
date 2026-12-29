@@ -727,6 +727,22 @@ final class ThingsTests: XCTestCase {
             }
         }
         XCTAssertNil(ThingsPlan.beside.share(at: 470, in: bounds, fold: crease), "let go near the crease, it is on it")
+        // A crease too near one end leaves neither half under its least, at rest or let go beside it.
+        for (near, chatFirst) in [(CGRect(x: 310, y: 0, width: 20, height: 700), true), (CGRect(x: 310, y: 0, width: 20, height: 700), false),
+                                  (CGRect(x: 610, y: 0, width: 20, height: 700), true), (CGRect(x: 610, y: 0, width: 20, height: 700), false)] {
+            let place = ThingsPlan.beside.boundary(in: bounds, fold: near, chatFirst: chatFirst)
+            let share = ThingsPlan.beside.share(at: place + 5, in: bounds, fold: near, chatFirst: chatFirst)
+            XCTAssertNil(share)
+            let (things, chat) = ThingsPlan.beside.frames(in: bounds, fold: near, chatFirst: chatFirst, share: share)
+            XCTAssertEqual(min(things.width, chat.width), 320, accuracy: 0.01)
+            XCTAssertEqual(things.width + chat.width, 900, accuracy: 0.01)
+        }
+        // VoiceOver's steps: wider, narrower, and stopping at each end.
+        let half = try XCTUnwrap(ThingsPlan.beside.share(0.5, steppedBy: 0.1, in: bounds))
+        XCTAssertEqual(half, 0.6, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(ThingsPlan.beside.share(0.5, steppedBy: -0.1, in: bounds)), 0.4, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(ThingsPlan.beside.share(half, steppedBy: 0.1, in: bounds)), 580.0 / 900, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(ThingsPlan.beside.share(0.4, steppedBy: -0.1, in: bounds)), 320.0 / 900, accuracy: 0.001)
         let below = ThingsPlan.stacked.frames(in: bounds, share: try XCTUnwrap(ThingsPlan.stacked.share(at: 322, in: bounds)))
         XCTAssertEqual(below.chat.minY, 322, accuracy: 0.01)
         let short = CGRect(x: 0, y: 0, width: 669, height: 500)

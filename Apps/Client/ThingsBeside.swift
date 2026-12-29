@@ -69,6 +69,10 @@ enum ThingsPlan: Equatable {
         } else if let share, let chat = held(share, of: end - start) {
             before = first ? start + chat : end - chat
             after = before
+        } else if hasRoom(in: bounds) {
+            // A crease nearer one end than the least is not where they meet.
+            if before - start < Self.leastHalf { (before, after) = (start + Self.leastHalf, start + Self.leastHalf) }
+            if end - after < Self.leastHalf { (before, after) = (end - Self.leastHalf, end - Self.leastHalf) }
         }
         let halves = self == .beside
             ? (CGRect(x: start, y: bounds.minY, width: before - start, height: bounds.height),
@@ -97,6 +101,12 @@ enum ThingsPlan: Equatable {
         guard showsBoth, end > start, abs(place - boundary(in: bounds, fold: fold)) > Self.snap else { return nil }
         let chat = self == .beside && chatFirst ? place - start : end - place
         return held(chat / (end - start), of: end - start).map { $0 / (end - start) }
+    }
+
+    /// The chat's share a step wider or narrower than `share`, for VoiceOver's adjustment.
+    func share(_ share: CGFloat, steppedBy step: CGFloat, in bounds: CGRect) -> CGFloat? {
+        let (start, end) = extent(of: bounds)
+        return held(share + step, of: end - start).map { $0 / (end - start) }
     }
 
     private func extent(of bounds: CGRect) -> (CGFloat, CGFloat) {
@@ -272,7 +282,7 @@ private struct ThingsDivider: View {
     }
 
     private func step(_ by: CGFloat) {
-        desk.shares[plan.key] = Double(chat + by)
+        desk.shares[plan.key] = plan.share(chat, steppedBy: by, in: bounds).map { Double($0) }
     }
 }
 
