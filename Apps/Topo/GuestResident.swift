@@ -485,6 +485,7 @@ extension GuestResident {
         do {
             var held = try ConnectionService.allCases.compactMap { try connections.load($0)?.token }
             held += try ThingKeys.held()
+            held += await ThingSecrets.shared.held
             if let tools { held.append(await tools.token) }
             return held + Self.developerEnvironment.values
         } catch {
