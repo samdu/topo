@@ -1,4 +1,5 @@
 import TopoCore
+import TopoTools
 import WebKit
 import XCTest
 
