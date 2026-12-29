@@ -29,7 +29,7 @@ struct ThingKeys: Sendable {
     /// device's and stays, as a connection's token does.
     static func clearHere() throws {
         let status = SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: service(.current)] as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainItem.Error(status: status) }
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw ControlSecrets.Failure(status: status) }
     }
 
     /// A slug holds no space, so no two pairs share a name.
