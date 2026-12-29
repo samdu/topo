@@ -2,6 +2,7 @@
 import Foundation
 import Security
 import TopoAuth
+import TopoCore
 import TopoIdentity
 
 /// The keys the person has given their Things, each for one Thing at one address and an item of its
