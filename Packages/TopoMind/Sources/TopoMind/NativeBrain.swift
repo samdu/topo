@@ -575,6 +575,12 @@ public actor NativeBrain: Brain {
         return true
     }
 
+    /// Whether an agent is at work in the resident, or what it says of one is still to come, by the
+    /// lines read so far.
+    var isWorking: Bool {
+        resident.map { !$0.stalled && !$0.process.hasExited && $0.own.isWorking(at: .now) } ?? false
+    }
+
     /// The resident process's pid, for the hub's diagnostics and the suites.
     public var pid: Int32? { resident.flatMap { $0.process.hasExited ? nil : $0.process.pid } }
 
@@ -665,7 +671,7 @@ public actor NativeBrain: Brain {
         var extra = asked
         await hearBetweenTurns()
         try current(epoch)
-        if let resident, !resident.stalled, !resident.process.hasExited, resident.own.isWorking(at: .now) { return resident.process }
+        if let resident, isWorking { return resident.process }
         if let resident, !resident.stalled, !resident.process.hasExited, resident.model == model,
            resident.extra == extra { return resident.process }
         // What a start costs, a model's change among them: the old process ended, and a new one

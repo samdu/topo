@@ -118,11 +118,13 @@ import TopoTurn
         changed.withLock { $0 = true }
         try await ask("two")
         #expect(rig.launches.count == 1, "the agent was ended with its process")
+        #expect(await brain.isWorking)
         try Data().write(to: rig.log.appending(path: "agent-done"))
         #expect(await eventually { await brain.unasked() != nil })
         try await ask("three")
         #expect(rig.launches.count == 2)
         #expect(await brain.unasked()?.text == "Your tracker is ready.")
+        #expect(!(await brain.isWorking))
         await brain.shutdown()
     }
 
