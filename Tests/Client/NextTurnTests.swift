@@ -156,6 +156,23 @@ final class NextTurnTests: XCTestCase {
         XCTAssertTrue(turns.isEmpty, "a turn nobody sent reached the log")
     }
 
+    /// The way back reads the log first. One who has gone to the Things by the time it answers has
+    /// the words back and no keyboard over them.
+    func testWordsTakenBackBringNoKeyboardOverTheThings() async throws {
+        for shown in [true, false] {
+            let offline = harness(InMemoryRecordDatabase(), defaults: makeDefaults(), transport: ScriptedTransport(), ensureZone: { throw Unexpected() })
+            let row = NextTurn()
+            row.text = "water the plants"
+            row.send(via: offline)
+            await offline.retry()
+            row.isShown = shown
+            let taken = await row.withdraw(via: offline)
+            XCTAssertNotNil(taken)
+            XCTAssertEqual(row.typing, shown)
+            XCTAssertEqual(row.text, "water the plants")
+        }
+    }
+
     /// A relaunch whose read finds the turn already in the log — the acknowledgement was lost,
     /// not the write. Those words are said: they belong to the transcript, and a row that drew
     /// them would offer to say them a second time.

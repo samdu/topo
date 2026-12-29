@@ -23,6 +23,8 @@ final class NextTurn {
     /// The keyboard is up, so the row has it. The control on the glass raises it and the keyboard
     /// going down by itself lowers it, so it is written from both ends.
     var typing = false
+    /// The chat is on the screen, and not behind the Things: nothing brings its keyboard up while it is not.
+    var isShown = true
     /// The nonce of the turn the row's words were said under, while they are on their way. Nil
     /// when nothing in the row has been said.
     private(set) var sent: String?
@@ -194,7 +196,8 @@ final class NextTurn {
         guard await harness.withdraw(nonce, while: { self.sent == nonce }) else { return nil }
         if sent == nonce {
             sent = nil
-            typing = true
+            // The log was read first, and they may have gone to the Things meanwhile.
+            typing = isShown
         }
         return nonce
     }

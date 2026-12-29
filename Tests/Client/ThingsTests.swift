@@ -759,6 +759,20 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(typing.chat, CGRect(x: 0, y: 180, width: 669, height: 320), "under a keyboard the chat keeps its least, over the crease")
         XCTAssertEqual(typing.things.maxY, 180)
         XCTAssertEqual(ThingsPlan.stacked.frames(in: short, fold: crossing).things.maxY, 440, "a Thing being written in keeps all to the crease")
+        // A split kept from before the keyboard changes neither.
+        XCTAssertEqual(ThingsPlan.stacked.frames(in: short, fold: crossing, share: 0.4, writing: true).chat, typing.chat)
+        XCTAssertEqual(ThingsPlan.stacked.frames(in: short, fold: crossing, share: 0.4).things.maxY, 440)
+        // With room for both, what is being written in moves nothing.
+        let upright = CGRect(x: 0, y: 0, width: 669, height: 900)
+        for share in [nil, 0.6] as [CGFloat?] {
+            XCTAssertEqual(ThingsPlan.stacked.frames(in: upright, share: share, writing: true).chat, ThingsPlan.stacked.frames(in: upright, share: share).chat)
+        }
+        XCTAssertEqual(ThingsPlan.stacked.frames(in: upright, share: 0.6, writing: true).chat.height, 540, accuracy: 0.01)
+        // The handle is where the two meet, wherever that is.
+        XCTAssertEqual(ThingsPlan.beside.boundary(in: bounds, chatFirst: true, share: 0.4), 370, accuracy: 0.01)
+        XCTAssertEqual(ThingsPlan.beside.boundary(in: bounds, chatFirst: false, share: 0.4), 550, accuracy: 0.01)
+        XCTAssertEqual(ThingsPlan.stacked.boundary(in: upright, share: 0.6), 360, accuracy: 0.01)
+        XCTAssertEqual(ThingsPlan.stacked.boundary(in: short, fold: crossing, share: 0.4, writing: true), 180, accuracy: 0.01)
         XCTAssertFalse(ThingsPlan.stacked.hasRoom(in: short))
         XCTAssertTrue(ThingsPlan.stacked.hasRoom(in: bounds))
     }

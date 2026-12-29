@@ -383,7 +383,10 @@ struct ChatView: View {
             row.clearIfLanded(in: harness)
         }
         // The Things have no field of the chat's in view, so nothing there would lower its keyboard.
-        .onChange(of: chatIsShown) { _, shown in if !shown { row.typing = false } }
+        .onChange(of: chatIsShown, initial: true) { _, shown in
+            row.isShown = shown
+            if !shown { row.typing = false }
+        }
         // The keyboard coming up ends a hands-free session: a person who has started typing is
         // not still talking. What was heard stays in the draft, to be finished by hand.
         .onChange(of: row.typing) { _, up in
