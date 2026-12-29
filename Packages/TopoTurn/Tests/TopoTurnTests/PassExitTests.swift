@@ -225,6 +225,34 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         await lease.abandon()
     }
 
+    /// A lease that could not be asked after is no other device's: the next pass asks again.
+    @Test func aFailedLookAfterTheLeaseHoldsUnaskedWordsForOnePassOnly() async throws {
+        let inner = InMemoryRecordDatabase(), store = FailingOneLook(base: inner)
+        let log = TurnLog(database: inner)
+        let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
+        _ = try await log.writer(for: DeviceID("pad")).append(.assistant, "a1", parents: [p1.ref])
+        let brain = ScriptedBrain(.success("never"))
+        brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
+        let (runner, lease) = try await makeRunner(database: store, brain: brain)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(try await runner.answerPending(model: .sonnet)?.text == "Your tracker is ready.")
+        await lease.abandon()
+    }
+
+    /// The first fetch of the lease fails, as over a network just come back.
+    private actor FailingOneLook: ForwardingDatabase {
+        nonisolated let base: any RecordDatabase
+        private var failed = false
+        init(base: any RecordDatabase) { self.base = base }
+        func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+            if ids.contains(Lease.recordID), !failed {
+                failed = true
+                throw RecordDatabaseError.unavailable(underlying: CancellationError())
+            }
+            return try await base.fetch(ids)
+        }
+    }
+
     /// Another device's live lease is not taken for unasked words, and is not asked about again on
     /// every pass: once in `unaskedPause`. When that lease has lapsed the words are written.
     @Test func wordsSaidUnaskedLeaveALiveLeaseAloneAndSeldomAskAfterIt() async throws {
