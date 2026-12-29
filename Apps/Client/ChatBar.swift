@@ -262,6 +262,14 @@ private extension CGRect {
     }
 }
 
+extension ToolbarContent {
+    /// In the strip at the side of an open Duo, where there is one, and in the bar elsewhere. The
+    /// system puts an item that is an image there by itself, and one with a view of its own only if asked.
+    @ToolbarContentBuilder func inSideStrip() -> some ToolbarContent {
+        if #available(iOS 27.1, *) { axisBehavior(.verticalPreferred) } else { self }
+    }
+}
+
 private extension View {
     /// One of the bar's own controls, in the bar's font and ink. The bar is a fixed height, so
     /// its controls stop growing with the text setting where its notice does.

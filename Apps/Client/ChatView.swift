@@ -250,12 +250,12 @@ struct ChatView: View {
                 middle
                 // A notice that needs the button's room has it for as long as it stands.
                 if let toThings, thingsFitBesideNotices || shownNotices.notice?.isShort != false {
-                    ToolbarItem(placement: .topBarTrailing) { ChatBar.ThingsButton(open: toThings) }
+                    ToolbarItem(placement: .topBarTrailing) { ChatBar.ThingsButton(open: toThings) }.inSideStrip()
                 }
                 // The jewel is the glass here, so the bar puts none of its own behind it. That is
                 // a shape the bar draws rather than a value the badge does, so it is not a `Look`
                 // field.
-                badgeItem.sharedBackgroundVisibility(.hidden)
+                badgeItem.sharedBackgroundVisibility(.hidden).inSideStrip()
             }
             .sheet(isPresented: $showSettings) { SettingsView(signOut: signOut) }
             // The diagnostics are the badge's own, held rather than tapped, so they open from
@@ -435,6 +435,7 @@ struct ChatView: View {
                              SpokenReply.muteChanged(readsAloud: on, speaker: speaker)
                          })
         }
+        .inSideStrip()
         // The bar draws neighbouring items on one piece of glass; the room between them is the
         // bar's to give, so it is not a `Look` field.
         ToolbarSpacer(.fixed, placement: .topBarLeading)
@@ -445,6 +446,7 @@ struct ChatView: View {
                                     modelsOpen = open
                                 })
         }
+        .inSideStrip()
     }
 
     /// The model the setting names, which is what the slider's knob is on and not what a debug
