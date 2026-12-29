@@ -29,7 +29,7 @@ enum ThingCamera {
     static let scale: CGFloat = 2
     static let most = 10
     /// The widths a Thing is drawn at.
-    static let widths: ClosedRange<Int> = 240...1000
+    nonisolated static let widths: ClosedRange<Int> = 240...1000
     /// How long a page has to load and fetch what it shows; a first read of 1Password takes some of it.
     static let patience: Duration = .seconds(30)
 
