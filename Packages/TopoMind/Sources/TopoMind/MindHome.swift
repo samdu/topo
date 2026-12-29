@@ -1,4 +1,5 @@
 import Foundation
+import TopoCore
 
 /// The mind's home on a Mac: a working directory and a Claude Code config directory of its own
 /// under `~/Library/Application Support/Topo Hub`, so nothing of the Mac user's own Claude Code
@@ -8,7 +9,8 @@ import Foundation
 /// directory and from every directory above it, so a home under the user's home folder would read
 /// `~/.claude/CLAUDE.md` as a project's memory. The config directory's `settings.json` therefore
 /// carries a `claudeMdExcludes` entry for each of those in every directory above the working
-/// directory; the working directory's own are the mind's and are left read.
+/// directory; the working directory's own are the mind's and are left read. The same file has the
+/// hook that tells each session what the mind's words between messages are for (`unaskedNote`).
 public enum MindHome {
     /// `~/Library/Application Support/Topo Hub`.
     public static var root: URL {
@@ -48,7 +50,29 @@ public enum MindHome {
         public let description: String
     }
 
-    /// Makes both directories and puts the excludes into the config directory's `settings.json`,
+    /// What each session is told as it starts, resumes, is compacted or cleared. A hook tells it and
+    /// not `--append-system-prompt`, which Claude Code keeps from a conversation's first request and
+    /// so says nothing to one already begun (2.1.358, `--system-prompt-snapshot`).
+    static let unaskedNote = "When work you left in the background reports back between the person's messages, "
+        + "what you say then is put in the chat as a message from you. Say only what they would want to know, briefly, "
+        + "or answer with exactly \(Inbox.nothing) and they see nothing."
+    /// In the hook's command, so that a later hub finds its own among the person's.
+    private static let hookMark = ": topo-unasked;"
+
+    /// `hooks` with the note's hook in it once, as this hub words it, and every other as it was. Nil
+    /// for one that is not the shape Claude Code reads, which is the person's to put right.
+    static func hooks(_ hooks: Any?) -> [String: Any]? {
+        guard var hooks = (hooks ?? [String: Any]()) as? [String: Any],
+              let starts = (hooks["SessionStart"] ?? [[String: Any]]()) as? [[String: Any]] else { return nil }
+        let quoted = unaskedNote.replacingOccurrences(of: "'", with: #"'\''"#)
+        let own: [String: Any] = ["hooks": [["type": "command", "command": "\(hookMark) echo '\(quoted)'"]]]
+        hooks["SessionStart"] = starts.filter { start in
+            !((start["hooks"] as? [[String: Any]])?.contains { ($0["command"] as? String)?.hasPrefix(hookMark) == true } ?? false)
+        } + [own]
+        return hooks
+    }
+
+    /// Makes both directories and puts the excludes and the hook into the config directory's `settings.json`,
     /// keeping everything else the file holds. A file that is not a JSON object is left as it is
     /// and is an error: it is the person's, and nothing here writes over it.
     public static func prepare(work: URL = MindHome.work, config: URL = MindHome.config) throws {
@@ -67,8 +91,10 @@ public enum MindHome {
         let kept = object["claudeMdExcludes"] as? [String] ?? []
         let wanted = excludes(above: work)
         let merged = kept + wanted.filter { !kept.contains($0) }
-        guard merged != kept || object["claudeMdExcludes"] == nil else { return }
+        let before = object as NSDictionary
         object["claudeMdExcludes"] = merged
+        if let told = hooks(object["hooks"]) { object["hooks"] = told }
+        guard !before.isEqual(to: object) else { return }
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try data.write(to: settings, options: .atomic)
     }

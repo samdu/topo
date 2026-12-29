@@ -58,7 +58,8 @@ public enum NativeBrainError: Error, Equatable, CustomStringConvertible {
 /// Before an input is written the ledger records it under a uuid the input carries; the echo of
 /// that uuid (`--replay-user-messages`) marks it received, and its result answers it. Everything
 /// the process writes before the echo, and any result naming another input, is no part of the
-/// turn. One turn at a time is asked.
+/// turn: it is what Claude Code says in turns of its own (`MindOwnTurns`), read then and at each
+/// `unasked()`, and kept in the ledger until it is in the log. One turn at a time is asked.
 public actor NativeBrain: Brain {
     public struct Configuration: Sendable {
         /// The process's working directory. Claude Code reads a CLAUDE.md and `.claude/` from
@@ -152,6 +153,8 @@ public actor NativeBrain: Brain {
         var sent: Set<String> = []
         /// A turn on it was given up on: it is torn down and never asked again.
         var stalled = false
+        /// What it says in turns of its own.
+        var own = MindOwnTurns()
     }
 
     private let configuration: Configuration
@@ -272,7 +275,9 @@ public actor NativeBrain: Brain {
 
         let process = try await running(model: model, epoch: epoch)
         let fresh = ledger.session == nil
-        let told = Self.told(request.context, seen: ledger.seen, fresh: fresh)
+        // Words this session said unasked can be in the log before the ledger hears so (`landed`).
+        let own = Set((ledger.unasked ?? []).filter { $0.session == ledger.session }.map(\.nonce))
+        let told = Self.told(request.context.filter { !own.contains($0.nonce) }, seen: ledger.seen, fresh: fresh)
         let input = Self.render(unseen: told.map(given), answering: request.answering.map(given), fresh: fresh)
         let named = (told + request.answering).compactMap { turn -> String? in
             guard let kept = brought[turn.ref], case .placed = kept.outcome,
@@ -312,6 +317,13 @@ public actor NativeBrain: Brain {
     public func landed(_ reply: Turn, nonce: String) async {
         defer { letAttachmentsGo() }
         await configuration.pictures?.landed(reply, nonce: nonce)
+        if readLedger(), let index = ledger.unasked?.firstIndex(where: { $0.nonce == nonce }) {
+            // The session that said them has them; one begun since is told them.
+            if ledger.unasked?[index].session == ledger.session { ledger.seen.insert([reply.ref]) }
+            ledger.unasked?.remove(at: index)
+            try? save()
+            return
+        }
         guard readLedger(), let pending = ledger.pending, pending.nonce == nonce else { return }
         // Another device's reply under the nonce, for an input never known taken up, counts nothing.
         if pending.state != .sent { count(pending) }
@@ -330,6 +342,22 @@ public actor NativeBrain: Brain {
         return OwedReply(parents: pending.parents, nonce: pending.nonce, text: text)
     }
 
+    /// Asked at every pass (`TurnRunner.answerPending`), which is what has the process's lines
+    /// between turns read. With a turn under way they are that turn's to read.
+    public func unasked() async -> UnaskedWords? {
+        guard readLedger() else { return nil }
+        let epoch = self.epoch
+        if !busy {
+            await take()
+            await hearBetweenTurns()
+            release()
+        }
+        guard self.epoch == epoch, let said = ledger.unasked?.first else { return nil }
+        await configuration.pictures?.take(said.text, nonce: said.nonce)
+        guard self.epoch == epoch else { return nil }
+        return UnaskedWords(nonce: said.nonce, text: said.text)
+    }
+
     /// Where the pieces of each reply go as they are written (`writes`); nil for nowhere.
     public func writes(to hand: (@Sendable (ReplyFrame) -> Void)?) {
         writes = hand
@@ -346,7 +374,8 @@ public actor NativeBrain: Brain {
     }
 
     /// Recorded for `start()`; every request carries its own model, and a process asked with a
-    /// model other than its own is replaced before the turn is written.
+    /// model other than its own is replaced before the turn is written, unless an agent is at
+    /// work in it (`running`).
     public func use(model: ClaudeModel) async {
         wanted = model
     }
@@ -519,6 +548,11 @@ public actor NativeBrain: Brain {
     /// next request resumes it.
     @discardableResult
     public func shutdown() async -> Bool {
+        if !busy {
+            await take()
+            await hearBetweenTurns()
+            release()
+        }
         guard let gone = resident else { return true }
         resident = nil
         let confirmed = await gone.process.terminate().confirmed
@@ -599,14 +633,39 @@ public actor NativeBrain: Brain {
         ledger.count(pending)
     }
 
+    /// Reads what the resident has written since its last turn, waiting for nothing. The caller has
+    /// the turn's place (`take`). An input it still holds is listened for by that input's retry, so
+    /// its lines are left.
+    private func hearBetweenTurns() async {
+        guard let process = resident?.process, resident?.stalled == false else { return }
+        if let pending = ledger.pending, pending.state == .sent || pending.state == .received,
+           resident?.sent.contains(pending.input) == true { return }
+        while case .line(let line) = await process.stdout.next(within: .zero) {
+            // Forgotten or ended meanwhile: they are not this conversation's.
+            guard resident?.process === process else { return }
+            for event in MindStream.events(in: line) { hearOwn(event, answering: false) }
+        }
+    }
+
+    private func hearOwn(_ event: MindEvent, answering: Bool) {
+        resident?.own.hear(event, answering: answering, at: .now)
+        guard loaded, let said = resident?.own.take(), !said.isEmpty else { return }
+        ledger.unasked = (ledger.unasked ?? []) + said
+        try? save()
+    }
+
     /// The resident process asking `model`, started (resuming the ledger's session) when there is
-    /// none, it has exited, or it asks another model.
+    /// none, it has exited, or it asks another model. One with an agent at work is kept for this
+    /// turn whatever it asks, since the agent would end with it.
     private func running(model: String, epoch: Int) async throws -> MindProcess {
         // What the document asks for now, read once: the process started below stands for these,
         // whether it runs with them or without them after they failed, and a document changed
         // while it started is the next turn's to find.
         let asked = configuration.extraArguments()
         var extra = asked
+        await hearBetweenTurns()
+        try current(epoch)
+        if let resident, !resident.stalled, !resident.process.hasExited, resident.own.isWorking(at: .now) { return resident.process }
         if let resident, !resident.stalled, !resident.process.hasExited, resident.model == model,
            resident.extra == extra { return resident.process }
         // What a start costs, a model's change among them: the old process ended, and a new one
@@ -766,6 +825,7 @@ public actor NativeBrain: Brain {
                 throw NativeBrainError.failed("Claude Code exited before it took the turn up")
             case .line(let line):
                 for event in MindStream.events(in: line) {
+                    if resident?.process === process { hearOwn(event, answering: begun) }
                     guard begun else {
                         if case .received(id) = event {
                             begun = true

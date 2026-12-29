@@ -45,6 +45,8 @@ struct MindLedger: Codable, Equatable, Sendable {
     /// The files brought into the mind's home for turns (`MindAttachments`), by the turn's nonce;
     /// optional, so a ledger written before there were any still reads.
     var files: [String: File]?
+    /// What the mind said with nobody waiting for it that the log does not hold yet, oldest first.
+    var unasked: [MindOwnTurns.Said]?
 
     /// One file placed in the mind's home from its record (`TurnAttachment`).
     struct File: Codable, Equatable, Sendable {

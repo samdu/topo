@@ -1,0 +1,147 @@
+import Foundation
+import os
+import Testing
+import TopoCore
+import TopoCoreTesting
+import TopoTurn
+@testable import TopoMind
+
+/// What the hub's mind says between the person's turns.
+@Suite(.serialized, .timeLimit(.minutes(1))) struct MindOwnTurnsTests {
+    private let start = ContinuousClock.now
+
+    private func result(_ text: String = "", error: Bool = false) -> MindEvent {
+        .result(.init(isError: error, subtype: "success", text: text, session: "S", input: nil, errors: []))
+    }
+
+    private func hear(_ events: [MindEvent], in own: inout MindOwnTurns) {
+        for event in events { own.hear(event, answering: false, at: start) }
+    }
+
+    @Test func itsWordsAreKeptAndAnErrorsOrNothingToReportAreNot() {
+        var own = MindOwnTurns()
+        hear([.started(session: "S", model: "m"), .text("API Error", message: "m0"), result(error: true),
+              .started(session: "S", model: "m"), .text("Let me check.", message: "m1"),
+              .text("Nothing to report.", message: "m2"), result(),
+              .started(session: "S", model: "m"), .text("Ready.", message: "m3"), result()], in: &own)
+        #expect(own.take() == [.init(nonce: "unasked/m3", text: "Ready.", session: "S")])
+        #expect(own.take().isEmpty)
+    }
+
+    /// An input taken up in the middle of such a turn: what came before its echo is unasked, and
+    /// the rest is the reply.
+    @Test func anInputTakenUpInTheMiddlePartsTheWords() {
+        var own = MindOwnTurns()
+        hear([.started(session: "S", model: "m"), .text("The command has finished.", message: "m1"), .received(id: "i")], in: &own)
+        own.hear(.text("42", message: "m2"), answering: true, at: start)
+        own.hear(result(), answering: true, at: start)
+        #expect(own.take().map(\.text) == ["The command has finished."])
+        #expect(!own.isWorking(at: start))
+    }
+
+    /// It is at work until each agent has ended and been reported on, or the grace has passed.
+    @Test func anAgentIsWaitedForAndItsReportToo() {
+        var own = MindOwnTurns()
+        own.hear(.backgroundAgents(2), answering: true, at: start)
+        #expect(own.isWorking(at: start + .seconds(3600)))
+        hear([.backgroundAgents(1), .started(session: "S", model: "m"), .backgroundAgents(0), .text("One.", message: "m1"), result()], in: &own)
+        #expect(own.isWorking(at: start), "the second has its own report coming")
+        #expect(!own.isWorking(at: start + MindOwnTurns.reportGrace))
+        hear([.started(session: "S", model: "m")], in: &own)
+        #expect(own.isWorking(at: start + .seconds(60)))
+        hear([.text("Two.", message: "m2"), result()], in: &own)
+        #expect(!own.isWorking(at: start))
+        #expect(own.take().map(\.text) == ["One.", "Two."])
+    }
+
+    @Test func onlyAgentsAreCountedAndNothingOfWhatTheyDoIsRead() {
+        let line = #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_type":"local_bash"},{"task_type":"local_agent","description":"x"}]}"#
+        #expect(MindStream.events(in: line) == [.backgroundAgents(1)])
+    }
+
+    /// Through the runner, as the hub's passes run it: the report is in the log once, with nobody
+    /// having written, and the session that said it is not told it.
+    @Test func aReportReachesTheLogOnceAndIsNotToldBack() async throws {
+        let rig = try Rig()
+        let brain = rig.brain()
+        let db = InMemoryRecordDatabase(), device = DeviceID("mac"), log = TurnLog(database: db)
+        let lease = PrimaryLease(database: db, device: device, endpoint: nil, probe: NoSocketProbe(),
+                                 sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        _ = try await lease.acquire()
+        let runner = TurnRunner(log: log, writer: try await log.writer(for: device), lease: lease, brain: brain)
+        _ = try await runner.run("AGENT", model: .sonnet)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        try Data().write(to: rig.log.appending(path: "agent-done"))
+        var said: Turn?
+        #expect(try await eventually { said = try await runner.answerPending(model: .sonnet); return said != nil })
+        #expect(said?.text == "Your tracker is ready.")
+        #expect(said?.role == .assistant)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        _ = try await runner.run("thanks", model: .sonnet)
+        #expect(rig.inputs.last == "thanks")
+        await brain.shutdown()
+    }
+
+    /// Words nobody had read when the process was shut down, or the hub went, are the next one's to say.
+    @Test func wordsLeftAtAShutdownAreKept() async throws {
+        let rig = try Rig()
+        let person = turn("mac", 1, .person, "AGENT")
+        let brain = rig.brain()
+        _ = try await brain.answer(request(person))
+        await brain.landed(turn("mac", 2, .assistant, "echo: AGENT", parents: [person.ref]), nonce: request(person).nonce)
+        try Data().write(to: rig.log.appending(path: "agent-done"))
+        try await Task.sleep(for: .milliseconds(500))
+        await brain.shutdown()
+        let next = rig.brain()
+        #expect(await next.unasked() == UnaskedWords(nonce: "unasked/msg_report", text: "Your tracker is ready."))
+        await next.forget()
+        #expect(await next.unasked() == nil)
+    }
+
+    /// What asks for another process waits for an agent at work, and is done at the turn after. The
+    /// launch's arguments stand for the model, which a debug build pins.
+    @Test func aChangeWaitsForAnAgentAtWork() async throws {
+        let rig = try Rig()
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config,
+                                                      claude: rig.claude, environment: rig.environment)
+        configuration.extraArguments = { changed.withLock { $0 } ? ["--append-system-prompt", "B"] : [] }
+        let brain = NativeBrain(configuration)
+        var sequence: Int64 = 0
+        func ask(_ text: String) async throws {
+            sequence += 2
+            let person = turn("mac", sequence, .person, text)
+            let reply = try await brain.answer(request(person))
+            await brain.landed(turn("mac", sequence + 1, .assistant, reply.text, parents: [person.ref]), nonce: request(person).nonce)
+        }
+        try await ask("AGENT")
+        changed.withLock { $0 = true }
+        try await ask("two")
+        #expect(rig.launches.count == 1, "the agent was ended with its process")
+        try Data().write(to: rig.log.appending(path: "agent-done"))
+        #expect(await eventually { await brain.unasked() != nil })
+        try await ask("three")
+        #expect(rig.launches.count == 2)
+        #expect(await brain.unasked()?.text == "Your tracker is ready.")
+        await brain.shutdown()
+    }
+
+    /// The person's own hooks stand, an older hub's note goes, and hooks of another shape are left.
+    @Test func theNoteIsOneHookBesideThePersons() throws {
+        let theirs: [String: Any] = ["matcher": "startup", "hooks": [["type": "command", "command": "echo hi"]]]
+        let first = try #require(MindHome.hooks(["SessionStart": [theirs], "Stop": [theirs]]))
+        let again = try #require(MindHome.hooks(first))
+        #expect((again as NSDictionary).isEqual(to: first))
+        let starts = try #require(again["SessionStart"] as? [[String: Any]])
+        #expect(starts.count == 2 && again["Stop"] != nil)
+        let command = try #require((starts.last?["hooks"] as? [[String: Any]])?.first?["command"] as? String)
+        let shell = Process(), pipe = Pipe()
+        shell.executableURL = URL(filePath: "/bin/sh")
+        shell.arguments = ["-c", command]
+        shell.standardOutput = pipe
+        try shell.run()
+        let said = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(said == MindHome.unaskedNote + "\n")
+        #expect(MindHome.hooks("odd") == nil)
+    }
+}

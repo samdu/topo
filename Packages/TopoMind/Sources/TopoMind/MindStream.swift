@@ -42,6 +42,9 @@ enum MindEvent: Sendable, Equatable {
     case result(Result)
     /// The answer to a control request, by its id.
     case controlResponse(id: String)
+    /// `system`/`background_tasks_changed`: how many agents Claude Code has at work in the background.
+    /// Commands are not counted, since one can be a server that never ends.
+    case backgroundAgents(Int)
     /// Anything else, named by its type.
     case other(String)
     /// A line that is not an event.
@@ -77,6 +80,9 @@ enum MindStream {
         case ("system", "init"):
             guard let session = object["session_id"] as? String else { return [.malformed] }
             return [.started(session: session, model: object["model"] as? String ?? "")]
+        case ("system", "background_tasks_changed"):
+            guard let tasks = object["tasks"] as? [Any] else { return [.other("system/background_tasks_changed")] }
+            return [.backgroundAgents(tasks.count { ($0 as? [String: Any])?["task_type"] as? String == "local_agent" })]
         case ("assistant", _):
             guard !subagents, let message = object["message"] as? [String: Any] else { return [.other(type)] }
             if object["error"] as? String == "authentication_failed" { return [.signedOut] }
@@ -194,6 +200,9 @@ struct MindWords: Sendable {
         }
         messages[messages.count - 1] += text
     }
+
+    /// The words of the last message that has any.
+    var last: String { messages.last { !$0.allSatisfy(\.isWhitespace) } ?? "" }
 
     var text: String { messages.filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: "\n\n") }
 }
