@@ -70,16 +70,22 @@ final class GuestCodeWriteTests: XCTestCase {
         try await runCodeshare("codeshare-swp")
     }
 
-    /// The same with each writer storing through a second mapping of the page, whose stores the
-    /// code mark never sees, and following each store with DC CVAU, DSB, IC IVAU, DSB and ISB, as
-    /// ARM asks of code that writes code. The IC IVAU alone drops the page's blocks, under the lock
-    /// they are compiled under, so one a runner was compiling as the store landed is dropped too
-    /// (`patches/ish/0013-ic-ivau-under-lock.patch`).
+    /// A writer that follows its store with DC CVAU, DSB, IC IVAU, DSB and ISB, as ARM asks of code
+    /// that writes code, while another thread runs that code for the first time
+    /// (`Tests/Programs/codefirst.c`): the IC IVAU waits for the block being compiled and drops it
+    /// (`patches/ish/0013-ic-ivau-under-lock.patch`), so the writer runs what it wrote. The store
+    /// goes through a second mapping of the page, so nothing but the IC IVAU drops the block.
     func testAStoreFollowedByICIVAUIsWhatTheWriterRunsNext() async throws {
-        try await runCodeshare("codeshare-ivau")
+        let point = try mountProgram("codefirst")
+        // From its own directory, where it keeps its code in a file.
+        let exit = try await Guest.shared.run("/bin/sh", ["-c", "cd \(point) && exec ./codefirst"])
+        print("codefirst: \(exit.output)\(exit.errors)")
+        XCTAssertEqual(exit.output, "pages=8192 pairs=4 mismatches=0\n", exit.errors)
+        XCTAssertEqual(exit.status, 0)
     }
 
-    private func runCodeshare(_ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+    /// Mounts a directory holding `Tests/Programs/<name>` alone in the guest, and says where.
+    private func mountProgram(_ name: String) throws -> String {
         let program = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Programs/\(name)")
@@ -91,9 +97,11 @@ final class GuestCodeWriteTests: XCTestCase {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy.path)
         let point = "/opt/\(name)-\(UUID().uuidString.prefix(8))"
         try Guest.shared.mount(dir, at: point)
+        return point
+    }
 
-        // From its own directory: `codeshare-ivau` keeps its code in a file there.
-        let exit = try await Guest.shared.run("/bin/sh", ["-c", "cd \(point) && exec ./\(name)"])
+    private func runCodeshare(_ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let exit = try await Guest.shared.run("\(try mountProgram(name))/\(name)")
         XCTAssertEqual(exit.output, "rounds=20000 writers=4 runners=4 lanes=0,0,0,0 mismatches=0\n", exit.errors,
                        file: file, line: line)
         XCTAssertEqual(exit.status, 0, file: file, line: line)

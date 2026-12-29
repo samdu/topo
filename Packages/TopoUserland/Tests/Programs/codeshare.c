@@ -10,33 +10,24 @@
 // counted per writer; the line is the counts and the mismatches, and the
 // status is 1 if there were any.
 //
-// Built three ways, by how a writer stores its instruction:
+// Built two ways, by how a writer stores its instruction:
 //
 //   codeshare       a plain `str`, which the emulator makes in a gadget;
-//   codeshare-swp   a `swp` (LSE), which it makes in a C helper (c_atomic_rmw);
-//   codeshare-ivau  a plain `str` through a second, writable mapping of the page,
-//                   followed by DC CVAU, DSB, IC IVAU, DSB, ISB; twice a round,
-//                   the first value never the one looked for.
+//   codeshare-swp   a `swp` (LSE), which it makes in a C helper (c_atomic_rmw).
 //
-// The first two hold the emulator to its own promise: a store that reaches a
-// page of translated code is in what the next run of that page executes. ARM
-// itself promises that only after the writer's IC IVAU and ISB, which those
-// two do not issue, so on hardware their result would be undefined. The third
-// issues them, and has nothing else: the emulator marks the page the code runs
-// from, not the one the store goes through, so only IC IVAU says the code has
-// changed. A round's first store has the runners compile the page again, and its
-// second lands while one may be doing so from the first's bytes. The code is in a
-// file of the working directory, `codeshare.region`, mapped twice; the directory
-// has to be on a mount of the host's, since a guest tmpfs maps no file.
+// Both hold the emulator to its own promise: a store that reaches a page of
+// translated code is in what the next run of that page executes. ARM itself
+// promises that only after the writer's IC IVAU and ISB, which neither
+// issues, so on hardware the result would be undefined.
 //
-// Freestanding and static, so it runs on the bare minirootfs. The three
+// Freestanding and static, so it runs on the bare minirootfs. The two
 // binaries beside this file are its builds, made with Homebrew's llvm and lld:
 //
 //   llvm=$(brew --prefix llvm)/bin
 //   build() { $llvm/clang --target=aarch64-linux-gnu -march=armv8.1-a -O1 -ffreestanding \
 //     -nostdlib -static -fno-stack-protector -fuse-ld=lld \
 //     --ld-path=$(brew --prefix lld)/bin/ld.lld "$@" codeshare.c && $llvm/llvm-strip "$2"; }
-//   build -o codeshare; build -o codeshare-swp -DCODESHARE_SWP; build -o codeshare-ivau -DCODESHARE_IVAU
+//   build -o codeshare; build -o codeshare-swp -DCODESHARE_SWP
 
 typedef long L;
 typedef unsigned int U32;
@@ -54,7 +45,7 @@ static L sc(L n, L a, L b, L c, L d, L e, L f) {
     return x0;
 }
 
-enum { CLONE = 220, EXIT = 93, EXIT_GROUP = 94, SCHED_YIELD = 124, MMAP = 222, WRITE = 64, OPENAT = 56, FTRUNCATE = 46 };
+enum { CLONE = 220, EXIT = 93, EXIT_GROUP = 94, SCHED_YIELD = 124, MMAP = 222, WRITE = 64 };
 
 static void put(const char *s) { L n = 0; while (s[n]) n++; sc(WRITE, 1, (L)s, n, 0, 0, 0); }
 
@@ -78,9 +69,6 @@ static void hex_line(const char *name, U64 v) {
 enum { PAGE = 4096, LANES = 4, WRITERS = 4, RUNNERS = 4, ROUNDS = 20000 };
 
 static char *region;
-#if defined(CODESHARE_IVAU)
-static char *writable; // the same pages, where the code is written
-#endif
 static volatile L mismatches[WRITERS];
 static volatile L writing = WRITERS;
 static volatile L done;
@@ -90,25 +78,13 @@ static U32 *word(int lane, int index) { return (U32 *)(region + (L)lane * PAGE) 
 // `movk x0, #v, lsl #(16 * lane)`.
 static U32 movk(int lane, U32 v) { return 0xf2800000u | ((U32)lane << 21) | ((v & 0xffff) << 5); }
 
-// Where the instruction the code runs at `at` is written.
-static U32 *out(U32 *at) {
-#if defined(CODESHARE_IVAU)
-    return (U32 *)(writable + ((char *)at - region));
-#else
-    return at;
-#endif
-}
-
 // Writer's store of `insn` to `at`, made the way this build makes it.
 static void store(U32 *at, U32 insn) {
 #if defined(CODESHARE_SWP)
     U32 old;
     __asm__ volatile("swp %w1, %w0, [%2]" : "=&r"(old) : "r"(insn), "r"(at) : "memory");
 #else
-    *(volatile U32 *)out(at) = insn;
-#endif
-#if defined(CODESHARE_IVAU)
-    __asm__ volatile("dc cvau, %0\n dsb ish\n ic ivau, %1\n dsb ish\n isb" :: "r"(out(at)), "r"(at) : "memory");
+    *(volatile U32 *)at = insn;
 #endif
 }
 
@@ -124,9 +100,6 @@ static void thread(L who) {
         int lane = (int)who;
         for (int r = 1; r <= ROUNDS; r++) {
             U32 v = 2 + (r & 0x7fff);
-#if defined(CODESHARE_IVAU)
-            store(word(lane, 0), movk(lane, v ^ 0x5555));
-#endif
             store(word(lane, 0), movk(lane, v));
             __asm__ volatile("" ::: "memory");
             U64 x = run();
@@ -166,22 +139,14 @@ static L spawn(L arg, L stack_top) {
 }
 
 void _start(void) {
-#if defined(CODESHARE_IVAU)
-    L fd = sc(OPENAT, -100 /* AT_FDCWD */, (L)"codeshare.region", 01102 /* RDWR, CREAT, TRUNC */, 0600, 0, 0);
-    if (fd < 0 || sc(FTRUNCATE, fd, LANES * PAGE, 0, 0, 0, 0) < 0) { put("no file\n"); sc(EXIT_GROUP, 2, 0, 0, 0, 0, 0); }
-    writable = (char *)sc(MMAP, 0, LANES * PAGE, 3 /* RW */, 1 /* shared */, fd, 0);
-    if ((L)writable < 0 && (L)writable > -4096) { put("mmap failed\n"); sc(EXIT_GROUP, 2, 0, 0, 0, 0, 0); }
-    region = (char *)sc(MMAP, 0, LANES * PAGE, 5 /* RX */, 1 /* shared */, fd, 0);
-#else
     region = (char *)sc(MMAP, 0, LANES * PAGE, 7 /* RWX */, 0x22 /* private, anonymous */, -1, 0);
-#endif
     if ((L)region < 0 && (L)region > -4096) { put("mmap failed\n"); sc(EXIT_GROUP, 2, 0, 0, 0, 0, 0); }
     hex_line("region", (U64)region);
     hex_line("end", (U64)region + (U64)LANES * PAGE);
     for (int lane = 0; lane < LANES; lane++) {
-        *out(word(lane, 0)) = movk(lane, 1);
+        *word(lane, 0) = movk(lane, 1);
         // `b` to the next page (4092 bytes on), or `ret` from the last.
-        *out(word(lane, 1)) = lane + 1 < LANES ? 0x14000000u | ((PAGE - 4) / 4) : 0xd65f03c0u;
+        *word(lane, 1) = lane + 1 < LANES ? 0x14000000u | ((PAGE - 4) / 4) : 0xd65f03c0u;
     }
 
     for (L t = 0; t < WRITERS + RUNNERS; t++) {
