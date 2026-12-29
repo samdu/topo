@@ -143,7 +143,7 @@ private actor Feed {
         let file = file()
         defer { try? FileManager.default.removeItem(at: file) }
         for name in ["a", "b", "c", "d", "e", "f"] { await feed.save("Turn", name) }
-        let gate = Gate()
+        let gate = PullGate()
         let store = ZoneMirror.Store(file: file, owner: Data("sam".utf8))
         let cut = ZoneMirror(store: store, keepEvery: .zero) { [feed] token in
             if token == Data("0:4".utf8) { await gate.pass() }
