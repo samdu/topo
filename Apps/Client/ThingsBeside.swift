@@ -6,19 +6,26 @@ extension EnvironmentValues {
     @Entry var toThings: (@MainActor () -> Void)?
     /// Whether the chat's bar holds the way to the Things beside any notice (`ThingsPlan.leastBar`).
     @Entry var thingsFitBesideNotices = true
+    /// Whether the screen has room for the Things and the chat at once (`ThingsPlan.fitsBoth`).
+    @Entry var thingsFitBesideChat = false
+    /// Whether the chat is on the screen, in front or beside the Things.
+    @Entry var chatIsShown = true
 }
 
 /// Where the Things and the chat go on a screen. Both stay in the tree in every arrangement, so
 /// opening, closing or turning the phone keeps the draft, the scroll and the page as they were.
 enum ThingsPlan: Equatable {
-    /// Both, side by side, the Things leading.
+    /// Both, side by side, the chat on the side `ThingsDesk.chatFirst` says.
     case beside
-    /// Both, the Things above.
+    /// Both, the Things above, so the composer is under the thumbs.
     case stacked
     case things
     case chat
 
     var showsBoth: Bool { self == .beside || self == .stacked }
+
+    /// What the chat's share is kept under: one for each way the two are split.
+    var key: String { self == .beside ? "beside" : "stacked" }
 
     /// The narrower side of the smallest screen both fit on: an open iPhone Duo's and every iPad's
     /// is over it, and every other iPhone's, turned either way, is under it.
@@ -30,6 +37,13 @@ enum ThingsPlan: Equatable {
     /// and the 53 the button takes. A closed Duo is over it.
     static let leastBar: CGFloat = 443
 
+    /// The least of the way the two are split that either is given: the narrowest window the
+    /// composer is held to (`ComposerGeometryTests`), and the narrowest Mail's list goes on an
+    /// open iPhone Duo.
+    static let leastHalf: CGFloat = 320
+    /// How near the crease a boundary let go there is put on it.
+    static let snap: CGFloat = 16
+
     static func fitsBoth(_ screen: CGSize) -> Bool { min(screen.width, screen.height) >= least }
 
     static func plan(for screen: CGSize, inFront: Bool, putAway: Bool) -> ThingsPlan {
@@ -38,22 +52,79 @@ enum ThingsPlan: Equatable {
         return screen.width > screen.height || screen.width >= leastBeside ? .beside : .stacked
     }
 
-    /// The two frames in `bounds`. `fold` is the crease, in the same space: the two meet at it when
-    /// it runs the way they are split, and at the middle otherwise.
-    func frames(in bounds: CGRect, fold: CGRect? = nil) -> (things: CGRect, chat: CGRect) {
-        switch self {
-        case .things, .chat: return (bounds, bounds)
-        case .beside:
-            var (end, start) = (bounds.midX, bounds.midX)
-            if let fold, fold.height > fold.width, fold.minX > bounds.minX, fold.maxX < bounds.maxX { (end, start) = (fold.minX, fold.maxX) }
-            return (CGRect(x: bounds.minX, y: bounds.minY, width: end - bounds.minX, height: bounds.height),
-                    CGRect(x: start, y: bounds.minY, width: bounds.maxX - start, height: bounds.height))
-        case .stacked:
-            var (end, start) = (bounds.midY, bounds.midY)
-            if let fold, fold.width > fold.height, fold.minY > bounds.minY, fold.maxY < bounds.maxY { (end, start) = (fold.minY, fold.maxY) }
-            return (CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: end - bounds.minY),
-                    CGRect(x: bounds.minX, y: start, width: bounds.width, height: bounds.maxY - start))
+    /// The two frames in `bounds`. `fold` is the crease, in the same space. With no `share` the two
+    /// meet at the crease when it runs the way they are split, and at the middle otherwise; a
+    /// `share` is the chat's part of the way they are split, and neither is given less than
+    /// `leastHalf`. Under a keyboard an upright Duo has not the room for both to have that: the chat
+    /// keeps it while it is what is being written in (`writing`), and otherwise the two meet as with
+    /// no `share`, which leaves a Thing with the keyboard the most of what is left.
+    func frames(in bounds: CGRect, fold: CGRect? = nil, chatFirst: Bool = true, share: CGFloat? = nil, writing: Bool = false) -> (things: CGRect, chat: CGRect) {
+        guard showsBoth else { return (bounds, bounds) }
+        let (start, end) = extent(of: bounds)
+        let first = self == .beside && chatFirst
+        var (before, after) = crease(fold, in: bounds) ?? ((start + end) / 2, (start + end) / 2)
+        if writing, self == .stacked, !hasRoom(in: bounds) {
+            before = max(end - Self.leastHalf, start)
+            after = before
+        } else if let share, let chat = held(share, of: end - start) {
+            before = first ? start + chat : end - chat
+            after = before
+        } else if hasRoom(in: bounds) {
+            // A crease nearer one end than the least is not where they meet.
+            if before - start < Self.leastHalf { (before, after) = (start + Self.leastHalf, start + Self.leastHalf) }
+            if end - after < Self.leastHalf { (before, after) = (end - Self.leastHalf, end - Self.leastHalf) }
         }
+        let halves = self == .beside
+            ? (CGRect(x: start, y: bounds.minY, width: before - start, height: bounds.height),
+               CGRect(x: after, y: bounds.minY, width: end - after, height: bounds.height))
+            : (CGRect(x: bounds.minX, y: start, width: bounds.width, height: before - start),
+               CGRect(x: bounds.minX, y: after, width: bounds.width, height: end - after))
+        return first ? (halves.1, halves.0) : halves
+    }
+
+    /// Whether there is any choice of where the two meet.
+    func hasRoom(in bounds: CGRect) -> Bool {
+        let (start, end) = extent(of: bounds)
+        return showsBoth && end - start > 2 * Self.leastHalf
+    }
+
+    /// Where the two meet, on the axis they are split along.
+    func boundary(in bounds: CGRect, fold: CGRect? = nil, chatFirst: Bool = true, share: CGFloat? = nil, writing: Bool = false) -> CGFloat {
+        let (things, chat) = frames(in: bounds, fold: fold, chatFirst: chatFirst, share: share, writing: writing)
+        return self == .beside ? (min(things.maxX, chat.maxX) + max(things.minX, chat.minX)) / 2 : (things.maxY + chat.minY) / 2
+    }
+
+    /// The chat's share with the boundary moved to `place`: nil, which is the crease or the middle,
+    /// when it is let go near that.
+    func share(at place: CGFloat, in bounds: CGRect, fold: CGRect? = nil, chatFirst: Bool = true) -> CGFloat? {
+        let (start, end) = extent(of: bounds)
+        guard showsBoth, end > start, abs(place - boundary(in: bounds, fold: fold)) > Self.snap else { return nil }
+        let chat = self == .beside && chatFirst ? place - start : end - place
+        return held(chat / (end - start), of: end - start).map { $0 / (end - start) }
+    }
+
+    /// The chat's share a step wider or narrower than `share`, for VoiceOver's adjustment.
+    func share(_ share: CGFloat, steppedBy step: CGFloat, in bounds: CGRect) -> CGFloat? {
+        let (start, end) = extent(of: bounds)
+        return held(share + step, of: end - start).map { $0 / (end - start) }
+    }
+
+    private func extent(of bounds: CGRect) -> (CGFloat, CGFloat) {
+        self == .beside ? (bounds.minX, bounds.maxX) : (bounds.minY, bounds.maxY)
+    }
+
+    private func crease(_ fold: CGRect?, in bounds: CGRect) -> (CGFloat, CGFloat)? {
+        guard let fold else { return nil }
+        if self == .beside {
+            return fold.height > fold.width && fold.minX > bounds.minX && fold.maxX < bounds.maxX ? (fold.minX, fold.maxX) : nil
+        }
+        return fold.width > fold.height && fold.minY > bounds.minY && fold.maxY < bounds.maxY ? (fold.minY, fold.maxY) : nil
+    }
+
+    /// The chat's length for a share of `length`, or nil where there is no room to choose.
+    private func held(_ share: CGFloat, of length: CGFloat) -> CGFloat? {
+        guard length > 2 * Self.leastHalf else { return nil }
+        return min(max(share * length, Self.leastHalf), length - Self.leastHalf)
     }
 }
 
@@ -77,12 +148,20 @@ struct ThingsBeside<Chat: View>: View {
                             height: proxy.size.height + insets.top + insets.bottom)
         let plan = ThingsPlan.plan(for: screen, inFront: desk.inFront, putAway: desk.putAway)
         let both = ThingsPlan.fitsBoth(screen)
-        return ThingsHalves(plan: plan, fold: Self.fold(proxy)) {
+        let fold = Self.fold(proxy)
+        return ThingsHalves(plan: plan, fold: fold, chatFirst: desk.chatFirst, share: desk.shares[plan.key].map { CGFloat($0) },
+                            writing: desk.chatIsWritten) {
             things(both: both).modifier(ThingsShown(shown: plan != .chat))
             chat.environment(\.toThings, toThings(plan))
                 .environment(\.thingsFitBesideNotices, screen.width >= ThingsPlan.leastBar)
+                .environment(\.thingsFitBesideChat, both)
+                .environment(\.chatIsShown, plan != .things)
                 .modifier(ThingsShown(shown: plan != .things))
+            if plan.showsBoth {
+                ThingsDivider(plan: plan, bounds: CGRect(origin: .zero, size: proxy.size), fold: fold, desk: desk)
+            }
         }
+        .coordinateSpace(.named(ThingsDivider.space))
     }
 
     private func things(both: Bool) -> ThingsView {
@@ -114,16 +193,109 @@ private struct ThingsShown: ViewModifier {
 private struct ThingsHalves: Layout {
     var plan: ThingsPlan
     var fold: CGRect?
+    var chatFirst: Bool
+    var share: CGFloat?
+    var writing: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let frames = plan.frames(in: bounds, fold: fold?.offsetBy(dx: bounds.minX, dy: bounds.minY))
+        let fold = fold?.offsetBy(dx: bounds.minX, dy: bounds.minY)
+        let frames = plan.frames(in: bounds, fold: fold, chatFirst: chatFirst, share: share, writing: writing)
         for (view, frame) in zip(subviews, [frames.things, frames.chat]) {
             view.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
         }
+        guard subviews.count > 2 else { return }
+        let meet = plan.boundary(in: bounds, fold: fold, chatFirst: chatFirst, share: share, writing: writing)
+        subviews[2].place(at: plan == .beside ? CGPoint(x: meet, y: bounds.midY) : CGPoint(x: bounds.midX, y: meet),
+                          anchor: .center, proposal: .unspecified)
+    }
+}
+
+/// The line where the Things and the chat meet, with a handle at its middle: dragged anywhere along
+/// it, it gives one the room of the other; tapped twice, it goes back to the crease or the middle.
+private struct ThingsDivider: View {
+    static let space = "things-halves"
+
+    var plan: ThingsPlan
+    var bounds: CGRect
+    var fold: CGRect?
+    var desk: ThingsDesk
+    @Environment(\.look) private var look
+    @Environment(\.pixelLength) private var hairline
+    /// Where the boundary was when the finger came down.
+    @GestureState private var from: CGFloat?
+
+    var body: some View {
+        let across = plan == .beside
+        let movable = plan.hasRoom(in: bounds)
+        let (touch, length, thickness) = (look.things.dividerTouch, look.things.dividerLength, look.things.dividerThickness)
+        ZStack {
+            Rectangle()
+                .fill(look.things.dividerLine)
+                .frame(width: across ? hairline : nil, height: across ? nil : hairline)
+                .ignoresSafeArea(.container)
+            Capsule()
+                .fill(look.things.dividerInk)
+                .opacity(movable ? 1 : 0)
+                .frame(width: across ? thickness : length, height: across ? length : thickness)
+        }
+            .frame(width: across ? touch : bounds.width, height: across ? bounds.height : touch)
+            .contentShape(DividerReach(across: across, handle: max(length, touch)))
+            .gesture(drag)
+            .onTapGesture(count: 2) { desk.shares[plan.key] = nil }
+            .allowsHitTesting(movable)
+            .accessibilityElement()
+            .accessibilityHidden(!movable)
+            .accessibilityIdentifier("things-divider")
+            .accessibilityLabel("Divider between the chat and the Things")
+            .accessibilityValue("Chat \(Int((chat * 100).rounded())) percent")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: step(0.1)
+                case .decrement: step(-0.1)
+                @unknown default: break
+                }
+            }
+            .accessibilityAction(named: "Reset") { desk.shares[plan.key] = nil }
+    }
+
+    private var share: CGFloat? { desk.shares[plan.key].map { CGFloat($0) } }
+
+    private var meet: CGFloat { plan.boundary(in: bounds, fold: fold, chatFirst: desk.chatFirst, share: share) }
+
+    /// The part of the split the chat has now.
+    private var chat: CGFloat {
+        let frame = plan.frames(in: bounds, fold: fold, chatFirst: desk.chatFirst, share: share).chat
+        return plan == .beside ? frame.width / max(bounds.width, 1) : frame.height / max(bounds.height, 1)
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
+            .updating($from) { _, from, _ in from = from ?? meet }
+            .onChanged { value in
+                let moved = plan == .beside ? value.translation.width : value.translation.height
+                desk.shares[plan.key] = plan.share(at: (from ?? meet) + moved, in: bounds, fold: fold, chatFirst: desk.chatFirst).map { Double($0) }
+            }
+    }
+
+    private func step(_ by: CGFloat) {
+        desk.shares[plan.key] = plan.share(chat, steppedBy: by, in: bounds).map { Double($0) }
+    }
+}
+
+/// Where the divider answers a finger: the whole of its breadth about the handle, and half of it
+/// along the rest of the line, so what is at the edge of a page or a turn is still reached.
+private struct DividerReach: Shape {
+    var across: Bool
+    var handle: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(across ? rect.insetBy(dx: rect.width / 4, dy: 0) : rect.insetBy(dx: 0, dy: rect.height / 4))
+        path.addRect(across ? rect.insetBy(dx: 0, dy: max(rect.height / 2 - handle, 0)) : rect.insetBy(dx: max(rect.width / 2 - handle, 0), dy: 0))
+        return path
     }
 }
 #endif

@@ -11,6 +11,7 @@ struct SettingsView: View {
     let signOut: SignOut
     @Environment(\.dismiss) private var dismiss
     @Environment(\.look) private var look
+    @Environment(\.thingsFitBesideChat) private var thingsFitBesideChat
     @State private var showDiagnostics = false
     @State private var showAbout = false
     @State private var showVocabulary = false
@@ -34,6 +35,7 @@ struct SettingsView: View {
     static let voiceSpeed = "settings-voice-speed"
     /// The stepper's identifier, for the UI suite.
     static let quietWait = "settings-quiet-wait"
+    static let chatSide = "settings-chat-side"
     /// The clear button's identifier, for the UI suite, which finds it whichever label it wears.
     static let clearCompiled = "settings-clear-compiled"
 
@@ -42,6 +44,17 @@ struct SettingsView: View {
             Form {
                 // First: where Topo sits, and the Reset for this device's hand on the look.
                 PlacementSection()
+                if thingsFitBesideChat {
+                    Section {
+                        Picker("Chat sits", selection: Binding(get: { ThingsDesk.shared.chatFirst }, set: { ThingsDesk.shared.chatFirst = $0 })) {
+                            Text("On the left").tag(true)
+                            Text("On the right").tag(false)
+                        }
+                        .accessibilityIdentifier(SettingsView.chatSide)
+                    } footer: {
+                        Text("Which side the chat is on beside the Things. Drag the handle between them to give one more room, and tap it twice to put it back. With the screen upright on a folding iPhone the chat is always below. Kept on this device.")
+                    }
+                }
                 // One row each, named for what is behind it, so no heading says it again.
                 #if os(iOS)
                 ScreenShareSection()
