@@ -3,7 +3,8 @@ import XCTest
 /// The chat's two screens before there is a conversation, as the app draws them: the question
 /// over a log read and found empty, and the placeholder over a log not read yet. Each is reached
 /// through `TOPO_DEBUG_LOG`, a stand-in for iCloud's log that takes no save and answers every
-/// read with nothing, or fails every read.
+/// read with nothing, or fails every read. And a new phone's first screen over a conversation
+/// that is long and still arriving (`slow`).
 @MainActor
 final class FirstRunScreenTests: XCTestCase {
     override func setUp() {
@@ -58,6 +59,26 @@ final class FirstRunScreenTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "first-run").firstMatch.exists,
                        "the question was asked before the log was read")
         attach(app, "reading-log")
+    }
+
+    /// A new phone over a long conversation: its end is on the screen, and what is said goes in
+    /// the log, while iCloud is still giving the rest, which then takes its place above.
+    func testALongConversationIsReadFromItsEndWhileTheRestArrives() {
+        let app = launch(log: "slow")
+        let asked = Date()
+        let last = app.staticTexts["Answer 1000"]
+        XCTAssertTrue(last.waitForExistence(timeout: 40), "the conversation's end was not drawn while the rest was on its way")
+        // The stand-in's feed answers a minute after it was first asked, which is after the launch.
+        XCTAssertLessThan(Date().timeIntervalSince(asked), 55, "the end came no sooner than the whole would have")
+        attach(app, "first-read-end")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "first-run").firstMatch.exists,
+                       "a conversation still arriving was taken for none")
+
+        ChatReading.raiseKeyboard(app)
+        ChatReading.field(app).typeText("Still here")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Still here"].waitForExistence(timeout: 20), "what was said is not in the transcript")
+        attach(app, "first-read-said")
     }
 
     private func launch(log: String) -> TopoApplication {

@@ -3,6 +3,7 @@ import Foundation
 import TopoAuth
 import TopoCore
 #if os(iOS)
+import TopoCoreTesting
 import UIKit
 #endif
 
@@ -38,17 +39,59 @@ enum DebugRun {
     static let setupVariable = "TOPO_DEBUG_SETUP"
     static let logVariable = "TOPO_DEBUG_LOG"
     #if os(iOS)
-    /// `TOPO_DEBUG_LOG=<empty|unread>`: the log the chat's harness reads and writes, in place
+    /// `TOPO_DEBUG_LOG=<empty|unread|slow>`: the log the chat's harness reads and writes, in place
     /// of iCloud's, so a run reaches the chat's two screens before there is a conversation.
     /// `empty` answers every read with nothing, which is a log with no turns, and `unread`
     /// fails every read, so the chat stays as it is before its first one. Neither takes a
-    /// save: what is said stays on the line, drawn as a turn on its way. Nil when the variable
-    /// is absent or names neither.
+    /// save: what is said stays on the line, drawn as a turn on its way. `slow` is a new phone's:
+    /// a long conversation (`SlowLog`) whose zone feed answers nothing for its first minute, and
+    /// a save is taken. Nil when the variable is absent or names none.
     static func log(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> (any RecordDatabase)? {
         switch environment[logVariable] {
         case "empty": StandInLog(reads: true)
         case "unread": StandInLog(reads: false)
+        case "slow": SlowLog()
         default: nil
+        }
+    }
+
+    /// Two thousand turns in memory, and a zone feed that takes a minute from its first asking, as
+    /// iCloud's does on a phone with no copy of the log (`ZoneMirror`).
+    actor SlowLog: RecordDatabase {
+        static let exchanges = 1000
+        static let wait: Duration = .seconds(60)
+        private let base = InMemoryRecordDatabase()
+        private var seeding: Task<Void, Never>?
+        private var ready: Task<Void, Never>?
+
+        private func seeded() async {
+            let task = seeding ?? Task { [base] in
+                let log = TurnLog(database: base)
+                let start = Date().addingTimeInterval(-Double(Self.exchanges) * 600)
+                var last: [TurnRef] = []
+                guard let phone = try? await log.writer(for: DeviceID("ios-earlier")),
+                      let mac = try? await log.writer(for: DeviceID("mac-earlier")) else { return }
+                for n in 1...Self.exchanges {
+                    let at = start.addingTimeInterval(Double(n) * 600)
+                    guard let person = try? await phone.append(.person, "Question \(n)", parents: last, at: at),
+                          let reply = try? await mac.append(.assistant, "Answer \(n)", parents: [person.ref], at: at.addingTimeInterval(5))
+                    else { return }
+                    last = [reply.ref]
+                }
+            }
+            seeding = task
+            await task.value
+        }
+
+        func save(_ records: [Record]) async throws -> [Record] { await seeded(); return try await base.save(records) }
+        func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] { await seeded(); return try await base.fetch(ids) }
+        func query(_ query: RecordQuery) async throws -> [Record] { await seeded(); return try await base.query(query) }
+        func records(ofType type: String) async throws -> [Record] {
+            await seeded()
+            let task = ready ?? Task { try? await Task.sleep(for: Self.wait) }
+            ready = task
+            await task.value
+            return try await base.records(ofType: type)
         }
     }
 

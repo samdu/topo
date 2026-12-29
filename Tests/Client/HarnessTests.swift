@@ -620,6 +620,53 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(turns, ["one", "one back"], "the refused words reached the log after all")
     }
 
+    /// A new phone: the zone's feed has answered nothing, and the conversation's end is drawn, a
+    /// turn is saved and answered, and the guest is told the last turns and none of the rest as
+    /// news once the whole log is in.
+    func testANewPhoneAnswersBeforeItsHistoryIsIn() async throws {
+        let db = InMemoryRecordDatabase()
+        let log = TurnLog(database: db)
+        let writer = try await log.writer(for: DeviceID("ios-earlier"))
+        var last: [TurnRef] = []
+        for n in 1...200 {
+            last = [try await writer.append(n % 2 == 1 ? .person : .assistant, "line \(n).", parents: last).ref]
+        }
+        let slow = UnansweredFeed(db)
+        addTeardownBlock { slow.open() }
+        let transport = ScriptedTransport((200, reply("here")), (200, reply("still here")))
+        let defaults = makeDefaults()
+        let harness = Harness(database: slow, device: phone, ensureZone: {}, defaults: defaults,
+                              brain: brain(transport, device: phone, defaults: defaults), leaseSleep: parked,
+                              pause: { _ in throw CancellationError() }, readPatience: .milliseconds(50))
+        let read = await harness.refresh()
+        XCTAssertTrue(read)
+        XCTAssertTrue(harness.hasRead)
+        XCTAssertEqual(harness.turns.count, 45)
+        XCTAssertEqual(harness.turns.last?.text, "line 200.")
+        XCTAssertEqual(harness.notice, TranscriptStore.earlierComing)
+
+        await harness.send("are you there")
+        XCTAssertEqual(harness.turns.suffix(2).map(\.text), ["are you there", "here"])
+        XCTAssertNil(harness.error)
+        let first = try XCTUnwrap(transport.sent.first).joined()
+        XCTAssertTrue(first.contains("line 200."), "the guest was not told the conversation so far")
+        XCTAssertFalse(first.contains("line 100."), "the guest was told more than a new session is")
+
+        slow.open()
+        try await eventually("the whole log read") {
+            await harness.refresh()
+            return harness.turns.count == 202
+        }
+        XCTAssertNil(harness.notice)
+        await harness.send("and now")
+        let second = try XCTUnwrap(transport.sent.last).joined()
+        XCTAssertEqual(transport.sent.count, 2)
+        XCTAssertFalse(second.contains("line 100."), "the history was told as news once it was in")
+        XCTAssertEqual(harness.turns.last?.text, "still here")
+        // Read whole once, the transcript never goes back to its end alone.
+        XCTAssertEqual(harness.turns.count, 204)
+    }
+
     /// A sign-out during a turn closes it.
     func testASignOutClosesAnOpenTurn() async throws {
         let db = InMemoryRecordDatabase()
@@ -4327,5 +4374,35 @@ private actor AttachmentSaves: ForwardingDatabase {
             if refusing { throw RecordDatabaseError.unavailable(underlying: Refused()) }
         }
         return try await base.save(records)
+    }
+}
+
+/// A store whose zone feed answers nothing until `open`: iCloud's to a phone with no copy of a
+/// long log. Everything else is answered.
+private final class UnansweredFeed: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    init(_ base: any RecordDatabase) { self.base = base }
+
+    func open() {
+        let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            opened = true
+            defer { waiters = [] }
+            return waiters
+        }
+        resumed.forEach { $0.resume() }
+    }
+
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock { () -> Bool in
+                if !opened { waiters.append(continuation) }
+                return opened
+            }
+            if now { continuation.resume() }
+        }
+        return try await base.records(ofType: type)
     }
 }

@@ -299,6 +299,9 @@ public struct TurnLog: Sendable {
         return try await tail.read(database, feed: whole)
     }
 
+    /// What the log's `tail` keeps between reads is let go (a sign-out).
+    public func forget() async { await tail?.forget() }
+
     /// The second half of `read()`: `seen`, a `feed()`, with every known device's next sequence
     /// number fetched by ID and one that exists reported missing, and `also` fetched in the same
     /// request: records the reader wants as of the same moment, one round trip instead of two.
