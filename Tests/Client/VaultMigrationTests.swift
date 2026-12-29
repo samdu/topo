@@ -737,7 +737,7 @@ private actor PlaceSaves: ForwardingDatabase {
     func watch(_ passes: @escaping @MainActor @Sendable () -> Int) { self.passes = passes }
 
     func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
-        if let passes, records.contains(where: { $0.id == VaultPlace.recordID }) { said.append(await passes()) }
+        if let passes, records.contains(where: { $0.id == RecordID("memory/home") }) { said.append(await passes()) }
         return try await base.save(records)
     }
 }
