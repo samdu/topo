@@ -225,6 +225,30 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         await lease.abandon()
     }
 
+    /// Another device's live lease is not taken for unasked words, and is not asked about again on
+    /// every pass: once in `unaskedPause`. When that lease has lapsed the words are written.
+    @Test func wordsSaidUnaskedLeaveALiveLeaseAloneAndSeldomAskAfterIt() async throws {
+        let inner = InMemoryRecordDatabase(), store = RecordingDatabase(inner: inner), clock = Elapsed()
+        let log = TurnLog(database: inner)
+        let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
+        _ = try await log.writer(for: DeviceID("pad")).append(.assistant, "a1", parents: [p1.ref])
+        let pad = PrimaryLease(database: inner, device: DeviceID("pad"), endpoint: nil, probe: NoSocketProbe(),
+                               now: clock.now, monotonic: clock.uptime, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        _ = try await pad.acquire()
+        let brain = ScriptedBrain(.success("never"))
+        brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
+        let (runner, lease) = try await makeRunner(database: store, brain: brain, clock: clock)
+        store.reset()
+        for _ in 0..<5 { #expect(try await runner.answerPending(model: .sonnet) == nil) }
+        #expect(store.leaseFetches == 1)
+        #expect(store.saved.isEmpty, "the pad's lease was taken")
+        clock.advance(TurnRunner.unaskedPause)
+        let said = try #require(try await runner.answerPending(model: .sonnet))
+        #expect(said.text == "Your tracker is ready.")
+        await lease.abandon()
+        await pad.abandon()
+    }
+
     /// The log's fetch by ID fails once the renewal has landed: the pass throws, the brain unasked.
     @Test func aProbeThatFailsAfterTheRenewalAsksTheBrainNothing() async throws {
         let store = InMemoryRecordDatabase()

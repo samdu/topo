@@ -174,6 +174,8 @@ struct GuestLedger: Codable, Equatable, Sendable {
     struct Unasked: Codable, Equatable, Sendable {
         var nonce: String
         var text: String
+        /// The session that said them.
+        var session: String?
     }
 
     /// An input given to the guest whose reply is not in the log yet.
@@ -318,6 +320,8 @@ actor GuestBridge: Brain {
     private var stopping: Set<String> = []
     /// Words withdrawn (`withdrawn`): never given, by any hear after. Not cleared by a hear's
     /// end, as `stopping` is, nor by a claim's hand-back.
+    /// Whether a sign-out is under way (`forget`).
+    private var forgetting = false
     private var takenBack: Set<String> = []
 
     /// Whether words under `nonce` are not to be given now: stopped for this hear, withdrawn, or
@@ -539,7 +543,7 @@ actor GuestBridge: Brain {
         // What inputs still waiting on their turns told this session is not told again.
         let waiting = fresh ? Coverage() : outstanding()
         let unseen = request.context.filter {
-            !ledger.seen.contains($0.ref) && !received.contains($0.ref) && !waiting.contains($0.ref)
+            !ledger.seen.contains($0.ref) && !received.contains($0.ref) && !waiting.contains($0.ref) && !isOwn($0)
         }
         let told = fresh ? Array(unseen.suffix(Self.contextLimit)) : unseen
         let input = Self.render(unseen: told, answering: request.answering, fresh: fresh && !told.isEmpty)
@@ -671,8 +675,8 @@ actor GuestBridge: Brain {
         // the record is reconciled against it once the ledger can be read.
         guard readLedger() else { return }
         if let index = ledger.unasked?.firstIndex(where: { $0.nonce == nonce }) {
-            // Its own words, so it is not told them.
-            ledger.seen.insert([reply.ref])
+            // The session that said them has them; one begun since is told them.
+            if ledger.unasked?[index].session == ledger.session { ledger.seen.insert([reply.ref]) }
             ledger.unasked?.remove(at: index)
             try? save()
             return
@@ -747,18 +751,25 @@ actor GuestBridge: Brain {
         return nil
     }
 
+    /// Whether `turn` is words this session said unasked, in the log before the ledger heard so.
+    private func isOwn(_ turn: Turn) -> Bool {
+        ledger.unasked?.contains { $0.nonce == turn.nonce && $0.session == ledger.session } ?? false
+    }
+
     /// The words are the guest's from a turn of its own, kept in the ledger from here, since the
-    /// session gives them once. Words that say there is nothing to say are no message.
+    /// session gives them once. While the guest holds words of the person's that the log does not
+    /// have yet they wait, since they came after those.
     func unasked() async -> UnaskedWords? {
-        guard readLedger() else { return nil }
+        guard !forgetting, readLedger() else { return nil }
         let login = self.login
-        let said = await conversation.takeOwnWords().filter { !Inbox.isNothing($0.text) }
+        let said = await conversation.takeOwnWords()
         // Said to the last login, they are not this one's.
         guard self.login == login else { return nil }
         if !said.isEmpty {
-            ledger.unasked = (ledger.unasked ?? []) + said.map { .init(nonce: "unasked/\($0.id)", text: $0.text) }
+            ledger.unasked = (ledger.unasked ?? []) + said.map { .init(nonce: "unasked/\($0.id)", text: $0.text, session: $0.session) }
             try? save()
         }
+        guard ledger.early?.contains(where: { $0.bound == nil }) != true else { return nil }
         return ledger.unasked?.first.map { UnaskedWords(nonce: $0.nonce, text: $0.text) }
     }
 
@@ -901,7 +912,8 @@ actor GuestBridge: Brain {
         // A turn the guest was given ahead as words is not told back to it as another device's.
         let given = fresh ? [] : Set((ledger.early ?? []).filter { $0.state != .sent || flights[$0.input] != nil }.map(\.person))
         let unseen = context.filter {
-            !ledger.seen.contains($0.ref) && !waiting.contains($0.ref) && !($0.role == .person && given.contains($0.nonce))
+            !ledger.seen.contains($0.ref) && !waiting.contains($0.ref) && !isOwn($0)
+                && !($0.role == .person && given.contains($0.nonce))
         }
         let told = fresh ? Array(unseen.suffix(Self.contextLimit)) : unseen
         let input = Self.render(unseen: told, words: words, fresh: fresh && !told.isEmpty)
@@ -1217,6 +1229,9 @@ actor GuestBridge: Brain {
     }
 
     func forget() async {
+        // Until the session has forgotten, what it gives is the last login's.
+        forgetting = true
+        defer { forgetting = false }
         login += 1
         takenBack = []
         claimed = []

@@ -335,9 +335,9 @@ final class StreamJSONTests: XCTestCase {
 
     /// How many tasks Claude Code has running in the background is read, and nothing of what they are.
     func testBackgroundTasksAreCountedAndNotRead() {
-        let running = #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"log the person's heart rate"}],"session_id":"s"}"#
-        XCTAssertEqual(StreamJSON.events(in: running), [.backgroundTasks(1)])
-        XCTAssertEqual(StreamJSON.events(in: #"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#), [.backgroundTasks(0)])
+        let running = #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"log the person's heart rate"},{"task_id":"a1","task_type":"local_agent","description":"look up their doctor"}],"session_id":"s"}"#
+        XCTAssertEqual(StreamJSON.events(in: running), [.backgroundTasks(2, agents: 1)])
+        XCTAssertEqual(StreamJSON.events(in: #"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#), [.backgroundTasks(0, agents: 0)])
         XCTAssertEqual(StreamJSON.events(in: #"{"type":"system","subtype":"background_tasks_changed"}"#),
                        [.other("system/background_tasks_changed")])
     }
