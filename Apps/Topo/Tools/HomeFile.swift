@@ -2,8 +2,8 @@ import Foundation
 
 /// A file the app itself writes into the guest's home, for the mind to read there: made through a
 /// descriptor walked down from the home one name at a time with no link followed, so a link the
-/// guest has put in its home can send the app's write nowhere outside it, and created only where
-/// nothing is, so nothing of the guest's is written over.
+/// guest has put in its home can send the app's write nowhere outside it. `create` writes only where
+/// nothing is, so nothing of the guest's is written over; `replace` is for a file that is to be.
 enum HomeFile {
     enum Outcome: Equatable {
         case created

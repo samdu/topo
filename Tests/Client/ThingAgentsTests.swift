@@ -102,7 +102,16 @@ final class ThingAgentsTests: XCTestCase {
                      "-----BEGIN OPENSSH PRIVATE KEY-----\n\(key)\n", "-----BEGIN PRIVATE KEY-----\n\(key)\n-----END PRIVATE KEY-----"] {
             XCTAssertFalse(GuestResident.redacted(text).contains(key), text)
         }
-        for text in ["task-notification-of-a-long-kind", "drops_table", "a list of hats"] { XCTAssertEqual(GuestResident.redacted(text), text) }
+        for text in ["task-notification-of-a-long-kind", "drops_table", "highs_f", "temp_highs_today", "coughs_per_day", "ops_total", "a list of hats"] { XCTAssertEqual(GuestResident.redacted(text), text) }
+    }
+
+    /// One of the app's own keys is hidden as an address, a JSON string or base64 writes it too.
+    func testAKeyTheAppHoldsIsHiddenAsItIsWritten() {
+        let hide = ThingAgents.hiding(["pa/ss+wo\"rd=", "short"])
+        for text in ["pa/ss+wo\"rd=", "pa%2Fss%2Bwo%22rd%3D", #"pa/ss+wo\"rd="#, #"pa\/ss+wo\"rd="#, Data("pa/ss+wo\"rd=".utf8).base64EncodedString()] {
+            XCTAssertEqual(hide("x \(text) y"), "x [redacted] y")
+        }
+        XCTAssertEqual(hide("a short list"), "a short list")
     }
 
     /// Put back beside the conversation that asks, by the names Claude Code gave them, and never

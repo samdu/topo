@@ -790,7 +790,7 @@ public actor VaultMirror {
     }
 
     /// Keeps an agent's transcript in its Thing's folder, dated as the agent's own is, in place of
-    /// an earlier copy. False when the Thing has no folder, which is not made for it, or the file
+    /// an earlier copy; a newer one stands. False when the Thing has no folder, which is not made for it, or the file
     /// could not be written.
     public func keep(_ agent: ThingAgent, transcript: Data) async throws -> Bool {
         guard let folder = ThingAgent.folder(of: agent.slug), ThingAgent.isID(agent.id) else { return false }
@@ -804,6 +804,10 @@ public actor VaultMirror {
                 _ = unlinkat(descriptor, left, 0)
             }
             let name = ThingAgent.transcript(agent.id)
+            // Another device's, in a folder both have, may be newer and not have been listed.
+            var there = stat()
+            if fstatat(descriptor, name, &there, AT_SYMLINK_NOFOLLOW) == 0, there.st_mode & S_IFMT == S_IFREG,
+               TimeInterval(there.st_mtimespec.tv_sec) > agent.changed.timeIntervalSince1970 { return true }
             guard try Self.place(transcript, as: name, in: descriptor, check: cancellation.check) else { return false }
             let time = timespec(tv_sec: Int(agent.changed.timeIntervalSince1970), tv_nsec: 0)
             _ = utimensat(descriptor, name, [time, time], AT_SYMLINK_NOFOLLOW)

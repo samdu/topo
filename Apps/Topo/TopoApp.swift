@@ -85,7 +85,7 @@ struct TopoApp: App {
         let connections = Connections()
         _connections = State(initialValue: connections)
         memory.agents = ThingAgents(home: GuestResident.homeDirectory, secrets: { [store = connections.store] in
-            await GuestResident.shared.secrets(connections: store, things: memory.things)
+            await GuestResident.shared.secrets(connections: store)
         })
         let broker = PermissionBroker()
         let eventKit = EventKitStore()

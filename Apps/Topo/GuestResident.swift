@@ -481,10 +481,10 @@ final class StartOnce<Value: Sendable> {
 extension GuestResident {
     /// Every key and token the app holds or hands the guest: the tool service's, the connections'
     /// and the Things'. Nil when one cannot be read.
-    func secrets(connections: any ConnectionStore, things: [Thing]) async -> [String]? {
+    func secrets(connections: any ConnectionStore) async -> [String]? {
         do {
             var held = try ConnectionService.allCases.compactMap { try connections.load($0)?.token }
-            for thing in things { held += try thing.reaches.compactMap { try ThingKeys.keychain.key(of: thing.slug, for: $0.address) } }
+            held += try ThingKeys.held()
             if let tools { held.append(await tools.token) }
             return held + Self.developerEnvironment.values
         } catch {
@@ -681,12 +681,15 @@ extension GuestResident {
             (#"(?i)bearer\s+\S+"#, "Bearer [redacted]"),
             (#"(CLAUDE_CODE_OAUTH_TOKEN=)\S+"#, "$1[redacted]"),
             (#"(\#(ToolService.tokenVariable)=)\S+"#, "$1[redacted]"),
-            // No word has these in it, so they are hidden wherever they are.
-            (#"(gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, "$1[redacted]"),
+            // As long as these are, they are hidden wherever they start; shorter, only where a word
+            // does, or a name in someone's code (`highs_today`) would be cut.
+            (#"(gh[pousr]_)[A-Za-z0-9]{20,}"#, "$1[redacted]"),
+            (#"(github_pat_)[A-Za-z0-9_]{20,}"#, "$1[redacted]"),
+            (starts + #"(gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, "$1[redacted]"),
             (#"ops_eyJ[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
             (#"AKIA[0-9A-Z]{16}"#, "AKIA[redacted]"),
             (#"xox[abprs]-[A-Za-z0-9\-]+"#, "xox-[redacted]"),
-            (starts + #"ops_[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
+            (starts + #"ops_[A-Za-z0-9_\-.=]{20,}"#, "ops_[redacted]"),
             (starts + #"sk-[A-Za-z0-9_\-]{20,}"#, "sk-[redacted]"),
             (#"(?i)(x-api-key[\\'"]*\s*[:=]\s*[\\'"]*)[^\s\\'"]+"#, "$1[redacted]"),
             // One cut short has no end line.

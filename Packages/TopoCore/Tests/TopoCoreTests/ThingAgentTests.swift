@@ -93,11 +93,16 @@ import TopoCoreTesting
             call("t4", "Bash", #"{"command":"topo secret get op://V/B"}"#),
             answer("t4", "Output too large. Full output saved to: /home/topo/.claude/projects/p/s/tool-results/toolu_77.txt"),
             call("t5", "Read", #"{"file_path":"/home/topo/.claude/projects/p/s/tool-results/toolu_77.txt"}"#), answer("t5", "hunter2"),
-            call("t6", "Bash", #"{"command":"cat list.txt"}"#), answer("t6", "a hat"),
+            call("t6", "Bash", #"{"command":"cat list.txt; ls tasks-of-mine 2>/dev/null"}"#), answer("t6", "a hat"),
+            call("t7", "Bash", #"{"command":"cd /home/topo/.claude/projects/p/s/tool-results && cat *.txt"}"#), answer("t7", "hunter2"),
+            call("t8", "Bash", #"{"command":"topo secret get op://V/C 2>/dev/null > /tmp/export.txt"}"#), answer("t8", ""),
+            call("t9", "Bash", #"{"command":"awk 1 /tmp/export.txt | tee /tmp/part"}"#), answer("t9", "hunter2"),
+            call("t10", "Read", #"{"file_path":"/tmp/part"}"#), answer("t10", "hunter2"),
+            call("t11", "Bash", #"{"command":"cat my-export.txt partly 2>/dev/null"}"#), answer("t11", "a scarf"),
         ]
         let text = String(decoding: ThingAgent.withoutSecrets(Data(lines.joined(separator: "\n").utf8)) { $0 }, as: UTF8.self)
         #expect(!text.contains("hunter2"))
-        #expect(text.contains("a hat"))
+        #expect(text.contains("a hat") && text.contains("a scarf"))
     }
 
     @Test func whatIsSaidOfAnAgentIsHiddenToo() throws {
@@ -150,6 +155,8 @@ import TopoCoreTesting
                 let newer = try #require(ThingAgent(id: "a1", about: about, changed: then.addingTimeInterval(60), bytes: 4))
                 #expect(try await moved.keep(newer, transcript: Data("{}{}".utf8)))
                 _ = try VaultTransfer.copy(from: url, to: there, device: DeviceID("phone"), at: then)
+                #expect(try await moved.agents(of: "packing") == [newer])
+                #expect(try await moved.keep(agent, transcript: Data("{}".utf8)))
                 #expect(try await moved.agents(of: "packing") == [newer])
             }
         }

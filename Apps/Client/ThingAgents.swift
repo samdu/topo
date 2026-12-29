@@ -14,7 +14,8 @@ import TopoCore
 struct ThingAgents: Sendable {
     /// The guest's home, as the app sees it.
     let home: URL
-    /// Every key and token the app holds, which are hidden in what is kept whatever their form.
+    /// Every key and token the app holds, each hidden in what is kept as it is and as an address
+    /// or a JSON string writes it.
     /// Nil when they cannot be read, and then nothing is kept.
     let secrets: @Sendable () async -> [String]?
     /// How long a transcript lies unchanged before it is kept while its agent has not said it is
@@ -76,11 +77,18 @@ struct ThingAgents: Sendable {
     static func hiding(_ secrets: [String]) -> @Sendable (String) -> String {
         // The longest first, so none is left in part by one inside it. One too short to be a key
         // would take words with it.
-        let secrets = secrets.filter { $0.count >= 6 }.sorted { $0.count > $1.count }
+        let secrets = Set(secrets.filter { $0.count >= 6 }.flatMap { secret -> [String] in
+            let quoted = secret.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            return [secret, quoted, quoted.replacingOccurrences(of: "/", with: "\\/"), Data(secret.utf8).base64EncodedString()]
+                + [secret.addingPercentEncoding(withAllowedCharacters: unreserved)].compactMap(\.self)
+        }).sorted { $0.count > $1.count }
         return { text in
             GuestResident.redacted(secrets.reduce(text) { $0.replacingOccurrences(of: $1, with: "[redacted]") })
         }
     }
+
+    /// What an address leaves as it is (RFC 3986).
+    private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
     enum Trouble: Error { case noSession }
 
@@ -92,8 +100,9 @@ struct ThingAgents: Sendable {
         else { throw Trouble.noSession }
         let folder = project + [session, "subagents"], name = ThingAgent.transcript(agent.id)
         if let there = HomeFile.facts(named: name, in: folder, under: home), there.changed >= agent.changed { return }
-        try HomeFile.replace(transcript, named: name, in: folder, under: home, dated: agent.changed)
+        // The transcript last, since it is what says the agent is there.
         try HomeFile.replace(Data(agent.about.utf8), named: ThingAgent.about(agent.id), in: folder, under: home, dated: agent.changed)
+        try HomeFile.replace(transcript, named: name, in: folder, under: home, dated: agent.changed)
     }
 
     private static let projects = [".claude", "projects"]

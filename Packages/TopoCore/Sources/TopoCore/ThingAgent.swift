@@ -49,10 +49,12 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     /// A file Claude Code puts a result in, one too long or of a command in the background: the
     /// last name on its path, without its ending.
     private static let resultFile = #"(?<=/tasks/|/tool-results/)[A-Za-z0-9_-]{6,}"#
+    /// Where a command puts what it prints: after `>`, `>>`, `tee` or `-o`.
+    private static let writes = #"(?:>>?|\btee(?:\s+-a)?\s|\s(?:-o|--out-file|--output)[\s=])\s*["']?(?!/dev/)([^\s"'|;&<>()]+)"#
 
     /// A transcript as it may be kept where the person's files are: `hide` over every string in
-    /// it, and what a command that answers a secret answered left out, with what was read later
-    /// from a file Claude Code put that answer in. It works line by line on what the JSON holds
+    /// it, and what a command that answers a secret answered left out, with what was answered later
+    /// by a call that names a file the answer was put in, by the command or by Claude Code. It works line by line on what the JSON holds
     /// and not on its text, so what is kept is JSON still; a line that is not, the last of an
     /// agent cut off, is left out. A secret `hide` does not know that a command printed some
     /// other way stays.
@@ -104,10 +106,15 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
             if let text = value as? String { return hide(text) }
             if let list = value as? [Any] { return list.map { cleaned($0) } }
             guard var object = value as? [String: Any] else { return value }
-            if object["type"] as? String == "tool_use", let id = object["id"] as? String, let input = object["input"],
-               strings(in: input).contains(where: { text in
-                   text.range(of: ThingAgent.answersSecret, options: .regularExpression) != nil || files.contains { text.contains($0) }
-               }) { calls.insert(id) }
+            if object["type"] as? String == "tool_use", let id = object["id"] as? String, let input = object["input"] {
+                let said = strings(in: input)
+                if said.contains(where: { text in
+                    text.range(of: ThingAgent.answersSecret, options: .regularExpression) != nil || files.contains { names($0, in: text) }
+                }) {
+                    calls.insert(id)
+                    for text in said { note(writtenBy: text) }
+                }
+            }
             if let id = object["tool_use_id"] as? String, calls.contains(id), let content = object["content"] {
                 note(filesIn: content)
                 object["content"] = ThingAgent.leftOut
@@ -122,10 +129,26 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
             for text in strings(in: value) {
                 var from = text.startIndex
                 while let found = text.range(of: ThingAgent.resultFile, options: .regularExpression, range: from..<text.endIndex) {
-                    files.insert(String(text[found]))
+                    // And the folder it is in, for one read by a pattern from there.
+                    files.formUnion([String(text[found]), "tool-results", "/tasks"])
                     from = found.upperBound
                 }
             }
+        }
+
+        private mutating func note(writtenBy command: String) {
+            guard let pattern = try? NSRegularExpression(pattern: ThingAgent.writes) else { return }
+            for match in pattern.matches(in: command, range: NSRange(command.startIndex..., in: command)) {
+                guard let range = Range(match.range(at: 1), in: command), let name = command[range].split(separator: "/").last else { continue }
+                files.insert(String(name))
+            }
+        }
+
+        /// Whether `text` has `file` in it as a name of its own and not as a part of another.
+        private func names(_ file: String, in text: String) -> Bool {
+            guard text.contains(file) else { return false }
+            let before = file.first?.isLetter == true || file.first?.isNumber == true ? "(?<![A-Za-z0-9_-])" : ""
+            return text.range(of: before + NSRegularExpression.escapedPattern(for: file) + "(?![A-Za-z0-9_-])", options: .regularExpression) != nil
         }
 
         private func strings(in value: Any) -> [String] {
