@@ -67,6 +67,35 @@ import Testing
         #expect(SpokenMark.words(in: SpokenMark.marked(words)) == words)
     }
 
+    /// The Thing a person had open goes with their words, typed or said, and comes off them again.
+    @Test func theOpenThingIsWrittenAsTheFixture() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/spoken-turn.json")
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: String])
+        let thing = try #require(OpenThing(slug: "packing", title: "Packing, for Rome")), words = try #require(json["openWords"])
+        #expect(SpokenMark.typed(words, open: thing) == json["openText"])
+        #expect(SpokenMark.marked(words, open: thing) == json["openSpokenText"])
+    }
+
+    @Test func everyStringRoundTripsWithAThingOpen() throws {
+        let thing = try #require(OpenThing(slug: "a", title: "One] \n\n[two"))
+        #expect(!thing.title.contains("\n"))
+        let form = SpokenMark.typed("", open: OpenThing(slug: "b", title: "B")), said = SpokenMark.marker + "\n\n"
+        for words in ["look at this", "", form, form + "x", "\\" + form, "\\\\" + form + "x", said + form, said, "\\" + said, form + said,
+                      "[Open: things/]\n\n", "[Open: things/B, x]\n\ny", "\\x"] {
+            for open in [thing, nil] {
+                let typed = SpokenMark.typed(words, open: open), marked = SpokenMark.marked(words, open: open)
+                #expect(!SpokenMark.isSpoken(typed), "\(words.debugDescription)")
+                #expect(SpokenMark.isSpoken(marked))
+                for text in [typed, marked] {
+                    #expect(SpokenMark.words(in: text) == words, "\(text.debugDescription)")
+                    #expect(SpokenMark.open(in: text) == open, "\(text.debugDescription)")
+                }
+            }
+        }
+        #expect(OpenThing(slug: "../x", title: "x") == nil)
+    }
+
     static func fixture() throws -> (text: String, words: String) {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Fixtures/spoken-turn.json")

@@ -598,14 +598,54 @@ public actor VaultMirror {
         // so an empty note — every note Obsidian has just made — is no text rather than no read.
         let data: Data
         do {
-            data = try handle.readToEnd() ?? Data()
+            // A picture is told by how it begins, so a long one is not read whole at every scan.
+            let head = try handle.read(upToCount: Self.headBytes) ?? Data()
+            guard Self.beginsAsText(head) else { return .blocked("\(Self.notText) (\(status.st_size) bytes)") }
+            data = try head + (handle.readToEnd() ?? Data())
         } catch {
             return .blocked("could not be read: \(error)")
         }
         guard let text = String(data: data, encoding: .utf8) else {
-            return .blocked("is not UTF-8 text (\(data.count) bytes)")
+            return .blocked("\(Self.notText) (\(data.count) bytes)")
         }
         return .text(text)
+    }
+
+    private static let notText = "is not UTF-8 text"
+    private static let headBytes = 64 * 1024
+
+    /// Whether `head` could be the start of UTF-8 text: a character may be cut at its end.
+    private static func beginsAsText(_ head: Data) -> Bool {
+        (0...3).contains { String(data: head.dropLast($0), encoding: .utf8) != nil }
+    }
+
+    /// The size and date of the file at `relative`, by which a change to one that is not text is seen.
+    private nonisolated func stamp(_ relative: String) -> String? {
+        opened(relative) { _, status in "\(status.st_size) \(status.st_mtimespec.tv_sec).\(status.st_mtimespec.tv_nsec)" }
+    }
+
+    /// A plain file of the folder's, opened with no link followed; nil for anything else.
+    private nonisolated func opened<T>(_ relative: String, _ body: (Int32, stat) throws -> T?) rethrows -> T? {
+        let root = open(directory.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard root >= 0 else { return nil }
+        defer { close(root) }
+        let descriptor = openat(root, relative, O_RDONLY | O_NOFOLLOW_ANY)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { return nil }
+        return try body(descriptor, status)
+    }
+
+    /// The bytes of one file, whatever they are; nil when it is not there, is over `most`, or
+    /// cannot be read.
+    public func data(at path: VaultPath, most: Int) async throws -> Data? {
+        try await coordinatedRead(url(of: path)) { _ in
+            try self.opened(path.string) { descriptor, status in
+                guard status.st_size <= most else { return nil }
+                return try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd() ?? Data()
+            }
+        }
     }
 
     /// What the folder is asking the store for, by path: an edit, an answer
@@ -728,12 +768,13 @@ public actor VaultMirror {
 
     /// Every text file under one folder of the vault, by its path, read as `contents(at:)` reads
     /// one: inside a coordination, with no link followed, and beside them the names that hold
-    /// something this could not read, which are not absences. Hidden names are left out, and a
-    /// folder that is not there holds nothing.
-    public func texts(under folder: VaultPath) async throws -> (files: [VaultPath: String], unreadable: Set<VaultPath>) {
+    /// something this could not read, which are not absences, among them those that are files but
+    /// not text (`others`), each with a stamp that changes as it does. Hidden names are left out,
+    /// and a folder that is not there holds nothing.
+    public func texts(under folder: VaultPath) async throws -> (files: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String]) {
         try await coordinatedRead(url(of: folder)) { _ in
             let scan = try self.walkTree(under: folder)
-            return (scan.files, scan.unreadable)
+            return (scan.files, scan.unreadable, scan.others)
         }
     }
 
@@ -961,6 +1002,8 @@ public actor VaultMirror {
     struct Scan: Sendable {
         var files: [VaultPath: String] = [:]
         var unreadable: Set<VaultPath> = []
+        /// Those of the unreadable that are files and not text, each with its stamp.
+        var others: [VaultPath: String] = [:]
         var skipped: [String] = []
         /// Why each skipped name was left alone, so a folder that will not sync says which
         /// file and which reason rather than only a count.
@@ -1006,7 +1049,10 @@ public actor VaultMirror {
                 // is not the person deleting their note from every device they own.
                 scan.skipped.append(relative)
                 scan.reasons[relative] = why
-                if let path = VaultPath(relative) { scan.unreadable.insert(path) }
+                if let path = VaultPath(relative) {
+                    scan.unreadable.insert(path)
+                    if why.hasPrefix(Self.notText) { scan.others[path] = stamp(relative) }
+                }
             case .text(let text):
                 guard let path = VaultPath(relative) else {
                     scan.skipped.append(relative)

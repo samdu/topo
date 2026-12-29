@@ -205,7 +205,7 @@ public actor HubMemory {
         // The mirror's coordinated read, which has iCloud Drive bring a file it has taken off this
         // Mac. It is never synced: the vault is the phone's to mirror.
         let read = try await VaultMirror(directory: vault, store: store, device: device).texts(under: things)
-        return Thing.read(read.files, unreadable: read.unreadable)
+        return Thing.read(read.files, unreadable: read.unreadable, others: read.others)
     }
 
     /// A path ending in a slash names what a link points at, not the link.

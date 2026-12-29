@@ -122,7 +122,7 @@ struct TopoApp: App {
             MusicTool(service: AppleMusicService(), authorizer: MusicAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
             ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared,
-                      agents: { await memory.agents(of: $0) }, putBack: { await GuestResident.shared.putBack($0, from: memory) }),
+                      agents: { await memory.agents(of: $0) }, putBack: { await GuestResident.shared.putBack($0, from: memory) }, file: { await memory.file($0, of: $1) }),
             ScreenTool(),
             // A preview's canvas is the chat's as the look it wears lays it out.
             WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
@@ -169,6 +169,10 @@ struct TopoApp: App {
             RemoteCallRunner.shared.watch(while: { harness?.hubAtWork ?? false })
         }
         // A limb's turn that names a file shared or attached here carries it for the hub's mind.
+        harness.openThing = {
+            guard let slug = ThingsDesk.shared.open, let thing = memory.things.first(where: { $0.slug == slug }) else { return nil }
+            return OpenThing(slug: slug, title: thing.title)
+        }
         harness.attachmentData = { ShareInbox.fileData(nonce: $0.nonce, name: $0.name) }
         harness.nudge = { lease, mark, frames in
             guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return false }

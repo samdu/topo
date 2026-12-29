@@ -2,11 +2,12 @@
 import SwiftUI
 import TopoCore
 
-/// What there is to read of a Thing's agents.
+/// What there is to read of a Thing in its folder beyond its text: its agents, and its other files.
 struct ThingRecords: Sendable {
     /// Newest first; nil when the memory's folder cannot be read.
     var agents: @MainActor @Sendable (_ slug: String) async -> [ThingAgent]? = { _ in [] }
     var transcript: @MainActor @Sendable (ThingAgent) async -> Data? = { _ in nil }
+    var file: @MainActor @Sendable (_ name: String, _ slug: String) async -> Data? = { _, _ in nil }
 }
 
 extension EnvironmentValues {

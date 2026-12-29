@@ -36,7 +36,7 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(read.map(\.trouble), [nil, nil])
         XCTAssertEqual(read[0].address?.absoluteString, "https://example.com/map/")
         XCTAssertEqual(read[1].symbol, "suitcase")
-        XCTAssertEqual(Set(read[1].files.keys), ["index.html", "thing.json"])
+        XCTAssertEqual(Set(read[1].files.keys), ["index.html", "thing.json", "deep/x.js"])
     }
 
     func testAThingThatCannotBeShownSaysWhy() throws {
@@ -58,10 +58,11 @@ final class ThingsTests: XCTestCase {
     // MARK: The page
 
     func testAPageIsServedItsOwnFilesAndNoOthers() throws {
-        let thing = try thing(["index.html": "home", "app.js": "1"])
+        let thing = try thing(["index.html": "home", "app.js": "1", "css/deep/a.css": "p {}"])
         func name(_ url: String) -> String? { ThingHost.file(for: URL(string: url)!, of: thing)?.name }
         XCTAssertEqual(name("topo-thing://a/"), "index.html")
         XCTAssertEqual(name("topo-thing://a/app.js?v=2"), "app.js")
+        XCTAssertEqual(name("topo-thing://a/css/deep/a.css"), "css/deep/a.css")
         for url in ["topo-thing://b/", "topo-thing://a/../look.json", "topo-thing://a/%2e%2e/look.json", "topo-thing://a/data.json", "https://a/index.html"] {
             XCTAssertNil(name(url), url)
         }
@@ -133,6 +134,41 @@ final class ThingsTests: XCTestCase {
         let second = await keep("[1,2]", over: "[1]", in: memory)
         XCTAssertEqual(second, .kept)
         XCTAssertEqual(data(in: vault), "[1,2]")
+    }
+
+    /// A page draws a picture from a folder of its own, is given its bytes, and is loaded again
+    /// when the picture changes.
+    func testAPageHasItsPicturesAndFolders() async throws {
+        let vault = try folder(["things/a/index.html": "<script type=module src=js/a.js></script>", "things/a/js/a.js": "window.ran = true"])
+        func picture(_ side: CGFloat) -> Data {
+            UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: { let one = UIGraphicsImageRendererFormat(); one.scale = 1; return one }())
+                .pngData { UIColor.red.setFill(); $0.fill(CGRect(x: 0, y: 0, width: side, height: side)) }
+        }
+        let url = vault.appending(path: "things/a/img/one.png")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try picture(7).write(to: url)
+        let memory = memory(vault)
+        await memory.sync()
+        let thing = try XCTUnwrap(memory.things.first), host = ThingHost(thing)
+        XCTAssertEqual(Array(thing.others.keys), ["img/one.png"])
+        host.other = { await memory.file($0, of: $1) }
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 300), configuration: host.configuration())
+        web.navigationDelegate = host
+        host.web = web
+        let loaded = expectation(description: "loaded")
+        host.failed = { if $0 == nil { loaded.fulfill() } }
+        host.follow(thing, attempt: 0)
+        await fulfillment(of: [loaded], timeout: 30)
+        host.failed = { _ in }
+        let drawn = try await web.callAsyncJavaScript("""
+        const size = src => new Promise(done => { const i = new Image(); i.onload = () => done(i.naturalWidth); i.onerror = () => done(0); i.src = src; });
+        const bytes = (await (await fetch('img/one.png')).arrayBuffer()).byteLength;
+        return [await size('img/one.png'), await size('img/none.png'), bytes, window.ran === true].join(' ');
+        """, arguments: [:], in: nil, contentWorld: .page) as? String
+        XCTAssertEqual(drawn, "7 0 \(picture(7).count) true")
+        try picture(9).write(to: url)
+        await memory.sync()
+        XCTAssertNotEqual(memory.things.first?.source, thing.source, "a page is loaded again when its picture changes")
     }
 
     /// A pass can wait on iCloud for as long as iCloud likes, and a save does not wait with it.

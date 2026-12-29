@@ -22,9 +22,16 @@ public enum SpokenTurn {
         + "Write a date with its month's name. "
         + "Delegate multi-step work, so you stay responsive over the voice.]"
 
+    /// What the mind is told of the Thing the person had open.
+    public static func open(_ thing: OpenThing) -> String {
+        "[Open as they say this: the Thing \"\(thing.title)\", things/\(thing.slug)]"
+    }
+
     /// The words the mind is given for a turn it answers, from the turn's text in the log: the
-    /// person's own, then the line when the text carries the spoken mark.
+    /// person's own, then the Thing they had open, then the line when the text carries the spoken
+    /// mark.
     public static func input(_ text: String) -> String {
-        SpokenMark.isSpoken(text) ? SpokenMark.words(in: text) + "\n\n" + line : SpokenMark.words(in: text)
+        [SpokenMark.words(in: text), SpokenMark.open(in: text).map(open), SpokenMark.isSpoken(text) ? line : nil]
+            .compactMap { $0 }.joined(separator: "\n\n")
     }
 }
