@@ -52,7 +52,7 @@
 # switch made mid-run holds from the next look, a lost suite there not coming back here; and a run
 # waiting is out of the line, holding up nobody here, its mark in waiting/ until it ends.
 #
-# And of the line for a slot: runs that wait have it in the order they began, whichever asks
+# And of the line for a slot: runs that wait have it in the order they began, a prototype's before the rest, whichever asks
 # oftener or reached the line first; a run's ticket taken from under it is back under its own name; a ticket of a pid
 # that is gone or another's, or one not whole, is removed and holds nobody, and a file that is
 # no ticket is left; a run or a hold in a line that moves, or behind a slot that changes hands,
@@ -690,6 +690,13 @@ validate --suites topo_ui
 is "off both lists, --suites topo_ui: topo_ui whole" "$status:$(recorded suites)" "0:topo_ui"
 validate --suites scripts
 is "--suites scripts: the scripts' tests alone" "$(recorded suites)" scripts
+# launch, which no path selects: run when named, its own status, and never by `all` (above).
+scratch launch Apps/Client/Quiet.swift
+validate --suites "launch topo_unit"
+is "--suites launch: it runs, in the order asked for" "$status:$(recorded suites)" "0:launch topo_unit"
+is "--suites launch: its own status" "$(posted)" "local/launch=success local/topo_unit=success "
+FAKE_MIC=0 validate --suites launch
+is "--suites launch: no microphone grant asked for" "$status:$(recorded suites)" "0:launch"
 # --suites and --lane override the choice.
 scratch override Apps/TopoHub/HubApp.swift
 validate --suites "topo_ui others" --lane full
@@ -2128,6 +2135,47 @@ release "$work/line/a.hold"; wait "$a"; is "the line: the first to come exits 0"
 until_true reached "$work/line/b.hold" || fail "the line: the later run never had the checkout: $(cat "$work/line/b.out")"
 release "$work/line/b.hold"; wait "$b"; is "the line: the later run exits 0" "$?" 0
 is "the line: empty when all are done" "$(tickets)" ""
+
+# A run of launch goes ahead of one that came before it, and stops no suite.
+begin "$repo" "$work/line/first" "$work/line/first.hold" FAKE_HOLD_SUITE=topo_unit
+first=$run
+waiter "$theirs" a LOCK_POLL=1; a=$run
+until_true has_ticket "$a" || fail "launch in the line: the run before it has no ticket: $(cat "$work/line/a.out")"
+: > "$work/line/l.hold"
+(cd "$later" && exec env PATH="$work/bin:$PATH" FAKE_SUITES=held FAKE_RECORD="$work/line/l" FAKE_HOLD="$work/line/l.hold" LOCK_POLL=1 scripts/validate-and-push.sh --suites launch > "$work/line/l.out" 2>&1) &
+l=$!
+until_true has_ticket "$l" || fail "launch in the line: it has no ticket: $(cat "$work/line/l.out")"
+is "launch in the line: before the run that came first" "$(tickets)" "$(ticket_of "$l") $(ticket_of "$a") "
+# With a suite beside it that is not topo_unit, it is a run like the rest.
+: > "$work/line/m.hold"
+(cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_SUITES=held FAKE_RECORD="$work/line/m" FAKE_HOLD="$work/line/m.hold" LOCK_POLL=1 scripts/validate-and-push.sh --suites "launch others" > "$work/line/m.out" 2>&1) &
+m=$!
+until_true has_ticket "$m" || fail "launch with others: it has no ticket: $(cat "$work/line/m.out")"
+is "launch with others in the line: behind the run that came first" "$(tickets)" "$(ticket_of "$l") $(ticket_of "$a") $(ticket_of "$m") "
+kill -TERM "$m"; wait "$m" 2>/dev/null
+[ ! -s "$work/line/l.hold" ] && ok "launch in the line: the suite running goes on" || fail "launch in the line: it ran beside the suite that had the checkout"
+release "$work/line/first.hold"
+until_true reached "$work/line/l.hold" || fail "launch in the line: it never had the checkout: $(cat "$work/line/l.out")"
+[ ! -s "$work/line/a.hold" ] && ok "launch in the line: it has the checkout next" || fail "launch in the line: the run before it went first"
+release "$work/line/l.hold"; wait "$l"; is "launch in the line: exits 0" "$?" 0
+until_true reached "$work/line/a.hold" || fail "launch in the line: the run behind it never had the checkout: $(cat "$work/line/a.out")"
+release "$work/line/a.hold"; wait "$a"; wait "$first" 2>/dev/null
+is "launch in the line: empty when all are done" "$(tickets)" ""
+# With topo_unit it goes ahead too, and keeps its place between the two.
+begin "$repo" "$work/line/first" "$work/line/first.hold" FAKE_HOLD_SUITE=topo_unit
+first=$run
+waiter "$theirs" a LOCK_POLL=1; a=$run
+until_true has_ticket "$a" || fail "launch and topo_unit: the run before it has no ticket: $(cat "$work/line/a.out")"
+(cd "$later" && exec env PATH="$work/bin:$PATH" FAKE_RECORD="$work/line/u" LOCK_POLL=1 scripts/validate-and-push.sh --suites "launch topo_unit" > "$work/line/u.out" 2>&1) &
+u=$!
+until_true has_ticket "$u" || fail "launch and topo_unit: it has no ticket: $(cat "$work/line/u.out")"
+is "launch and topo_unit in the line: before the run that came first" "$(tickets)" "$(ticket_of "$u") $(ticket_of "$a") "
+release "$work/line/first.hold"
+until_true reached "$work/line/a.hold" || fail "launch and topo_unit: the run behind never had the checkout: $(cat "$work/line/a.out")"
+is "launch and topo_unit in the line: both ran before the run behind began" "$(sed -n 's/^suites=//p' "$work/line/u")" "launch topo_unit"
+wait "$u"; is "launch and topo_unit in the line: exits 0" "$?" 0
+release "$work/line/a.hold"; wait "$a"; wait "$first" 2>/dev/null
+is "launch and topo_unit in the line: empty when all are done" "$(tickets)" ""
 
 # What is in the line and is not a run that waits holds nobody: a ticket of a pid that is
 # gone, one of a pid that began at another time, one of no length and one of one line are
