@@ -126,7 +126,10 @@ import TopoCoreTesting
             // The device beside it is given them, and its passes take none away.
             try await inVault { there, _, _ in
                 let other = VaultMirror(directory: there, store: store, device: DeviceID("ipad"))
-                for _ in 0..<2 { #expect(try await other.sync().deleted.isEmpty) }
+                for _ in 0..<2 {
+                    let report = try await other.sync()
+                    #expect(report.deleted.isEmpty)
+                }
                 #expect(FileManager.default.fileExists(atPath: there.appendingPathComponent("things/packing/agents/trip.md").path))
             }
         }
