@@ -69,7 +69,7 @@ enum ThingsPlan: Equatable {
         } else if let share, let chat = held(share, of: end - start) {
             before = first ? start + chat : end - chat
             after = before
-        } else if hasRoom(in: bounds) {
+        } else if end - start >= 2 * Self.leastHalf {
             // A crease nearer one end than the least is not where they meet.
             if before - start < Self.leastHalf { (before, after) = (start + Self.leastHalf, start + Self.leastHalf) }
             if end - after < Self.leastHalf { (before, after) = (end - Self.leastHalf, end - Self.leastHalf) }

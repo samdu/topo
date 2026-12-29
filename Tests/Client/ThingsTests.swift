@@ -737,6 +737,14 @@ final class ThingsTests: XCTestCase {
             XCTAssertEqual(min(things.width, chat.width), 320, accuracy: 0.01)
             XCTAssertEqual(things.width + chat.width, 900, accuracy: 0.01)
         }
+        // With exactly both leasts to give, there is one place for them to meet, whatever the crease.
+        let exact = CGRect(x: 0, y: 0, width: 640, height: 700)
+        for fold in [CGRect(x: 300, y: 0, width: 20, height: 700), CGRect(x: 320, y: 0, width: 20, height: 700)] {
+            for share in [nil, 0.2, 0.8] as [CGFloat?] {
+                let (things, chat) = ThingsPlan.beside.frames(in: exact, fold: fold, share: share)
+                XCTAssertEqual([things.width, chat.width], [320, 320])
+            }
+        }
         // VoiceOver's steps: wider, narrower, and stopping at each end.
         let half = try XCTUnwrap(ThingsPlan.beside.share(0.5, steppedBy: 0.1, in: bounds))
         XCTAssertEqual(half, 0.6, accuracy: 0.001)
