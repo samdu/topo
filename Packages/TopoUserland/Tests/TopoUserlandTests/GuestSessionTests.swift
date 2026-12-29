@@ -339,8 +339,8 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(turn.events.filter { if case .started = $0 { true } else { false } }.count, 1)
         XCTAssertTrue(lines.all.contains { $0.hasPrefix("a turn of Claude Code's own ended before") })
         // What it said of the notice is kept as its own, once, and the person's reply is not.
-        let own = await session.takeOwnWords()
-        XCTAssertEqual(own, [.init(id: "msg_011CgHaREmPfDpvmfasCPrww", text: "Background task completed successfully.")])
+        let unasked = await session.takeOwnWords()
+        XCTAssertEqual(unasked, [.init(id: "msg_011CgHaREmPfDpvmfasCPrww", text: "Background task completed successfully.")])
         let again = await session.takeOwnWords()
         XCTAssertEqual(again, [])
     }
