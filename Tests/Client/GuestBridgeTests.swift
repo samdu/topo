@@ -169,7 +169,7 @@ final class GuestBridgeTests: XCTestCase {
             let words = try XCTUnwrap(unasked)
             // The save landed and its acknowledgement was lost.
             _ = try await TurnLog(database: db).writer(for: DeviceID("other"))
-                .append(.assistant, words.text, parents: [reply.ref], nonce: words.nonce)
+                .append(.assistant, words.text, parents: [reply.assistant.ref], nonce: words.nonce)
             _ = try await runner.run("thanks", model: .sonnet)
             XCTAssertEqual(guest.inputs.last?.contains("Your tracker is ready."), told, "said by \(session)")
         }
