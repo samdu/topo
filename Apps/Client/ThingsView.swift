@@ -51,8 +51,10 @@ struct ThingsView: View {
             List {
                 ForEach(things.filter { !$0.archived }, content: row)
                 if !archived.isEmpty {
-                    DisclosureGroup("Archived", isExpanded: $showsArchived) { ForEach(archived, content: row) }
-                        .accessibilityIdentifier("things-archived")
+                    Section {
+                        DisclosureGroup("Archived", isExpanded: $showsArchived) { ForEach(archived, content: row) }
+                            .accessibilityIdentifier("things-archived")
+                    }
                 }
             }
             .accessibilityIdentifier(Self.shelf)
