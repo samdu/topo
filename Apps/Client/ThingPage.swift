@@ -113,10 +113,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
 
     typealias Keep = (_ text: String, _ read: String?, _ answer: @escaping (Memory.Kept) -> Void) -> Void
 
-    /// Nothing off the Thing's own address: no request, frame, form or socket. A folder of text
-    /// holds no sound or picture that moves, and a playlist would name others elsewhere.
+    /// Nothing off the Thing's own address: no request, frame, form or socket. Sound and pictures
+    /// a page makes itself are its own.
     static let policy = "default-src 'none'; script-src \(scheme): 'unsafe-inline' 'unsafe-eval'; style-src \(scheme): 'unsafe-inline'; "
-        + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src 'none'; connect-src \(scheme):; "
+        + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src data: blob:; connect-src \(scheme):; "
         + "frame-src 'none'; form-action 'none'; base-uri 'none'"
 
     /// What the policy does not name, a connection made ahead of a request it would refuse
@@ -251,10 +251,6 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.handler)
             configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.fetcher)
             configuration.userContentController.addUserScript(WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-            // A peer connection is a way off a page that neither its policy nor a rule list names,
-            // and a script cannot take the constructor out of every frame a page can make. Lockdown
-            // Mode has none, and costs a page nothing the `things` skill offers it.
-            configuration.defaultWebpagePreferences.isLockdownModeEnabled = true
         }
         return configuration
     }
