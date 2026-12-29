@@ -118,10 +118,15 @@ enum ChatBar {
         var body: some View {
             let flank = look.composer.flank
             Button { setOpen(!open) } label: {
-                // Both marks are laid out and one is drawn, so the control is one size either way.
-                ZStack {
-                    Image(systemName: flank.models).opacity(open ? 0 : 1)
-                    Image(systemName: flank.modelsOpen).opacity(open ? 1 : 0)
+                // The title is for the menu the bar puts it in where it has no room.
+                Label {
+                    Text("Model")
+                } icon: {
+                    // Both marks are laid out and one is drawn, so the control is one size either way.
+                    ZStack {
+                        Image(systemName: flank.models).opacity(open ? 0 : 1)
+                        Image(systemName: flank.modelsOpen).opacity(open ? 1 : 0)
+                    }
                 }
             }
             .accessibilityIdentifier(ChatBar.model)
@@ -141,9 +146,13 @@ enum ChatBar {
         var body: some View {
             let flank = look.composer.flank
             Button { setReadsAloud(!readsAloud) } label: {
-                ZStack {
-                    Image(systemName: flank.speaking).opacity(readsAloud ? 1 : 0)
-                    Image(systemName: flank.muted).opacity(readsAloud ? 0 : 1)
+                Label {
+                    Text(readsAloud ? "Mute replies" : "Read replies aloud")
+                } icon: {
+                    ZStack {
+                        Image(systemName: flank.speaking).opacity(readsAloud ? 1 : 0)
+                        Image(systemName: flank.muted).opacity(readsAloud ? 0 : 1)
+                    }
                 }
             }
             .accessibilityIdentifier(ChatBar.mute)
@@ -158,7 +167,7 @@ enum ChatBar {
         @Environment(\.look) private var look
 
         var body: some View {
-            Button(action: open) { Image(systemName: ChatBar.thingsMark) }
+            Button("Show Things", systemImage: ChatBar.thingsMark, action: open)
                 .accessibilityIdentifier(ChatBar.things)
                 .accessibilityLabel("Show Things")
                 .barControl(look.bar)
