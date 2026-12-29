@@ -38,10 +38,10 @@ public actor TurnTail {
     private let needed: Needed
     /// Feeds past their patience and not yet answered.
     private var overdue = 0
-    private var newest: [DeviceID: Int64] = [:]
-    /// The lowest sequence number fetched of each device; everything from it to `newest` was.
-    private var low: [DeviceID: Int64] = [:]
-    private var held: [TurnRef: Turn] = [:]
+    /// What the last read reached, for the next to go on from.
+    private var kept = Reached()
+    /// Moved by `forget`: a read begun before it keeps nothing after.
+    private var epoch = 0
     private var reading: Task<Transcript, any Error>?
 
     /// `limit` is how many of the log's last turns are read at the least.
@@ -90,42 +90,53 @@ public actor TurnTail {
     }
 
     private func forget() {
-        newest = [:]
-        low = [:]
-        held = [:]
+        epoch += 1
+        kept = Reached()
     }
 
     private func tail(_ database: any RecordDatabase) async throws -> Transcript {
-        let began = ContinuousClock.now
+        let began = ContinuousClock.now, epoch = self.epoch
+        // A copy: what this read reaches is its own until it ends, whatever is forgotten meanwhile.
+        var reached = kept
         // A device's first turn is asked for on every read: one that has just begun to write is
         // found as soon as the index has it.
         let firsts = try await database.query(RecordQuery(type: Turn.recordType, filters: [.init("sequence", .equals, .int(1))]))
-        var found = newest
+        var found = reached.newest
         for ref in firsts.compactMap({ Turn.ref(ofRecordNamed: $0.id.name) }) where found[ref.device] == nil {
             found[ref.device] = 1
         }
         while true {
-            try await findNewest(from: found, database)
+            try await reached.findNewest(from: found, database)
             // A turn may continue one of a device the index does not show yet.
-            let unknown = Set(held.values.flatMap(\.parents)).filter { newest[$0.device] == nil && $0.sequence >= 1 }
+            let unknown = Set(reached.held.values.flatMap(\.parents)).filter { reached.newest[$0.device] == nil && $0.sequence >= 1 }
             guard !unknown.isEmpty else { break }
-            let there = try await fetch(Array(unknown), database)
+            let there = try await reached.fetch(Array(unknown), database)
             guard !there.isEmpty else { break }
-            found = newest
+            found = reached.newest
             for ref in there.keys { found[ref.device] = max(found[ref.device] ?? 0, ref.sequence) }
         }
-        let transcript = try await window(reaching: await needed(newest), database)
+        let transcript = try await reached.window(of: limit, reaching: await needed(reached.newest), database)
+        if epoch == self.epoch { kept = reached }
         let ms = (ContinuousClock.now - began) / Duration.milliseconds(1)
-        Perf.mark("log.tail.read turns=\(transcript.turns.count) devices=\(newest.count) ms=\(Int(ms))")
+        Perf.mark("log.tail.read turns=\(transcript.turns.count) devices=\(reached.newest.count) ms=\(Int(ms))")
         return transcript
     }
+}
+
+/// The turns a read of the log's end has fetched, and how far.
+private struct Reached: Sendable {
+    /// Each device's last turn.
+    var newest: [DeviceID: Int64] = [:]
+    /// The lowest sequence number fetched of each device; everything from it to `newest` was.
+    var low: [DeviceID: Int64] = [:]
+    var held: [TurnRef: Turn] = [:]
 
     /// The records there are of `refs`, each kept if it is a turn.
-    private func fetch(_ refs: [TurnRef], _ database: any RecordDatabase) async throws -> [TurnRef: Record] {
+    mutating func fetch(_ refs: [TurnRef], _ database: any RecordDatabase) async throws -> [TurnRef: Record] {
         var out: [TurnRef: Record] = [:]
-        for start in stride(from: 0, to: refs.count, by: Self.batch) {
+        for start in stride(from: 0, to: refs.count, by: TurnTail.batch) {
             try Task.checkCancellation()
-            let some = refs[start..<min(start + Self.batch, refs.count)]
+            let some = refs[start..<min(start + TurnTail.batch, refs.count)]
             let there = try await database.fetch(some.map(Turn.recordID(for:)))
             for ref in some {
                 guard let record = there[Turn.recordID(for: ref)] else { continue }
@@ -137,7 +148,7 @@ public actor TurnTail {
     }
 
     /// Moves `newest` to each device's last turn, from one it is known to have.
-    private func findNewest(from known: [DeviceID: Int64], _ database: any RecordDatabase) async throws {
+    mutating func findNewest(from known: [DeviceID: Int64], _ database: any RecordDatabase) async throws {
         /// A turn there is, and the lowest number found to have none.
         var spans: [DeviceID: (there: Int64, none: Int64?)] = known.mapValues { ($0, nil) }
         while true {
@@ -184,31 +195,33 @@ public actor TurnTail {
         }
     }
 
+    /// Every turn held of each device's run.
+    private var run: [Turn] {
+        held.values.filter { $0.ref.sequence >= low[$0.ref.device] ?? .max }
+    }
+
     /// The turns from the last `limit` on, and from what `needed` names, read back to there.
-    private func window(reaching needed: [DeviceID: Int64], _ database: any RecordDatabase) async throws -> Transcript {
-        func runs() -> [Turn] {
-            low.flatMap { device, low in (low...newest[device]!).compactMap { held[TurnRef(device: device, sequence: $0)] } }
-        }
+    mutating func window(of limit: Int, reaching needed: [DeviceID: Int64], _ database: any RecordDatabase) async throws -> Transcript {
         let floors = needed.reduce(into: [DeviceID: Int64]()) { out, item in
             guard let newest = newest[item.key] else { return }
-            out[item.key] = max(1, item.value, newest - Self.reach + 1)
+            out[item.key] = max(1, item.value, newest - TurnTail.reach + 1)
         }
         var since = Date.distantPast
         while true {
-            let times = runs().map(\.at).sorted(by: >)
+            let times = run.map(\.at).sorted(by: >)
             since = times.count >= limit ? times[limit - 1] : .distantPast
             var further: Set<DeviceID> = []
             var short: [(device: DeviceID, at: Date)] = []
             for (device, low) in low where low > 1 {
                 if let floor = floors[device], low > floor { further.insert(device) }
-                let edge = (low...newest[device]!).lazy.compactMap { self.held[TurnRef(device: device, sequence: $0)] }.first?.at ?? .distantFuture
-                if edge >= since.addingTimeInterval(-Self.overlap) { short.append((device, edge)) }
+                let edge = (low...newest[device]!).firstNonNil { held[TurnRef(device: device, sequence: $0)]?.at } ?? .distantFuture
+                if edge >= since.addingTimeInterval(-TurnTail.overlap) { short.append((device, edge)) }
             }
             // The most recent two at a time, which are the ones talking: each step moves `since`
             // on, past devices long quiet.
             further.formUnion(short.sorted { $0.at > $1.at }.prefix(2).map(\.device))
             let asks = further.flatMap { device in
-                (max(1, low[device]! - Self.step)..<low[device]!).map { TurnRef(device: device, sequence: $0) }
+                (max(1, low[device]! - TurnTail.step)..<low[device]!).map { TurnRef(device: device, sequence: $0) }
             }
             guard !asks.isEmpty else { break }
             _ = try await fetch(asks.filter { held[$0] == nil }, database)
@@ -230,6 +243,13 @@ public actor TurnTail {
             }
         }
         return Transcript(turns: turns, missing: missing, before: before, continued: Set(held.values.flatMap(\.parents)))
+    }
+}
+
+extension ClosedRange<Int64> {
+    fileprivate func firstNonNil<Found>(_ find: (Int64) -> Found?) -> Found? {
+        for value in self { if let found = find(value) { return found } }
+        return nil
     }
 }
 
