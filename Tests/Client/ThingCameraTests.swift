@@ -47,6 +47,13 @@ final class ThingCameraTests: XCTestCase {
         XCTAssertEqual(try colour(seen, seen.pieces.count - 1, x: 100, y: 2100), [0, 0, 1])
     }
 
+    /// Nothing is kept clear for the clock or blurred under it: the page's first row is the picture's.
+    func testAPageBeginsAtTheTopOfItsPicture() async throws {
+        let seen = try await draw("<div style='height:2px;background:#f00'></div><div id=o style='height:300px;background:#0f0'></div><script>addEventListener('load', () => { const probe = document.createElement('div'); probe.style.paddingTop = 'env(safe-area-inset-top)'; document.body.append(probe); if (innerHeight !== 800 || probe.offsetHeight) o.style.background = '#00f' })</script>")
+        XCTAssertEqual(try colour(seen, 0, x: 100, y: 0), [1, 0, 0])
+        XCTAssertEqual(try colour(seen, 0, x: 100, y: 3), [0, 1, 0])
+    }
+
     func testWhatDoesNotFitIsSaid() async throws {
         let seen = try await draw("<div id=big style='width:400px'>wide words</div><div style='width:60px;overflow:hidden;white-space:nowrap'>words that are cut short here</div><div style='overflow-x:auto'><div style='width:900px'>a table</div></div>")
         XCTAssertEqual(seen.notes.count, 2, "\(seen.notes)")

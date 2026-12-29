@@ -48,7 +48,9 @@ enum ThingCamera {
             cover.frame = frame
             around.insertSubview(cover, aboveSubview: web)
         }
+        let raise = lay(web)
         defer {
+            raise()
             web.frame = frame
             web.scrollView.contentOffset = offset
             cover?.removeFromSuperview()
@@ -83,6 +85,11 @@ enum ThingCamera {
         window.accessibilityElementsHidden = true
         window.rootViewController?.view.addSubview(web)
         window.isHidden = false
+        // Its page has the whole of it, as beside the chat, and not what the screen's own edges leave.
+        let edges = window.safeAreaInsets
+        window.rootViewController?.additionalSafeAreaInsets = UIEdgeInsets(top: -edges.top, left: -edges.left, bottom: -edges.bottom, right: -edges.right)
+        window.layoutIfNeeded()
+        _ = lay(web)
         defer {
             web.stopLoading()
             host.end()
@@ -96,6 +103,19 @@ enum ThingCamera {
     }
 
     // MARK: The whole of it
+
+    /// Has the page begin at the view's own top edge with nothing blurred there, which a scroll
+    /// view does to what is under a bar or the clock. What it answers with puts that back.
+    private static func lay(_ web: WKWebView) -> () -> Void {
+        let scroll = web.scrollView, adjusts = scroll.contentInsetAdjustmentBehavior
+        let edges = [scroll.topEdgeEffect, scroll.bottomEdgeEffect, scroll.leftEdgeEffect, scroll.rightEdgeEffect], hidden = edges.map(\.isHidden)
+        scroll.contentInsetAdjustmentBehavior = .never
+        edges.forEach { $0.isHidden = true }
+        return {
+            scroll.contentInsetAdjustmentBehavior = adjusts
+            for (edge, was) in zip(edges, hidden) { edge.isHidden = was }
+        }
+    }
 
     private struct Measure: Decodable, Equatable {
         var height: Double
