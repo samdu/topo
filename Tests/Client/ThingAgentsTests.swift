@@ -9,7 +9,7 @@ import XCTest
 @MainActor
 final class ThingAgentsTests: XCTestCase {
     private var root: URL!
-    private var agents: ThingAgents { ThingAgents(home: root.appending(path: "home")) }
+    private var agents: ThingAgents { ThingAgents(home: root.appending(path: "home"), hide: { GuestResident.redacted($0) }) }
     private var vault: URL { root.appending(path: "vault") }
     private let then = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -53,13 +53,13 @@ final class ThingAgentsTests: XCTestCase {
         await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(61))
         kept = try await mirror.agents(of: "packing")
         XCTAssertEqual(Set(kept.map(\.id)), ["done", "busy"])
-        try write("done", for: "things/packing: a list", "one two", at: then.addingTimeInterval(100))
+        try write("done", for: "things/packing: a list", #"{"said":"one ghp_0123456789"}"#, at: then.addingTimeInterval(100))
         await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(101))
         kept = try await mirror.agents(of: "packing")
         let newest = try XCTUnwrap(kept.first)
         XCTAssertEqual(newest.id, "done")
         let transcript = try await mirror.transcript(of: newest)
-        XCTAssertEqual(transcript.map { String(decoding: $0, as: UTF8.self) }, "one two")
+        XCTAssertEqual(transcript.map { String(decoding: $0, as: UTF8.self) }, #"{"said":"one ghp_[redacted]"}"# + "\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/gone").path))
     }
 

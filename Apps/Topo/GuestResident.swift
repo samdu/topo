@@ -488,7 +488,7 @@ extension GuestResident {
     func putBack(_ agent: ThingAgent, from memory: Memory) async -> String? {
         guard let session = Self.sessionFile.load() else { return "there is no conversation to put it in yet" }
         guard let transcript = await memory.transcript(of: agent) else { return "its transcript cannot be read now" }
-        let agents = ThingAgents(home: Self.homeDirectory)
+        let agents = ThingAgents(home: Self.homeDirectory, hide: { Self.redacted($0) })
         do {
             try await Task.detached { try agents.putBack(agent, transcript: transcript, in: session) }.value
             return nil
@@ -656,8 +656,8 @@ extension GuestResident {
     }
 
     /// `text` with every credential a line of the guest's could hold hidden: an `sk-ant-` key, a `Bearer`
-    /// value, the guest's token variable and the tool service's, a GitHub token and a 1Password
-    /// service-account token. Every line the resident logs goes
+    /// value, the guest's token variable and the tool service's, a GitHub token, a 1Password
+    /// service-account token, the usual forms of another service's key, and a private key. Every line the resident logs goes
     /// through this, since `topo log` answers what the app logged.
     nonisolated static func redacted(_ text: String) -> String {
         var shown = text
@@ -668,6 +668,11 @@ extension GuestResident {
             (#"(\#(ToolService.tokenVariable)=)\S+"#, "$1[redacted]"),
             (#"\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, "$1[redacted]"),
             (#"\bops_[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
+            (#"\bsk-[A-Za-z0-9_\-]{20,}"#, "sk-[redacted]"),
+            (#"\bAKIA[0-9A-Z]{16}\b"#, "AKIA[redacted]"),
+            (#"\bxox[abprs]-[A-Za-z0-9\-]+"#, "xox-[redacted]"),
+            (#"(?i)(x-api-key['\"]?\s*[:=]\s*['\"]?)[^\s'\"]+"#, "$1[redacted]"),
+            (#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#, "[redacted private key]"),
         ] {
             shown = shown.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
         }

@@ -50,6 +50,23 @@ import TopoCoreTesting
         }
     }
 
+    /// What is kept holds no key of a known form and no answer of `topo secret`, in either place
+    /// Claude Code writes one, is JSON on every line, and keeps the model's signatures.
+    @Test func aKeptTranscriptHoldsNoSecret() throws {
+        let lines = [
+            #"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"KEY1"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"X=$(topo secret read a/b); curl -H \"Authorization: KEY2\" x"}}]}}"#,
+            #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"hunter2"}]},"toolUseResult":{"stdout":"hunter2"}}"#,
+            #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"a list"}]},"toolUseResult":{"stdout":"a list"}}"#,
+            #"{"type":"assist"#,
+        ]
+        let kept = ThingAgent.withoutSecrets(Data(lines.joined(separator: "\n").utf8)) { $0.replacingOccurrences(of: "KEY2", with: "[hidden]") }
+        let text = String(decoding: kept, as: UTF8.self)
+        #expect(!text.contains("hunter2") && !text.contains("KEY2"))
+        #expect(text.contains("KEY1") && text.contains("a list") && text.contains("Authorization: [hidden]"))
+        let read = kept.split(separator: UInt8(ascii: "\n"))
+        #expect(read.count == 3 && read.allSatisfy { (try? JSONSerialization.jsonObject(with: Data($0))) != nil })
+    }
+
     /// A Thing whose folder has gone is not made again by its agent's transcript.
     @Test func aTranscriptMakesNoThing() async throws {
         try await inVault { url, mirror, _ in

@@ -11,6 +11,9 @@ import TopoCore
 struct ThingAgents: Sendable {
     /// The guest's home, as the app sees it.
     let home: URL
+    /// Hides every credential of a known form in a string of a transcript, since what is kept may
+    /// be in iCloud Drive.
+    let hide: @Sendable (String) -> String
     /// How long a transcript lies unchanged before it is kept while its agent has not said it is
     /// done: one cut off with its process never does.
     static let quiet: TimeInterval = 60
@@ -47,9 +50,9 @@ struct ThingAgents: Sendable {
             let slug = one.agent.slug
             if kept[slug] == nil { kept[slug] = (try? await mirror.agents(of: slug)) ?? [] }
             if let old = kept[slug]?.first(where: { $0.id == one.agent.id }),
-               old.changed > one.agent.changed || (old.changed == one.agent.changed && old.bytes == one.agent.bytes) { continue }
+               old.changed >= one.agent.changed { continue }
             guard let transcript = try? Data(contentsOf: one.transcript) else { continue }
-            _ = try? await mirror.keep(one.agent, transcript: transcript)
+            _ = try? await mirror.keep(one.agent, transcript: ThingAgent.withoutSecrets(transcript, hide: hide))
         }
     }
 

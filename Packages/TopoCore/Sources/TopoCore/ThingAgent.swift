@@ -44,6 +44,47 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
         return String(match.1)
     }
 
+    /// The commands whose answer is a secret by what they are.
+    private static let answersSecret = #"\btopo\s+(secret|github\s+(token|credential))\b"#
+
+    /// A transcript as it may be kept where the person's files are: `hide` over every string in
+    /// it, and what a command that answers a secret answered left out. It works line by line on
+    /// what the JSON holds and not on its text, so what is kept is JSON still; a line that is not,
+    /// the last of an agent cut off, is left out. A secret of no known form that a command
+    /// printed some other way stays.
+    public static func withoutSecrets(_ transcript: Data, hide: (String) -> String) -> Data {
+        var secret: Set<String> = []
+        var kept = Data()
+        for line in transcript.split(separator: UInt8(ascii: "\n")) {
+            guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { continue }
+            var clean = cleaned(entry, secret: &secret, hide: hide) as? [String: Any] ?? [:]
+            // Claude Code keeps a result a second time beside the message.
+            if clean["toolUseResult"] != nil, results(in: entry).contains(where: secret.contains) { clean["toolUseResult"] = Self.leftOut }
+            guard let data = try? JSONSerialization.data(withJSONObject: clean, options: [.withoutEscapingSlashes]) else { continue }
+            kept.append(data)
+            kept.append(UInt8(ascii: "\n"))
+        }
+        return kept
+    }
+
+    static let leftOut = "[left out: a secret]"
+
+    private static func results(in entry: [String: Any]) -> [String] {
+        ((entry["message"] as? [String: Any])?["content"] as? [Any] ?? []).compactMap { ($0 as? [String: Any])?["tool_use_id"] as? String }
+    }
+
+    private static func cleaned(_ value: Any, secret: inout Set<String>, hide: (String) -> String) -> Any {
+        if let text = value as? String { return hide(text) }
+        if let list = value as? [Any] { return list.map { cleaned($0, secret: &secret, hide: hide) } }
+        guard var object = value as? [String: Any] else { return value }
+        if object["type"] as? String == "tool_use", let id = object["id"] as? String,
+           let command = (object["input"] as? [String: Any])?["command"] as? String,
+           command.range(of: answersSecret, options: .regularExpression) != nil { secret.insert(id) }
+        if let id = object["tool_use_id"] as? String, secret.contains(id), object["content"] != nil { object["content"] = leftOut }
+        // The model's own signature is checked when it is sent back, and holds no words.
+        return Dictionary(uniqueKeysWithValues: object.map { ($0.key, $0.key == "signature" ? $0.value : cleaned($0.value, secret: &secret, hide: hide)) })
+    }
+
     static func folder(of slug: String) -> VaultPath? {
         slug.contains("/") ? nil : VaultPath("things/\(slug)/agents")
     }

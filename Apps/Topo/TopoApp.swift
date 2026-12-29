@@ -76,7 +76,7 @@ struct TopoApp: App {
         work.follow(harness)
         _work = State(initialValue: work)
         let memory = Memory.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone)
-        memory.agents = ThingAgents(home: GuestResident.homeDirectory)
+        memory.agents = ThingAgents(home: GuestResident.homeDirectory, hide: { GuestResident.redacted($0) })
         _memory = State(initialValue: memory)
         // The guest's mount of the memory follows the same home the mirror runs against.
         GuestResident.shared.memory = memory
