@@ -27,7 +27,7 @@ public protocol Authorizer: Sendable {
 /// calls that find it undetermined while a prompt is up wait on that prompt's answer. A refusal is a
 /// `ToolReply` saying where to allow it, never an empty answer that reads as "nothing there".
 public actor PermissionBroker {
-    private var asking: [String: Task<Bool, Never>] = [:]
+    private(set) var asking: [String: Task<Bool, Never>] = [:]
 
     /// The Mac's hub asks for the Mac's own permissions, whose switches are in System Settings.
     private let mac: Bool
@@ -58,9 +58,15 @@ public actor PermissionBroker {
                 asking[authorizer.name] = prompt
             }
             let granted = await prompt.value
-            asking[authorizer.name] = nil
+            answered(prompt, for: authorizer.name)
             return granted ? nil : refusal(authorizer.name)
         }
+    }
+
+    /// A call has `prompt`'s answer. The prompt goes, unless it has gone already and another is up:
+    /// a call that waited on the first and is only now back lets go of nothing of the second's.
+    func answered(_ prompt: Task<Bool, Never>, for name: String) {
+        if asking[name] == prompt { asking[name] = nil }
     }
 
     /// Set around a call made where no prompt can show — a widget's or a control's tap run in the
