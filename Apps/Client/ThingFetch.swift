@@ -22,7 +22,10 @@ struct ThingKeys: Sendable {
         return ThingKeys(read: {
             // A clear refused at a sign-out left an earlier login's.
             guard ConnectionsLeftBehind().controlSecrets == nil else { throw CocoaError(.fileReadNoPermission) }
-            return try item($0).read()
+            let item = item($0)
+            // One given to a build with no sync group goes on to the other devices.
+            try item.promote()
+            return try item.read()
         }, write: { try item($0).write($1) }, delete: { try item($0).delete() })
     }()
 
@@ -101,7 +104,8 @@ struct ThingAsk: Sendable {
               let method = (message["method"] as? String)?.uppercased(), Self.methods.contains(method) else { return nil }
         let text = message["body"] as? String ?? ""
         // Four characters to three bytes, so one too long is refused before it is read.
-        guard text.utf8.count <= Self.bodyBytes / 3 * 4 + 4, let body = Data(base64Encoded: text) else { return nil }
+        guard text.utf8.count <= Self.bodyBytes / 3 * 4 + 4, let body = Data(base64Encoded: text),
+              body.count <= Self.bodyBytes else { return nil }
         self.init(url: url, method: method, headers: message["headers"] as? [String: String] ?? [:], body: body.isEmpty ? nil : body)
     }
 }
@@ -156,6 +160,7 @@ struct ThingFetch: Sendable {
                 } else {
                     throw ThingRefusal(words: key.item == nil ? "no key has been given for \(address.host)" : "the person has not allowed the key in 1Password for \(address.host)")
                 }
+                try Task.checkCancellation()
                 if let item = key.item {
                     given = try await secrets.value(of: item)
                     // It may have been taken back while 1Password was read, or the page have gone.

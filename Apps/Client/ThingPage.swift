@@ -159,7 +159,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// overtook is made again.
     static let bridge = """
     (() => {
-      let read = null, turn = 0, loads = 0, leaving = false;
+      let read = null, turn = 0, loads = 0, asks = 0, leaving = false;
       const key = 'topo:again';
       const parsed = (text) => text === null ? null : JSON.parse(text.replace(/^\\uFEFF/, ''));
       const settled = () => { if (!leaving) { try { sessionStorage.removeItem(key); } catch {} } };
@@ -211,10 +211,20 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
           }
         },
         fetch: async (input, init) => {
-          const asked = new Request(input, init);
+          const asked = new Request(input, init), signal = asked.signal;
+          signal.throwIfAborted();
           const body = ['GET', 'HEAD'].includes(asked.method) ? '' : new Uint8Array(await asked.arrayBuffer()).toBase64();
-          const got = await window.webkit.messageHandlers.\(fetcher).postMessage(
-            {url: asked.url, method: asked.method, headers: Object.fromEntries(asked.headers), body});
+          signal.throwIfAborted();
+          const app = window.webkit.messageHandlers.\(fetcher), id = performance.timeOrigin + ' ' + (asks += 1);
+          let stop;
+          const stopped = new Promise((_, refuse) => {
+            stop = () => { app.postMessage({cancel: id}).catch(() => {}); refuse(signal.reason); };
+            signal.addEventListener('abort', stop, {once: true});
+          });
+          let got;
+          try {
+            got = await Promise.race([stopped, app.postMessage({id, url: asked.url, method: asked.method, headers: Object.fromEntries(asked.headers), body})]);
+          } finally { signal.removeEventListener('abort', stop); }
           return new Response([204, 205, 304].includes(got.status) ? null : Uint8Array.fromBase64(got.body), {status: got.status, headers: got.headers});
         }
       });
@@ -242,9 +252,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// Puts a question to the person, or takes away the one there.
     var ask: (ThingQuestion?) -> Void = { _ in }
     private let fetch: ThingFetch
-    private var fetches: [UUID: Task<Void, Never>] = [:]
+    private var fetches: [String: Task<Void, Never>] = [:]
     /// The question put, those behind it, and the addresses the person gave no key for since the
-    /// page was loaded, which it does not ask about again.
+    /// Thing was opened, which it does not ask about again: a page that loads itself again, every
+    /// minute it may be, does not bring a question back.
     private var questions: [ThingQuestion] = []
     private var declined: Set<ThingAddress> = []
     private var attempt: Int?
@@ -496,9 +507,15 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     // MARK: What it may ask
 
     private func send(_ body: [String: Any], answer: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        if let gone = body["cancel"] as? String {
+            fetches[gone]?.cancel()
+            return answer(true, nil)
+        }
         guard fetches.count < Self.together else { return answer(nil, "too many requests at once; wait for some to answer") }
         guard let asked = ThingAsk(body) else { return answer(nil, "that is no request topo.fetch can send") }
-        let id = UUID()
+        // The page's own name for it, by which it calls it off.
+        let id = body["id"] as? String ?? UUID().uuidString
+        guard fetches[id] == nil else { return answer(nil, "that is no request topo.fetch can send") }
         fetches[id] = Task { [weak self, fetch] in
             defer { self?.fetches[id] = nil }
             do {
@@ -526,19 +543,27 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             if let kept = try? fetch.keys.kept(for: reach, of: thing.slug) { return kept }
             guard !Task.isCancelled, !declined.contains(reach.address) else { return nil }
         }
-        return await withCheckedContinuation { waiting in
-            if let standing = questions.first(where: { $0.reach == reach }) { return standing.wait(waiting) }
-            let question = ThingQuestion(slug: thing.slug, title: thing.title, reach: reach, names: names, keys: fetch.keys)
-            question.wait(waiting)
-            question.ended = { [weak self, weak question] given in
-                guard let self, let question else { return }
-                if given == nil { declined.insert(reach.address) }
-                questions.removeAll { $0 === question }
-                ask(questions.first)
-            }
-            questions.append(question)
-            if questions.count == 1 { ask(question) }
+        let question = question(for: reach, of: thing, names: names), id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { question.wait($0, as: id) }
+        } onCancel: {
+            Task { @MainActor in question.leave(id) }
         }
+    }
+
+    /// The one standing for `reach`, or a new one behind those there.
+    private func question(for reach: ThingReach, of thing: Thing, names: ThingSecrets.Named?) -> ThingQuestion {
+        if let standing = questions.first(where: { $0.reach == reach }) { return standing }
+        let question = ThingQuestion(slug: thing.slug, title: thing.title, reach: reach, names: names, keys: fetch.keys)
+        question.ended = { [weak self, weak question] given in
+            guard let self, let question else { return }
+            if given == nil { declined.insert(reach.address) }
+            questions.removeAll { $0 === question }
+            ask(questions.first)
+        }
+        questions.append(question)
+        if questions.count == 1 { ask(question) }
+        return question
     }
 
     /// Ends what the page as it was had asked for.
