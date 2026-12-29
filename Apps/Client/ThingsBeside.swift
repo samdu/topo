@@ -128,6 +128,14 @@ enum ThingsPlan: Equatable {
     }
 }
 
+extension ThingsDesk {
+    /// The chat's share where the two are split as `plan` has them, or nil for the crease or the
+    /// middle. A device part folded has them meet at its crease, and open again as they were.
+    func share(for plan: ThingsPlan, folded: Bool) -> CGFloat? {
+        folded ? nil : shares[plan.key].map { CGFloat($0) }
+    }
+}
+
 /// The signed-in screen: the chat with the Things beside it, or one of the two with a button to
 /// the other.
 struct ThingsBeside<Chat: View>: View {
