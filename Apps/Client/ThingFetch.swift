@@ -128,9 +128,10 @@ struct ThingFetch: Sendable {
     var configuration: @Sendable () -> URLSessionConfiguration = { .ephemeral }
 
     /// `ask` is asked for the key of an address that takes one and has none yet, and answers with it
-    /// or with nil; for one in 1Password it is asked whether that may be used, and answers with its reference. `thing` is read at each hop, so an address taken out of it is no longer reached.
+    /// or with nil; for one in 1Password it is asked whether that may be used, and answers with
+    /// its reference. `thing` is read at each hop, so an address taken out of it is no longer reached.
     @MainActor
-    func answer(_ asked: ThingAsk, for thing: @MainActor () -> Thing, ask: @MainActor (ThingReach) async -> String?) async throws -> ThingAnswer {
+    func answer(_ asked: ThingAsk, for thing: @MainActor () -> Thing, ask: @MainActor (ThingReach) async throws -> String?) async throws -> ThingAnswer {
         var asked = asked
         let slug = thing().slug
         let session = session()
@@ -150,12 +151,16 @@ struct ThingFetch: Sendable {
                 var given: String
                 if let kept {
                     given = kept
-                } else if let answer = await ask(reach) {
+                } else if let answer = try await ask(reach) {
                     given = answer
                 } else {
-                    throw ThingRefusal(words: "no key has been given for \(address.host)")
+                    throw ThingRefusal(words: key.item == nil ? "no key has been given for \(address.host)" : "the person has not allowed the key in 1Password for \(address.host)")
                 }
-                if let item = key.item { given = try await secrets.value(of: item) }
+                if let item = key.item {
+                    given = try await secrets.value(of: item)
+                    // It may have been taken back while 1Password was read, or the page have gone.
+                    guard (try? keys.has(reach, of: slug)) == true, !Task.isCancelled else { throw ThingRefusal(words: "the key in 1Password is no longer allowed") }
+                }
                 // Asked after the wait: the Thing may name something else by now.
                 guard thing().slug == slug, thing().reaches.contains(reach) else { throw ThingRefusal(words: "this Thing has changed") }
                 request.setValue(key.prefix + given, forHTTPHeaderField: key.header)

@@ -70,12 +70,17 @@ public enum ToolLines {
 public final class SecretRequests: @unchecked Sendable {
     private let lock = NSLock()
     private var clearRunning = false
+    private var cleared = 0
     private var running: [UUID: Task<ToolReply, Never>] = [:]
 
     public static let stopped = ToolReply.failed("Stopped: 1Password was disconnected, or the app signed out, while this ran.\n")
     public static let whileClearing = ToolReply.failed("1Password is being disconnected; ask again once it is.\n")
 
     public init() {}
+
+    /// How many clears there have been, by which what was read before one is told from what the
+    /// same token reads after it.
+    public var clears: Int { lock.withLock { cleared } }
 
     /// Runs `body` as one request, unless a clear is running or `refusal` answers one, both read
     /// under the lock a clear takes.
@@ -105,6 +110,7 @@ public final class SecretRequests: @unchecked Sendable {
     public func clearing(_ clear: () -> Void) {
         lock.withLock {
             clearRunning = true
+            cleared += 1
             running.values.forEach { $0.cancel() }
         }
         clear()

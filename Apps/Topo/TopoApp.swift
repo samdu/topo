@@ -89,9 +89,9 @@ struct TopoApp: App {
         })
         let secrets = SecretTool(store: connections.store, onePassword: GuestOnePassword(installBound: GuestOnePassword.toolBound),
                                  leftBehind: connections.leftBehind, requests: connections.secrets)
-        Task { [store = connections.store, leftBehind = connections.leftBehind] in
-            await ThingSecrets.shared.use(token: { leftBehind.words == nil ? (try? store.load(.onePassword))?.token : nil },
-                                          read: { await secrets.run(["get", $0]) })
+        Task { [store = connections.store, leftBehind = connections.leftBehind, requests = connections.secrets] in
+            await ThingSecrets.shared.use(connection: { leftBehind.words == nil ? (try? store.load(.onePassword)).map { "\(requests.clears) \($0.token)" } : nil },
+                                          secret: { await secrets.run($0) })
         }
         let broker = PermissionBroker()
         let eventKit = EventKitStore()
