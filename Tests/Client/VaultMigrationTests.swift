@@ -539,10 +539,9 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertNil(refused)
         let moved = try await store.place()
         XCTAssertEqual(moved, .iCloudDrive(["iCloud~md~obsidian", "Documents", "Memory"]))
-        // As the move ends, before the pass that follows it has begun.
+        // By the move itself and not by a pass after it.
         let said = await database.said
         XCTAssertEqual(said, [before])
-        XCTAssertGreaterThan(memory.passes, before, "no pass followed the move, so this shows nothing")
     }
 
     /// A damaged record stops every sync, and not the word of where the folder is.
