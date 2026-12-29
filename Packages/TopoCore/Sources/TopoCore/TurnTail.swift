@@ -40,7 +40,7 @@ public actor TurnTail {
     private var overdue = 0
     /// What the last read reached, for the next to go on from.
     private var kept = Reached()
-    /// Moved by `forget`: a read begun before it keeps nothing after.
+    /// Moved when the whole log is read: a read of its end begun before it keeps nothing after.
     private var epoch = 0
     private var reading: Task<Transcript, any Error>?
 
@@ -55,43 +55,59 @@ public actor TurnTail {
     /// otherwise. While a feed is overdue no other is asked for: reads of the zone go one at a
     /// time, so another would only wait behind it.
     func read(_ database: any RecordDatabase, feed: @escaping @Sendable () async throws -> Transcript) async throws -> Transcript {
-        if overdue == 0 {
-            let answer = FirstAnswer()
-            let whole = Task {
-                do { answer.give(.success(try await feed())) } catch { answer.give(.failure(error)) }
-            }
-            let timer = Task { [patience] in
-                do { try await Task.sleep(for: patience) } catch { return }
-                answer.give(nil)
-            }
-            let first = await withTaskCancellationHandler { await answer.first() } onCancel: { answer.give(.failure(CancellationError())) }
-            timer.cancel()
-            if let first {
-                // The feed has the log: what was kept of its end is not needed again.
-                if case .success = first { forget() }
-                return try first.get()
-            }
-            overdue += 1
-            Perf.mark("log.tail.begin")
-            Task {
-                await whole.value
-                self.overdue -= 1
-                Perf.mark("log.tail.end")
-            }
+        guard overdue == 0 else { return try await end(database).value }
+        let asked = epoch
+        let feeding = Task { () -> Result<Transcript, any Error> in
+            do { return .success(try await feed()) } catch { return .failure(error) }
         }
-        // One at a time: two at once would each move what the other is reading from.
+        let first = FirstAnswer()
+        let timer = Task { [patience] in
+            do { try await Task.sleep(for: patience) } catch { return }
+            first.give(nil)
+        }
+        Task { first.give(await feeding.value) }
+        if let answer = await first.answer() {
+            timer.cancel()
+            return try took(answer, asked: asked).get()
+        }
+        overdue += 1
+        Perf.mark("log.tail.begin")
+        // The feed is still listened for: on a slow link it can come before its end does.
+        let either = FirstAnswer()
+        let end = self.end(database)
+        Task {
+            let answer = await feeding.value
+            self.overdue -= 1
+            Perf.mark("log.tail.end")
+            if case .success = self.took(answer, asked: asked) { either.give(answer) }
+        }
+        Task { either.give(await end.result) }
+        let answer = await either.answer()
+        end.cancel()
+        guard let answer else { throw CancellationError() }
+        return try answer.get()
+    }
+
+    /// The feed's answer to a read begun at `asked`: the whole log, after which what was kept of
+    /// its end is not needed.
+    private func took(_ answer: Result<Transcript, any Error>, asked: Int) -> Result<Transcript, any Error> {
+        if case .success = answer, asked == epoch {
+            kept = Reached()
+            epoch += 1
+        }
+        return answer
+    }
+
+    /// The log's end, read after any read of it already under way: two at once would each ask for
+    /// what the other is about to have.
+    private func end(_ database: any RecordDatabase) -> Task<Transcript, any Error> {
         let previous = reading
         let read = Task {
             _ = await previous?.result
             return try await self.tail(database)
         }
         reading = read
-        return try await withTaskCancellationHandler { try await read.value } onCancel: { read.cancel() }
-    }
-
-    private func forget() {
-        epoch += 1
-        kept = Reached()
+        return read
     }
 
     private func tail(_ database: any RecordDatabase) async throws -> Transcript {
@@ -270,7 +286,12 @@ private final class FirstAnswer: @unchecked Sendable {
         resumed?.resume(returning: answer)
     }
 
-    func first() async -> Answer {
+    /// The first answer, or a cancellation of the task that waits for it.
+    func answer() async -> Answer {
+        await withTaskCancellationHandler { await wait() } onCancel: { give(.failure(CancellationError())) }
+    }
+
+    private func wait() async -> Answer {
         await withCheckedContinuation { continuation in
             let now = lock.withLock { () -> Answer? in
                 if given == nil { waiting = continuation }

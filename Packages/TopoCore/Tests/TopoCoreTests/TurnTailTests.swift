@@ -196,6 +196,25 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(read.isComplete)
     }
 
+    @Test func aFeedThatComesBeforeItsEndIsTaken() async throws {
+        /// The feed answers after the patience, and no query ever does while it has not.
+        final class SlowEnd: ForwardingDatabase, @unchecked Sendable {
+            let base: any RecordDatabase
+            init(_ base: any RecordDatabase) { self.base = base }
+            func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] {
+                try await Task.sleep(for: .seconds(60))
+                return try await base.query(query)
+            }
+            func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+                try await Task.sleep(for: .milliseconds(300))
+                return try await base.records(ofType: type)
+            }
+        }
+        try await history()
+        let read = try await TurnLog(database: SlowEnd(db), tail: tail()).read()
+        #expect(read.turns.count == 629)
+    }
+
     @Test func aFeedThatFailsIsAFailure() async throws {
         struct Down: ForwardingDatabase {
             let base: any RecordDatabase

@@ -5,6 +5,38 @@ import TopoCoreTesting
 import TopoTurn
 @testable import TopoMind
 
+/// A store whose zone answers no listing of any type while it is closed, as CloudKit's does until
+/// the zone's feed has been walked (`ZoneMirror` answers every type from the one walk).
+private final class UnwalkedZone: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
+    private let lock = NSLock()
+    private var closed = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    init(_ base: any RecordDatabase) { self.base = base }
+
+    var holding: Int { lock.withLock { waiters.count } }
+    func close() { lock.withLock { closed = true } }
+    func open() {
+        let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            closed = false
+            defer { waiters = [] }
+            return waiters
+        }
+        resumed.forEach { $0.resume() }
+    }
+
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock { () -> Bool in
+                if closed { waiters.append(continuation) }
+                return !closed
+            }
+            if now { continuation.resume() }
+        }
+        return try await base.records(ofType: type)
+    }
+}
+
 extension HubRig {
     /// A hub whose zone feed can be held unanswered, as a Mac's is while it downloads a long history.
     func firstReading(over database: any RecordDatabase, probe: any LeaseProbe = Confirming()) -> HubMind {
@@ -34,7 +66,7 @@ extension HubRig {
     @Test func aNewMindAnswersBeforeTheHistoryIsIn() async throws {
         let h = try HubRig()
         try await h.history(100)
-        let gated = GatedReads(h.db)
+        let gated = UnwalkedZone(h.db)
         gated.close()
         defer { gated.open() }
         let hub = h.firstReading(over: gated)
@@ -64,7 +96,7 @@ extension HubRig {
     @Test func aMindWithAConversationIsToldWhatItMissedAndNoMore() async throws {
         let h = try HubRig()
         try await h.history(100)
-        let gated = GatedReads(h.db)
+        let gated = UnwalkedZone(h.db)
         let hub = h.firstReading(over: gated)
         await hub.turnOn()
         let first = try await h.phoneSays("hello there")
@@ -91,7 +123,7 @@ extension HubRig {
         try await h.history(60)
         let phone = try await h.phoneHoldingLease()
         let person = try await h.phoneSays("hello")
-        let gated = GatedReads(h.db)
+        let gated = UnwalkedZone(h.db)
         gated.close()
         defer { gated.open() }
         let hub = h.firstReading(over: gated, probe: EndpointOnly())
