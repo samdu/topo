@@ -81,6 +81,11 @@ final class GuestCodeWriteTests: XCTestCase {
         let exit = try await Guest.shared.run("/bin/sh", ["-c", "cd \(point) && exec ./codefirst"])
         XCTAssertEqual(exit.output, "pages=8192 pairs=4 mismatches=0\n", exit.errors)
         XCTAssertEqual(exit.status, 0)
+        // Rounds whose store came after the runner's compile had read the page: with none, the
+        // race never happened and no mismatches says nothing.
+        let old = exit.errors.split(separator: "\n").first { $0.hasPrefix("runs-of-old=") }
+            .flatMap { Int($0.dropFirst("runs-of-old=".count)) }
+        XCTAssertGreaterThan(old ?? 0, 0, "no runner compiled the old code: \(exit.errors)")
     }
 
     /// Mounts a directory holding `Tests/Programs/<name>` alone in the guest, and says where.
