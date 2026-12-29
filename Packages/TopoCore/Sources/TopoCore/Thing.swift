@@ -140,6 +140,10 @@ public struct ThingReach: Equatable, Sendable {
         public var name: String
         public var header: String
         public var prefix: String
+
+        public init(name: String, header: String, prefix: String) {
+            (self.name, self.header, self.prefix) = (name, header, prefix)
+        }
     }
     public static let most = 20
 
