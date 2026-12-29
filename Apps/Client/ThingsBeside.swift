@@ -93,7 +93,8 @@ struct ThingsBeside<Chat: View>: View {
                    keep: { memory.keep($0, over: $1, for: $2, answer: $3) },
                    toChat: { desk.toChat(both: both) })
             .environment(\.thingRecords, ThingRecords(agents: { await memory.agents(of: $0) },
-                                                      transcript: { await memory.transcript(of: $0) }))
+                                                      transcript: { await memory.transcript(of: $0) },
+                                                      file: { await memory.file($0, of: $1) }))
     }
 
     private func toThings(_ plan: ThingsPlan) -> (@MainActor () -> Void)? {

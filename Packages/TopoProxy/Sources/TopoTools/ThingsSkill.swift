@@ -22,7 +22,7 @@ public enum ThingsSkill {
 
     Then it is one of two kinds.
 
-    **A page of its own:** `index.html` beside it, with any `.css`, `.js` or `.svg` text files it uses in the same folder, no folders inside. It loads nothing from any network, so put everything it needs in the folder, and draw pictures as SVG or on a canvas. WebGL, Web Audio and WebAssembly all work. No `alert`, `confirm` or `prompt`. What it keeps is a JSON value of at most 256 KB in `data.json`, through the `topo` object every such page has:
+    **A page of its own:** `index.html` beside it, with whatever files it uses beside it, in folders of their own if you like: scripts, styles, pictures, fonts, sounds, up to 50 MB each. It loads nothing from any network, so put everything it needs in the folder. Text files sync to their other devices; pictures, fonts and anything else that is not text stay on this one for now, so where the page has to look right everywhere use SVG or a canvas. WebGL, Web Audio and WebAssembly all work. No `alert`, `confirm` or `prompt`. What it keeps is a JSON value of at most 256 KB in `data.json`, through the `topo` object every such page has:
 
         const kept = await topo.load()        // what was saved, or null
         await topo.save({items: [...]})       // keep a value; done when it is on the phone, and it syncs

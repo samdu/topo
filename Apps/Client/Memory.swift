@@ -542,12 +542,12 @@ final class Memory {
     /// one iCloud Drive has taken off this device, leaves what was read of it before.
     private func readThings(from mirror: VaultMirror, generation mine: Int) async {
         guard let folder = VaultPath(Thing.folder) else { return }
-        var texts: [VaultPath: String], unreadable: Set<VaultPath>, before: Int
+        var texts: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], before: Int
         repeat {
             // A save that landed while this read was out is newer than what it read.
             before = landed
             guard let read = try? await mirror.texts(under: folder), mine == generation, isSignedIn() else { return }
-            (texts, unreadable) = read
+            (texts, unreadable, others) = read
         } while before != landed
         for thing in things {
             for (name, text) in thing.files {
@@ -559,13 +559,19 @@ final class Memory {
         for (path, keep) in keeps where texts.keys.contains(where: { $0.components.starts(with: path.components.dropLast()) }) {
             texts[path] = keep.text
         }
-        let read = Thing.read(texts, unreadable: unreadable)
+        let read = Thing.read(texts, unreadable: unreadable, others: others)
         if read != things { things = read }
     }
 
     /// The agents whose transcripts a Thing holds, newest first; nil when the folder is out of reach.
     func agents(of slug: String) async -> [ThingAgent]? {
         await reading { try await $0.agents(of: slug) }
+    }
+
+    /// One of a Thing's files as it is, for its page.
+    func file(_ name: String, of slug: String) async -> Data? {
+        guard let path = VaultPath("\(Thing.folder)/\(slug)/\(name)") else { return nil }
+        return await reading { try await $0.data(at: path, most: Thing.otherBytes) } ?? nil
     }
 
     func transcript(of agent: ThingAgent) async -> Data? {

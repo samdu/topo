@@ -15,7 +15,7 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 
 ## What one is
 
-A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any text files beside it, one level deep: the mirror carries text only. `ThingsSkill` in TopoTools tells the mind how to make one.
+A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any files it uses beside it and in folders of its own. Text goes wherever the memory syncs. A picture, a font or any other file that is not text (`Thing.others`) is read from the folder as the page asks for it, at most 50 MB each, and stays on the device that has it: the mirror carries text only, and a page elsewhere finds it missing. `ThingsSkill` in TopoTools tells the mind how to make one.
 
 `AGENTS.md` is its brief: what it is for, what was decided and how its data is laid out. Every Thing is to have one, and one without is shown all the same; `topo thing` says it is missing. Changing it does not load the page again.
 

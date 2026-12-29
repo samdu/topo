@@ -23,8 +23,13 @@ struct Thing: Identifiable, Equatable, Sendable {
     var address: URL?
     /// The addresses a page of its own may ask through `topo.fetch`, and no other.
     var reaches: [ThingReach] = []
-    /// The folder's own files, by name.
+    /// The folder's own text files, by their path in it.
     var files: [String: String]
+    /// Its other files, a picture or a font, each with a stamp that changes as the file does. They
+    /// are read as a page asks for them (`VaultMirror.data`), and are on the device that has them alone.
+    var others: [String: String] = [:]
+    /// The most of one such file a page is given.
+    static let otherBytes = 50 * 1024 * 1024
     /// Why it cannot be shown, said on the shelf and by `topo thing`.
     var trouble: String?
 
@@ -32,7 +37,7 @@ struct Thing: Identifiable, Equatable, Sendable {
 
     /// What it is drawn from, without what it has saved and its brief: a page is loaded again when
     /// this changes.
-    var source: [String: String] { files.filter { $0.key != Self.data && $0.key != Self.brief } }
+    var source: [String: String] { files.filter { $0.key != Self.data && $0.key != Self.brief }.merging(others) { $1 } }
 
     /// Its brief says something. One without is shown all the same.
     var isBriefed: Bool { files[Self.brief]?.contains { !$0.isWhitespace } ?? false }
@@ -44,11 +49,16 @@ struct Thing: Identifiable, Equatable, Sendable {
 
     /// The Things among the vault's files under `things/`, by title. `unreadable` is what is there
     /// and cannot be read, which is not the same as a file the Thing has not got.
-    static func read(_ texts: [VaultPath: String], unreadable: Set<VaultPath> = []) -> [Thing] {
-        var folders: [String: [String: String]] = [:]
-        for (path, text) in texts where path.components.count == 3 && path.components[0] == folder {
-            folders[path.components[1], default: [:]][path.components[2]] = text
+    static func read(_ texts: [VaultPath: String], unreadable: Set<VaultPath> = [], others: [VaultPath: String] = [:]) -> [Thing] {
+        func inFolder<T>(_ found: [VaultPath: T]) -> [String: [String: T]] {
+            var folders: [String: [String: T]] = [:]
+            for (path, one) in found where path.components.count >= 3 && path.components[0] == folder {
+                folders[path.components[1], default: [:]][path.components.dropFirst(2).joined(separator: "/")] = one
+            }
+            return folders
         }
+        var folders = inFolder(texts)
+        let rest = inFolder(others)
         var away: Set<String> = []
         for path in unreadable where path.components.count == 3 && path.components[0] == folder && texts[path] == nil
             && [page, about, data].contains(path.components[2]) {
@@ -57,6 +67,7 @@ struct Thing: Identifiable, Equatable, Sendable {
         }
         return folders.map { slug, files in
             var thing = make(slug, files)
+            thing.others = rest[slug] ?? [:]
             if away.contains(slug), isSlug(slug) { thing.trouble = "some of its files are not on this device yet" }
             return thing
         }
