@@ -67,11 +67,13 @@ struct AgentConversation: Equatable, Sendable {
 
     private mutating func add(_ kind: Part.Kind) { parts.append(Part(id: parts.count, kind: kind)) }
 
-    /// What Claude Code puts before a message sent to an agent at work.
+    /// What Claude Code puts before and after a message sent to an agent at work.
     private static let relayed = "The coordinator sent a message while you were working:\n"
+    private static let relayedEnd = "Address this before completing your current task."
 
     /// The words an entry asks with: the first message, one sent later, or one taken up in the
-    /// middle of a turn; nil for a tool's result, a note of Claude Code's own or a task's notice.
+    /// middle of a turn; nil for a tool's result, a note of Claude Code's own, its summary of what
+    /// went before or a task's notice.
     private static func asked(_ entry: [String: Any]) -> String? {
         var words: String?
         if let attachment = entry["attachment"] as? [String: Any] {
@@ -79,7 +81,7 @@ struct AgentConversation: Equatable, Sendable {
             words = attachment["prompt"] as? String
         } else {
             let origin = (entry["origin"] as? [String: Any])?["kind"] as? String
-            guard origin != "task-notification", entry["isMeta"] as? Bool != true || origin == "coordinator" else { return nil }
+            guard entry["isCompactSummary"] as? Bool != true, origin != "task-notification", entry["isMeta"] as? Bool != true || origin == "coordinator" else { return nil }
             let content = (entry["message"] as? [String: Any])?["content"]
             words = content as? String ?? {
                 let blocks = (content as? [Any] ?? []).compactMap { $0 as? [String: Any] }
@@ -88,8 +90,12 @@ struct AgentConversation: Equatable, Sendable {
             }()
         }
         guard var words, !words.hasPrefix("<task-notification>") else { return nil }
-        if words.hasPrefix(relayed) { words.removeFirst(relayed.count) }
         words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if words.hasPrefix(relayed) {
+            words.removeFirst(relayed.count)
+            if words.hasSuffix(relayedEnd) { words.removeLast(relayedEnd.count) }
+            words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         return words.isEmpty ? nil : words
     }
 
