@@ -789,7 +789,7 @@ public actor TurnRunner {
                         leaseAge: TimeInterval) async throws -> Turn {
         let request = BrainRequest(context: transcript.ordered.filter { turn in !answering.contains { $0.ref == turn.ref } },
                                    answering: answering, parents: transcript.heads, nonce: nonce, model: model,
-                                   leaseAge: leaseAge)
+                                   leaseAge: leaseAge, before: transcript.before)
         let reply: Reply
         // A pass that was stopped while it read the log or renewed the lease asks nothing.
         try Task.checkCancellation()

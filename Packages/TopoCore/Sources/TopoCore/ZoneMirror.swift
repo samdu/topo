@@ -30,7 +30,8 @@ public struct ZoneFeedPage: Sendable {
 /// Given a file, the copy is kept there between launches, so a launch asks the feed from where
 /// the last one stopped instead of from the beginning. The file holds the records, the token
 /// they were read up to and whose zone they are (`owner`), written whole and atomically after a
-/// read that changed anything; a file that is missing or unreadable is a walk from the
+/// read that changed anything, and every `keepEvery` of a long walk, so a process that ends
+/// partway through one leaves the next to carry on from there; a file that is missing or unreadable is a walk from the
 /// beginning, and one read that is not a copy, or is of another version or another owner, is
 /// that and is removed. `forget()` removes it.
 public actor ZoneMirror {
@@ -57,6 +58,7 @@ public actor ZoneMirror {
 
     private let pull: Pull
     private let store: Store?
+    private let keepEvery: Duration
     private var records: [RecordID: Record] = [:]
     private var token: Data?
     private var last: Task<Void, any Error>?
@@ -69,8 +71,9 @@ public actor ZoneMirror {
 
     /// `pull` answers one page of the feed from a token, nil being the beginning, and throws
     /// `RecordChangesError.tokenExpired` when the store no longer answers from that token.
-    public init(store: Store? = nil, pull: @escaping Pull) {
+    public init(store: Store? = nil, keepEvery: Duration = .seconds(10), pull: @escaping Pull) {
         self.store = store
+        self.keepEvery = keepEvery
         self.pull = pull
     }
 
@@ -142,6 +145,7 @@ public actor ZoneMirror {
         var changed = false
         defer { if changed, began == forgotten { keep() } }
         var more = true
+        var kept = ContinuousClock.now
         while more {
             let page: ZoneFeedPage
             do {
@@ -160,6 +164,12 @@ public actor ZoneMirror {
             if !page.changed.isEmpty || !page.deleted.isEmpty { changed = true }
             token = page.token
             more = page.moreComing
+            // The token has moved whether or not the page held anything, and is what is worth keeping.
+            if more, ContinuousClock.now - kept >= keepEvery {
+                keep()
+                changed = true
+                kept = .now
+            }
         }
     }
 }

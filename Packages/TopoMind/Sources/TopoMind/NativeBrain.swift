@@ -280,7 +280,12 @@ public actor NativeBrain: Brain {
             return kept.line.nonce
         }
         var covers = MindCoverage(told.map(\.ref) + request.answering.map(\.ref))
-        if fresh { covers.insert(request.context.map(\.ref)) }
+        if fresh {
+            covers.insert(request.context.map(\.ref))
+            // The history a short read left out is history all the same: uncounted, the whole log
+            // would be told to this conversation as news once it had been read.
+            covers.insert(upTo: request.before)
+        }
         let id = UUID().uuidString.lowercased()
         // Recorded before it is written: after a crash this is what says the input may have gone.
         ledger.pending = .init(input: id, nonce: request.nonce, parents: request.parents,
@@ -356,6 +361,14 @@ public actor NativeBrain: Brain {
     static func told(_ context: [Turn], seen: MindCoverage, fresh: Bool) -> [Turn] {
         let unseen = context.filter { !seen.contains($0.ref) }
         return fresh ? Array(unseen.suffix(contextLimit)) : unseen
+    }
+
+    /// The first turn of each device this conversation has not been told, for a read of the log's
+    /// end to reach back to (`TurnTail`). None for a fresh conversation, which is told the last
+    /// `contextLimit` turns, or a ledger that cannot be read, which answers nothing.
+    func firstUntold(upTo newest: [DeviceID: Int64]) -> [DeviceID: Int64] {
+        guard readLedger(), ledger.session != nil else { return [:] }
+        return newest.reduce(into: [:]) { $0[$1.key] = ledger.seen.firstMissing(of: $1.key, upTo: $1.value) }
     }
 
     /// Brings the file each turn the mind may be about to be given names into the mind's home

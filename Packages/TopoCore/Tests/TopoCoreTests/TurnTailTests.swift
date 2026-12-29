@@ -1,0 +1,210 @@
+import Foundation
+import Testing
+import TopoCoreTesting
+@testable import TopoCore
+
+/// A store whose zone feed answers nothing until it is opened, and whose fetches are counted.
+private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var feeds = 0, asked = 0
+    init(_ base: any RecordDatabase) { self.base = base }
+
+    var feedsAsked: Int { lock.withLock { feeds } }
+    var idsAsked: Int { lock.withLock { asked } }
+
+    func open() {
+        let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            opened = true
+            defer { waiters = [] }
+            return waiters
+        }
+        resumed.forEach { $0.resume() }
+    }
+
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+        lock.withLock { asked += ids.count }
+        #expect(ids.count <= 400)
+        return try await base.fetch(ids)
+    }
+
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+        lock.withLock { feeds += 1 }
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock { () -> Bool in
+                if !opened { waiters.append(continuation) }
+                return opened
+            }
+            if now { continuation.resume() }
+        }
+        return try await base.records(ofType: type)
+    }
+}
+
+@Suite struct TurnTailTests {
+    private let db = InMemoryRecordDatabase()
+    private let phone = DeviceID("phone"), hub = DeviceID("mac"), old = DeviceID("ios-old")
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func turn(_ device: DeviceID, _ sequence: Int64, _ role: TurnRole, parents: [TurnRef], minute: Double) -> Turn {
+        Turn(ref: TurnRef(device: device, sequence: sequence), parents: parents, role: role, text: "\(device)/\(sequence)",
+             at: start.addingTimeInterval(minute * 60))
+    }
+
+    /// `quiet` turns of a device long gone, then `talks` exchanges of the phone and the hub, a
+    /// minute between turns; the hub's clock `behind` minutes slow. The last is the phone's.
+    @discardableResult
+    private func history(quiet: Int64 = 30, talks: Int64 = 300, behind: Double = 0) async throws -> TurnRef {
+        var turns: [Turn] = []
+        var last: [TurnRef] = []
+        for n in 1...quiet {
+            turns.append(turn(old, n, .person, parents: last, minute: Double(n) - 10_000))
+            last = [turns.last!.ref]
+        }
+        for n in 1...talks {
+            turns.append(turn(phone, n, .person, parents: last, minute: Double(n * 2)))
+            last = [turns.last!.ref]
+            guard n < talks else { break }
+            turns.append(turn(hub, n, .assistant, parents: last, minute: Double(n * 2 + 1) - behind))
+            last = [turns.last!.ref]
+        }
+        _ = try await db.save(turns.map(\.record))
+        return last[0]
+    }
+
+    private func tail(_ limit: Int = 40, needed: @escaping TurnTail.Needed = { _ in [:] }) -> TurnTail {
+        TurnTail(patience: .milliseconds(50), limit: limit, needed: needed)
+    }
+
+    @Test func aFeedThatDoesNotAnswerIsNotWaitedFor() async throws {
+        let last = try await history()
+        let store = Unwalked(db)
+        defer { store.open() }
+        let read = try await TurnLog(database: store, tail: tail()).read()
+        #expect(read.isComplete)
+        #expect(read.heads == [last])
+        #expect(read.turns.count == 40)
+        #expect(read.ordered.last?.ref == last)
+        #expect(read.before == [phone: 280, hub: 279, old: 30])
+        // A few hundred of 629 turns' worth of asking, and nothing like the log's length of it.
+        #expect(store.idsAsked < 400)
+    }
+
+    @Test func aFeedThatAnswersIsTheWholeLog() async throws {
+        try await history()
+        let read = try await TurnLog(database: db, tail: TurnTail(patience: .seconds(30), limit: 40)).read()
+        #expect(read.turns.count == 629)
+        #expect(read.before.isEmpty)
+    }
+
+    @Test func aLaterReadFindsWhatWasSaidSinceAndAsksForNoSecondFeed() async throws {
+        let last = try await history()
+        let store = Unwalked(db)
+        defer { store.open() }
+        let log = TurnLog(database: store, tail: tail())
+        _ = try await log.read()
+        let asked = store.idsAsked
+        _ = try await db.save([turn(hub, 300, .assistant, parents: [last], minute: 601).record])
+        // And a device that never wrote before.
+        let watch = DeviceID("watch")
+        _ = try await db.save([turn(watch, 1, .person, parents: [TurnRef(device: hub, sequence: 300)], minute: 602).record])
+        let read = try await log.read()
+        #expect(read.isComplete)
+        #expect(read.heads == [TurnRef(device: watch, sequence: 1)])
+        #expect(store.feedsAsked == 1)
+        #expect(store.idsAsked - asked < 60)
+    }
+
+    @Test func theWholeLogIsReadAgainOnceTheFeedHasBeenWalked() async throws {
+        try await history()
+        let store = Unwalked(db)
+        let log = TurnLog(database: store, tail: tail())
+        #expect(try await log.read().turns.count == 40)
+        store.open()
+        var read = try await log.read()
+        for _ in 0..<200 where !read.before.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+            read = try await log.read()
+        }
+        #expect(read.before.isEmpty)
+        #expect(read.turns.count == 629)
+    }
+
+    @Test func aTurnContinuedByASlowClockIsNoHead() async throws {
+        let last = try await history(behind: 8)
+        let store = Unwalked(db)
+        defer { store.open() }
+        for limit in 38...44 {
+            let read = try await TurnLog(database: store, tail: tail(limit)).read()
+            #expect(read.heads == [last])
+            #expect(read.isComplete)
+        }
+    }
+
+    @Test func theReadReachesBackToWhatIsNeeded() async throws {
+        try await history()
+        let store = Unwalked(db)
+        defer { store.open() }
+        let phone = phone, hub = hub
+        let read = try await TurnLog(database: store, tail: tail(needed: { newest in
+            #expect(newest[phone] == 300)
+            return [phone: 200, hub: 270]
+        })).read()
+        #expect(read.isComplete)
+        #expect(read.before[phone] == 199)
+        #expect(read.before[hub] == 269)
+        #expect(read[TurnRef(device: phone, sequence: 200)] != nil)
+    }
+
+    @Test func aGapInTheEndIsStillIncomplete() async throws {
+        try await history()
+        let gone = TurnRef(device: phone, sequence: 295)
+        try await db.delete([Turn.recordID(for: gone)])
+        let store = Unwalked(db)
+        defer { store.open() }
+        let read = try await TurnLog(database: store, tail: tail()).read()
+        #expect(!read.isComplete)
+        #expect(read.missing.contains(gone))
+    }
+
+    @Test func aTurnIsAppendedOverTheEndAlone() async throws {
+        let last = try await history()
+        let store = Unwalked(db)
+        defer { store.open() }
+        let log = TurnLog(database: store, tail: tail())
+        let writer = try await log.writer(for: hub)
+        let reply = try await writer.append(.assistant, "yes", continuing: try await log.read(), justRead: true)
+        #expect(reply.ref == TurnRef(device: hub, sequence: 300))
+        #expect(reply.parents == [last])
+        // One device's own newest turn older than the end is before it, and no hole.
+        let quiet = try await log.writer(for: old)
+        let back = try await quiet.append(.person, "back", continuing: try await log.read())
+        #expect(back.ref == TurnRef(device: old, sequence: 31))
+    }
+
+    @Test func anEmptyLogAndAShortOneAreWhole() async throws {
+        let store = Unwalked(db)
+        defer { store.open() }
+        let log = TurnLog(database: store, tail: tail())
+        #expect(try await log.read().isEmpty)
+        let last = try await history(quiet: 1, talks: 2)
+        let read = try await log.read()
+        #expect(read.turns.count == 4)
+        #expect(read.heads == [last])
+        #expect(read.isComplete)
+    }
+
+    @Test func aFeedThatFailsIsAFailure() async throws {
+        struct Down: ForwardingDatabase {
+            let base: any RecordDatabase
+            func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+                throw RecordDatabaseError.unavailable(underlying: CancellationError())
+            }
+        }
+        await #expect(throws: RecordDatabaseError.self) {
+            _ = try await TurnLog(database: Down(base: db), tail: TurnTail(patience: .seconds(30), limit: 40)).read()
+        }
+    }
+}

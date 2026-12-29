@@ -152,23 +152,42 @@ public struct Transcript: Sendable {
     /// nothing of its own in the log that the read does not hold.
     public internal(set) var free: Set<TurnRef> = []
 
+    /// In a read of the log's end alone (`TurnTail`), how many of each device's turns lie before
+    /// it: they are in the log, are not here, and are not `missing`. Empty for the whole log.
+    public let before: [DeviceID: Int64]
+    /// Turns named as a parent by a turn the reader saw and left out.
+    let continued: Set<TurnRef>
+
+    /// Whether `ref` is a turn from before a read of the log's end.
+    public func precedes(_ ref: TurnRef) -> Bool { ref.sequence <= before[ref.device] ?? 0 }
+
     public init(turns: [Turn], missing: Set<TurnRef> = [], unreadable: [RecordID] = []) {
+        self.init(turns: turns, missing: missing, unreadable: unreadable, before: [:], continued: [])
+    }
+
+    init(turns: [Turn], missing: Set<TurnRef>, unreadable: [RecordID] = [], before: [DeviceID: Int64], continued: Set<TurnRef>) {
         var byRef: [TurnRef: Turn] = [:]
         for t in turns { byRef[t.ref] = t }
         var missing = missing
         var lastSeen: [DeviceID: Int64] = [:]
         for t in turns {
-            for p in t.parents where byRef[p] == nil { missing.insert(p) }
+            for p in t.parents where byRef[p] == nil && p.sequence > before[p.device] ?? 0 { missing.insert(p) }
             lastSeen[t.ref.device] = max(lastSeen[t.ref.device] ?? 0, t.ref.sequence)
         }
-        for (device, last) in lastSeen where last >= 1 {
-            for seq in 1...last where byRef[TurnRef(device: device, sequence: seq)] == nil {
+        for (device, last) in lastSeen {
+            let first = (before[device] ?? 0) + 1
+            guard first <= last else { continue }
+            for seq in first...last where byRef[TurnRef(device: device, sequence: seq)] == nil {
                 missing.insert(TurnRef(device: device, sequence: seq))
             }
         }
-        let referenced = Set(turns.flatMap(\.parents))
+        let referenced = Set(turns.flatMap(\.parents)).union(continued)
+        self.before = before
+        self.continued = continued
         self.turns = byRef
-        self.heads = byRef.keys.filter { !referenced.contains($0) }.sorted()
+        // A device continues its own last turn, so of a log's end only each one's newest can be a
+        // head: an earlier one that seems to be was continued by a turn from before the read.
+        self.heads = byRef.keys.filter { !referenced.contains($0) && (before.isEmpty || lastSeen[$0.device] == $0.sequence) }.sorted()
         self.missing = missing
         self.unreadable = unreadable
     }
@@ -247,9 +266,12 @@ public enum TurnLogError: Error, Sendable {
 /// Reads the append-only log.
 public struct TurnLog: Sendable {
     let database: any RecordDatabase
+    let tail: TurnTail?
 
-    public init(database: any RecordDatabase) {
+    /// With a `tail`, a read whose change feed is slow to answer is of the log's end alone.
+    public init(database: any RecordDatabase, tail: TurnTail? = nil) {
         self.database = database
+        self.tail = tail
     }
 
     /// The whole log. A record that does not parse is reported in the
@@ -269,8 +291,12 @@ public struct TurnLog: Sendable {
     /// The first half of `read()`: the turns the zone's change feed holds, with nothing fetched by
     /// ID, so a newest turn the feed has not caught up with is not yet reported missing. A reader
     /// that finds nothing in it to act on needs no more; one that does goes on with `probed`.
+    /// With a `tail`, a feed that has not answered within its patience is not waited for, and
+    /// this is the log's end (`Transcript.before`).
     public func feed() async throws -> Transcript {
-        Self.transcript(from: try await database.records(ofType: Turn.recordType))
+        let whole = { @Sendable [database] in Self.transcript(from: try await database.records(ofType: Turn.recordType)) }
+        guard let tail else { return try await whole() }
+        return try await tail.read(database, feed: whole)
     }
 
     /// The second half of `read()`: `seen`, a `feed()`, with every known device's next sequence
@@ -285,7 +311,7 @@ public struct TurnLog: Sendable {
     /// later turn of that device leaves the read incomplete; and the turn found missing, or not a
     /// turn, is a ref the log must hold and this read did not.
     public func probed(_ seen: Transcript, also: [RecordID] = [], through: TurnRef? = nil) async throws -> (transcript: Transcript, fetched: [RecordID: Record]) {
-        var last: [DeviceID: Int64] = [:]
+        var last = seen.before
         for ref in seen.turns.keys { last[ref.device] = max(last[ref.device] ?? 0, ref.sequence) }
         for ref in seen.missing { last[ref.device] = max(last[ref.device] ?? 0, ref.sequence) }
         var probes = last.map { TurnRef(device: $0.key, sequence: $0.value + 1) }
@@ -304,9 +330,10 @@ public struct TurnLog: Sendable {
             let told = present[Turn.recordID(for: named)].flatMap(Turn.init(record:))
             read = Transcript(turns: Array(seen.turns.values) + (told.map { [$0] } ?? []),
                               missing: seen.missing.union(hidden).union(told == nil ? [named] : []),
-                              unreadable: seen.unreadable)
+                              unreadable: seen.unreadable, before: seen.before, continued: seen.continued)
         } else if !hidden.isEmpty {
-            read = Transcript(turns: Array(seen.turns.values), missing: seen.missing.union(hidden), unreadable: seen.unreadable)
+            read = Transcript(turns: Array(seen.turns.values), missing: seen.missing.union(hidden), unreadable: seen.unreadable,
+                              before: seen.before, continued: seen.continued)
         }
         read.free = Set(probes).subtracting(hidden)
         return (read, present.filter { also.contains($0.key) })
@@ -498,7 +525,7 @@ public actor TurnWriter {
         let next = await appender.nextSequence
         if next > 1 {
             let own = TurnRef(device: device, sequence: next - 1)
-            if transcript[own] == nil { missing.insert(own) }
+            if transcript[own] == nil, !transcript.precedes(own) { missing.insert(own) }
         }
         guard missing.isEmpty, transcript.unreadable.isEmpty else {
             throw TurnLogError.incompleteTranscript(missing: missing, unreadable: transcript.unreadable)

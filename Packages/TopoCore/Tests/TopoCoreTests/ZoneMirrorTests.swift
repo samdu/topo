@@ -137,6 +137,29 @@ private actor Feed {
 
     private static let bytes = Data("the picture's own bytes, which no listing keeps".utf8)
 
+    /// What a launch that ended partway through a walk leaves: the pages it had taken, and the
+    /// token after them, though the last of them held nothing new.
+    @Test func aWalkCutOffIsCarriedOnFromByTheNextLaunch() async throws {
+        let file = file()
+        defer { try? FileManager.default.removeItem(at: file) }
+        for name in ["a", "b", "c", "d", "e", "f"] { await feed.save("Turn", name) }
+        let gate = Gate()
+        let store = ZoneMirror.Store(file: file, owner: Data("sam".utf8))
+        let cut = ZoneMirror(store: store, keepEvery: .zero) { [feed] token in
+            if token == Data("0:4".utf8) { await gate.pass() }
+            return try await feed.page(since: token)
+        }
+        await gate.hold()
+        let reading = Task { try await cut.records(ofType: "Turn") }
+        await gate.reached()
+        // The first launch is still waiting for its last page: nothing it does after counts here.
+        let read = try await mirror(at: file).records(ofType: "Turn")
+        #expect(read.map(\.id.name) == ["a", "b", "c", "d", "e", "f"])
+        #expect(await feed.pulls == [nil, 2, 4])
+        await gate.open()
+        _ = try await reading.value
+    }
+
     private static func attachment(_ name: String) -> Record {
         Record(type: TurnAttachment.recordType, id: RecordID(name), fields: [
             "name": .string("chart.png"), "file": .assets([bytes]), "device": .string("mac"), "at": .date(Date()),
