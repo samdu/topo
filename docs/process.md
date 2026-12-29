@@ -19,7 +19,7 @@ An engineer tells the PM, with `SendMessage`, in three cases, and in each says w
 - **It believes a test is flaky or environmental** (*A test that fails*), with the run and the commit.
 - **It has found work outside its PR** (*Follow-up work*), with what it found and where.
 
-And once more when a device build or a prototype is cut (*Device checks*, *A prototype build*), since the build reaches Sam through the PM's card. Nothing else is reported: a red suite its PR broke is its own to fix, a blocking verdict its own to answer, and a merge the janitor's to make. Between those it keeps going, and it never polls with background shells: a wait on something it does not own is a `Monitor` with an `until` loop.
+And once more when a device build or a prototype is cut (*Device checks*, *A prototype build*), since the build, and a device build's issue, reach Sam through the PM's card. Nothing else is reported: a red suite its PR broke is its own to fix, a blocking verdict its own to answer, and a merge the janitor's to make. Between those it keeps going, and it never polls with background shells: a wait on something it does not own is a `Monitor` with an `until` loop.
 
 ## The plan
 
