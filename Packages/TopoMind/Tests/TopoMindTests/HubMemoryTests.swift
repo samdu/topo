@@ -179,20 +179,20 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: plain(mac)), plain(vault(other, in: drive)))
     }
 
-    /// A vault swapped for a link once it was linked, or a folder above it, leads somewhere else: it
-    /// is let go of whether iCloud answers, says nothing or cannot be asked.
+    /// A vault swapped for a link once it was linked, or any folder above it up to iCloud Drive's own,
+    /// leads somewhere else, though a vault of the same path is there: it is let go of whether iCloud answers, says nothing or cannot be asked.
     func testAVaultSwappedForALinkIsLetGo() async throws {
-        for above in [false, true] {
+        for above in 0...Self.path.count {
             for answer in ["same", "none", "failed"] {
                 let late = LateFetch(base: InMemoryRecordDatabase()), store = MemoryStore(database: late)
                 let (mac, drive, outside) = (folder(), folder(), folder())
                 let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
                 try write("x", "note.md", in: vault(in: drive))
-                try write("secret", "Topo/note.md", in: outside)
+                try write("secret", "note.md", in: outside.appending(path: Self.path.suffix(above).joined(separator: "/")))
                 try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
                 try await hub.vault()
                 XCTAssertEqual(try allowed(mac), [plain(vault(in: drive))])
-                let swapped = above ? vault(in: drive).deletingLastPathComponent() : vault(in: drive)
+                let swapped = vault(Self.path.dropLast(above), in: drive)
                 try FileManager.default.removeItem(at: swapped)
                 try FileManager.default.createSymbolicLink(atPath: plain(swapped), withDestinationPath: plain(outside))
                 if answer != "same" { late.answer(answer == "none" ? [:] : nil) }

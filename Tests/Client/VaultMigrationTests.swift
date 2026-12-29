@@ -526,18 +526,23 @@ final class VaultMigrationTests: XCTestCase {
     /// The person's Mac finds the folder by what the phone says of it, at each place it is kept.
     func testThePhoneSaysWhereTheFolderIs() async throws {
         let device = makeDevice()
-        let database = InMemoryRecordDatabase()
+        let database = PlaceSaves()
         let store = MemoryStore(database: database)
         let memory = memory(database, on: device)
         await memory.sync()
         let atFirst = try await store.place()
         XCTAssertEqual(atFirst, .phone)
+        let before = memory.passes
+        await database.watch { memory.passes }
 
         let refused = await memory.keepInICloudDrive(device.obsidianVault)
         XCTAssertNil(refused)
-        // As the move ends, with no pass after it.
         let moved = try await store.place()
         XCTAssertEqual(moved, .iCloudDrive(["iCloud~md~obsidian", "Documents", "Memory"]))
+        // As the move ends, before the pass that follows it has begun.
+        let said = await database.said
+        XCTAssertEqual(said, [before])
+        XCTAssertGreaterThan(memory.passes, before, "no pass followed the move, so this shows nothing")
     }
 
     /// A damaged record stops every sync, and not the word of where the folder is.
@@ -720,5 +725,19 @@ private actor Parked {
     func release() {
         waiter?.resume()
         waiter = nil
+    }
+}
+
+/// Records how many passes the memory had begun each time the vault's place was saved.
+private actor PlaceSaves: ForwardingDatabase {
+    nonisolated let base: any RecordDatabase = InMemoryRecordDatabase()
+    private var passes: (@MainActor @Sendable () -> Int)?
+    private(set) var said: [Int] = []
+
+    func watch(_ passes: @escaping @MainActor @Sendable () -> Int) { self.passes = passes }
+
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        if let passes, records.contains(where: { $0.id == VaultPlace.recordID }) { said.append(await passes()) }
+        return try await base.save(records)
     }
 }

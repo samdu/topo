@@ -671,16 +671,19 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(misused.status, ToolReply.usage)
     }
 
-    /// A turn answered with Topo in the background: the reply does not say the Thing is open.
+    /// A turn answered with Topo in the background, or inactive as behind the lock: the reply does
+    /// not say the Thing is open.
     func testAShowWithTopoOffTheScreenSaysSo() async throws {
         let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
         let all = [try thing(["index.html": ""])]
-        let tool = ThingTool(things: { all }, desk: desk, state: { .background })
-        for call in [["show", "a"], ["shelf"]] {
-            let reply = await tool.run(call)
-            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
-            XCTAssertTrue(reply.text.contains("not on the screen"), reply.text)
-            XCTAssertFalse(reply.text.hasPrefix("open"), reply.text)
+        for state in [UIApplication.State.background, .inactive] {
+            let tool = ThingTool(things: { all }, desk: desk, state: { state })
+            for call in [["show", "a"], ["shelf"]] {
+                let reply = await tool.run(call)
+                XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+                XCTAssertTrue(reply.text.contains("not on the screen"), reply.text)
+                XCTAssertFalse(reply.text.hasPrefix("open"), reply.text)
+            }
         }
         let front = ThingTool(things: { all }, desk: desk, state: { .active })
         let shown = await front.run(["show", "a"])

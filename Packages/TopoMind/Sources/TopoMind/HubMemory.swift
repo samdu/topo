@@ -138,13 +138,14 @@ public actor HubMemory {
         try MindHome.allow(folder, under: Self.plain(drive), config: config)
     }
 
-    /// Throws where the folder, or one above it as far as iCloud Drive's own, is gone or is a link,
-    /// which would lead the mind out of the vaults' folders. One that cannot be looked at is neither.
+    /// Throws where the folder, or one above it up to and with iCloud Drive's own, is gone or is a
+    /// link, which would lead the mind out of the vaults' folders. One that cannot be looked at is neither.
     private func plainFolder(_ place: String) throws {
-        var path = Self.plain(drive)
-        for name in place.dropFirst(path.count + 1).split(separator: "/") {
-            guard name != ".." else { throw Missing.unreadable(place, why: "it is no plain path") }
-            path += "/" + name
+        let root = Self.plain(drive)
+        let names = place.dropFirst(root.count + 1).split(separator: "/")
+        guard !names.contains("..") else { throw Missing.unreadable(place, why: "it is no plain path") }
+        for depth in 0...names.count {
+            let path = ([root] + names.prefix(depth).map(String.init)).joined(separator: "/")
             var info = stat()
             if lstat(path, &info) != 0 {
                 if errno == ENOENT || errno == ENOTDIR { throw Missing.notArrived(place) }

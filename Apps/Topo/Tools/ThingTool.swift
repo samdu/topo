@@ -45,8 +45,8 @@ struct ThingTool: Tool {
         }
     }
 
-    /// Topo is behind another app or the lock, so what was asked for is there and nobody sees it yet.
-    static let later = "is not on the screen, since Topo is not open on this device: it is what they see when they next open Topo and go to the Things"
+    /// Topo is behind another app, the lock or a panel of the system's, or on its way there, so what was asked for is there and nobody sees it yet.
+    static let later = "is not on the screen, since Topo is not in front on this device: it is what they see when they are next in Topo and go to the Things"
 
-    private func onScreen() async -> Bool { await state() != .background }
+    private func onScreen() async -> Bool { await state() == .active }
 }
