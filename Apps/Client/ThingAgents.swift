@@ -1,3 +1,4 @@
+#if os(iOS)
 import Foundation
 import TopoCore
 
@@ -101,3 +102,4 @@ struct ThingAgents: Sendable {
         HomeFile.entries(in: folder, under: home).filter(\.isFolder).map { folder + [$0.name] }
     }
 }
+#endif
