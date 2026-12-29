@@ -1,39 +1,47 @@
 #if os(iOS)
 import Foundation
+import Security
 import TopoAuth
 import TopoIdentity
 
-/// The keys the person has given their Things, each for one Thing at one address. All are one item
-/// of iCloud Keychain, in the group the connections' tokens sync in, and none is ever in the memory,
-/// handed to a page or answered by a tool.
+/// The keys the person has given their Things, each for one Thing at one address and an item of its
+/// own in iCloud Keychain, in the group the connections' tokens sync in, so two devices that write at
+/// once write different items. None is ever in the memory, handed to a page or answered by a tool.
 struct ThingKeys: Sendable {
-    var read: @Sendable () throws -> Data?
-    var write: @Sendable (Data) throws -> Void
-    /// Takes this device's copy, as a sign-out does the connections'.
-    var clear: @Sendable () throws -> Void
+    var read: @Sendable (_ account: String) throws -> Data?
+    var write: @Sendable (_ account: String, Data) throws -> Void
+    var delete: @Sendable (_ account: String) throws -> Void
 
     static let keychain: ThingKeys = {
         let identity = TopoIdentity.current
-        let item = KeychainItem(service: "\(identity.connections).things", account: "keys", syncGroup: KeychainConnectionStore(identity: identity).syncGroup)
+        let group = KeychainConnectionStore(identity: identity).syncGroup
+        let item: @Sendable (String) -> KeychainItem = { KeychainItem(service: service(identity), account: $0, syncGroup: group) }
         return ThingKeys(read: {
             // A clear refused at a sign-out left an earlier login's.
             guard ConnectionsLeftBehind().controlSecrets == nil else { throw CocoaError(.fileReadNoPermission) }
-            return try item.read()
-        }, write: { try item.write($0) }, clear: { try item.deleteHere() })
+            return try item($0).read()
+        }, write: { try item($0).write($1) }, delete: { try item($0).delete() })
     }()
 
-    /// By the Thing's slug, then by the address the key was given for.
-    private func all() throws -> [String: [String: String]] {
-        try read().map { try JSONDecoder().decode([String: [String: String]].self, from: $0) } ?? [:]
+    private static func service(_ identity: TopoIdentity) -> String { "\(identity.connections).things" }
+
+    /// Takes the ones on this device alone, a build's with no sync group. A synced one is every
+    /// device's and stays, as a connection's token does.
+    static func clearHere() throws {
+        let status = SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: service(.current)] as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainItem.Error(status: status) }
     }
 
-    func key(of slug: String, for address: ThingAddress) throws -> String? { try all()[slug]?[address.text] }
+    /// A slug holds no space, so no two pairs share a name.
+    private static func account(_ slug: String, _ address: ThingAddress) -> String { "\(slug) \(address.text)" }
+
+    func key(of slug: String, for address: ThingAddress) throws -> String? {
+        try read(Self.account(slug, address)).map { String(decoding: $0, as: UTF8.self) }
+    }
 
     func set(_ key: String?, of slug: String, for address: ThingAddress) throws {
-        var keys = try all()
-        keys[slug, default: [:]][address.text] = key
-        if keys[slug]?.isEmpty == true { keys[slug] = nil }
-        try write(JSONEncoder().encode(keys))
+        let account = Self.account(slug, address)
+        if let key { try write(account, Data(key.utf8)) } else { try delete(account) }
     }
 }
 
@@ -51,20 +59,25 @@ struct ThingAsk: Sendable {
     var headers: [String: String]
     var body: Data?
 
+    /// A header's name as HTTP has it, a token.
+    static func isHeader(_ name: String) -> Bool { name.wholeMatch(of: /[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}/) != nil }
+
     init(url: URL, method: String = "GET", headers: [String: String] = [:], body: Data? = nil) {
         (self.url, self.method, self.body) = (url, method.uppercased(), body)
-        self.headers = headers.filter { name, _ in
+        self.headers = headers.filter { name, value in
+            guard !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return false }
             let name = name.lowercased()
-            return !Self.kept.contains(name) && !name.hasPrefix("proxy-") && !name.hasPrefix("sec-")
+            return Self.isHeader(name) && !Self.kept.contains(name) && !name.hasPrefix("proxy-") && !name.hasPrefix("sec-")
         }
     }
 
     init?(_ message: [String: Any]) {
         guard let url = (message["url"] as? String).flatMap({ URL(string: $0) }),
               let method = (message["method"] as? String)?.uppercased(), Self.methods.contains(method) else { return nil }
-        let body = (message["body"] as? String).flatMap { Data(base64Encoded: $0) }
-        guard (body?.count ?? 0) <= Self.bodyBytes else { return nil }
-        self.init(url: url, method: method, headers: message["headers"] as? [String: String] ?? [:], body: body.flatMap { $0.isEmpty ? nil : $0 })
+        let text = message["body"] as? String ?? ""
+        // Four characters to three bytes, so one too long is refused before it is read.
+        guard text.utf8.count <= Self.bodyBytes / 3 * 4 + 4, let body = Data(base64Encoded: text) else { return nil }
+        self.init(url: url, method: method, headers: message["headers"] as? [String: String] ?? [:], body: body.isEmpty ? nil : body)
     }
 }
 

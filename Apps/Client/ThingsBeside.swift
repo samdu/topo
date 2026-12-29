@@ -2,6 +2,8 @@
 import SwiftUI
 
 extension EnvironmentValues {
+    /// The half this is in is on screen.
+    @Entry var thingIsShown = true
     /// Brings the Things forward, or nil while they are already beside the chat.
     @Entry var toThings: (@MainActor () -> Void)?
     /// Whether the chat's bar holds the way to the Things beside any notice (`ThingsPlan.leastBar`).
@@ -107,7 +109,7 @@ private struct ThingsShown: ViewModifier {
     var shown: Bool
 
     func body(content: Content) -> some View {
-        content.opacity(shown ? 1 : 0).allowsHitTesting(shown).accessibilityHidden(!shown)
+        content.environment(\.thingIsShown, shown).opacity(shown ? 1 : 0).allowsHitTesting(shown).accessibilityHidden(!shown)
     }
 }
 

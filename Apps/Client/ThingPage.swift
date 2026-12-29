@@ -3,7 +3,7 @@ import SwiftUI
 import WebKit
 
 /// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds,
-/// under an address that is that Thing's alone, and asks the network only through `topo.fetch`, which
+/// under an address that is that Thing's alone, loads nothing from elsewhere, and asks through `topo.fetch`, which
 /// goes to the addresses the Thing names; a live page is loaded from its address and stays on its host.
 struct ThingPage: View {
     var thing: Thing
@@ -14,6 +14,8 @@ struct ThingPage: View {
     @State private var attempt = 0
     @State private var question: ThingQuestion?
     @State private var connectionsShown = false
+    @State private var keysChanged = false
+    @Environment(\.thingIsShown) private var isShown
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -36,8 +38,13 @@ struct ThingPage: View {
             } set: { if !$0 { leaving = nil } }, titleVisibility: .visible, presenting: leaving) { url in
                 Button("Open") { openURL(url) }
             }
-            .sheet(item: $question) { ThingKeySheet(question: $0) }
-            .sheet(isPresented: $connectionsShown) { ThingConnections(thing: thing) { attempt += 1 } }
+            // One behind the chat asks once it is brought forward.
+            .sheet(item: Binding { isShown ? question : nil } set: { if isShown { question = $0 } }) { ThingKeySheet(question: $0) }
+            .sheet(isPresented: $connectionsShown) {
+                if keysChanged { (keysChanged, attempt) = (false, attempt + 1) }
+            } content: {
+                ThingConnections(thing: thing) { keysChanged = true }
+            }
             .toolbar {
                 if !thing.reaches.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -110,13 +117,15 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     static let scheme = "topo-thing"
     static let handler = "topoSave"
     static let fetcher = "topoFetch"
+    /// The most requests a page has out at once, those waiting on a key among them.
+    static let together = 8
 
     typealias Keep = (_ text: String, _ read: String?, _ answer: @escaping (Memory.Kept) -> Void) -> Void
 
-    /// Nothing off the Thing's own address: no request, frame, form or socket. Sound and pictures
-    /// a page makes itself are its own.
+    /// Nothing off the Thing's own address: no request, frame, form or socket. A page
+    /// makes its sound with Web Audio, and a playlist would name others elsewhere.
     static let policy = "default-src 'none'; script-src \(scheme): 'unsafe-inline' 'unsafe-eval'; style-src \(scheme): 'unsafe-inline'; "
-        + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src data: blob:; connect-src \(scheme):; "
+        + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src 'none'; connect-src \(scheme):; "
         + "frame-src 'none'; form-action 'none'; base-uri 'none'"
 
     /// What the policy does not name, a connection made ahead of a request it would refuse
@@ -264,6 +273,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         thing = next
         if attempt != asked || was.source != next.source {
             attempt = asked
+            declined = []
             open()
         } else if next.address == nil, next.files[Thing.data] != was.files[Thing.data] {
             hand(next.files[Thing.data])
@@ -387,6 +397,9 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         return .cancel
     }
 
+    /// A page that loads itself again leaves what it had asked for behind.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { end() }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         shown = true
         failed(nil)
@@ -404,7 +417,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// the Thing left open is opened by every launch.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         defer { died = Date() }
-        if let died, Date().timeIntervalSince(died) < 60 { return failed("It keeps stopping.") }
+        if let died, Date().timeIntervalSince(died) < 60 {
+            end()
+            return failed("It keeps stopping.")
+        }
         open()
     }
 
@@ -446,6 +462,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     // MARK: What it may ask
 
     private func send(_ body: [String: Any], answer: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        guard fetches.count < Self.together else { return answer(nil, "too many requests at once; wait for some to answer") }
         guard let asked = ThingAsk(body) else { return answer(nil, "that is no request topo.fetch can send") }
         let id = UUID()
         fetches[id] = Task { [weak self, fetch] in
@@ -484,8 +501,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// Ends what the page as it was had asked for.
     func end() {
         fetches.values.forEach { $0.cancel() }
+        let kept = declined
         questions.forEach { $0.answer(nil) }
-        declined = []
+        // Ended is not declined.
+        declined = kept
     }
 }
 #endif

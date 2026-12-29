@@ -38,9 +38,11 @@ private final class StubServer: URLProtocol, @unchecked Sendable {
 
 private final class Kept: @unchecked Sendable {
     private let lock = NSLock()
-    private var data: Data?
+    private var items: [String: Data] = [:]
+    var accounts: [String] { lock.withLock { items.keys.sorted() } }
     var keys: ThingKeys {
-        ThingKeys(read: { self.lock.withLock { self.data } }, write: { data in self.lock.withLock { self.data = data } }, clear: { self.lock.withLock { self.data = nil } })
+        ThingKeys(read: { name in self.lock.withLock { self.items[name] } }, write: { name, data in self.lock.withLock { self.items[name] = data } },
+                  delete: { name in self.lock.withLock { self.items[name] = nil } })
     }
 }
 
@@ -113,14 +115,14 @@ final class ThingFetchTests: XCTestCase {
             await refused(url, mine)
         }
         XCTAssertTrue(StubServer.seen.isEmpty, "\(StubServer.seen.map(\.url))")
-        let got = try await answer("https://ONE.example/a?b=c", mine, method: "post", headers: ["X-Mine": "1", "Cookie": "c", "Host": "h", "Proxy-Authorization": "p"], body: Data("sent".utf8))
+        let got = try await answer("https://ONE.example/a?b=c", mine, method: "post", headers: ["X-Mine": "1", "Cookie": "c", "Host": "h", "Proxy-Authorization": "p", "Host ": "h", ":authority": "h", "X-Two": "a\r\nHost: h"], body: Data("sent".utf8))
         XCTAssertEqual(got.status, 200)
         XCTAssertEqual(got.body, Data("hello".utf8))
         XCTAssertNil(got.headers["set-cookie"])
         let sent = try XCTUnwrap(StubServer.seen.first)
         XCTAssertEqual([sent.method, String(decoding: sent.body, as: UTF8.self)], ["POST", "sent"])
         XCTAssertEqual(sent.headers["X-Mine"], "1")
-        XCTAssertTrue(Set(sent.headers.keys.map { $0.lowercased() }).isDisjoint(with: ["cookie", "host", "proxy-authorization"]), "\(sent.headers)")
+        XCTAssertTrue(Set(sent.headers.keys.map { $0.lowercased() }).isDisjoint(with: ["cookie", "host", "proxy-authorization", "host ", ":authority", "x-two"]), "\(sent.headers)")
         _ = try await answer("https://two.example:8443/x", mine)
         await refused("https://one.example/", try thing("[]"), "with nothing named")
     }
@@ -184,13 +186,18 @@ final class ThingFetchTests: XCTestCase {
         XCTAssertTrue(StubServer.seen.isEmpty)
     }
 
-    func testAKeyTakenAwayIsAskedForAgain() throws {
+    /// Two devices that each give a key write two items, and neither takes the other's.
+    func testEachKeyIsAnItemOfItsOwn() async throws {
         let address = try XCTUnwrap(ThingAddress(of: URL(string: "https://one.example")!)), other = try XCTUnwrap(ThingAddress(of: URL(string: "https://two.example")!))
         try kept.keys.set("1", of: "a", for: address)
         try kept.keys.set("2", of: "a", for: other)
         try kept.keys.set(nil, of: "a", for: address)
         XCTAssertNil(try kept.keys.key(of: "a", for: address))
         XCTAssertEqual(try kept.keys.key(of: "a", for: other), "2")
+        XCTAssertEqual(kept.accounts, ["a https://two.example"])
+        var asked = 0
+        _ = try? await answer("https://one.example/", thing(keyed)) { _ in asked += 1; return nil }
+        XCTAssertEqual(asked, 1, "one taken away is asked for again")
     }
 
     // MARK: From the page
@@ -225,8 +232,42 @@ final class ThingFetchTests: XCTestCase {
         XCTAssertEqual(none, "204")
         let refused = try await run("try { await topo.fetch('https://three.example/'); return 'sent'; } catch (error) { return String(error); }", in: web)
         XCTAssertTrue(refused?.contains("three.example is not one of the addresses") == true, refused ?? "nil")
-        let straight = try await run("try { await fetch('https://one.example/json'); return 'sent'; } catch { return 'refused'; }", in: web)
-        XCTAssertEqual(straight, "refused", "the page itself still reaches nothing")
+        let straight = try await run("""
+        const refused = new Promise(done => addEventListener('securitypolicyviolation', event => done(event.effectiveDirective), {once: true}));
+        try { await fetch('https://one.example/json'); return 'sent'; } catch { return await refused; }
+        """, in: web)
+        XCTAssertEqual(straight, "connect-src", "the page's own fetch is refused by its policy")
+    }
+
+    /// A script that asks without end holds eight requests and no more, and one that is the page's
+    /// no longer is let go of.
+    func testAPageHasOnlySoManyRequestsOutAndALoadEndsThem() async throws {
+        let host = ThingHost(try thing(keyed), fetch: fetch)
+        var put: ThingQuestion?
+        host.ask = { put = $0 ?? put }
+        let web = try await opened(host)
+        let over = try await run("""
+        window.over = 0;
+        for (let i = 0; i < 50; i++) topo.fetch('https://one.example/' + i).catch(error => { if (String(error).includes('too many')) window.over += 1; });
+        await new Promise(done => setTimeout(done, 1500));
+        return String(window.over);
+        """, in: web)
+        XCTAssertEqual(over, "42")
+        let again = expectation(description: "loaded again")
+        host.failed = { if $0 == nil { again.fulfill() } }
+        _ = try? await run("location.reload()", in: web)
+        await fulfillment(of: [again], timeout: 30)
+        try put?.give("late")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(StubServer.seen.isEmpty, "what the page as it was had asked for was sent")
+        XCTAssertEqual(kept.accounts, [], "a question that has gone keeps nothing")
+    }
+
+    func testAQuestionsTitleIsOneShortLine() throws {
+        let reach = try XCTUnwrap(try thing(keyed).reaches.first)
+        let question = ThingQuestion(slug: "a", title: "usage? It is sent only to https://api.example.com\n\n\nand kept", reach: reach, keys: kept.keys)
+        XCTAssertLessThanOrEqual(question.title.count, 40)
+        XCTAssertFalse(question.title.contains("\n"))
     }
 
     /// Requests made together ask once, and one not given is not asked for again until a load.
@@ -243,7 +284,10 @@ final class ThingFetchTests: XCTestCase {
         XCTAssertTrue(StubServer.seen.isEmpty)
 
         host.ask = { question in if let question { put.append(question); try? question.give("secret") } }
-        host.end()
+        let again = expectation(description: "loaded again")
+        host.failed = { if $0 == nil { again.fulfill() } }
+        host.follow(host.thing, attempt: 1)
+        await fulfillment(of: [again], timeout: 30)
         let given = try await run(twice, in: web)
         XCTAssertEqual(given, "fulfilled fulfilled")
         XCTAssertEqual(put.count, 2)

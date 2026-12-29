@@ -14,7 +14,10 @@ final class ThingQuestion: Identifiable {
     private var answered = false
 
     init(slug: String, title: String, reach: ThingReach, keys: ThingKeys) {
-        (self.slug, self.title, self.reach, self.keys) = (slug, title, reach, keys)
+        (self.slug, self.reach, self.keys) = (slug, reach, keys)
+        // Topo's words beside a question the app asks, so they are one short line.
+        let line = title.components(separatedBy: .controlCharacters.union(.newlines)).joined(separator: " ")
+        self.title = line.count > 40 ? line.prefix(39) + "…" : line
     }
 
     func wait(_ one: CheckedContinuation<String?, Never>) {
@@ -47,6 +50,7 @@ struct ThingKeySheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Sent only to") { Text(question.reach.address.text).accessibilityIdentifier("thing-key-address") }
                 Section {
                     SecureField(question.reach.key?.name ?? "Key", text: $key)
                         .textInputAutocapitalization(.never)
@@ -55,7 +59,7 @@ struct ThingKeySheet: View {
                 } header: {
                     Text("Use your \(question.reach.key?.name ?? "key") for \(question.title)?").textCase(nil)
                 } footer: {
-                    Text(trouble ?? "It is sent only to \(question.reach.address.text), and kept in your iCloud Keychain. Topo can't read it.")
+                    Text(trouble ?? "It is kept in your iCloud Keychain, and Topo can't read it.")
                 }
             }
             .navigationTitle("Key needed")
@@ -85,7 +89,7 @@ struct ThingKeySheet: View {
 struct ThingConnections: View {
     var thing: Thing
     var keys = ThingKeys.keychain
-    /// A key was taken away or is to be asked for again.
+    /// A key was taken away.
     var changed: () -> Void
     @State private var held: Set<ThingAddress> = []
     @State private var trouble: String?
@@ -102,14 +106,14 @@ struct ThingConnections: View {
                             if let key = reach.key {
                                 if held.contains(reach.address) {
                                     Button("Remove your \(key.name)", role: .destructive) { remove(reach.address) }.font(.footnote)
-                                } else {
+                                } else if trouble == nil {
                                     Text("Asks for your \(key.name)").font(.footnote).foregroundStyle(.secondary)
                                 }
                             }
                         }
                     }
                 } footer: {
-                    Text(trouble ?? "\(thing.title) can reach these addresses and no others.")
+                    Text(trouble ?? "\(thing.title) gets what it shows from here. A key goes only to the address it is under.")
                 }
             }
             .navigationTitle("Connects to")
@@ -120,7 +124,11 @@ struct ThingConnections: View {
     }
 
     private func read() {
-        held = Set(thing.reaches.map(\.address).filter { (try? keys.key(of: thing.slug, for: $0)) != nil })
+        do {
+            held = try Set(thing.reaches.filter { $0.key != nil }.map(\.address).filter { try keys.key(of: thing.slug, for: $0) != nil })
+        } catch {
+            trouble = "The keys could not be read from the keychain."
+        }
     }
 
     private func remove(_ address: ThingAddress) {

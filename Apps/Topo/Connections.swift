@@ -101,7 +101,7 @@ final class Connections {
          secrets: SecretRequests = SecretRequests(),
          clearControlSecrets: @escaping @Sendable () throws -> Void = {
              // Each is tried whatever the other answered.
-             let things = Result { try ThingKeys.keychain.clear() }
+             let things = Result { try ThingKeys.clearHere() }
              try ControlSecrets().clearAll()
              try things.get()
          }) {
@@ -421,7 +421,7 @@ final class Connections {
             try clearControlSecrets()
             leftBehind.controlSecrets = nil
         } catch {
-            leftBehind.controlSecrets = "the controls' secrets could not be removed from this phone's keychain: \(error)"
+            leftBehind.controlSecrets = "the controls' secrets or the Things' keys could not be removed from this phone's keychain: \(error)"
         }
         sayUnforgotten()
     }

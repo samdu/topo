@@ -140,7 +140,7 @@ struct ThingReach: Equatable, Sendable {
         guard let key = read["key"], !(key is NSNull) else { return }
         guard let key = key as? [String: Any], let name = Self.words(key["name"], most: 40),
               let header = key["header"] as? String, header.wholeMatch(of: /[A-Za-z0-9-]{1,64}/) != nil,
-              !["host", "cookie", "content-length", "connection", "transfer-encoding"].contains(header.lowercased()) else { return nil }
+              !["host", "cookie", "content-length", "connection", "transfer-encoding", "proxy-authorization"].contains(header.lowercased()) else { return nil }
         let prefix = key["prefix"] as? String ?? ""
         guard prefix.wholeMatch(of: /[A-Za-z0-9 =:_-]{0,32}/) != nil else { return nil }
         self.key = Key(name: name, header: header, prefix: prefix)
