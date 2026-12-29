@@ -262,6 +262,32 @@ private extension CGRect {
     }
 }
 
+/// The chat's own buttons, for the Things' bar to hold where that is the one beside the strip of an
+/// open Duo: the system puts only the bar that touches the strip in it. What each does is the chat's.
+struct ChatControls {
+    var readsAloud: Bool
+    var model: String
+    var modelsOpen: Bool
+    var setReadsAloud: (Bool) -> Void
+    var setModelsOpen: (Bool) -> Void
+    var openSettings: () -> Void
+    var openDiagnostics: () -> Void
+
+    @ToolbarContentBuilder var items: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) { ChatBar.Mute(readsAloud: readsAloud, setReadsAloud: setReadsAloud) }.inSideStrip()
+        ToolbarItem(placement: .topBarTrailing) { ChatBar.ModelButton(chosen: model, open: modelsOpen, setOpen: setModelsOpen) }.inSideStrip()
+        ToolbarItem(placement: .topBarTrailing) { TopoBadge(openSettings: openSettings, openDiagnostics: openDiagnostics) }
+            .sharedBackgroundVisibility(.hidden).inSideStrip()
+    }
+}
+
+/// Where the chat leaves its buttons for the Things' bar.
+@MainActor @Observable
+final class ChatStrip {
+    static let shared = ChatStrip()
+    var controls: ChatControls?
+}
+
 extension ToolbarContent {
     /// In the strip at the side of an open Duo, where there is one, and in the bar elsewhere. The
     /// system puts an item that is an image there by itself, and one with a view of its own only if asked.

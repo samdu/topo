@@ -709,6 +709,16 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(ThingsPlan.chat.frames(in: bounds).chat, bounds)
     }
 
+    /// The system's strip holds the bar that touches it, so the chat's buttons go by the Things' bar
+    /// exactly where the Things are between.
+    func testTheChatsButtonsGoByTheThingsOnlyWhereTheyAreBetweenItAndTheStrip() {
+        XCTAssertTrue(ThingsPlan.beside.chatIsApart(from: .trailing, chatFirst: true))
+        XCTAssertFalse(ThingsPlan.beside.chatIsApart(from: .trailing, chatFirst: false))
+        XCTAssertTrue(ThingsPlan.beside.chatIsApart(from: .leading, chatFirst: false))
+        XCTAssertFalse(ThingsPlan.beside.chatIsApart(from: nil, chatFirst: true), "an iPad has no strip")
+        for plan in [ThingsPlan.stacked, .chat, .things] { XCTAssertFalse(plan.chatIsApart(from: .trailing, chatFirst: true)) }
+    }
+
     func testTheBoundaryGoesWhereItIsPutAndLeavesEachItsLeast() throws {
         let bounds = CGRect(x: 10, y: 0, width: 900, height: 700)
         let crease = CGRect(x: 450, y: 0, width: 20, height: 700)
