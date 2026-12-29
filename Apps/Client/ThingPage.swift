@@ -468,7 +468,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             do {
                 guard let thing = self?.thing else { return answer(nil, "this Thing has gone") }
                 let got = try await fetch.answer(asked, for: { self?.thing ?? Thing(slug: "", title: "", symbol: "", files: [:]) },
-                                                 ask: { await self?.key(for: $0, of: thing) })
+                                                 ask: { try await self?.key(for: $0, of: thing) })
                 answer(["status": got.status, "headers": got.headers, "body": got.body.base64EncodedString()], nil)
             } catch let refusal as ThingRefusal {
                 answer(nil, refusal.words)
@@ -478,12 +478,20 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         }
     }
 
-    /// The key the person gives for an address that has none, once for all that wait on it.
-    private func key(for reach: ThingReach, of thing: Thing) async -> String? {
+    /// The key the person gives for an address that has none, once for all that wait on it. One in
+    /// 1Password is looked up first, so what they are asked has its names and is there to be read.
+    private func key(for reach: ThingReach, of thing: Thing) async throws -> String? {
         guard !Task.isCancelled, !declined.contains(reach.address) else { return nil }
+        var names: ThingSecrets.Named?
+        if let item = reach.key?.item {
+            names = try await fetch.secrets.names(of: item)
+            // Another request may have been answered in the meantime.
+            if let kept = try? fetch.keys.kept(for: reach, of: thing.slug) { return kept }
+            guard !Task.isCancelled, !declined.contains(reach.address) else { return nil }
+        }
         return await withCheckedContinuation { waiting in
             if let standing = questions.first(where: { $0.reach == reach }) { return standing.wait(waiting) }
-            let question = ThingQuestion(slug: thing.slug, title: thing.title, reach: reach, keys: fetch.keys)
+            let question = ThingQuestion(slug: thing.slug, title: thing.title, reach: reach, names: names, keys: fetch.keys)
             question.wait(waiting)
             question.ended = { [weak self, weak question] given in
                 guard let self, let question else { return }

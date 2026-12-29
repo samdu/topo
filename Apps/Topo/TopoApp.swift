@@ -91,7 +91,7 @@ struct TopoApp: App {
                                  leftBehind: connections.leftBehind, requests: connections.secrets)
         Task { [store = connections.store, leftBehind = connections.leftBehind] in
             await ThingSecrets.shared.use(token: { leftBehind.words == nil ? (try? store.load(.onePassword))?.token : nil },
-                                          read: { await secrets.run(["get", $0]) })
+                                          secret: { await secrets.run($0) })
         }
         let broker = PermissionBroker()
         let eventKit = EventKitStore()

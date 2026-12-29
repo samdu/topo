@@ -8,13 +8,15 @@ final class ThingQuestion: Identifiable {
     let slug: String
     let title: String
     let reach: ThingReach
+    /// What the key is called in 1Password, for one that is there.
+    let names: ThingSecrets.Named?
     var ended: (String?) -> Void = { _ in }
     private let keys: ThingKeys
     private var waiting: [CheckedContinuation<String?, Never>] = []
     private var answered = false
 
-    init(slug: String, title: String, reach: ThingReach, keys: ThingKeys) {
-        (self.slug, self.reach, self.keys) = (slug, reach, keys)
+    init(slug: String, title: String, reach: ThingReach, names: ThingSecrets.Named? = nil, keys: ThingKeys) {
+        (self.slug, self.reach, self.names, self.keys) = (slug, reach, names, keys)
         // Topo's words beside a question the app asks, so they are one short line.
         let line = title.components(separatedBy: .controlCharacters.union(.newlines)).joined(separator: " ")
         self.title = line.count > 40 ? line.prefix(39) + "…" : line
@@ -52,10 +54,10 @@ struct ThingKeySheet: View {
             Form {
                 Section("Sent only to") { Text(question.reach.address.text).accessibilityIdentifier("thing-key-address") }
                 Section {
-                    if let item {
-                        LabeledContent("Vault", value: item[0])
-                        LabeledContent("Item", value: item[1])
-                        LabeledContent("Field", value: item[2...].joined(separator: " › "))
+                    if let names = question.names {
+                        LabeledContent("Item", value: names.item).accessibilityIdentifier("thing-key-item")
+                        LabeledContent("Field", value: names.field)
+                        LabeledContent("Vault", value: names.vault)
                     } else {
                         SecureField(question.reach.key?.name ?? "Key", text: $key)
                             .textInputAutocapitalization(.never)
@@ -82,15 +84,15 @@ struct ThingKeySheet: View {
         .onDisappear { question.answer(nil) }
     }
 
-    /// The parts of where 1Password has it: its vault, its item, and a field or a section and a field.
-    private var item: [String]? { question.reach.key?.item?.dropFirst(5).split(separator: "/").map(String.init) }
+    /// Where 1Password has it, for one the person does not paste.
+    private var item: String? { question.reach.key?.item }
 
     /// On one line, as a header is: a paste may have wrapped it.
     private var trimmed: String { key.components(separatedBy: .controlCharacters.union(.newlines)).joined().trimmingCharacters(in: .whitespaces) }
 
     private func give() {
         do {
-            try question.give(question.reach.key?.item ?? trimmed)
+            try question.give(item ?? trimmed)
         } catch {
             trouble = "Your answer could not be kept in the keychain, so the key was not used."
         }

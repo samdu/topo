@@ -96,7 +96,7 @@ struct Thing: Identifiable, Equatable, Sendable {
             for one in list {
                 guard let reach = ThingReach(one), !thing.reaches.contains(where: { $0.address == reach.address }) else {
                     thing.reaches = []
-                    thing.trouble = "an address in connects is not {\"to\": \"https://host\", \"for\": \"what for\"} alone and once, with a key's name and header if it takes one, and its item as op://VAULT/ITEM/FIELD if 1Password has it"
+                    thing.trouble = "an address in connects is not {\"to\": \"https://host\", \"for\": \"what for\"} alone and once, with a key's name and header if it takes one, and its item as op://VAULT-ID/ITEM-ID/FIELD, by the ids topo secret gives, if 1Password has it"
                     return thing
                 }
                 thing.reaches.append(reach)
@@ -131,15 +131,14 @@ struct ThingReach: Equatable, Sendable {
         var name: String
         var header: String
         var prefix: String
-        /// Where it is in the person's 1Password, `op://vault/item/field`, for one they do not paste.
+        /// Where it is in the person's 1Password, `op://VAULT-ID/ITEM-ID/FIELD`, for one they do not paste.
         var item: String?
 
-        /// `op://` and three or four parts, on one line, as `SecretTool.isReference` has it.
+        /// A vault and an item by their ids, since another can take a name, then the field, or its
+        /// section and it.
         static func isItem(_ text: String) -> Bool {
-            guard text.hasPrefix("op://"), text.count <= 300,
-                  !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }) else { return false }
-            let parts = text.dropFirst(5).split(separator: "/", omittingEmptySubsequences: false)
-            return (3...4).contains(parts.count) && parts.allSatisfy { !$0.allSatisfy(\.isWhitespace) }
+            text.count <= 300 && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }
+                && text.wholeMatch(of: /op:\/\/[a-z0-9]{26}\/[a-z0-9]{26}(\/[^\/]*[^\/ ][^\/]*){1,2}/) != nil
         }
     }
     static let most = 20
