@@ -76,7 +76,6 @@ struct TopoApp: App {
         work.follow(harness)
         _work = State(initialValue: work)
         let memory = Memory.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone)
-        memory.agents = ThingAgents(home: GuestResident.homeDirectory, hide: { GuestResident.redacted($0) })
         _memory = State(initialValue: memory)
         // The guest's mount of the memory follows the same home the mirror runs against.
         GuestResident.shared.memory = memory
@@ -85,6 +84,9 @@ struct TopoApp: App {
         // them asks for nothing: each permission is asked for by the first call that needs it.
         let connections = Connections()
         _connections = State(initialValue: connections)
+        memory.agents = ThingAgents(home: GuestResident.homeDirectory, secrets: { [store = connections.store] in
+            await GuestResident.shared.secrets(connections: store, things: memory.things)
+        })
         let broker = PermissionBroker()
         let eventKit = EventKitStore()
         let location = LocationPermission()

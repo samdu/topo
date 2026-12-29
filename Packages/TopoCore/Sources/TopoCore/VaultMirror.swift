@@ -23,9 +23,6 @@ import Foundation
 /// the machine they are on. So is anything at a path a vault cannot hold,
 /// which is reported rather than written.
 ///
-/// `things/<slug>/agents/` stays where it is too, in both directions: the transcripts there
-/// (`ThingAgent`) run to many megabytes, and a file of the vault is one field of one record.
-///
 /// Conflict copies are the store's reading of a fork rather than files of
 /// their own, so a person's answer to one is expressed against the file it
 /// is a copy of: editing a conflict copy writes its text to that file and
@@ -802,6 +799,10 @@ public actor VaultMirror {
             close(thing)
             guard let descriptor = try self.openFolder(of: url.appendingPathComponent("any"), creating: true, check: cancellation.check) else { return false }
             defer { close(descriptor) }
+            // A pass sweeps no hidden folder, so what a write cut off left here goes with the next one.
+            for left in (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? [] where left.hasPrefix(Self.scratchPrefix) {
+                _ = unlinkat(descriptor, left, 0)
+            }
             let name = ThingAgent.transcript(agent.id)
             guard try Self.place(transcript, as: name, in: descriptor, check: cancellation.check) else { return false }
             let time = timespec(tv_sec: Int(agent.changed.timeIntervalSince1970), tv_nsec: 0)
@@ -983,10 +984,6 @@ public actor VaultMirror {
                 if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
                     walk.skipDescendants()
                 }
-                continue
-            }
-            if ThingAgent.isFolder(relative) {
-                walk.skipDescendants()
                 continue
             }
             // The walk says where to look; what is there is the open's to say. A name the

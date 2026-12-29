@@ -368,7 +368,8 @@ final class Memory {
             await readThings(from: mirror, generation: mine)
             if let agents, mine == generation, now().timeIntervalSince(agentsKept) >= ThingAgents.quiet {
                 agentsKept = now()
-                await agents.keep(for: Set(things.map(\.slug)), in: mirror, now: now())
+                let refused = await agents.keep(for: Set(things.map(\.slug)), in: mirror, now: now())
+                if !refused.isEmpty { TopoLog(.cloud).notice("agents not kept: \(refused.joined(separator: "; "))") }
             }
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
