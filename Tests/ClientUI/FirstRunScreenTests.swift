@@ -18,18 +18,7 @@ final class FirstRunScreenTests: XCTestCase {
     /// argument that asks the question on every run also keeps `firstRunAnswered` from being
     /// what takes it away.
     func testAnEmptyLogAsksTheQuestionAndItsAnswerIsDrawnOnItsWay() {
-        // The answer stays on the line, which is on disk: the next suite's launch is not left it.
-        addTeardownBlock { @MainActor in
-            let app = TopoApplication()
-            app.launchEnvironment["TOPO_DEBUG_OUTBOX"] = ""
-            app.launchEnvironment["TOPO_DEBUG_LOG"] = "unread"
-            app.launchEnvironment["TOPO_CLAUDE_SETUP_TOKEN"] = "ui-test-placeholder"
-            app.launchEnvironment["TOPO_DEBUG_EAR"] = "loading"
-            app.launchEnvironment["TOPO_DEBUG_VOICE"] = "loading"
-            app.launchArguments += ["-firstRunAnswered", "YES"]
-            app.launch()
-            app.terminate()
-        }
+        clearOutboxAfter()
         let app = launch(log: "empty")
         let question = app.descendants(matching: .any).matching(identifier: "first-run").firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 60), "an empty log asked nothing")
@@ -64,6 +53,7 @@ final class FirstRunScreenTests: XCTestCase {
     /// A new phone over a long conversation: its end is on the screen, and what is said goes in
     /// the log, while iCloud is still giving the rest, which then takes its place above.
     func testALongConversationIsReadFromItsEndWhileTheRestArrives() {
+        clearOutboxAfter()
         let app = launch(log: "slow")
         let asked = Date()
         let last = app.staticTexts["Answer 1000"]
@@ -79,6 +69,32 @@ final class FirstRunScreenTests: XCTestCase {
         app.buttons["Send"].tap()
         XCTAssertTrue(app.staticTexts["Still here"].waitForExistence(timeout: 20), "what was said is not in the transcript")
         attach(app, "first-read-said")
+
+        // The rest arrives above, and what the person was looking at stays where it was.
+        let landing = expectation(description: "the feed's minute is over")
+        landing.isInverted = true
+        wait(for: [landing], timeout: max(0, 80 - Date().timeIntervalSince(asked)))
+        XCTAssertTrue(app.staticTexts["Still here"].isHittable, "the history's arrival moved the conversation off the screen")
+        attach(app, "first-read-arrived")
+        let older = app.staticTexts["Answer 960"]
+        for _ in 0..<25 where !older.exists { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(older.exists, "the older messages did not take their place above")
+        attach(app, "first-read-older")
+    }
+
+    /// What was said may stay on the line, which is on disk: the next suite's launch is not left it.
+    private func clearOutboxAfter() {
+        addTeardownBlock { @MainActor in
+            let app = TopoApplication()
+            app.launchEnvironment["TOPO_DEBUG_OUTBOX"] = ""
+            app.launchEnvironment["TOPO_DEBUG_LOG"] = "unread"
+            app.launchEnvironment["TOPO_CLAUDE_SETUP_TOKEN"] = "ui-test-placeholder"
+            app.launchEnvironment["TOPO_DEBUG_EAR"] = "loading"
+            app.launchEnvironment["TOPO_DEBUG_VOICE"] = "loading"
+            app.launchArguments += ["-firstRunAnswered", "YES"]
+            app.launch()
+            app.terminate()
+        }
     }
 
     private func launch(log: String) -> TopoApplication {

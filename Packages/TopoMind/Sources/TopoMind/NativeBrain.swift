@@ -366,7 +366,7 @@ public actor NativeBrain: Brain {
     /// The first turn of each device this conversation has not been told, for a read of the log's
     /// end to reach back to (`TurnTail`). None for a fresh conversation, which is told the last
     /// `contextLimit` turns, or a ledger that cannot be read, which answers nothing.
-    public func firstUntold(upTo newest: [DeviceID: Int64]) -> [DeviceID: Int64] {
+    public func firstUntold(upTo newest: [DeviceID: Int64]) async -> [DeviceID: Int64] {
         guard readLedger(), ledger.session != nil else { return [:] }
         return newest.reduce(into: [:]) { $0[$1.key] = ledger.seen.firstMissing(of: $1.key, upTo: $1.value) }
     }

@@ -330,7 +330,7 @@ public actor TurnRunner {
         do {
             // On a retry `before` already holds the recovered person turn; it is asked once.
             let request = BrainRequest(context: before.ordered.filter { $0.ref != person.ref }, answering: [person],
-                                       parents: [person.ref], nonce: replyNonce, model: model)
+                                       parents: [person.ref], nonce: replyNonce, model: model, before: before.before)
             let reply = try await brain.answer(request)
             Perf.mark("turn.brain.answered")
             await progress?(.savingReply)

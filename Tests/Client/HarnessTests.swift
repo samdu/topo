@@ -644,6 +644,8 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(harness.turns.count, 45)
         XCTAssertEqual(harness.turns.last?.text, "line 200.")
         XCTAssertEqual(harness.notice, TranscriptStore.earlierComing)
+        // The memory's pass lists the zone too, so it waits as long as the feed does.
+        harness.onPass = { _ = try? await slow.records(ofType: Note.recordType) }
 
         await harness.send("are you there")
         XCTAssertEqual(harness.turns.suffix(2).map(\.text), ["are you there", "here"])
