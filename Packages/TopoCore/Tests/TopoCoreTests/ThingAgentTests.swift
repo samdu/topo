@@ -76,13 +76,79 @@ import TopoCoreTesting
         }
     }
 
+    /// An answer Claude Code put in a file is left out where the file is read, whether it was too
+    /// long to show or its command ran in the background, and so is one asked for by the task.
+    @Test func anAnswerReadFromItsFileIsLeftOut() throws {
+        func call(_ id: String, _ name: String, _ input: String) -> String {
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"\#(id)","name":"\#(name)","input":\#(input)}]}}"#
+        }
+        func answer(_ id: String, _ text: String) -> String {
+            #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"\#(id)","content":"\#(text)"}]}}"#
+        }
+        let lines = [
+            call("t1", "Bash", #"{"command":"topo secret get op://V/A","run_in_background":true}"#),
+            answer("t1", "Running in the background. Output is being written to: /tmp/claude/x/tasks/bq81zz0.output"),
+            call("t2", "Bash", #"{"command":"cd /tmp/claude/x/tasks && cat bq81zz0.output"}"#), answer("t2", "hunter2"),
+            call("t3", "TaskOutput", #"{"task_id":"bq81zz0"}"#), answer("t3", "hunter2"),
+            call("t4", "Bash", #"{"command":"topo secret get op://V/B"}"#),
+            answer("t4", "Output too large. Full output saved to: /home/topo/.claude/projects/p/s/tool-results/toolu_77.txt"),
+            call("t5", "Read", #"{"file_path":"/home/topo/.claude/projects/p/s/tool-results/toolu_77.txt"}"#), answer("t5", "hunter2"),
+            call("t6", "Bash", #"{"command":"cat list.txt"}"#), answer("t6", "a hat"),
+        ]
+        let text = String(decoding: ThingAgent.withoutSecrets(Data(lines.joined(separator: "\n").utf8)) { $0 }, as: UTF8.self)
+        #expect(!text.contains("hunter2"))
+        #expect(text.contains("a hat"))
+    }
+
+    @Test func whatIsSaidOfAnAgentIsHiddenToo() throws {
+        let agent = try #require(ThingAgent(id: "a1", about: #"{"description":"things/packing: use KEY2","isFork":true}"#, changed: then, bytes: 1))
+        let clean = try #require(agent.withoutSecrets { $0.replacingOccurrences(of: "KEY2", with: "[hidden]") })
+        #expect(!clean.about.contains("KEY2") && clean.purpose == "use [hidden]" && clean.isFork && clean.changed == then)
+    }
+
+    /// What the person puts in a folder of their own called `agents`, and a file of that name,
+    /// sync as any other of their files, over passes enough to show one taken away.
+    @Test func aFolderOfThePersonsCalledAgentsSyncs() async throws {
+        try await inVault { url, mirror, store in
+            try makeThing(in: url)
+            let mine = url.appendingPathComponent("things/packing/agents")
+            try FileManager.default.createDirectory(at: mine, withIntermediateDirectories: true)
+            try Data("mine".utf8).write(to: mine.appendingPathComponent("trip.md"))
+            try FileManager.default.createDirectory(at: url.appendingPathComponent("things/other"), withIntermediateDirectories: true)
+            try Data("a file".utf8).write(to: url.appendingPathComponent("things/other/agents"))
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+            for _ in 0..<3 {
+                let report = try await mirror.sync()
+                #expect(report.skipped.isEmpty && report.removed.isEmpty && report.deleted.isEmpty)
+            }
+            #expect(try await store.read().ordered.map(\.path.string) == ["things/other/agents", "things/packing/agents/trip.md", "things/packing/index.html"])
+            // The device beside it is given them, and its passes take none away.
+            try await inVault { there, _, _ in
+                let other = VaultMirror(directory: there, store: store, device: DeviceID("ipad"))
+                for _ in 0..<2 { #expect(try await other.sync().deleted.isEmpty) }
+                #expect(FileManager.default.fileExists(atPath: there.appendingPathComponent("things/packing/agents/trip.md").path))
+            }
+        }
+    }
+
     /// The memory's folder moving takes the transcripts with it.
     @Test func aMoveOfTheFolderCarriesTranscripts() async throws {
         try await inVault { url, mirror, _ in
             try makeThing(in: url)
             let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
             #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
-            #expect(VaultTransfer.entries(in: url).files.contains("things/packing/agents/agent-a1.jsonl"))
+            try Data("not an agent's".utf8).write(to: url.appendingPathComponent("things/packing/.agents/other.txt"))
+            try await inVault { there, moved, _ in
+                let outcome = try VaultTransfer.copy(from: url, to: there, device: DeviceID("phone"), at: then.addingTimeInterval(900))
+                #expect(outcome.copied == ["things/packing/.agents/agent-a1.jsonl", "things/packing/.agents/agent-a1.meta.json", "things/packing/index.html"])
+                #expect(try await moved.agents(of: "packing") == [agent], "the date it is told newer by is not the move's")
+                // The newer of two stands.
+                let newer = try #require(ThingAgent(id: "a1", about: about, changed: then.addingTimeInterval(60), bytes: 4))
+                #expect(try await moved.keep(newer, transcript: Data("{}{}".utf8)))
+                _ = try VaultTransfer.copy(from: url, to: there, device: DeviceID("phone"), at: then)
+                #expect(try await moved.agents(of: "packing") == [newer])
+            }
         }
     }
 }

@@ -9,7 +9,7 @@ import XCTest
 @MainActor
 final class ThingAgentsTests: XCTestCase {
     private var root: URL!
-    private var agents: ThingAgents { ThingAgents(home: root.appending(path: "home"), hide: { GuestResident.redacted($0) }) }
+    private var agents: ThingAgents { ThingAgents(home: root.appending(path: "home"), secrets: { ["held-by-the-app"] }) }
     private var vault: URL { root.appending(path: "vault") }
     private let then = Date(timeIntervalSince1970: 1_700_000_000)
 
@@ -53,14 +53,56 @@ final class ThingAgentsTests: XCTestCase {
         await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(61))
         kept = try await mirror.agents(of: "packing")
         XCTAssertEqual(Set(kept.map(\.id)), ["done", "busy"])
-        try write("done", for: "things/packing: a list", #"{"said":"one ghp_0123456789"}"#, at: then.addingTimeInterval(100))
+        try write("done", for: "things/packing: a list", #"{"said":"one ghp_0123456789 held-by-the-app"}"#, at: then.addingTimeInterval(100))
         await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(101))
         kept = try await mirror.agents(of: "packing")
         let newest = try XCTUnwrap(kept.first)
         XCTAssertEqual(newest.id, "done")
         let transcript = try await mirror.transcript(of: newest)
-        XCTAssertEqual(transcript.map { String(decoding: $0, as: UTF8.self) }, #"{"said":"one ghp_[redacted]"}"# + "\n")
+        XCTAssertEqual(transcript.map { String(decoding: $0, as: UTF8.self) }, #"{"said":"one ghp_[redacted] [redacted]"}"# + "\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/gone").path))
+    }
+
+    /// With the app's keys out of reach there is no telling whether one is in a transcript.
+    func testNothingIsKeptWhileTheKeysCannotBeRead() async throws {
+        let mirror = mirror()
+        try write("done", for: "things/packing: a list", "{}", at: then)
+        let refused = await ThingAgents(home: agents.home, secrets: { nil }).keep(for: ["packing"], in: mirror, now: then)
+        XCTAssertEqual(refused.count, 1)
+        let kept = try await mirror.agents(of: "packing")
+        XCTAssertEqual(kept, [])
+    }
+
+    /// The guest can put a link anywhere in its home: one is neither read through nor written through.
+    func testALinkInTheHomeIsFollowedNeitherWay() async throws {
+        let mirror = mirror(), disk = FileManager.default
+        try write("real", for: "things/packing: a list", "{}", at: then)
+        let secret = root.appending(path: "secret.json")
+        try Data(#"{"token":"outside"}"#.utf8).write(to: secret)
+        try Data(#"{"description":"things/packing: a trick","finished":true}"#.utf8).write(to: session("S1").appending(path: "agent-x.meta.json"))
+        try disk.createSymbolicLink(at: session("S1").appending(path: "agent-x.jsonl"), withDestinationURL: secret)
+        await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(61))
+        let kept = try await mirror.agents(of: "packing")
+        XCTAssertEqual(kept.map(\.id), ["real"])
+
+        let outside = root.appending(path: "outside"), home = root.appending(path: "home/.claude/projects/-home-topo")
+        try disk.createDirectory(at: outside, withIntermediateDirectories: true)
+        try disk.createDirectory(at: home.appending(path: "S3"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: home.appending(path: "S3.jsonl"))
+        try disk.createSymbolicLink(at: home.appending(path: "S3/subagents"), withDestinationURL: outside)
+        XCTAssertThrowsError(try agents.putBack(try XCTUnwrap(kept.first), transcript: Data("{}".utf8), in: "S3"))
+        XCTAssertEqual(try disk.contentsOfDirectory(atPath: outside.path(percentEncoded: false)), [])
+    }
+
+    /// The forms a credential takes in a transcript: after an escape written out, in JSON that is
+    /// itself a string, and cut short.
+    func testCredentialsAreHiddenWhereverTheyStart() {
+        let key = "abcdefghij0123456789ABCD"
+        for text in [#"a\nghp_\#(key)"#, "x%3Dghp_\(key)", #"a\nops_\#(key)"#, #"a\tsk-\#(key)"#, #"{\"x-api-key\": \"\#(key)\"}"#, "x-api-key: \(key)",
+                     "-----BEGIN OPENSSH PRIVATE KEY-----\n\(key)\n", "-----BEGIN PRIVATE KEY-----\n\(key)\n-----END PRIVATE KEY-----"] {
+            XCTAssertFalse(GuestResident.redacted(text).contains(key), text)
+        }
+        for text in ["task-notification-of-a-long-kind", "drops_table", "a list of hats"] { XCTAssertEqual(GuestResident.redacted(text), text) }
     }
 
     /// Put back beside the conversation that asks, by the names Claude Code gave them, and never

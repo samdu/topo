@@ -88,6 +88,58 @@ enum HomeFile {
         for name in stale { _ = unlinkat(dirfd(stream), name, 0) }
     }
 
+    /// What is in `folders`, a link among it as a link and not what it names. Empty for a folder
+    /// that is not there or is reached through a link.
+    static func entries(in folders: [String], under home: URL) -> [(name: String, isFolder: Bool)] {
+        guard let folder = try? open(folders, under: home, making: false) else { return [] }
+        guard let stream = fdopendir(folder) else { close(folder); return [] }
+        defer { closedir(stream) }
+        var found: [(name: String, isFolder: Bool)] = []
+        while let entry = readdir(stream) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            }
+            var status = stat()
+            guard plain(name), fstatat(dirfd(stream), name, &status, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            found.append((name, status.st_mode & S_IFMT == S_IFDIR))
+        }
+        return found
+    }
+
+    /// When the regular file at `folders`/`name` was last written, to the second, and its size.
+    static func facts(named name: String, in folders: [String], under home: URL) -> (changed: Date, bytes: Int)? {
+        guard plain(name), let folder = try? open(folders, under: home, making: false) else { return nil }
+        defer { close(folder) }
+        var status = stat()
+        guard fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0, status.st_mode & S_IFMT == S_IFREG else { return nil }
+        return (Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec)), Int(status.st_size))
+    }
+
+    /// The regular file at `folders`/`name`, read with no link followed on the way to it.
+    static func read(named name: String, in folders: [String], under home: URL) -> Data? {
+        guard plain(name), let folder = try? open(folders, under: home, making: false) else { return nil }
+        defer { close(folder) }
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { return nil }
+        defer { close(file) }
+        var status = stat()
+        guard fstat(file, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { return nil }
+        return try? FileHandle(fileDescriptor: file, closeOnDealloc: false).readToEnd() ?? Data()
+    }
+
+    /// Writes `data` at `folders`/`name` over what is there, whole or not at all, dated `date`.
+    static func replace(_ data: Data, named name: String, in folders: [String], under home: URL, dated date: Date) throws {
+        let part = "\(UUID().uuidString).part"
+        guard plain(name), try create(data, named: part, in: folders, under: home) == .created else { throw ToolFailure("\(name) could not be written") }
+        let folder = try open(folders, under: home, making: false)
+        defer { close(folder) }
+        let time = timespec(tv_sec: Int(date.timeIntervalSince1970), tv_nsec: 0)
+        guard utimensat(folder, part, [time, time], AT_SYMLINK_NOFOLLOW) == 0, renameat(folder, part, folder, name) == 0 else {
+            _ = unlinkat(folder, part, 0)
+            throw ToolFailure("\(name) could not be written in the guest's home")
+        }
+    }
+
     /// The protection class of an open file: 1 is complete protection, 0 a volume that keeps none.
     static func protection(of file: Int32) -> Int32 {
         fcntl(file, F_GETPROTECTIONCLASS)

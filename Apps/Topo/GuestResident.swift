@@ -478,17 +478,26 @@ final class StartOnce<Value: Sendable> {
     }
 }
 
-/// The resident Claude Code as the bridge's conversation: the guest brought up through
-/// `GuestResident` once the userland is on the phone, and the one `GuestSession` from then on.
-/// Until the rootfs and Claude Code are both fetched nothing is started and a turn is refused with
-/// the userland's own status line, which is what the chat shows.
 extension GuestResident {
+    /// Every key and token the app holds or hands the guest: the tool service's, the connections'
+    /// and the Things'. Nil when one cannot be read.
+    func secrets(connections: any ConnectionStore, things: [Thing]) async -> [String]? {
+        do {
+            var held = try ConnectionService.allCases.compactMap { try connections.load($0)?.token }
+            for thing in things { held += try thing.reaches.compactMap { try ThingKeys.keychain.key(of: thing.slug, for: $0.address) } }
+            if let tools { held.append(await tools.token) }
+            return held + Self.developerEnvironment.values
+        } catch {
+            return nil
+        }
+    }
+
     /// Puts a Thing's agent where the conversation the guest is in finds it, answering why it
     /// could not.
     func putBack(_ agent: ThingAgent, from memory: Memory) async -> String? {
         guard let session = Self.sessionFile.load() else { return "there is no conversation to put it in yet" }
         guard let transcript = await memory.transcript(of: agent) else { return "its transcript cannot be read now" }
-        let agents = ThingAgents(home: Self.homeDirectory, hide: { Self.redacted($0) })
+        let agents = ThingAgents(home: Self.homeDirectory, secrets: { nil })
         do {
             try await Task.detached { try agents.putBack(agent, transcript: transcript, in: session) }.value
             return nil
@@ -500,6 +509,10 @@ extension GuestResident {
     }
 }
 
+/// The resident Claude Code as the bridge's conversation: the guest brought up through
+/// `GuestResident` once the userland is on the phone, and the one `GuestSession` from then on.
+/// Until the rootfs and Claude Code are both fetched nothing is started and a turn is refused with
+/// the userland's own status line, which is what the chat shows.
 struct ResidentConversation: GuestConversation {
     var home: URL { GuestResident.homeDirectory }
 
@@ -661,18 +674,23 @@ extension GuestResident {
     /// through this, since `topo log` answers what the app logged.
     nonisolated static func redacted(_ text: String) -> String {
         var shown = text
+        // Where a word starts, after an escape written out (`\n`, `%3D`) among other places.
+        let starts = #"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"#
         for (pattern, replacement) in [
             (#"sk-ant-[A-Za-z0-9_\-]+"#, "sk-ant-[redacted]"),
             (#"(?i)bearer\s+\S+"#, "Bearer [redacted]"),
             (#"(CLAUDE_CODE_OAUTH_TOKEN=)\S+"#, "$1[redacted]"),
             (#"(\#(ToolService.tokenVariable)=)\S+"#, "$1[redacted]"),
-            (#"\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, "$1[redacted]"),
-            (#"\bops_[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
-            (#"\bsk-[A-Za-z0-9_\-]{20,}"#, "sk-[redacted]"),
-            (#"\bAKIA[0-9A-Z]{16}\b"#, "AKIA[redacted]"),
-            (#"\bxox[abprs]-[A-Za-z0-9\-]+"#, "xox-[redacted]"),
-            (#"(?i)(x-api-key['\"]?\s*[:=]\s*['\"]?)[^\s'\"]+"#, "$1[redacted]"),
-            (#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#, "[redacted private key]"),
+            // No word has these in it, so they are hidden wherever they are.
+            (#"(gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, "$1[redacted]"),
+            (#"ops_eyJ[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
+            (#"AKIA[0-9A-Z]{16}"#, "AKIA[redacted]"),
+            (#"xox[abprs]-[A-Za-z0-9\-]+"#, "xox-[redacted]"),
+            (starts + #"ops_[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
+            (starts + #"sk-[A-Za-z0-9_\-]{20,}"#, "sk-[redacted]"),
+            (#"(?i)(x-api-key[\\'"]*\s*[:=]\s*[\\'"]*)[^\s\\'"]+"#, "$1[redacted]"),
+            // One cut short has no end line.
+            (#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"#, "[redacted private key]"),
         ] {
             shown = shown.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
         }
