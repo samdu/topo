@@ -79,7 +79,6 @@ final class GuestCodeWriteTests: XCTestCase {
         let point = try mountProgram("codefirst")
         // From its own directory, where it keeps its code in a file.
         let exit = try await Guest.shared.run("/bin/sh", ["-c", "cd \(point) && exec ./codefirst"])
-        print("codefirst: \(exit.output)\(exit.errors)")
         XCTAssertEqual(exit.output, "pages=8192 pairs=4 mismatches=0\n", exit.errors)
         XCTAssertEqual(exit.status, 0)
     }
