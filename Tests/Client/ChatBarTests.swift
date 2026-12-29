@@ -346,7 +346,7 @@ final class ChatBarTests: XCTestCase {
     /// carries for it, which in a debug build is the pin whatever was set.
     func testTheReportCarriesTheModelSetApartFromTheModelAsked() throws {
         for model in ClaudeModel.allCases {
-            let raw = DebugRun.chatReport(spoken: nil, turns: [], error: nil, speaker: Speaker.Report(), voice: .ready, model: model)
+            let raw = DebugRun.encoded(DebugRun.chatReport(spoken: nil, turns: [], error: nil, speaker: Speaker.Report(), voice: .ready, model: model))
             let report = try JSONDecoder().decode(DebugRun.ChatReport.self, from: Data(raw.utf8))
             XCTAssertEqual(report.model, model.rawValue)
             XCTAssertEqual(report.effectiveModel, ClaudeModel.effective(model).rawValue)

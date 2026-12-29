@@ -20,7 +20,7 @@ struct WorkRow: View {
     let steps: [WorkStep]
     let live: Bool
     /// Asks for a hub's call in full as its line opens (`TurnWork.ask`), by the step's id.
-    var ask: ((String) -> Void)? = nil
+    var ask: (@MainActor (String) -> Void)? = nil
     /// What is open, held where the row's view is not (`TurnWork.opened`); nil keeps it in the view.
     var held: WorkOpened? = nil
     @Environment(\.look) private var look

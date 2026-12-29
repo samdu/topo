@@ -239,6 +239,32 @@ final class TopoPlacementTests: XCTestCase {
         app.terminate()
     }
 
+    /// A scroll runs neither the chat nor the rows it moves for each of its frames: what a frame
+    /// changes is read by the views that draw it (`PaneEdges`, `DebugRun.ChatReport.runs`). The
+    /// drag is slow, so it is many frames whatever the Mac is doing; what is left to be counted is
+    /// Topo turning, the way back crossing its line and rows made as they come into view.
+    func testAScrollDoesNotRunTheChatForEachOfItsFrames() throws {
+        let app = ChatReading.launch(transcript: "full", tuning: "")
+        XCTAssertTrue(ChatReading.microphone(app).waitForExistence(timeout: 60))
+        let transcript = app.scrollViews.firstMatch
+        _ = try settled(app)
+        let before = try XCTUnwrap(ChatReading.chat(app)), ran = try XCTUnwrap(before.runs)
+        var at = try settled(app)
+        for swipe in 0..<4 {
+            if swipe.isMultiple(of: 2) { transcript.swipeUp(velocity: .slow) } else { transcript.swipeDown(velocity: .slow) }
+            let now = try settled(app)
+            XCTAssertGreaterThan(abs(now - at), 50, "swipe \(swipe) did not move the transcript")
+            at = now
+        }
+        let after = try XCTUnwrap(ChatReading.chat(app)?.runs)
+        let counted = "four swipes ran the chat \(after[0] - ran[0]) times and its rows \(after[1] - ran[1])"
+        print("[runs] \(counted)")
+        // A run for each frame is hundreds of the chat and thousands of the rows.
+        XCTAssertLessThan(after[0] - ran[0], 100, counted)
+        XCTAssertLessThan(after[1] - ran[1], 250, counted)
+        app.terminate()
+    }
+
     /// Where the transcript's content ends once it has stopped moving: the same over half a second.
     private func settled(_ app: TopoApplication) throws -> Double {
         var last = ChatReading.chat(app)?.contentBottom
