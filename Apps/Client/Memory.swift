@@ -198,6 +198,10 @@ final class Memory {
     /// it writing to the screen, and stops one login's cleanup taking away the next one's
     /// folder.
     private var generation = 0
+    /// Where the guest's agents are, on a device that has a guest, and when what they wrote was
+    /// last kept.
+    @ObservationIgnored var agents: ThingAgents?
+    @ObservationIgnored private var agentsKept = Date.distantPast
     /// The login the memory is held under: a retry of the old copy's removal that lands after
     /// it ended keeps nothing (`removeStranded`).
     private let login: LoginLife
@@ -362,6 +366,11 @@ final class Memory {
             await readPlaces(from: mirror, generation: mine)
             await writeKeeps(settled: true)
             await readThings(from: mirror, generation: mine)
+            if let agents, mine == generation, now().timeIntervalSince(agentsKept) >= ThingAgents.quiet {
+                agentsKept = now()
+                let refused = await agents.keep(for: Set(things.map(\.slug)), in: mirror, now: now())
+                if !refused.isEmpty { TopoLog(.cloud).notice("agents not kept: \(refused.joined(separator: "; "))") }
+            }
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
             // did nothing after it, and nobody is waiting on what it was going to do, so
@@ -552,6 +561,25 @@ final class Memory {
         }
         let read = Thing.read(texts, unreadable: unreadable)
         if read != things { things = read }
+    }
+
+    /// The agents whose transcripts a Thing holds, newest first; nil when the folder is out of reach.
+    func agents(of slug: String) async -> [ThingAgent]? {
+        await reading { try await $0.agents(of: slug) }
+    }
+
+    func transcript(of agent: ThingAgent) async -> Data? {
+        await reading { try await $0.transcript(of: agent) } ?? nil
+    }
+
+    private func reading<T: Sendable>(_ read: @Sendable (VaultMirror) async throws -> T) async -> T? {
+        guard !paused else { return nil }
+        let home = readHome()
+        if case .lost = home { return nil }
+        guard isSignedIn() else { return nil }
+        let scoped = home.scope?.startAccessingSecurityScopedResource() == true
+        defer { if scoped, let scope = home.scope { scope.stopAccessingSecurityScopedResource() } }
+        return try? await read(vault(at: home.folder ?? localDirectory))
     }
 
     /// The mirror for a folder, made the first time that folder is the home, and the presenter

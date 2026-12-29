@@ -641,7 +641,7 @@ final class ThingsTests: XCTestCase {
     func testTheToolShowsAThingAndSaysWhatIsWrongWithOne() async throws {
         let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
         let all = [try thing(["index.html": ""]), try thing(["thing.json": "{"], slug: "broken")]
-        let tool = ThingTool(things: { all }, desk: desk)
+        let tool = ThingTool(things: { all }, desk: desk, agents: { _ in [] }, putBack: { _ in nil })
         let shown = await tool.run(["show", "a"])
         XCTAssertEqual(shown.status, ToolReply.ok, shown.text)
         XCTAssertEqual(desk.open, "a")
@@ -665,7 +665,8 @@ final class ThingsTests: XCTestCase {
         let briefed = try thing(["index.html": "", "AGENTS.md": "What to pack."])
         XCTAssertEqual(bare.source, briefed.source)
         XCTAssertFalse(try thing(["index.html": "", "AGENTS.md": " \n"]).isBriefed)
-        let tool = ThingTool(things: { [briefed] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()))
+        let tool = ThingTool(things: { [briefed] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()),
+                             agents: { _ in [] }, putBack: { _ in nil })
         let list = await tool.run(["list"])
         XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
     }

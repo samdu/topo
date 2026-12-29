@@ -25,6 +25,17 @@ struct ThingKeys: Sendable {
 
     private static func service(_ identity: TopoIdentity) -> String { "\(identity.connections).things" }
 
+    /// Every key any Thing has been given that this device holds, whatever the Things name now.
+    static func held() throws -> [String] {
+        guard ConnectionsLeftBehind().controlSecrets == nil else { throw CocoaError(.fileReadNoPermission) }
+        var found: CFTypeRef?
+        let status = SecItemCopyMatching([kSecClass: kSecClassGenericPassword, kSecAttrService: service(.current), kSecAttrSynchronizable: kSecAttrSynchronizableAny,
+                                          kSecMatchLimit: kSecMatchLimitAll, kSecReturnData: true] as CFDictionary, &found)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let items = found as? [Data] else { throw ControlSecrets.Failure(status: status) }
+        return items.map { String(decoding: $0, as: UTF8.self) }
+    }
+
     /// Takes the ones on this device alone, a build's with no sync group. A synced one is every
     /// device's and stays, as a connection's token does.
     static func clearHere() throws {

@@ -760,6 +760,62 @@ public actor VaultMirror {
         }
     }
 
+    /// The agents whose transcripts a Thing's folder holds, newest first.
+    public func agents(of slug: String) async throws -> [ThingAgent] {
+        guard let folder = ThingAgent.folder(of: slug) else { return [] }
+        return try await coordinatedRead(url(of: folder)) { url in
+            guard let descriptor = try self.openFolder(of: url.appendingPathComponent("any")) else { return [] }
+            defer { close(descriptor) }
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? []
+            return names.compactMap { name -> ThingAgent? in
+                var status = stat()
+                guard let id = ThingAgent.id(ofAbout: name), case .text(let about) = self.reading(name, in: descriptor),
+                      fstatat(descriptor, ThingAgent.transcript(id), &status, AT_SYMLINK_NOFOLLOW) == 0,
+                      status.st_mode & S_IFMT == S_IFREG else { return nil }
+                let changed = Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec))
+                return ThingAgent(id: id, slug: slug, about: about, changed: changed, bytes: Int(status.st_size))
+            }
+            .sorted { ($0.changed, $0.id) > ($1.changed, $1.id) }
+        }
+    }
+
+    /// One agent's transcript as the folder has it; nil when it is not there or cannot be read.
+    public func transcript(of agent: ThingAgent) async throws -> Data? {
+        guard let folder = ThingAgent.folder(of: agent.slug), ThingAgent.isID(agent.id) else { return nil }
+        let relative = "\(folder.string)/\(ThingAgent.transcript(agent.id))"
+        return try await coordinatedRead(directory.appending(path: relative)) { _ in
+            guard case .text(let text) = self.reading(relative) else { return nil }
+            return Data(text.utf8)
+        }
+    }
+
+    /// Keeps an agent's transcript in its Thing's folder, dated as the agent's own is, in place of
+    /// an earlier copy; a newer one stands. False when the Thing has no folder, which is not made for it, or the file
+    /// could not be written.
+    public func keep(_ agent: ThingAgent, transcript: Data) async throws -> Bool {
+        guard let folder = ThingAgent.folder(of: agent.slug), ThingAgent.isID(agent.id) else { return false }
+        return try await Self.coordinated(url(of: folder), reading: false, options: 0, asking: asking) { url, cancellation in
+            guard let thing = try self.openFolder(of: url) else { return false }
+            close(thing)
+            guard let descriptor = try self.openFolder(of: url.appendingPathComponent("any"), creating: true, check: cancellation.check) else { return false }
+            defer { close(descriptor) }
+            // A pass sweeps no hidden folder, so what a write cut off left here goes with the next one.
+            for left in (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? [] where left.hasPrefix(Self.scratchPrefix) {
+                _ = unlinkat(descriptor, left, 0)
+            }
+            let name = ThingAgent.transcript(agent.id)
+            // Another device's, in a folder both have, may be newer and not have been listed.
+            var there = stat()
+            if fstatat(descriptor, name, &there, AT_SYMLINK_NOFOLLOW) == 0, there.st_mode & S_IFMT == S_IFREG,
+               TimeInterval(there.st_mtimespec.tv_sec) > agent.changed.timeIntervalSince1970 { return true }
+            guard try Self.place(transcript, as: name, in: descriptor, check: cancellation.check) else { return false }
+            let time = timespec(tv_sec: Int(agent.changed.timeIntervalSince1970), tv_nsec: 0)
+            _ = utimensat(descriptor, name, [time, time], AT_SYMLINK_NOFOLLOW)
+            // Last, since it is what lists the agent.
+            return try Self.place(Data(agent.about.utf8), as: ThingAgent.about(agent.id), in: descriptor, check: cancellation.check)
+        }
+    }
+
     /// The folder is shared with every other app that can reach a document
     /// folder, so nothing here reads or writes it uncoordinated: a read waits
     /// out a save in progress rather than seeing half of one, and a write is
