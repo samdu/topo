@@ -85,7 +85,8 @@ struct ThingKeySheet: View {
     }
 }
 
-/// What a Thing connects to, in plain words, and the keys it has been given.
+/// What a Thing connects to, in plain words, and the keys it has been given: a section of its
+/// details.
 struct ThingConnections: View {
     var thing: Thing
     var keys = ThingKeys.keychain
@@ -93,32 +94,25 @@ struct ThingConnections: View {
     var changed: () -> Void
     @State private var held: Set<ThingAddress> = []
     @State private var trouble: String?
-    @Environment(\.dismiss) private var dismiss
-
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(thing.reaches, id: \.address) { reach in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(reach.purpose)
-                            Text(reach.address.text).font(.footnote).foregroundStyle(.secondary)
-                            if let key = reach.key {
-                                if held.contains(reach.address) {
-                                    Button("Remove your \(key.name)", role: .destructive) { remove(reach.address) }.font(.footnote)
-                                } else if trouble == nil {
-                                    Text("Asks for your \(key.name)").font(.footnote).foregroundStyle(.secondary)
-                                }
-                            }
+        Section {
+            ForEach(thing.reaches, id: \.address) { reach in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(reach.purpose)
+                    Text(reach.address.text).font(.footnote).foregroundStyle(.secondary)
+                    if let key = reach.key {
+                        if held.contains(reach.address) {
+                            Button("Remove your \(key.name)", role: .destructive) { remove(reach.address) }.font(.footnote)
+                        } else if trouble == nil {
+                            Text("Asks for your \(key.name)").font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                } footer: {
-                    Text(trouble ?? "\(thing.title) gets what it shows from here. A key goes only to the address it is under.")
                 }
             }
-            .navigationTitle("Connects to")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        } header: {
+            Text("Connects to")
+        } footer: {
+            Text(trouble ?? "\(thing.title) gets what it shows from here. A key goes only to the address it is under.")
         }
         .onAppear(perform: read)
     }

@@ -188,10 +188,13 @@ struct ThingsBeside<Chat: View>: View {
         .coordinateSpace(.named(ThingsDivider.space))
     }
 
-    private func things(both: Bool, chat: ChatControls?) -> ThingsView {
-        ThingsView(things: memory.things, desk: desk,
+    private func things(both: Bool, chat: ChatControls?) -> some View {
+        let memory = memory, desk = desk
+        return ThingsView(things: memory.things, desk: desk,
                    keep: { memory.keep($0, over: $1, for: $2, answer: $3) },
                    toChat: { desk.toChat(both: both) }, chat: chat)
+            .environment(\.thingRecords, ThingRecords(agents: { await memory.agents(of: $0) },
+                                                      transcript: { await memory.transcript(of: $0) }))
     }
 
     private func toThings(_ plan: ThingsPlan) -> (@MainActor () -> Void)? {

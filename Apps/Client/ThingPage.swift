@@ -13,7 +13,7 @@ struct ThingPage: View {
     @State private var failure: String?
     @State private var attempt = 0
     @State private var question: ThingQuestion?
-    @State private var connectionsShown = false
+    @State private var detailsShown = false
     @State private var keysChanged = false
     @Environment(\.thingIsShown) private var isShown
     @Environment(\.openURL) private var openURL
@@ -40,17 +40,15 @@ struct ThingPage: View {
             }
             // One behind the chat asks once it is brought forward.
             .sheet(item: Binding { isShown ? question : nil } set: { if isShown { question = $0 } }) { ThingKeySheet(question: $0) }
-            .sheet(isPresented: $connectionsShown) {
+            .sheet(isPresented: $detailsShown) {
                 if keysChanged { (keysChanged, attempt) = (false, attempt + 1) }
             } content: {
-                ThingConnections(thing: thing) { keysChanged = true }
+                ThingDetails(thing: thing) { keysChanged = true }
             }
             .toolbar {
-                if !thing.reaches.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("What it connects to", systemImage: "info.circle") { connectionsShown = true }
-                            .accessibilityIdentifier("thing-connections")
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Details", systemImage: "info.circle") { detailsShown = true }
+                        .accessibilityIdentifier("thing-details")
                 }
             }
     }
