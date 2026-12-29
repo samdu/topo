@@ -286,7 +286,7 @@ final class ThingFetchTests: XCTestCase {
         func set(field: OnePasswordExit) { lock.withLock { self.field = field } }
         func set(shown: OnePasswordExit) { lock.withLock { self.shown = shown } }
         func connect(_ token: String?) throws {
-            if let token { try store.save(Connection(token: token, account: "Home"), for: .onePassword) } else { try store.delete(.onePassword) }
+            if let token { try store.save(Connection(token: token, account: "Home"), for: .onePassword) } else { try store.clear(.onePassword) }
         }
         func run(_ arguments: [String], token: String) async throws -> OnePasswordExit {
             lock.withLock {
