@@ -122,7 +122,8 @@ struct TopoApp: App {
             MusicTool(service: AppleMusicService(), authorizer: MusicAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
             ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared,
-                      agents: { await memory.agents(of: $0) }, putBack: { await GuestResident.shared.putBack($0, from: memory) }, file: { await memory.file($0, of: $1) }),
+                      agents: { await memory.agents(of: $0) }, putBack: { await GuestResident.shared.putBack($0, from: memory) }, file: { await memory.file($0, of: $1) },
+                      place: { await memory.place($0, pinned: $1, archived: $2) }, delete: { await memory.deleteThing($0) }),
             ScreenTool(),
             // A preview's canvas is the chat's as the look it wears lays it out.
             WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),

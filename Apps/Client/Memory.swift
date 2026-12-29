@@ -542,12 +542,12 @@ final class Memory {
     /// one iCloud Drive has taken off this device, leaves what was read of it before.
     private func readThings(from mirror: VaultMirror, generation mine: Int) async {
         guard let folder = VaultPath(Thing.folder) else { return }
-        var texts: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], before: Int
+        var texts: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], changed: [VaultPath: Date], before: Int
         repeat {
             // A save that landed while this read was out is newer than what it read.
             before = landed
             guard let read = try? await mirror.texts(under: folder), mine == generation, isSignedIn() else { return }
-            (texts, unreadable, others) = read
+            (texts, unreadable, others, changed) = read
         } while before != landed
         for thing in things {
             for (name, text) in thing.files {
@@ -559,8 +559,42 @@ final class Memory {
         for (path, keep) in keeps where texts.keys.contains(where: { $0.components.starts(with: path.components.dropLast()) }) {
             texts[path] = keep.text
         }
-        let read = Thing.read(texts, unreadable: unreadable, others: others)
+        let read = Thing.read(texts, unreadable: unreadable, others: others, changed: changed)
         if read != things { things = read }
+    }
+
+    /// Pins a Thing or puts it away, or takes either back, and says whether it was kept.
+    func place(_ slug: String, pinned: Bool? = nil, archived: Bool? = nil) async -> Bool {
+        guard let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.shelf)") else { return false }
+        // Another device's, come in meanwhile, is read again and written over once.
+        for _ in 0..<2 {
+            guard let thing = things.first(where: { $0.slug == slug }) else { return false }
+            let text = Thing.placed(pinned: pinned ?? thing.pinned, archived: archived ?? thing.archived)
+            let outcome = await writing { try await $0.replace(path, expecting: thing.files[Thing.shelf], with: text) }
+            await sync()
+            if outcome == .written { return true }
+        }
+        return false
+    }
+
+    /// Takes a Thing away with everything in its folder, and the keys it was given.
+    func deleteThing(_ slug: String, keys: ThingKeys = .keychain) async -> Bool {
+        guard let thing = things.first(where: { $0.slug == slug }), let folder = VaultPath("\(Thing.folder)/\(slug)"),
+              await writing({ try await $0.remove(folder: folder) }) == true else { return false }
+        for reach in thing.reaches where reach.key != nil { try? keys.set(nil, of: slug, for: reach.address) }
+        await sync()
+        return true
+    }
+
+    /// A write of the app's own to the memory's folder, in turn with the pages' saves, so that a
+    /// move of the folder waits for it as for them.
+    private func writing<T: Sendable>(_ write: @escaping @Sendable (VaultMirror) async throws -> T) async -> T? {
+        while let out = keeping { await wrote(out) }
+        let work = Task { await reading(write) }
+        let task = Task { _ = await work.value }
+        keeping = task
+        await wrote(task)
+        return await work.value
     }
 
     /// The agents whose transcripts a Thing holds, newest first; nil when the folder is out of reach.

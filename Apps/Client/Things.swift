@@ -12,6 +12,9 @@ struct Thing: Identifiable, Equatable, Sendable {
     static let data = "data.json"
     /// What it is for and what was decided about it, which whoever works on it reads first.
     static let brief = "AGENTS.md"
+    /// Where the person has it on the shelf. The page is not drawn from it, and it is a file of its
+    /// own so that keeping it writes over nothing the mind is at work on.
+    static let shelf = "shelf.json"
     /// The most a page may keep in its `data.json`: a file of the memory is one field of one record.
     static let dataBytes = 256 * 1024
 
@@ -30,6 +33,12 @@ struct Thing: Identifiable, Equatable, Sendable {
     var others: [String: String] = [:]
     /// The most of one such file a page is given.
     static let otherBytes = 50 * 1024 * 1024
+    /// Kept above the rest of the shelf.
+    var pinned = false
+    /// Out of the way, with its folder kept as it is.
+    var archived = false
+    /// When any of its files was last written on this device, but for its place on the shelf.
+    var changed: Date?
     /// Why it cannot be shown, said on the shelf and by `topo thing`.
     var trouble: String?
 
@@ -37,7 +46,7 @@ struct Thing: Identifiable, Equatable, Sendable {
 
     /// What it is drawn from, without what it has saved and its brief: a page is loaded again when
     /// this changes.
-    var source: [String: String] { files.filter { $0.key != Self.data && $0.key != Self.brief }.merging(others) { $1 } }
+    var source: [String: String] { files.filter { ![Self.data, Self.brief, Self.shelf].contains($0.key) }.merging(others) { $1 } }
 
     /// Its brief says something. One without is shown all the same.
     var isBriefed: Bool { files[Self.brief]?.contains { !$0.isWhitespace } ?? false }
@@ -47,9 +56,21 @@ struct Thing: Identifiable, Equatable, Sendable {
         name.wholeMatch(of: /[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?/) != nil
     }
 
-    /// The Things among the vault's files under `things/`, by title. `unreadable` is what is there
+    /// What its place is written as.
+    static func placed(pinned: Bool, archived: Bool) -> String {
+        String(decoding: (try? JSONSerialization.data(withJSONObject: ["pinned": pinned, "archived": archived], options: [.sortedKeys])) ?? Data("{}".utf8), as: UTF8.self) + "\n"
+    }
+
+    /// The pinned ones, then the rest, each the last changed first.
+    static func isBefore(_ one: Thing, _ other: Thing) -> Bool {
+        if one.pinned != other.pinned { return one.pinned }
+        let (mine, its) = (one.changed ?? .distantPast, other.changed ?? .distantPast)
+        return mine == its ? (one.title.lowercased(), one.slug) < (other.title.lowercased(), other.slug) : mine > its
+    }
+
+    /// The Things among the vault's files under `things/`, in the shelf's order. `unreadable` is what is there
     /// and cannot be read, which is not the same as a file the Thing has not got.
-    static func read(_ texts: [VaultPath: String], unreadable: Set<VaultPath> = [], others: [VaultPath: String] = [:]) -> [Thing] {
+    static func read(_ texts: [VaultPath: String], unreadable: Set<VaultPath> = [], others: [VaultPath: String] = [:], changed: [VaultPath: Date] = [:]) -> [Thing] {
         func inFolder<T>(_ found: [VaultPath: T]) -> [String: [String: T]] {
             var folders: [String: [String: T]] = [:]
             for (path, one) in found where path.components.count >= 3 && path.components[0] == folder {
@@ -58,7 +79,7 @@ struct Thing: Identifiable, Equatable, Sendable {
             return folders
         }
         var folders = inFolder(texts)
-        let rest = inFolder(others)
+        let rest = inFolder(others), dates = inFolder(changed)
         var away: Set<String> = []
         for path in unreadable where path.components.count == 3 && path.components[0] == folder && texts[path] == nil
             && [page, about, data].contains(path.components[2]) {
@@ -68,10 +89,14 @@ struct Thing: Identifiable, Equatable, Sendable {
         return folders.map { slug, files in
             var thing = make(slug, files)
             thing.others = rest[slug] ?? [:]
+            thing.changed = dates[slug]?.filter { $0.key != shelf }.values.max()
+            if let text = files[shelf], let kept = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
+                (thing.pinned, thing.archived) = (kept["pinned"] as? Bool ?? false, kept["archived"] as? Bool ?? false)
+            }
             if away.contains(slug), isSlug(slug) { thing.trouble = "some of its files are not on this device yet" }
             return thing
         }
-            .sorted { ($0.title.lowercased(), $0.slug) < ($1.title.lowercased(), $1.slug) }
+            .sorted(by: isBefore)
     }
 
     private static func make(_ slug: String, _ files: [String: String]) -> Thing {

@@ -126,6 +126,38 @@ import TopoCoreTesting
         }
     }
 
+    /// A folder goes with all it holds, its text goes from the store at the next sync, and nothing
+    /// beside it or behind a link is touched.
+    @Test func aFolderIsTakenAwayWhole() async throws {
+        try await inTemporaryDirectory { directory in
+            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            for name in ["things/a/index.html", "things/a/deep/b.txt", "things/a/.agents/one.jsonl", "things/b/index.html"] {
+                let url = directory.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("in".utf8).write(to: url)
+            }
+            try Data([0xFF, 0xFE]).write(to: directory.appendingPathComponent("things/a/blob"))
+            try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("things/link"), withDestinationURL: directory.appendingPathComponent("things/b"))
+            _ = try await mirror.sync()
+            let read = try await mirror.texts(under: VaultPath("things")!)
+            #expect(Set(read.changed.keys) == Set(read.files.keys).union(read.others.keys))
+            #expect(try #require(read.changed[VaultPath("things/a/blob")!]).timeIntervalSinceNow > -60)
+
+            #expect(try await mirror.remove(folder: VaultPath("things/a")!))
+            #expect(try await !mirror.remove(folder: VaultPath("things/a")!))
+            #expect(try await !mirror.remove(folder: VaultPath("things/link")!))
+            #expect(try await !mirror.remove(folder: VaultPath("things/b/index.html")!), "a file is no folder")
+            #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("things/a").path))
+            _ = try await mirror.sync()
+            #expect(try await mirror.texts(under: VaultPath("things")!).files.keys.map(\.string) == ["things/b/index.html"])
+            try await inTemporaryDirectory { other in
+                let second = VaultMirror(directory: other, store: store, device: DeviceID("other"))
+                _ = try await second.sync()
+                #expect(try await second.texts(under: VaultPath("things")!).files.keys.map(\.string) == ["things/b/index.html"])
+            }
+        }
+    }
+
     /// A long text is read whole wherever its first piece is cut, and a file that is text only at
     /// first is not taken for it.
     @Test func aLongFileIsTextOnlyWhenAllOfItIs() async throws {

@@ -51,6 +51,6 @@ public enum ThingsSkill {
 
     When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. For a change to one they already have, `topo thing list` says whether anything is wrong with it, and an open page is loaded again when its files change, so nothing need be put in front of them.
 
-    To take one away, delete its folder, when the person has asked for that.
+    The shelf has the Things in the order they were last changed, the pinned ones first. When the person asks, `topo thing pin NAME` and `unpin NAME` do that, `topo thing archive NAME` puts one out of the way with its folder kept (`unarchive NAME` brings it back), and `topo thing delete NAME` deletes it for good, with what it kept, its transcripts and its keys. If they only want it out of sight, archive it. These are kept in `shelf.json` in its folder, which is not yours to write.
     """
 }
