@@ -774,5 +774,9 @@ final class ThingsTests: XCTestCase {
         let next = ThingsDesk(defaults: store, login: LoginLife())
         XCTAssertFalse(next.chatFirst)
         XCTAssertEqual(next.shares, ["beside": 0.4])
+        XCTAssertEqual(next.share(for: .beside, folded: false), 0.4)
+        XCTAssertNil(next.share(for: .stacked, folded: false))
+        XCTAssertNil(next.share(for: .beside, folded: true), "a part-folded Duo has them meet at its crease")
+        XCTAssertEqual(next.shares, ["beside": 0.4], "and opened again they are as they were")
     }
 }

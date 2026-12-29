@@ -996,10 +996,10 @@ extension Look {
 
     /// The line and its handle where the Things and the chat meet, dragged to give one the other's room.
     struct Things: Equatable, Sendable {
-        var dividerLength: CGFloat = 48
-        var dividerThickness: CGFloat = 5
+        var dividerLength: CGFloat = 64
+        var dividerThickness: CGFloat = 6
         /// How far across the handle answers a finger, which is wider than it is drawn.
-        var dividerTouch: CGFloat = 44
+        var dividerTouch: CGFloat = 64
         var dividerInk = Theme.textMuted
         /// The hairline the handle stands on.
         var dividerLine = Theme.border

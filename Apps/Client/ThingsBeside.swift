@@ -148,8 +148,9 @@ struct ThingsBeside<Chat: View>: View {
                             height: proxy.size.height + insets.top + insets.bottom)
         let plan = ThingsPlan.plan(for: screen, inFront: desk.inFront, putAway: desk.putAway)
         let both = ThingsPlan.fitsBoth(screen)
-        let fold = Self.fold(proxy)
-        return ThingsHalves(plan: plan, fold: fold, chatFirst: desk.chatFirst, share: desk.shares[plan.key].map { CGFloat($0) },
+        let (fold, folded) = Self.fold(proxy)
+        let share = desk.share(for: plan, folded: folded)
+        return ThingsHalves(plan: plan, fold: fold, chatFirst: desk.chatFirst, share: share,
                             writing: desk.chatIsWritten) {
             things(both: both).modifier(ThingsShown(shown: plan != .chat))
             chat.environment(\.toThings, toThings(plan))
@@ -158,7 +159,7 @@ struct ThingsBeside<Chat: View>: View {
                 .environment(\.chatIsShown, plan != .things)
                 .modifier(ThingsShown(shown: plan != .things))
             if plan.showsBoth {
-                ThingsDivider(plan: plan, bounds: CGRect(origin: .zero, size: proxy.size), fold: fold, desk: desk)
+                ThingsDivider(plan: plan, bounds: CGRect(origin: .zero, size: proxy.size), fold: fold, folded: folded, desk: desk)
             }
         }
         .coordinateSpace(.named(ThingsDivider.space))
@@ -176,9 +177,10 @@ struct ThingsBeside<Chat: View>: View {
         return { desk.bringForward() }
     }
 
-    private static func fold(_ proxy: GeometryProxy) -> CGRect? {
-        guard #available(iOS 27.1, *) else { return nil }
-        return proxy.reservedRegions(kind: .division, options: .includeInactive).first?.frame
+    /// The crease, and whether the device is part folded along it.
+    private static func fold(_ proxy: GeometryProxy) -> (CGRect?, folded: Bool) {
+        guard #available(iOS 27.1, *), let crease = proxy.reservedRegions(kind: .division, options: .includeInactive).first else { return (nil, false) }
+        return (crease.frame, crease.isActive)
     }
 }
 
@@ -222,6 +224,7 @@ private struct ThingsDivider: View {
     var plan: ThingsPlan
     var bounds: CGRect
     var fold: CGRect?
+    var folded: Bool
     var desk: ThingsDesk
     @Environment(\.look) private var look
     @Environment(\.pixelLength) private var hairline
@@ -230,7 +233,7 @@ private struct ThingsDivider: View {
 
     var body: some View {
         let across = plan == .beside
-        let movable = plan.hasRoom(in: bounds)
+        let movable = !folded && plan.hasRoom(in: bounds)
         let (touch, length, thickness) = (look.things.dividerTouch, look.things.dividerLength, look.things.dividerThickness)
         ZStack {
             Rectangle()
@@ -262,7 +265,7 @@ private struct ThingsDivider: View {
             .accessibilityAction(named: "Reset") { desk.shares[plan.key] = nil }
     }
 
-    private var share: CGFloat? { desk.shares[plan.key].map { CGFloat($0) } }
+    private var share: CGFloat? { desk.share(for: plan, folded: folded) }
 
     private var meet: CGFloat { plan.boundary(in: bounds, fold: fold, chatFirst: desk.chatFirst, share: share) }
 
@@ -286,14 +289,14 @@ private struct ThingsDivider: View {
     }
 }
 
-/// Where the divider answers a finger: the whole of its breadth about the handle, and half of it
-/// along the rest of the line, so what is at the edge of a page or a turn is still reached.
+/// Where the divider answers a finger: the whole of its breadth about the handle, and two thirds of
+/// it along the rest of the line, so what is at the edge of a page or a turn is still reached.
 private struct DividerReach: Shape {
     var across: Bool
     var handle: CGFloat
 
     func path(in rect: CGRect) -> Path {
-        var path = Path(across ? rect.insetBy(dx: rect.width / 4, dy: 0) : rect.insetBy(dx: 0, dy: rect.height / 4))
+        var path = Path(across ? rect.insetBy(dx: rect.width / 6, dy: 0) : rect.insetBy(dx: 0, dy: rect.height / 6))
         path.addRect(across ? rect.insetBy(dx: 0, dy: max(rect.height / 2 - handle, 0)) : rect.insetBy(dx: max(rect.width / 2 - handle, 0), dy: 0))
         return path
     }
