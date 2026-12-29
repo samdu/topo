@@ -19,7 +19,7 @@
 #      choice left out (the two read different diffs once main has moved under the branch).
 #      --suites also takes `launch`, the app opened once, which no path selects, `all` leaves
 #      out and `test` never asks for: publish-topo.sh --prototype reads its status. A run of
-#      it, alone or with `topo_unit`, goes ahead of the others in the line (step 2).
+#      it, alone or with `topo_unit`, goes ahead of the others in the line (step 3).
 #      With `topo_ui` and its microphone part chosen it asks whether this shell holds the microphone grant the audio
 #      lane needs, and exits 2 at once when it does not, as a shell started over ssh never
 #      does, unless this Mac is kept out (step 3): such a run is started in a session of its own
@@ -52,7 +52,9 @@
 #      or for a suite's name, so a run is never sent away from a line that is moving. The wait for a slot
 #      is in the order the runs began: a run that has to wait takes a ticket in
 #      ~/Library/Caches/topo-validate/queue, named for the microsecond the run began (since
-#      this Mac started) and its pid, and only the run whose ticket is first asks for a slot. A
+#      this Mac started) and its pid, and only the run whose ticket is first asks for a slot. A run
+#      of `launch`, alone or with `topo_unit`, comes before every other: its ticket is named in
+#      seconds, which sorts first. A
 #      ticket whose process is gone holds nobody. The wait for a suite's name here is in the
 #      same line: a ticket names the suites its run still has to run here, and holds a run
 #      behind it up only while one of those names is free. A run that has just let a slot go
@@ -165,7 +167,7 @@ HOLD_SIM_BOUND="${HOLD_SIM_BOUND:-120}"   # seconds each simctl call a hold make
 # scripts/tests/validate-and-push-test.sh holds this to.
 HOLD_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-3"
 # When this run began, in microseconds: its place in the line for a slot, whenever it gets
-# there. By the clock that counts from this Mac's start and is never set, so no correction of
+# there (a prototype's is cut to seconds below, which puts it first). By the clock that counts from this Mac's start and is never set, so no correction of
 # the time of day puts a later run first; a ticket from before a restart is of a pid long gone.
 arrived="$(perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%.0f", clock_gettime(CLOCK_MONOTONIC) * 1e6')"
 [[ "$arrived" =~ ^[0-9]{1,16}$ ]] || { echo "error: could not read this Mac's clock for a place in the line." >&2; exit 2; }
@@ -919,7 +921,7 @@ ahead() {
 # only the run at its head, or one that finds it empty, asks for a slot's lock, without
 # waiting and again every LOCK_POLL, still holding the line's lock it read the line under
 # (queue_in). A run that arrived within one look of another can still take a slot out of turn;
-# otherwise the order is arrival's. The slot's lock is on descriptor 7
+# otherwise the order is the tickets': arrival's, a prototype's run first. The slot's lock is on descriptor 7
 # until the suite it is taken for has ended (release_slot), dropped by the kernel when this
 # script dies. One with an orphan in its checkout is not taken.
 slot=""
@@ -1619,7 +1621,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     if [ "$suite" = topo_ui ]; then remaining="${remaining/ topo_ui:quiet / }"; remaining="${remaining/ topo_ui:mic / }"; fi
     remaining="${remaining/ $suite / }"
     # A suite here lets its slot go as it ends, back in the line first, in its own place, when
-    # another is still to run: nobody who began later is first in the moment between.
+    # another is still to run: nobody behind it is first in the moment between.
     if [ "$here" = yes ]; then
       wants=""
       for candidate in $remaining; do
