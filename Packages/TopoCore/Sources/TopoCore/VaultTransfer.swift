@@ -139,6 +139,12 @@ public enum VaultTransfer {
         for relative in found.files {
             let from = url(of: relative, under: source)
             guard let data = disk.contents(atPath: from.path(percentEncoded: false)) else {
+                // A transcript iCloud Drive has not brought here is not worth the move, and the
+                // person cannot see the file it would be refused over.
+                if ThingAgent.isKept(relative) {
+                    outcome.skipped.append(relative)
+                    continue
+                }
                 throw Failure.unreadable(relative)
             }
             if let collision = obstruction(to: relative, under: destination) { throw collision }
