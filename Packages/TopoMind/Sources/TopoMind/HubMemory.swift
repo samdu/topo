@@ -1,0 +1,216 @@
+import Darwin
+import Foundation
+import TopoCore
+
+/// The person's memory on the hub: a link in the mind's working directory to the vault's one folder,
+/// in iCloud Drive, where the phone keeps it. The hub keeps no copy and syncs nothing: the mind reads
+/// and writes the files where they are, and iCloud Drive carries them.
+public actor HubMemory {
+    /// The link's name in the mind's working directory. A released hub and a development-signed one
+    /// share that directory and not their records, so each follows its own phone's folder.
+    public static func folder(production: Bool) -> String { production ? "memory" : "memory-development" }
+
+    /// Why there is no memory to work in, said to the mind for it to tell the person.
+    public enum Missing: Error, Equatable, CustomStringConvertible {
+        /// The phone keeps the vault in its own storage.
+        case onThePhone
+        /// No phone has said where the vault is, in words this build reads.
+        case unsaid
+        /// The folder is there and this Mac may not read it, or it is no plain folder.
+        case unreadable(String, why: String)
+        /// The phone's folder is in iCloud Drive and has not reached this Mac.
+        case notArrived(String)
+        /// Something that is not the hub's link is at the link's name.
+        case inTheWay(String)
+        /// Where the vault is could not be asked, and no link stands from before.
+        case unasked(String)
+
+        public var description: String {
+            switch self {
+            case .onThePhone:
+                "the person's memory is not in iCloud Drive yet, so this Mac cannot reach it. Tell them to move it there on their phone, in Topo's settings under Memory; until then you have no notes or Things of theirs here"
+            case .unsaid:
+                "the person's phone has not said where their memory is. Ask them to open Topo on it, up to date, and leave it open a moment; it may be in iCloud Drive already"
+            case .unreadable(let path, let why):
+                "the person's memory is at \(path) and this Mac could not read it: \(why). Do not take it for empty. If macOS refused, they can allow Topo Hub on this Mac, in System Settings under Privacy & Security, Files & Folders"
+            case .notArrived(let path):
+                "the person's memory is in iCloud Drive and its folder is not on this Mac yet (\(path)). It may still be on its way; if it stays away, ask them whether this Mac is signed in to the same Apple Account with iCloud Drive on"
+            case .inTheWay(let path):
+                "there is something at \(path), where the link to the person's memory goes. Nothing in it reaches their phone. Tell them, and with their word move it to another name; do not delete it"
+            case .unasked(let why):
+                "where the person's memory is could not be read from iCloud: \(why)"
+            }
+        }
+    }
+
+    private let link: String
+    /// The mind's Claude Code config directory, whose settings let it into the vault.
+    private let config: URL
+    private let store: MemoryStore
+    private let device: DeviceID
+    /// This Mac's iCloud Drive and the other apps' folders in it, `~/Library/Mobile Documents`.
+    private let drive: URL
+
+    public init(folder: URL, config: URL, store: MemoryStore, device: DeviceID,
+                drive: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents", directoryHint: .isDirectory)) {
+        (link, self.config, self.store, self.device, self.drive) = (Self.plain(folder), config, store, device, drive)
+    }
+
+    /// The ask that ends last of those begun: the next waits for it, so what the phone said is
+    /// followed in the order it was read, and an older word never leads the link back.
+    private var last: Task<URL, any Error>?
+
+    /// The vault's folder, with the link to it made, or moved to where the phone says the vault is
+    /// now (`VaultPlace`). A link leading outside iCloud Drive is the person's own and stands. Where
+    /// the phone cannot be asked, or says nothing this build reads, the link from before does.
+    @discardableResult
+    public func vault() async throws -> URL {
+        let before = last
+        let ask = Task {
+            _ = await before?.result
+            let answer: Result<VaultPlace?, any Error>
+            do { answer = .success(try await store.place()) } catch { answer = .failure(error) }
+            do { return try follow(answer) } catch {
+                if (try? FileManager.default.destinationOfSymbolicLink(atPath: link)) == nil {
+                    try? allow(nil)
+                    hold("\(error)")
+                }
+                throw error
+            }
+        }
+        last = ask
+        return try await ask.value
+    }
+
+    /// Nothing here waits, so no two callers have the link half made between them.
+    private func follow(_ answer: Result<VaultPlace?, any Error>) throws -> URL {
+        let files = FileManager.default
+        let leads = try? files.destinationOfSymbolicLink(atPath: link)
+        if let leads, !leads.hasPrefix(Self.plain(drive) + "/") {
+            try allow(nil)
+            let theirs = URL(filePath: leads, relativeTo: URL(filePath: link).deletingLastPathComponent()).standardizedFileURL
+            do { try Self.readable(Self.plain(theirs)) } catch Missing.notArrived(let path) {
+                throw Missing.unreadable(path, why: "the link at \(link) leads there, and nothing is there now")
+            }
+            return URL(filePath: Self.plain(theirs), directoryHint: .isDirectory)
+        }
+        if leads == nil, !holds, files.fileExists(atPath: link) { throw Missing.inTheWay(link) }
+        let place: String
+        switch answer {
+        case .success(.iCloudDrive(let path)?): place = ([Self.plain(drive)] + path).joined(separator: "/")
+        case .success(.phone?):
+            // `unlink` takes a link away and never a folder.
+            if leads != nil { unlink(link) }
+            throw Missing.onThePhone
+        case .success(nil):
+            place = try standing(leads, or: .unsaid)
+        case .failure(let error):
+            place = try standing(leads, or: .unasked("\(error)"))
+        }
+        do {
+            try plainFolder(place)
+            try Self.readable(place)
+        } catch {
+            // A link left leading to where the vault was, or through a link into somewhere else, would
+            // have the mind write there. A folder this Mac may not read just now is waited for.
+            if case Missing.unreadable = error, leads == place, (try? plainFolder(place)) != nil { throw error }
+            if leads != nil { unlink(link) }
+            throw error
+        }
+        try allow(place)
+        if leads != place { try point(at: place) }
+        return URL(filePath: place, directoryHint: .isDirectory)
+    }
+
+    /// Where the link from before leads, when that is a folder a phone could have named: any other in
+    /// iCloud Drive would let the mind into more than a vault, and its link goes.
+    private func standing(_ leads: String?, or missing: Missing) throws -> String {
+        guard let leads else { throw missing }
+        let path = leads.dropFirst(Self.plain(drive).count + 1).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard VaultPlace.iCloudDrive(at: path) != nil else {
+            unlink(link)
+            throw missing
+        }
+        return leads
+    }
+
+    private func allow(_ folder: String?) throws {
+        try MindHome.allow(folder, under: Self.plain(drive), config: config)
+    }
+
+    /// Throws where the folder, or one above it up to and with iCloud Drive's own, is gone or is a
+    /// link, which would lead the mind out of the vaults' folders. One that cannot be looked at is neither.
+    private func plainFolder(_ place: String) throws {
+        let root = Self.plain(drive)
+        let names = place.dropFirst(root.count + 1).split(separator: "/")
+        guard !names.contains("..") else { throw Missing.unreadable(place, why: "it is no plain path") }
+        for depth in 0...names.count {
+            let path = ([root] + names.prefix(depth).map(String.init)).joined(separator: "/")
+            var info = stat()
+            if lstat(path, &info) != 0 {
+                if errno == ENOENT || errno == ENOTDIR { throw Missing.notArrived(place) }
+                return
+            }
+            guard info.st_mode & S_IFMT == S_IFDIR else { throw Missing.unreadable(place, why: "\(path) is not a folder itself") }
+        }
+    }
+
+    private static let held = "Topo Hub: there is no memory here. "
+
+    /// Whether the name is held by this hub's own file.
+    private var holds: Bool {
+        // One line and no more: words added to it are somebody's.
+        guard let text = try? String(contentsOfFile: link, encoding: .utf8) else { return false }
+        return text.hasPrefix(Self.held) && text.hasSuffix("\n") && !text.dropLast().contains("\n")
+    }
+
+    /// A file at the link's name while there is no folder to link to, saying why: with nothing there
+    /// the mind makes a folder of its own, which reaches no phone and stands in the link's way.
+    private func hold(_ why: String) {
+        let files = FileManager.default
+        let ours = holds, taken = files.fileExists(atPath: link)
+        guard (try? files.destinationOfSymbolicLink(atPath: link)) == nil, ours || !taken else { return }
+        try? files.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let line = why.split(whereSeparator: \.isNewline).joined(separator: " ")
+        try? Data("\(Self.held)\(line)\n".utf8).write(to: URL(filePath: link), options: .atomic)
+    }
+
+    /// Puts the link in place in one step, so the name is never empty for the mind to make a folder at.
+    private func point(at place: String) throws {
+        try FileManager.default.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let fresh = link + ".new-\(UUID().uuidString)"
+        try FileManager.default.createSymbolicLink(atPath: fresh, withDestinationPath: place)
+        // A rename takes the place of a link and never of a folder that is really there.
+        guard rename(fresh, link) == 0 else {
+            unlink(fresh)
+            throw Missing.inTheWay(link)
+        }
+    }
+
+    /// Throws unless the folder can be listed: one that macOS or its permissions keep from this Mac
+    /// would otherwise read as holding nothing.
+    private static func readable(_ path: String) throws {
+        guard let open = opendir(path) else {
+            if errno == ENOENT || errno == ENOTDIR { throw Missing.notArrived(path) }
+            throw Missing.unreadable(path, why: String(cString: strerror(errno)))
+        }
+        closedir(open)
+    }
+
+    /// The Things the memory holds, read as they are on this Mac now.
+    public func things() async throws -> [Thing] {
+        let vault = try await vault()
+        guard let things = VaultPath(Thing.folder) else { return [] }
+        do { try Self.readable(Self.plain(vault) + "/" + Thing.folder) } catch Missing.notArrived { return [] }
+        // The mirror's coordinated read, which has iCloud Drive bring a file it has taken off this
+        // Mac. It is never synced: the vault is the phone's to mirror.
+        let read = try await VaultMirror(directory: vault, store: store, device: device).texts(under: things)
+        return Thing.read(read.files, unreadable: read.unreadable)
+    }
+
+    /// A path ending in a slash names what a link points at, not the link.
+    private static func plain(_ url: URL) -> String {
+        let path = url.path(percentEncoded: false)
+        return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+    }
+}

@@ -641,7 +641,7 @@ final class ThingsTests: XCTestCase {
     func testTheToolShowsAThingAndSaysWhatIsWrongWithOne() async throws {
         let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
         let all = [try thing(["index.html": ""]), try thing(["thing.json": "{"], slug: "broken")]
-        let tool = ThingTool(things: { all }, desk: desk, agents: { _ in [] }, putBack: { _ in nil })
+        let tool = ThingTool(things: { all }, desk: desk, agents: { _ in [] }, putBack: { _ in nil }, state: { .active })
         let shown = await tool.run(["show", "a"])
         XCTAssertEqual(shown.status, ToolReply.ok, shown.text)
         XCTAssertEqual(desk.open, "a")
@@ -669,6 +669,26 @@ final class ThingsTests: XCTestCase {
                              agents: { _ in [] }, putBack: { _ in nil })
         let list = await tool.run(["list"])
         XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
+    }
+
+    /// A turn answered with Topo in the background, or inactive as behind the lock: the reply does
+    /// not say the Thing is open.
+    func testAShowWithTopoOffTheScreenSaysSo() async throws {
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
+        let all = [try thing(["index.html": ""])]
+        for state in [UIApplication.State.background, .inactive] {
+            let tool = ThingTool(things: { all }, desk: desk, agents: { _ in [] }, putBack: { _ in nil }, state: { state })
+            for call in [["show", "a"], ["shelf"]] {
+                let reply = await tool.run(call)
+                XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+                XCTAssertTrue(reply.text.contains("not on the screen"), reply.text)
+                XCTAssertFalse(reply.text.hasPrefix("open"), reply.text)
+            }
+        }
+        let front = ThingTool(things: { all }, desk: desk, agents: { _ in [] }, putBack: { _ in nil }, state: { .active })
+        let shown = await front.run(["show", "a"])
+        XCTAssertTrue(shown.text.hasPrefix("open: "), shown.text)
+        XCTAssertEqual(desk.open, "a")
     }
 
     /// The hub may not open one on the phone: `thing` is no tool of a remote call's.

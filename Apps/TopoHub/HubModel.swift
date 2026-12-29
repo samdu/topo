@@ -111,6 +111,8 @@ final class HubModel {
                                      clearPasteboard: { NSPasteboard.general.clearContents() })
     /// The sources the mind has asked to be watched, run and told to it in batches (`InboxService`).
     private var inbox: InboxService?
+    /// The person's memory, linked from iCloud Drive for the mind to read and write (`docs/things.md`).
+    private var memory: HubMemory?
     /// The person's polled Live Activities, watched while a phone's Topo is suspended (`ActivityWatcher`).
     private var activityWatch: Task<Void, Never>?
     private var nudgeKeySaved = false
@@ -281,6 +283,14 @@ final class HubModel {
     func tryMindAgain() {
         guard let hubMind else { return }
         Task { await hubMind.tryAgain() }
+    }
+
+    /// The link to the memory made, or moved to where the phone keeps it now, with nobody waiting.
+    private func linkMemory() {
+        guard mindOn, let memory else { return }
+        Task {
+            do { try await memory.vault() } catch { Self.log.notice("no memory linked: \(String(describing: error), privacy: .private)") }
+        }
     }
 
     /// A push of the hub's subscription: the loop's next pass now.
@@ -491,7 +501,12 @@ final class HubModel {
             let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
                 UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
             }, previews: previews)
+            let folder = mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .notDirectory)
+            // Bounded, since each ask waits for the one before.
+            let memory = HubMemory(folder: folder, config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory,
+                                   store: MemoryStore(database: database.answering(within: 20)), device: device)
             let service = try ToolService(tools: HubToolTable.tools(
+                thing: HubThingTool(memory: memory),
                 calendar: CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 reminders: RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
                 device: phoneCalls,
@@ -518,8 +533,11 @@ final class HubModel {
             ), token: token, bound: .seconds(190))
             let port = try await service.start()
             try HubTools.install(port: port, token: token, root: mindRoot,
-                                 config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory)
+                                 config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory,
+                                 memory: folder.path(percentEncoded: false))
             tools = service
+            self.memory = memory
+            linkMemory()
             Self.log.notice("hub tools on \(port)")
             Task { await widgets.writes.flush() }
             let watching = InboxService(
@@ -628,6 +646,8 @@ final class HubModel {
             prepare: { try MindHome.prepare(work: work, config: config) },
             fetch: ClaudeFetch.applies(claude: configuration.claude, memory: store == .memory) ? HubMind.Fetch(ClaudeFetch(claude: configuration.claude)) : nil,
             model: { UserDefaults.standard.string(forKey: HubModel.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default },
+            // The person may have moved the memory since the last turn.
+            answering: { [weak self] in Task { @MainActor in self?.linkMemory() } },
             replied: { [database, device, store] reply in
                 // The reply's opening, as a notification on the person's devices: a device with
                 // Topo in front shows the reply itself and no banner (`ReplyPush`).
@@ -772,6 +792,13 @@ enum HubIdentity {
     }
 
     static func publicKey() throws -> String { try privateKey().publicKey.rawRepresentation.base64EncodedString() }
+
+    /// Whether this build is signed for the production records. A build that names no environment is
+    /// a development one.
+    static var isProduction: Bool {
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        return SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-container-environment" as CFString, nil) as? String == "Production"
+    }
 
     static var hasCloudKitEntitlement: Bool {
         guard let task = SecTaskCreateFromSelf(nil) else { return false }

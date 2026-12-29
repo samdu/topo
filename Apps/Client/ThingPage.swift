@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TopoCore
 import WebKit
 
 /// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds,
