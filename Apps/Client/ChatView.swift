@@ -26,6 +26,7 @@ struct ChatView: View {
     /// Brings the Things forward, while they are not beside the chat (`ThingsBeside`).
     @Environment(\.toThings) private var toThings
     @Environment(\.chatIsShown) private var chatIsShown
+    @Environment(\.chatBarIsInThings) private var barIsInThings
     @Environment(\.thingsFitBesideNotices) private var thingsFitBesideNotices
     @Environment(\.scenePhase) private var scenePhase
     @Environment(Mascot.self) private var mascot
@@ -246,16 +247,16 @@ struct ChatView: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                bar
+                if !barIsInThings { bar }
                 middle
                 // A notice that needs the button's room has it for as long as it stands.
                 if let toThings, thingsFitBesideNotices || shownNotices.notice?.isShort != false {
-                    ToolbarItem(placement: .topBarTrailing) { ChatBar.ThingsButton(open: toThings) }
+                    ToolbarItem(placement: .topBarTrailing) { ChatBar.ThingsButton(open: toThings) }.inSideStrip()
                 }
                 // The jewel is the glass here, so the bar puts none of its own behind it. That is
                 // a shape the bar draws rather than a value the badge does, so it is not a `Look`
                 // field.
-                badgeItem.sharedBackgroundVisibility(.hidden)
+                if !barIsInThings { badgeItem.sharedBackgroundVisibility(.hidden).inSideStrip() }
             }
             .sheet(isPresented: $showSettings) { SettingsView(signOut: signOut) }
             // The diagnostics are the badge's own, held rather than tapped, so they open from
@@ -382,6 +383,7 @@ struct ChatView: View {
             guard inTheLog else { return }
             row.clearIfLanded(in: harness)
         }
+        .onChange(of: [String(readAloud), harness.name(of: chosenModel), String(modelsOpen)], initial: true) { ChatStrip.shared.controls = controls }
         // The Things have no field of the chat's in view, so nothing there would lower its keyboard.
         .onChange(of: chatIsShown) { _, shown in if !shown { row.typing = false } }
         // The keyboard coming up ends a hands-free session: a person who has started typing is
@@ -423,28 +425,38 @@ struct ChatView: View {
         .padding(.bottom, 8)
     }
 
-    /// The mute and the model, at the bar's leading edge, each an item of its own (`ChatBar`), so
+    /// What the bar's buttons show and do, here or in the Things' bar (`ChatControls`).
+    private var controls: ChatControls {
+        ChatControls(readsAloud: readAloud, model: harness.name(of: chosenModel), modelsOpen: modelsOpen,
+                     setReadsAloud: { on in
+                         readAloud = on
+                         SpokenReply.muteChanged(readsAloud: on, speaker: speaker)
+                     },
+                     setModelsOpen: { open in
+                         if !open { modelStop = nil }
+                         modelsOpen = open
+                     },
+                     openSettings: { showSettings = true }, openDiagnostics: { showDiagnostics = true })
+    }
+
+    /// The mute and the model, at the bar's leading edge or in the side strip, each an item of its own (`ChatBar`), so
     /// neither shares the other's glass. The model's control opens the slider and shuts it.
     /// Muting ends what is being read and what was waited for, as Stop does; a reply that lands
     /// muted is read by nobody (`SpokenReply`).
     @ToolbarContentBuilder private var bar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             ChatBar.Mute(readsAloud: readAloud,
-                         setReadsAloud: { on in
-                             readAloud = on
-                             SpokenReply.muteChanged(readsAloud: on, speaker: speaker)
-                         })
+                         setReadsAloud: controls.setReadsAloud)
         }
+        .inSideStrip()
         // The bar draws neighbouring items on one piece of glass; the room between them is the
         // bar's to give, so it is not a `Look` field.
         ToolbarSpacer(.fixed, placement: .topBarLeading)
         ToolbarItem(placement: .topBarLeading) {
             ChatBar.ModelButton(chosen: harness.name(of: chosenModel), open: modelsOpen,
-                                setOpen: { open in
-                                    if !open { modelStop = nil }
-                                    modelsOpen = open
-                                })
+                                setOpen: controls.setModelsOpen)
         }
+        .inSideStrip()
     }
 
     /// The model the setting names, which is what the slider's knob is on and not what a debug
@@ -470,8 +482,8 @@ struct ChatView: View {
         }
     }
 
-    /// The model slider on its glass, which comes down from under the bar's leading edge, where
-    /// its control is, while that has it open, over the top of the transcript. A stop sets the
+    /// The model slider on its glass, which comes down from the top of the chat's
+    /// leading edge while its control has it open, over the top of the transcript. A stop sets the
     /// harness's model, which is the setting.
     @ViewBuilder private var modelSlider: some View {
         if modelsOpen {

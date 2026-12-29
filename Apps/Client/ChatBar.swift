@@ -79,8 +79,8 @@ enum ChatBar {
         }
     }
 
-    /// The model slider on its glass, which comes down from under the bar's leading edge, where
-    /// its control is, over the top of what the bar is over.
+    /// The model slider on its glass, which comes down from under the top of the chat's
+    /// leading edge, over what is there, wherever its control is.
     struct Drop: View {
         var models: [Model]
         var chosen: String
@@ -106,8 +106,8 @@ enum ChatBar {
         }
     }
 
-    /// The model's control: it opens the slider and shuts it again, and says the model chosen as
-    /// its value.
+    /// The model's control: it opens the slider and shuts it again, and says the model chosen in
+    /// its label.
     struct ModelButton: View {
         /// What the look calls the model chosen.
         var chosen: String
@@ -118,15 +118,20 @@ enum ChatBar {
         var body: some View {
             let flank = look.composer.flank
             Button { setOpen(!open) } label: {
-                // Both marks are laid out and one is drawn, so the control is one size either way.
-                ZStack {
-                    Image(systemName: flank.models).opacity(open ? 0 : 1)
-                    Image(systemName: flank.modelsOpen).opacity(open ? 1 : 0)
+                // The title is for the menu the bar puts it in where it has no room.
+                Label {
+                    Text("Model")
+                } icon: {
+                    // Both marks are laid out and one is drawn, so the control is one size either way.
+                    ZStack {
+                        Image(systemName: flank.models).opacity(open ? 0 : 1)
+                        Image(systemName: flank.modelsOpen).opacity(open ? 1 : 0)
+                    }
                 }
             }
             .accessibilityIdentifier(ChatBar.model)
-            .accessibilityLabel(open ? "Close the model slider" : "Choose the model")
-            .accessibilityValue(chosen)
+            // The model is in the label and not a value of its own, which a bar button with a title drops.
+            .accessibilityLabel("\(open ? "Close the model slider" : "Choose the model"), \(chosen)")
             .barControl(look.bar)
         }
     }
@@ -141,9 +146,13 @@ enum ChatBar {
         var body: some View {
             let flank = look.composer.flank
             Button { setReadsAloud(!readsAloud) } label: {
-                ZStack {
-                    Image(systemName: flank.speaking).opacity(readsAloud ? 1 : 0)
-                    Image(systemName: flank.muted).opacity(readsAloud ? 0 : 1)
+                Label {
+                    Text(readsAloud ? "Mute replies" : "Read replies aloud")
+                } icon: {
+                    ZStack {
+                        Image(systemName: flank.speaking).opacity(readsAloud ? 1 : 0)
+                        Image(systemName: flank.muted).opacity(readsAloud ? 0 : 1)
+                    }
                 }
             }
             .accessibilityIdentifier(ChatBar.mute)
@@ -158,7 +167,7 @@ enum ChatBar {
         @Environment(\.look) private var look
 
         var body: some View {
-            Button(action: open) { Image(systemName: ChatBar.thingsMark) }
+            Button("Show Things", systemImage: ChatBar.thingsMark, action: open)
                 .accessibilityIdentifier(ChatBar.things)
                 .accessibilityLabel("Show Things")
                 .barControl(look.bar)
@@ -259,6 +268,46 @@ private extension CGRect {
     var eighths: CGRect {
         let near = { (value: CGFloat) in (value * 8).rounded() / 8 }
         return CGRect(x: near(minX), y: near(minY), width: near(width), height: near(height))
+    }
+}
+
+/// The chat's own buttons, for the Things' bar to hold where that is the one beside the strip of an
+/// open Duo: the system puts only the bar that touches the strip in it. What each does is the chat's.
+@MainActor
+struct ChatControls {
+    var readsAloud: Bool
+    var model: String
+    var modelsOpen: Bool
+    var setReadsAloud: (Bool) -> Void
+    var setModelsOpen: (Bool) -> Void
+    var openSettings: () -> Void
+    var openDiagnostics: () -> Void
+
+    @ToolbarContentBuilder var items: some ToolbarContent {
+        // Each on its own piece of glass, as in the chat's bar.
+        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        ToolbarItem(placement: .topBarTrailing) { ChatBar.Mute(readsAloud: readsAloud, setReadsAloud: setReadsAloud) }.inSideStrip()
+        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        ToolbarItem(placement: .topBarTrailing) { ChatBar.ModelButton(chosen: model, open: modelsOpen, setOpen: setModelsOpen) }.inSideStrip()
+        ToolbarItem(placement: .topBarTrailing) { TopoBadge(openSettings: openSettings, openDiagnostics: openDiagnostics) }
+            .sharedBackgroundVisibility(.hidden).inSideStrip()
+    }
+}
+
+/// Where the chat leaves its buttons for the Things' bar.
+@MainActor @Observable
+final class ChatStrip {
+    static let shared = ChatStrip()
+    var controls: ChatControls?
+
+    init(login: LoginLife = .shared) { login.onEnd { [weak self] in self?.controls = nil } }
+}
+
+extension ToolbarContent {
+    /// In the strip at the side of a Duo, closed or open on its side, and in the bar elsewhere. The
+    /// system puts an item that is an image there by itself, and one with a view of its own only if asked.
+    @ToolbarContentBuilder func inSideStrip() -> some ToolbarContent {
+        if #available(iOS 27.1, *) { axisBehavior(.verticalPreferred) } else { self }
     }
 }
 
