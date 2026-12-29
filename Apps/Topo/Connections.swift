@@ -84,8 +84,8 @@ final class Connections {
     let leftBehind: ConnectionsLeftBehind
     /// The `topo secret` requests in flight, which a clear of the 1Password token ends.
     let secrets: SecretRequests
-    /// Clears the credentials the controls' requests name (`topo control secret`), which go with
-    /// the connections' tokens.
+    /// Clears the credentials the controls' requests name (`topo control secret`) and the Things'
+    /// keys (`ThingKeys`), which go with the connections' tokens.
     private let clearControlSecrets: @Sendable () throws -> Void
     private var generation = 0
     private var task: Task<Void, Never>?
@@ -99,7 +99,12 @@ final class Connections {
          copy: @escaping @MainActor (String) -> Void = { UIPasteboard.general.string = $0 },
          browser: Browser = WebAuthBrowser(), leftBehind: ConnectionsLeftBehind = ConnectionsLeftBehind(),
          secrets: SecretRequests = SecretRequests(),
-         clearControlSecrets: @escaping @Sendable () throws -> Void = { try ControlSecrets().clearAll() }) {
+         clearControlSecrets: @escaping @Sendable () throws -> Void = {
+             // Each is tried whatever the other answered.
+             let things = Result { try ThingKeys.clearHere() }
+             try ControlSecrets().clearAll()
+             try things.get()
+         }) {
         self.store = store
         self.flow = flow
         self.op = onePassword
@@ -416,7 +421,7 @@ final class Connections {
             try clearControlSecrets()
             leftBehind.controlSecrets = nil
         } catch {
-            leftBehind.controlSecrets = "the controls' secrets could not be removed from this phone's keychain: \(error)"
+            leftBehind.controlSecrets = "the controls' secrets or the Things' keys could not be removed from this phone's keychain: \(error)"
         }
         sayUnforgotten()
     }

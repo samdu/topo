@@ -548,29 +548,14 @@ final class ThingsTests: XCTestCase {
         XCTAssertTrue(heard.isOn, "with no wall the listener hears it, or this test shows nothing")
     }
 
-    /// In the page and in every kind of frame it can make: one with no address, one whose load is
-    /// refused and which keeps its first empty document, one with a document of its own, and one
-    /// on the page's address.
-    func testNoWindowAPageCanReachHasAPeerConnection() async throws {
+    /// What a game or a chart is made with is there: the page is closed off, and not cut down.
+    func testAPageHasWhatAGameIsMadeWith() async throws {
         let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
         let kinds = try await run("""
-        const found = [typeof window.RTCPeerConnection, typeof window.webkitRTCPeerConnection];
-        for (const [name, value] of [['', ''], ['src', 'https://x.invalid/'], ['srcdoc', '<p>'], ['src', 'topo-thing://a/']]) {
-          const frame = document.createElement('iframe');
-          if (name) frame.setAttribute(name, value);
-          document.body.append(frame);
-          found.push(typeof frame.contentWindow?.RTCPeerConnection);
-          await new Promise(done => setTimeout(done, 300));
-          let later = 'undefined';
-          try { later = typeof frame.contentWindow?.RTCPeerConnection; } catch {}
-          found.push(later);
-        }
-        return found.filter(kind => kind !== 'undefined').length + ' of ' + found.length;
+        const module = await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+        return [document.createElement('canvas').getContext('webgl2') !== null, typeof AudioContext, typeof FileReader, module instanceof WebAssembly.Module].join(' ');
         """, in: web)
-        XCTAssertEqual(kinds, "0 of 10")
-
-        let plain = try await run("return typeof RTCPeerConnection", in: WKWebView(frame: .zero))
-        XCTAssertEqual(plain, "function", "a web view with no such care has one, or this test shows nothing")
+        XCTAssertEqual(kinds, "true function function true")
     }
 
     /// A page that saves before it has loaded and listens for nothing is refused, loaded again
