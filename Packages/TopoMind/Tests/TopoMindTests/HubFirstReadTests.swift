@@ -40,7 +40,7 @@ extension HubRig {
         let hub = h.firstReading(over: gated)
         await hub.turnOn()
         let person = try await h.phoneSays("hello there")
-        #expect(await eventually { try await h.replies().last?.parents == [person.ref] })
+        #expect(try await eventually { try await h.replies().last?.parents == [person.ref] })
         // The feed has answered nothing, and was asked once.
         #expect(gated.holding == 1)
         #expect(h.rig.inputs.count == 1)
@@ -52,7 +52,7 @@ extension HubRig {
         // The history comes in behind: the next message is told none of it.
         gated.open()
         let again = try await h.phoneSays("and again")
-        #expect(await eventually { try await h.replies().last?.parents == [again.ref] })
+        #expect(try await eventually { try await h.replies().last?.parents == [again.ref] })
         #expect(h.rig.inputs.count == 2)
         let second = try #require(h.rig.inputs.last)
         #expect(second.contains("and again"))
@@ -68,7 +68,7 @@ extension HubRig {
         let hub = h.firstReading(over: gated)
         await hub.turnOn()
         let first = try await h.phoneSays("hello there")
-        #expect(await eventually { try await h.replies().last?.parents == [first.ref] })
+        #expect(try await eventually { try await h.replies().last?.parents == [first.ref] })
         await hub.turnOff()
 
         // While it was away, more is said than a new mind would be told; then its copy is gone.
@@ -78,7 +78,7 @@ extension HubRig {
         let back = h.firstReading(over: gated)
         await back.turnOn()
         let person = try await h.phoneSays("are you back")
-        #expect(await eventually { try await h.replies().last?.parents == [person.ref] })
+        #expect(try await eventually { try await h.replies().last?.parents == [person.ref] })
         let input = try #require(h.rig.inputs.last)
         #expect(input.contains("missed question 1."))
         #expect(input.contains("missed answer 30."))
