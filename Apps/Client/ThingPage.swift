@@ -4,13 +4,12 @@ import UniformTypeIdentifiers
 import WebKit
 
 /// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds,
-/// under an address that is that Thing's alone, loads nothing from elsewhere, and asks through `topo.fetch`, which
-/// goes to the addresses the Thing names; a live page is loaded from its address and stays on its host.
+/// under an address that is that Thing's alone, and may use the whole web, itself or through
+/// `topo.fetch`, which adds a key where one goes; a live page is loaded from its address.
 struct ThingPage: View {
     var thing: Thing
     /// Keeps what the page saved over the text it had read, and answers once it is known.
     var keep: ThingHost.Keep
-    @State private var leaving: URL?
     @State private var failure: String?
     @State private var attempt = 0
     @State private var question: ThingQuestion?
@@ -20,7 +19,7 @@ struct ThingPage: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        ThingWeb(thing: thing, attempt: attempt, keep: keep, leave: { leaving = $0 }, failed: { failure = $0 }, ask: { question = $0 })
+        ThingWeb(thing: thing, attempt: attempt, keep: keep, leave: { if isShown { openURL($0) } }, failed: { failure = $0 }, ask: { question = $0 })
             .ignoresSafeArea(.container, edges: .bottom)
             .overlay {
                 if let failure {
@@ -33,11 +32,6 @@ struct ThingPage: View {
                     }
                     .background(.background)
                 }
-            }
-            .confirmationDialog("Open \(leaving?.host() ?? "this link") in the browser?", isPresented: Binding {
-                leaving != nil
-            } set: { if !$0 { leaving = nil } }, titleVisibility: .visible, presenting: leaving) { url in
-                Button("Open") { openURL(url) }
             }
             // One behind the chat asks once it is brought forward.
             .sheet(item: Binding { isShown ? question : nil } set: { if isShown { question = $0 } }) { ThingKeySheet(question: $0) }
@@ -69,7 +63,7 @@ private struct ThingWeb: UIViewRepresentable {
         let host = context.coordinator
         let web = WKWebView(frame: .zero, configuration: host.configuration())
         web.navigationDelegate = host
-        // A long press would load a link's page to show it, and a link off the page asks first.
+        // A long press would load a link's page to show it.
         web.allowsLinkPreview = false
         web.isOpaque = false
         web.backgroundColor = .systemBackground
@@ -112,8 +106,8 @@ final class ThingSession {
     }
 }
 
-/// What stands behind a Thing's page: its files, what it may load, where it may go and what it
-/// may keep.
+/// What stands behind a Thing's page: its files, where it may go, what it may keep and what the
+/// app asks for it.
 @MainActor
 final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     static let scheme = "topo-thing"
@@ -123,26 +117,6 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     static let together = 8
 
     typealias Keep = (_ text: String, _ read: String?, _ answer: @escaping (Memory.Kept) -> Void) -> Void
-
-    /// Nothing off the Thing's own address: no request, frame, form or socket. A page
-    /// makes its sound with Web Audio, and a playlist would name others elsewhere.
-    static let policy = "default-src 'none'; script-src \(scheme): 'unsafe-inline' 'unsafe-eval'; style-src \(scheme): 'unsafe-inline'; "
-        + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src \(scheme): data: blob:; connect-src \(scheme):; "
-        + "frame-src 'none'; form-action 'none'; base-uri 'none'"
-
-    /// What the policy does not name, a connection made ahead of a request it would refuse
-    /// (`<link rel="preconnect">`), refused with every other address that is not the page's.
-    static let wall = #"[{"trigger": {"url-filter": "^[a-z]+://"}, "action": {"type": "block"}}, "#
-        + #"{"trigger": {"url-filter": "^\#(scheme)://"}, "action": {"type": "ignore-previous-rules"}}]"#
-    private static var built: WKContentRuleList?
-
-    private static func buildWall() async throws -> WKContentRuleList {
-        if let built { return built }
-        guard let list = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: scheme, encodedContentRuleList: wall)
-        else { throw CocoaError(.featureUnsupported) }
-        built = list
-        return list
-    }
 
     /// `topo.load()` is what was saved, or null; `topo.save(value)` keeps a JSON value, and is done
     /// when it is in the file; and a `topo:data` event on the window carries a value that changed
@@ -258,8 +232,6 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     private var questions: [ThingQuestion] = []
     private var declined: Set<ThingAddress> = []
     private var attempt: Int?
-    private var walling: Task<Void, Never>?
-    private var walled = false
     /// Whether the page has been drawn since it was last asked for, and when it last died.
     private var shown = false
     private var died: Date?
@@ -306,27 +278,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         }
     }
 
-    /// Loads the page's address; one of the memory's own only once the wall is up.
     private func open() {
         shown = false
         end()
-        guard thing.address == nil, !walled else {
-            if let home = Self.home(of: thing) { web?.load(URLRequest(url: home)) }
-            return
-        }
-        guard walling == nil else { return }
-        walling = Task { [weak self] in
-            defer { self?.walling = nil }
-            do {
-                let wall = try await Self.buildWall()
-                guard let self, let web = self.web else { return }
-                web.configuration.userContentController.add(wall)
-                self.walled = true
-                self.open()
-            } catch {
-                self?.failed("It could not be closed off from the network, so it was not opened.")
-            }
-        }
+        if let home = Self.home(of: thing) { web?.load(URLRequest(url: home)) }
     }
 
     /// Hands the page the text its `data.json` holds, or that there is none.
@@ -397,7 +352,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     }
 
     private func serve(_ data: Data?, as type: String, to task: any WKURLSchemeTask, at url: URL) {
-        let headers = ["Content-Type": type, "Content-Security-Policy": Self.policy, "X-DNS-Prefetch-Control": "off", "Cache-Control": "no-store"]
+        let headers = ["Content-Type": type, "Cache-Control": "no-store"]
         guard let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: headers)
         else { return task.didFailWithError(URLError(.badServerResponse)) }
         task.didReceive(response)
@@ -409,34 +364,35 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
 
     // MARK: Where it may go
 
-    enum Way: Equatable { case stay, ask, refuse }
+    enum Way: Equatable { case stay, leave, refuse }
 
-    /// A page of the memory's own stays at its own address; a live one stays on its host, whose
-    /// frames are its own business. A link the person follows off either is asked about.
-    static func way(to url: URL, of thing: Thing, mainFrame: Bool, link: Bool) -> Way {
+    /// A page of the memory's own stays at its own address, where its bridge is, and may hold frames
+    /// of any other; a link the person follows off it opens where the system opens it. A live page
+    /// goes where it leads, a sign-in on another host among them, but for a new window elsewhere.
+    static func way(to url: URL, of thing: Thing, mainFrame: Bool, link: Bool, newWindow: Bool = false) -> Way {
+        let kind = url.scheme?.lowercased() ?? "", web = kind == "https" || kind == "http"
         if let address = thing.address {
             if !mainFrame { return .stay }
-            if url.scheme?.lowercased() == "https", url.host()?.lowercased() == address.host()?.lowercased(), url.port ?? 443 == address.port ?? 443 { return .stay }
-        } else if url.scheme == scheme, url.host() == thing.slug {
-            return .stay
+            if web { return newWindow && url.host()?.lowercased() != address.host()?.lowercased() ? .leave : .stay }
+        } else if kind == scheme {
+            return url.host() == thing.slug ? .stay : .refuse
+        } else if !mainFrame {
+            return web || ["about", "data", "blob"].contains(kind) ? .stay : .refuse
         }
-        return link && (url.scheme == "https" || url.scheme == "http") ? .ask : .refuse
+        return link && (web || ["mailto", "tel", "sms"].contains(kind)) ? .leave : .refuse
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
         // A link for a new window has no frame, and there is no other window: it is a way off.
         let main = action.targetFrame?.isMainFrame ?? true
-        switch Self.way(to: url, of: thing, mainFrame: main, link: action.navigationType == .linkActivated) {
+        switch Self.way(to: url, of: thing, mainFrame: main, link: action.navigationType == .linkActivated,
+                        newWindow: action.targetFrame == nil) {
         case .stay:
             guard action.targetFrame == nil else { return .allow }
             webView.load(action.request)
-        case .ask: leave(url)
-        case .refuse:
-            // An address that only sends on to another host would be a blank page.
-            if main, !shown, let host = url.host(), thing.address != nil {
-                failed("It goes on to \(host), which is not the address this Thing names.")
-            }
+        case .leave: leave(url)
+        case .refuse: break
         }
         return .cancel
     }

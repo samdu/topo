@@ -120,8 +120,8 @@ struct ThingRefusal: Error, Equatable {
     var words: String
 }
 
-/// Sends a page's requests, to the addresses its Thing names and to no other. A redirect is a
-/// request of its own, held to the same list, so a key goes to the address it was given for alone.
+/// Sends a page's requests, to any address on the web or the person's own network. A key goes with
+/// one to the address the Thing names it for and no other; a redirect is a request of its own.
 struct ThingFetch: Sendable {
     static let answerBytes = 5 * 1024 * 1024
     private static let hops = 5
@@ -132,7 +132,7 @@ struct ThingFetch: Sendable {
 
     /// `ask` is asked for the key of an address that takes one and has none yet, and answers with it
     /// or with nil; for one in 1Password it is asked whether that may be used, and answers with
-    /// its reference. `thing` is read at each hop, so an address taken out of it is no longer reached.
+    /// its reference. `thing` is read at each hop, so a key goes nowhere the Thing no longer names it for.
     @MainActor
     func answer(_ asked: ThingAsk, for thing: @MainActor () -> Thing, ask: @MainActor (ThingReach) async throws -> String?) async throws -> ThingAnswer {
         var asked = asked
@@ -140,15 +140,18 @@ struct ThingFetch: Sendable {
         let session = session()
         defer { session.invalidateAndCancel() }
         for _ in 0...Self.hops {
-            guard let address = ThingAddress(of: asked.url), let reach = thing().reaches.first(where: { $0.address == address }) else {
-                throw ThingRefusal(words: "\(asked.url.host() ?? "that address") is not one of the addresses \(Thing.about) names in \"connects\"")
+            guard let origin = Self.origin(of: asked.url) else {
+                throw ThingRefusal(words: "topo.fetch asks http and https addresses, with no user or password in them")
             }
+            // One that is not `https`, or not named, is sent with no key.
+            let reach = ThingAddress(of: asked.url).flatMap { address in thing().reaches.first { $0.address == address } }
             var request = URLRequest(url: asked.url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
             request.httpMethod = asked.method
             request.httpShouldHandleCookies = false
             request.httpBody = asked.body
             for (name, value) in asked.headers { request.setValue(value, forHTTPHeaderField: name) }
-            if let key = reach.key {
+            if let reach, let key = reach.key {
+                let address = reach.address
                 let kept: String?
                 do { kept = try keys.kept(for: reach, of: slug) } catch { throw ThingRefusal(words: "the key for \(address.host) could not be read") }
                 var given: String
@@ -170,17 +173,24 @@ struct ThingFetch: Sendable {
                 request.setValue(key.prefix + given, forHTTPHeaderField: key.header)
             }
             let (answer, next) = try await send(request, on: session)
-            if answer.status == 401, let item = reach.key?.item { await secrets.forget(item) }
+            if answer.status == 401, let item = reach?.key?.item { await secrets.forget(item) }
             guard let next else { return answer }
             if answer.status == 303 || (answer.status < 303 && asked.method == "POST") {
                 (asked.method, asked.body) = (asked.method == "HEAD" ? "HEAD" : "GET", nil)
                 asked.headers = asked.headers.filter { $0.key.lowercased() != "content-type" }
             }
             // What the page itself sent one address by way of a login is not the next one's.
-            if ThingAddress(of: next) != address { asked.headers = asked.headers.filter { $0.key.lowercased() != "authorization" } }
+            if Self.origin(of: next) != origin { asked.headers = asked.headers.filter { $0.key.lowercased() != "authorization" } }
             asked.url = next
         }
         throw ThingRefusal(words: "it was sent on too many times")
+    }
+
+    /// Whose address it is, by its scheme, host and port; nil for one that is not asked.
+    private static func origin(of url: URL) -> [String]? {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.user() == nil, url.password() == nil,
+              let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty else { return nil }
+        return [scheme, host, String(url.port ?? (scheme == "https" ? 443 : 80))]
     }
 
     private func session() -> URLSession {
