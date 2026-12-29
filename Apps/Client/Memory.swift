@@ -380,7 +380,8 @@ final class Memory {
     }
 
     /// Says where the folder is for the person's Mac to find it, once a launch and at each move. One
-    /// that cannot be said is said by a later pass, and costs this one nothing.
+    /// that cannot be said is said by a later pass, and costs this one nothing. A folder here on the
+    /// device does not take the place of one another device keeps in iCloud Drive (`setPlace`).
     private func sayPlace(generation mine: Int) async {
         let place: VaultPlace? = switch home {
         case .local: .phone
@@ -389,7 +390,7 @@ final class Memory {
         }
         guard let place, place != placeSaid else { return }
         var failed: String?
-        do { try await store.setPlace(place) } catch { failed = Self.describe(error) }
+        do { try await store.setPlace(place, by: device) } catch { failed = Self.describe(error) }
         guard mine == generation else { return }
         placeError = failed
         if failed == nil { placeSaid = place }
