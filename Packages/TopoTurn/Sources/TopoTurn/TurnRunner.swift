@@ -875,9 +875,10 @@ public actor TurnRunner {
     public func maySayUnasked() async -> Bool {
         if await lease.isPrimary() { return true }
         guard now() >= unaskedAgain else { return false }
-        if (try? await lease.isFree()) == true { return true }
-        unaskedAgain = now() + Self.unaskedPause
-        return false
+        // One that could not be asked after is asked again on the next pass.
+        guard let free = try? await lease.isFree() else { return false }
+        if !free { unaskedAgain = now() + Self.unaskedPause }
+        return free
     }
 
     public static let unaskedPause: TimeInterval = 300

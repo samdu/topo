@@ -320,8 +320,6 @@ actor GuestBridge: Brain {
     private var stopping: Set<String> = []
     /// Words withdrawn (`withdrawn`): never given, by any hear after. Not cleared by a hear's
     /// end, as `stopping` is, nor by a claim's hand-back.
-    /// Whether a sign-out is under way (`forget`).
-    private var forgetting = false
     private var takenBack: Set<String> = []
 
     /// Whether words under `nonce` are not to be given now: stopped for this hear, withdrawn, or
@@ -344,6 +342,8 @@ actor GuestBridge: Brain {
     /// it records nothing, sends nothing and hands no reply back, wherever it was waiting when the
     /// count moved — the guest's own turn included — and neither does `owed`.
     private var login = 0
+    /// Whether a sign-out is under way (`forget`).
+    private var forgetting = false
     /// The guest's turns on inputs given ahead of their turn, by input: each is listened to by a
     /// task of the bridge's own, so the caller that gave the words can fail or go without the
     /// turn being lost, and holds the requests' one slot until it ends.

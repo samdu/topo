@@ -69,7 +69,7 @@ public enum StreamEvent: Sendable, Equatable {
     /// An input of the app's echoed back as Claude Code takes it up (`--replay-user-messages`):
     /// a `user` line marked `isReplay`, carrying the `uuid` the input was written with. It comes
     /// after the `system/init` of the turn that answers that input and before any of that turn's
-    /// messages, so it is what says which turn is whose: Claude Code also runs turns of its own,
+    /// messages, or in the middle of a turn of Claude Code's own that takes the input up, so it is what says which turn is whose: Claude Code also runs turns of its own,
     /// answering a background task's notice, whose lines and result come between an input being
     /// written and its turn beginning.
     case received(id: String)

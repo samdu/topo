@@ -397,6 +397,8 @@ public actor GuestSession {
         /// Claude Code's own that begins once no turn is under way; `awaiting` is the wait for it.
         var agents = 0
         var reportDue = false
+        /// Whether one ended since the last `system/init`, so that a turn under way is not its report.
+        var agentLeft = false
         var awaiting: Task<Void, Never>?
         /// The session it last named.
         var session: String?
@@ -907,7 +909,8 @@ public actor GuestSession {
     }
 
     /// How long a process whose agent has ended is given to begin its report. Claude Code begins
-    /// one within milliseconds, and an agent that was stopped has none.
+    /// one within milliseconds, of an agent that was stopped too. There is none of an agent that
+    /// ended while a tool of the person's turn ran: that turn is told of it.
     static let reportGrace: Duration = .seconds(2)
 
     /// Whether `resident` is to be replaced now. A change of model, threshold or threads waits for
@@ -923,8 +926,9 @@ public actor GuestSession {
     /// turn in flight finishes first (`finish` asks again once it has), and in the background
     /// the process is being ended anyway.
     private func renewIfStale() {
-        guard inForeground, case .resident(let resident) = phase, resident.turn == nil, isStale(resident) else { return }
+        guard inForeground, case .resident(let resident) = phase, resident.turn == nil else { return }
         guard isDue(resident) else {
+            // Stale or not: a report that never comes is given up on now, not at a later change.
             if resident.reportDue, resident.agents == 0, !resident.speaking { awaitReport(of: resident) }
             return
         }
@@ -1048,7 +1052,7 @@ public actor GuestSession {
                 if let told = resident.told, cuts.load() == told { cuts.clear() }
                 resident.told = nil
             case .backgroundTasks(let count, let agents):
-                if agents < resident.agents { resident.reportDue = true }
+                if agents < resident.agents { (resident.reportDue, resident.agentLeft) = (true, true) }
                 (resident.backgroundTasks, resident.agents) = (count, agents)
                 if agents == 0, resident.reportDue { Task { await self.renewIfStale() } }
             case .result(let result):
@@ -1096,7 +1100,7 @@ public actor GuestSession {
 
     /// A line of no turn of the person's, or of one not echoed yet: the words of a turn Claude Code
     /// runs of its own are kept for `takeOwnWords` at its result, or at the echo of an input taken
-    /// up in the middle of it: Claude Code echoes one sent while a tool of that turn runs after
+    /// up in the middle of it: Claude Code echoes one sent during a turn that runs a tool after
     /// the tool's result, with no `system/init`, and answers it in the rest of the same turn
     /// (2.1.358, `Tests/StreamJSON/echo-in-own-turn.jsonl`). A turn that answers an input alone
     /// has no words before its echo.
@@ -1104,12 +1108,13 @@ public actor GuestSession {
         switch event {
         case .started:
             (resident.speaking, resident.own, resident.ownMessage) = (true, ReplyWords(), nil)
+            resident.agentLeft = false
         case .text(let text, let message) where resident.speaking:
             resident.own.append(text, of: message)
             resident.ownMessage = message
         case .received(let id) where id == resident.turn?.id:
             if !resident.own.text.isEmpty, let turn = resident.turn {
-                resident.reportDue = false
+                resident.reportDue = resident.agentLeft
                 // They were said before the input was read, so they are none of its answer.
                 turn.held.removeAll {
                     switch $0 {
@@ -1120,7 +1125,8 @@ public actor GuestSession {
             }
             keepOwn(of: resident)
         case .result(let result) where resident.speaking:
-            resident.reportDue = false
+            // Another agent that ended during this turn has its own report coming.
+            resident.reportDue = resident.agentLeft
             if result.isError { resident.own = ReplyWords() }
             keepOwn(of: resident)
         default:

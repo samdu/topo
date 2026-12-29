@@ -393,13 +393,15 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(left, [])
     }
 
-    private func tasks(_ types: String...) -> String {
+    private func tasks(_ types: String...) -> String { tasks(types) }
+
+    private func tasks(_ types: [String]) -> String {
         let tasks = types.enumerated().map { #"{"task_id":"t\#($0.offset)","task_type":"\#($0.element)"}"# }
         return #"{"type":"system","subtype":"background_tasks_changed","tasks":[\#(tasks.joined(separator: ","))]}"#
     }
 
     /// A turn that leaves `types` running in the background.
-    private func leaveRunning(_ types: String, in session: GuestSession, _ process: ScriptedProcess) async throws {
+    private func leaveRunning(_ types: String..., in session: GuestSession, _ process: ScriptedProcess) async throws {
         let (_, done) = collect(try await session.send("make me a tracker"))
         await eventually("written") { process.turns.count == 1 }
         process.emit(Lines.`init`("S1"))
@@ -427,7 +429,28 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(own.map(\.text), ["Your tracker is ready."])
     }
 
-    /// An agent that was stopped reports nothing: the change is made once the grace is over.
+    /// Two agents, the second gone while the first is reported on: the change waits for both reports.
+    func testAChangeOfModelWaitsForTheReportOfEveryAgent() async throws {
+        let (session, process) = try await resident()
+        try await leaveRunning("local_agent", "local_agent", in: session, process)
+        await session.use(model: "claude-opus-5")
+        process.emit(tasks("local_agent"))
+        process.emit(Lines.`init`("S1"))
+        process.emit(tasks())
+        process.emit(Lines.text("The first is ready."))
+        process.emit(Lines.result("The first is ready.", session: "S1"))
+        await eventually("the second report awaited") { await self.clock.pending > 0 }
+        XCTAssertEqual(launcher.processes.count, 1, "it was ended before it could report on the second")
+        process.emit(Lines.`init`("S1"))
+        process.emit(Lines.text("The second is ready."))
+        process.emit(Lines.result("The second is ready.", session: "S1"))
+        await eventually("replaced once it had said both") { self.launcher.processes.count == 2 }
+        let own = await session.takeOwnWords()
+        XCTAssertEqual(own.map(\.text), ["The first is ready.", "The second is ready."])
+    }
+
+    /// An agent that ended in the middle of the person's turn has no report of its own: the change
+    /// is made once the grace is over.
     func testAChangeOfModelDoesNotWaitForAReportThatNeverComes() async throws {
         let (session, process) = try await resident()
         try await leaveRunning("local_agent", in: session, process)
