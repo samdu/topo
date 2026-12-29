@@ -264,6 +264,7 @@ private extension CGRect {
 
 /// The chat's own buttons, for the Things' bar to hold where that is the one beside the strip of an
 /// open Duo: the system puts only the bar that touches the strip in it. What each does is the chat's.
+@MainActor
 struct ChatControls {
     var readsAloud: Bool
     var model: String
