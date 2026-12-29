@@ -11,7 +11,7 @@ final class ThingAgentsTests: XCTestCase {
     private var root: URL!
     private var agents: ThingAgents { ThingAgents(home: root.appending(path: "home"), hide: { GuestResident.redacted($0) }) }
     private var vault: URL { root.appending(path: "vault") }
-    private let then = Date(timeIntervalSince1970: 1_800_000_000)
+    private let then = Date(timeIntervalSince1970: 1_700_000_000)
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appending(path: "topo-thing-agents-\(UUID().uuidString)")
