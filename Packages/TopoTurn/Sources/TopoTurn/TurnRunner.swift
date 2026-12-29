@@ -101,6 +101,8 @@ public actor TurnRunner {
     private let brain: any Brain
     /// Where this device stood when it last asked the lease.
     public private(set) var standing: Standing
+    /// When another device's lease is next asked after for unasked words (`maySayUnasked`).
+    private var unaskedAgain: TimeInterval = -.infinity
     /// True when the last call to the lease failed: iCloud is away, and so is whatever held the
     /// lease, as far as this device can tell. The person is typing here, so this device answers:
     /// the brain hears every turn at once until a call to the lease gets through.
@@ -500,11 +502,12 @@ public actor TurnRunner {
     ///
     /// A head the brain holds as unresolved is not answered: it was asked once and cut off, and
     /// only the person asks again. A reply the brain owes the log is written first, and is
-    /// written even when no person's turn waits.
+    /// written even when no person's turn waits; words it said unasked are written when nothing
+    /// waits and no other device answers (`sayUnasked`, `maySayUnasked`).
     ///
     /// Returns the reply this pass brought: the one it asked for, that reply found already in
-    /// the log under its nonce, or, with nothing left to ask, the owed one it wrote. Nil when
-    /// there was none.
+    /// the log under its nonce, or, with nothing left to ask, the owed one or the unasked words
+    /// it wrote. Nil when there was none.
     public func answerPending(model: ClaudeModel) async throws -> Turn? {
         try await answerPending(choosing: { model })
     }
@@ -634,6 +637,7 @@ public actor TurnRunner {
             // the turn it belongs to, and nothing else would ever write it.
             let unresolved = await brain.unresolved(), owes = await brain.owed() != nil
             if Self.awaitsReply(seen, skipping: unresolved) || owes { break }
+            if await brain.unasked() != nil, Self.hasRoomForUnasked(seen), await maySayUnasked() { break }
             guard let coming else { return nil }
             switch await coming() {
             case .saved(let ref):
@@ -685,7 +689,11 @@ public actor TurnRunner {
             (transcript, fetched, asked) = try await probe(try await log.feed(), through: through)
         }
         let unresolved = await brain.unresolved()
-        guard transcript.isComplete, Self.awaitsReply(transcript, skipping: unresolved) else { return settled }
+        guard transcript.isComplete, Self.awaitsReply(transcript, skipping: unresolved) else {
+            // Unasked words wait for the next pass when this one wrote a reply it owed.
+            if let settled { return settled }
+            return try await sayUnasked(continuing: transcript)
+        }
         let nonce = Self.replyNonce(for: transcript.heads)
         // A head this device's brain heard before it was saved, and that reached the log some
         // other way (a limb's write, a crash before the bind): its reply is the one heard.
@@ -833,6 +841,52 @@ public actor TurnRunner {
         }
         await brain.landed(turn, nonce: owed.nonce)
         return turn
+    }
+
+    /// Writes the oldest words the brain said unasked, continuing `transcript`, and returns their
+    /// turn; nil when there are none, or when a head of the log is the person's: words that
+    /// continued from it would read as its reply, so they wait until it has one.
+    private func sayUnasked(continuing transcript: Transcript) async throws -> Turn? {
+        guard Self.hasRoomForUnasked(transcript), let words = await brain.unasked() else { return nil }
+        if let there = try await log.turn(appendedUnder: words.nonce) {
+            await brain.landed(there, nonce: words.nonce)
+            return nil
+        }
+        try Task.checkCancellation()
+        let turn: Turn?
+        do {
+            turn = try await writer.append(.assistant, words.text, continuing: transcript, nonce: words.nonce,
+                                           justRead: true, renewing: lease)
+        } catch TurnLogError.incompleteTranscript {
+            // The log moved since it was read: the next pass reads it again.
+            return nil
+        }
+        guard let turn else {
+            standing = .elsewhere
+            throw TurnRunnerError.displaced
+        }
+        await brain.landed(turn, nonce: words.nonce)
+        return turn
+    }
+
+    /// Whether a pass may run for unasked words alone: this device answers, or nobody does. They
+    /// are not worth taking the lease from another device, and one found holding it is not asked
+    /// about again for `unaskedPause`, unless this device answers sooner.
+    public func maySayUnasked() async -> Bool {
+        if await lease.isPrimary() { return true }
+        guard now() >= unaskedAgain else { return false }
+        // One that could not be asked after is asked again on the next pass.
+        guard let free = try? await lease.isFree() else { return false }
+        if !free { unaskedAgain = now() + Self.unaskedPause }
+        return free
+    }
+
+    public static let unaskedPause: TimeInterval = 300
+
+    /// Whether words nobody asked for can go at the end of `transcript`: it has turns, and none of
+    /// its heads is the person's.
+    public static func hasRoomForUnasked(_ transcript: Transcript) -> Bool {
+        !transcript.heads.isEmpty && !awaitsReply(transcript)
     }
 
     /// True when a head of the transcript is the person's, and not one of `skipping`: words

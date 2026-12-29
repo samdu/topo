@@ -112,7 +112,8 @@ public typealias Sleep = @Sendable (Duration) async throws -> Void
 /// memory (`use(memory:)`) and whether the next process resumes the kept conversation
 /// (`forgetSession(then:)`). Any of them changing makes the resident process stale. A change of model
 /// or of the memory replaces it at the next idle moment: at once when no turn is in flight, and
-/// otherwise once the turn has ended, never in the middle of one. A forgotten conversation — a
+/// otherwise once the turn has ended, never in the middle of one; a change of model also waits for
+/// the agents at work (`isDue`). A forgotten conversation — a
 /// sign-out — ends it at once, abandoning a turn in flight.
 public actor GuestSession {
     /// The moments of a turn's model requests that the app reads beside the connection (the thread
@@ -389,6 +390,20 @@ public actor GuestSession {
         var strayResult: StreamEvent.TurnResult?
         /// How many background tasks it last said it had running.
         var backgroundTasks = 0
+        /// Whether it is in a turn of its own, answering a background task's notice, or in the
+        /// person's before its echo; and the words of that turn so far.
+        var speaking = false
+        /// How many of those tasks are agents. One that ended has a report coming, in a turn of
+        /// Claude Code's own that begins once no turn is under way; `awaiting` is the wait for it.
+        var agents = 0
+        var reportDue = false
+        /// Whether one ended since the last `system/init`, so that a turn under way is not its report.
+        var agentLeft = false
+        var awaiting: Task<Void, Never>?
+        /// The session it last named.
+        var session: String?
+        var own = ReplyWords()
+        var ownMessage: String?
         /// The cut it was told of at its launch, cleared from disk once it has begun.
         var told: Cut?
         /// Whether it has answered the launch's `initialize`.
@@ -435,6 +450,17 @@ public actor GuestSession {
             self.number = number
         }
     }
+
+    /// The words of a turn Claude Code ran of its own, under the id of its last message.
+    public struct OwnWords: Equatable, Sendable {
+        public var id: String
+        public var text: String
+        /// The session that said them, and so has them in its conversation.
+        public var session: String?
+        public init(id: String, text: String, session: String?) { (self.id, self.text, self.session) = (id, text, session) }
+    }
+
+    private var ownWords: [OwnWords] = []
 
     /// `cuts` is where a cut is kept for the next process, beside `store` unless given.
     public init(launcher: any ResidentLauncher, store: SessionFile, cuts: CutFile? = nil, freezer: (any GuestFreezer)? = nil,
@@ -494,7 +520,8 @@ public actor GuestSession {
     // MARK: - What the process is started with
 
     /// Every process from here on asks `model`. A resident process started with another is
-    /// replaced at the next idle moment: now if no turn is in flight, otherwise once it ends.
+    /// replaced at the next idle moment: now if no turn is in flight and no agent at work, otherwise
+    /// once they have ended (`isDue`).
     public func use(model: String?) {
         guard model != self.model else { return }
         self.model = model
@@ -526,8 +553,8 @@ public actor GuestSession {
 
     /// Every process from here on is told `memory` of its memory: whether the vault is mounted,
     /// which its launch's SessionStart hook tells the conversation when it differs from what the
-    /// conversation was last told. A resident process launched to say otherwise is replaced as a
-    /// change of model replaces it, so a turn never goes to a process told the memory is where it
+    /// conversation was last told. A resident process launched to say otherwise is replaced at
+    /// the next idle moment, agents at work or not, so a turn never goes to a process told the memory is where it
     /// is not, or cannot be reached when it can.
     public func use(memory: Bool?) {
         guard memory != self.memory else { return }
@@ -555,6 +582,7 @@ public actor GuestSession {
         cuts.clear()
         freshNext = true
         conversation += 1
+        ownWords = []
         holds += 1
         log("the conversation is forgotten; nothing starts until the sign-out has taken away what it held")
         let termination = await endForgotten()
@@ -795,7 +823,7 @@ public actor GuestSession {
 
     // MARK: - Inside
 
-    /// The resident process a turn goes to. A stale one with no turn in flight is replaced now
+    /// The resident process a turn goes to. A stale one that is due (`isDue`) is replaced now
     /// rather than at the change's own idle moment, which may not have come yet; a process
     /// starting or being ended in the foreground is waited for. Nothing resident, or the
     /// background, is refused.
@@ -803,7 +831,7 @@ public actor GuestSession {
         while true {
             switch phase {
             case .resident(let resident):
-                guard resident.turn == nil, inForeground, isStale(resident) else { return resident }
+                guard resident.turn == nil, inForeground, isDue(resident) else { return resident }
                 renewIfStale()
             case .idle:
                 throw Refusal.notResident
@@ -880,12 +908,44 @@ public actor GuestSession {
             || resident.threads != threads || resident.conversation != conversation
     }
 
+    /// How long a process whose agent has ended is given to begin its report. Claude Code begins
+    /// one within milliseconds, of an agent that was stopped too. There is none of an agent that
+    /// ended while a tool of the person's turn ran: that turn is told of it.
+    static let reportGrace: Duration = .seconds(2)
+
+    /// Whether `resident` is to be replaced now. A change of model, threshold or threads waits for
+    /// the agents it has at work, which would end with it, and for what it says when they report.
+    /// It does not wait for commands: one can be a server that never ends. Without its memory, or
+    /// in a conversation that was forgotten, a process does not go on.
+    private func isDue(_ resident: Resident) -> Bool {
+        isStale(resident) && (resident.memory != memory || resident.conversation != conversation
+            || (resident.agents == 0 && !resident.reportDue && !resident.speaking))
+    }
+
     /// Replaces a stale resident process, but only while it is idle and the app is in front: a
     /// turn in flight finishes first (`finish` asks again once it has), and in the background
     /// the process is being ended anyway.
     private func renewIfStale() {
-        guard inForeground, case .resident(let resident) = phase, resident.turn == nil, isStale(resident) else { return }
+        guard inForeground, case .resident(let resident) = phase, resident.turn == nil else { return }
+        guard isDue(resident) else {
+            // Stale or not: a report that never comes is given up on now, not at a later change.
+            if resident.reportDue, resident.agents == 0, !resident.speaking { awaitReport(of: resident) }
+            return
+        }
         _ = end(resident, reason: "a change of model, memory, threshold, threads or conversation", restart: true)
+    }
+
+    /// Gives up on a report that has not begun within `reportGrace`, once.
+    private func awaitReport(of resident: Resident) {
+        guard resident.awaiting == nil else { return }
+        let sleep = sleep
+        resident.awaiting = Task {
+            try? await sleep(Self.reportGrace)
+            resident.awaiting = nil
+            // Agents started meanwhile have their own reports coming.
+            if resident.agents == 0 { resident.reportDue = false }
+            self.renewIfStale()
+        }
     }
 
     private func launched(_ result: Result<any ResidentProcess, Error>, resume: String?, model: String?,
@@ -984,21 +1044,29 @@ public actor GuestSession {
             case .started(let session, _):
                 Perf.mark("turn.guest.init")
                 resident.began = true
+                resident.session = session
                 keep(session, of: resident)
                 // Told, so the next process is not: unless a newer cut has been kept since. The
                 // hook that tells it has run by `init`, and its output goes into the conversation
                 // with the first input this process is given.
                 if let told = resident.told, cuts.load() == told { cuts.clear() }
                 resident.told = nil
-            case .backgroundTasks(let count):
-                resident.backgroundTasks = count
+            case .backgroundTasks(let count, let agents):
+                if agents < resident.agents { (resident.reportDue, resident.agentLeft) = (true, true) }
+                (resident.backgroundTasks, resident.agents) = (count, agents)
+                if agents == 0, resident.reportDue { Task { await self.renewIfStale() } }
             case .result(let result):
                 if let session = result.session, resident.began { keep(session, of: resident) }
             default:
                 break
             }
+            if !own { hearOwn(event, from: resident) }
             guard let turn = resident.turn else {
-                if case .result(let result) = event { resident.strayResult = result }
+                if case .result(let result) = event {
+                    resident.strayResult = result
+                    // A change that waited for this turn is made now that it has ended.
+                    Task { await self.renewIfStale() }
+                }
                 continue
             }
             // Another input's echo is no event of this turn's.
@@ -1028,6 +1096,57 @@ public actor GuestSession {
                 finish(turn, of: resident, with: result.isError ? .failed(.result(result)) : .answered(result))
             }
         }
+    }
+
+    /// A line of no turn of the person's, or of one not echoed yet: the words of a turn Claude Code
+    /// runs of its own are kept for `takeOwnWords` at its result, or at the echo of an input taken
+    /// up in the middle of it: Claude Code echoes one sent during a turn that runs a tool after
+    /// the tool's result, with no `system/init`, and answers it in the rest of the same turn
+    /// (2.1.358, `Tests/StreamJSON/echo-in-own-turn.jsonl`). A turn that answers an input alone
+    /// has no words before its echo.
+    private func hearOwn(_ event: StreamEvent, from resident: Resident) {
+        switch event {
+        case .started:
+            (resident.speaking, resident.own, resident.ownMessage) = (true, ReplyWords(), nil)
+            resident.agentLeft = false
+        case .text(let text, let message) where resident.speaking:
+            resident.own.append(text, of: message)
+            resident.ownMessage = message
+        case .received(let id) where id == resident.turn?.id:
+            if !resident.own.text.isEmpty, let turn = resident.turn {
+                resident.reportDue = resident.agentLeft
+                // They were said before the input was read, so they are none of its answer.
+                turn.held.removeAll {
+                    switch $0 {
+                    case .text, .writing: true
+                    default: false
+                    }
+                }
+            }
+            keepOwn(of: resident)
+        case .result(let result) where resident.speaking:
+            // Another agent that ended during this turn has its own report coming.
+            resident.reportDue = resident.agentLeft
+            if result.isError { resident.own = ReplyWords() }
+            keepOwn(of: resident)
+        default:
+            break
+        }
+    }
+
+    /// Ends the turn of its own `resident` is in, keeping what it said: nothing when its last
+    /// message says there is nothing to report.
+    private func keepOwn(of resident: Resident) {
+        defer { (resident.speaking, resident.own, resident.ownMessage) = (false, ReplyWords(), nil) }
+        let text = resident.own.text
+        guard !text.isEmpty, !Inbox.isNothing(resident.own.last), resident.conversation == conversation else { return }
+        ownWords.append(OwnWords(id: resident.ownMessage ?? UUID().uuidString.lowercased(), text: text, session: resident.session))
+    }
+
+    /// What Claude Code has said in turns of its own since this was last asked, oldest first.
+    public func takeOwnWords() -> [OwnWords] {
+        defer { ownWords = [] }
+        return ownWords
     }
 
     /// Keeps the session `resident` names as the one the next process resumes — unless its

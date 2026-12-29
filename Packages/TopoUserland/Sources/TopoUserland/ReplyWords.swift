@@ -44,6 +44,9 @@ public struct ReplyWords: Sendable, Equatable {
         messages[messages.count - 1] += text
     }
 
+    /// The words of the last message that has any.
+    var last: String { messages.last { !$0.allSatisfy(\.isWhitespace) } ?? "" }
+
     /// The reply: every message that has words, in order, a paragraph break between them.
     public var text: String {
         messages.filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: Self.separator)

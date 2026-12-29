@@ -2054,16 +2054,21 @@ final class Harness {
     }
 
     /// Whether the runner has anything to do, by the log as this pass read it: a head the
-    /// person's that the brain does not hold as cut off, or a reply the brain owes. The runner's
+    /// person's that the brain does not hold as cut off, a reply the brain owes, or words it said
+    /// unasked that this device may write now (`TurnRunner.maySayUnasked`). The runner's
     /// first act is to read the log again, a round trip and a fetch by ID, so a pass whose own
-    /// read was whole and showed neither does not ask it, and a turn landing between that read
+    /// read was whole and showed none of them does not ask it, and a turn landing between that read
     /// and the next pass is answered then, or on a push's wake, as one landing just after the
     /// runner's read would be. With no read to go by, or before a runner is made, which is the
     /// first thing a launch asks of iCloud, the runner is asked.
     private func passHasWork(by read: Transcript?) async -> Bool {
-        guard runner != nil, let read, read.isComplete else { return true }
+        // Asked first, whatever the log shows: asking is what has the brain keep them on disk.
+        let unasked = await brain.unasked() != nil
+        guard let runner, let read, read.isComplete else { return true }
         if TurnRunner.awaitsReply(read, skipping: await brain.unresolved()) { return true }
-        return await brain.owed() != nil
+        if await brain.owed() != nil { return true }
+        guard unasked, TurnRunner.hasRoomForUnasked(read) else { return false }
+        return await runner.maySayUnasked()
     }
 
     /// Asks the answering loop for a pass now, and returns once that pass has run: a silent push

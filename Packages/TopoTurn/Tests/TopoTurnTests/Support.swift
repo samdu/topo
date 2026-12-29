@@ -17,6 +17,14 @@ final class ScriptedBrain: Brain, @unchecked Sendable {
         set { lock.withLock { _owes = newValue } }
     }
 
+    private var _says: UnaskedWords?
+    /// Words this brain said with nobody waiting for them, until it hears they have landed.
+    var says: UnaskedWords? {
+        get { lock.withLock { _says } }
+        set { lock.withLock { _says = newValue } }
+    }
+    func unasked() async -> UnaskedWords? { says }
+
     init(_ answers: Result<String, any Error>...) { self.answers = answers }
 
     var requests: [BrainRequest] { lock.withLock { _requests } }
@@ -64,6 +72,7 @@ final class ScriptedBrain: Brain, @unchecked Sendable {
     func landed(_ reply: Turn, nonce: String) async {
         lock.withLock {
             if _owes?.nonce == nonce { _owes = nil }
+            if _says?.nonce == nonce { _says = nil }
             _landed.append(nonce)
         }
     }

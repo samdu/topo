@@ -45,6 +45,14 @@ public struct OwedReply: Sendable, Equatable {
     }
 }
 
+/// What a mind said with nobody waiting for it, when work it had left in the background reported back.
+public struct UnaskedWords: Sendable, Equatable {
+    public var nonce: String
+    public var text: String
+
+    public init(nonce: String, text: String) { (self.nonce, self.text) = (nonce, text) }
+}
+
 /// What answers the person: the one seam between `TurnRunner` and a model. Everything about the
 /// log — the lease, the nonces, the atomic append with its heartbeat — is the runner's; a brain
 /// only turns a request into a reply, and hears when that reply is in the log.
@@ -86,6 +94,9 @@ public protocol Brain: Sendable {
     func unresolved() async -> Set<TurnRef>
     /// A reply this brain finished whose request the log has moved on from, if there is one.
     func owed() async -> OwedReply?
+    /// The oldest words this brain said unasked that the log does not hold, if there are any
+    /// (`TurnRunner.sayUnasked`); `landed` says when they are there.
+    func unasked() async -> UnaskedWords?
     /// The model setting changed; a brain that holds a process may restart it once idle.
     func use(model: ClaudeModel) async
     /// The turns about to be asked about and the log they are asked in, told before the lease is
@@ -113,6 +124,7 @@ extension Brain {
     public func landed(_ reply: Turn, nonce: String) async {}
     public func unresolved() async -> Set<TurnRef> { [] }
     public func owed() async -> OwedReply? { nil }
+    public func unasked() async -> UnaskedWords? { nil }
     public func use(model: ClaudeModel) async {}
     public func prepare(_ answering: [Turn], context: [Turn]) async {}
     public func use(compaction: Compaction.Setting) async {}

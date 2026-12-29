@@ -136,6 +136,59 @@ final class GuestBridgeTests: XCTestCase {
                        [SpokenMark.marked("where are my keys?"), "thanks", SpokenMark.typed(literal)])
     }
 
+    /// What the guest says unasked is in the log once, the launch after a crash included, and the
+    /// guest is not told its own words back.
+    func testWhatTheGuestSaysUnaskedReachesTheLogOnce() async throws {
+        let db = InMemoryRecordDatabase()
+        let (first, bridge, guest) = try await launch(db, .reply("It's under way."))
+        _ = try await first.run("make me a tracker", model: .sonnet)
+        guest.says("Your tracker is ready.", id: "m2")
+        let kept = await bridge.unasked()
+        XCTAssertEqual(kept?.text, "Your tracker is ready.")
+        // The app dies before the words are written: the ledger has them.
+        let (second, _, next) = try await launch(db, .reply("You're welcome."))
+        _ = try await second.answerPending(model: .sonnet)
+        let none = try await second.answerPending(model: .sonnet)
+        XCTAssertNil(none)
+        _ = try await second.run("thanks", model: .sonnet)
+        let logged = try await log(db)
+        XCTAssertEqual(logged.map(\.text), ["make me a tracker", "It's under way.", "Your tracker is ready.", "thanks", "You're welcome."])
+        XCTAssertEqual(next.inputs, ["thanks"], "the guest was told its own words")
+    }
+
+    /// Words in the log whose landing the ledger never heard of are not told to the session that
+    /// said them, and words of a session since left are told to the one that answers now.
+    func testUnaskedWordsAreToldOnlyToASessionThatDidNotSayThem() async throws {
+        for (session, told) in [("S1", false), ("S0", true)] {
+            try? FileManager.default.removeItem(at: ledgerFile)
+            let db = InMemoryRecordDatabase()
+            let (runner, bridge, guest) = try await launch(db, .reply("It's under way."), .reply("You're welcome."))
+            let reply = try await runner.run("make me a tracker", model: .sonnet)
+            guest.says("Your tracker is ready.", id: "m1", session: session)
+            let unasked = await bridge.unasked()
+            let words = try XCTUnwrap(unasked)
+            // The save landed and its acknowledgement was lost.
+            _ = try await TurnLog(database: db).writer(for: DeviceID("other"))
+                .append(.assistant, words.text, parents: [reply.assistant.ref], nonce: words.nonce)
+            _ = try await runner.run("thanks", model: .sonnet)
+            XCTAssertEqual(guest.inputs.last?.contains("Your tracker is ready."), told, "said by \(session)")
+        }
+    }
+
+    /// Words of the person's given to the guest before the log has them go into it first, and the
+    /// unasked words are on disk meanwhile.
+    func testUnaskedWordsWaitForWordsTheLogDoesNotHaveYet() async throws {
+        let db = InMemoryRecordDatabase()
+        let (_, bridge, guest) = try await launch(db, .reply("It's under way."))
+        let heard = await bridge.hear("make me a tracker", nonce: "n1", context: [], model: .sonnet)
+        XCTAssertTrue(heard)
+        guest.says("Your tracker is ready.", id: "m1")
+        let early = await bridge.unasked()
+        XCTAssertNil(early, "they would be in the log ahead of what they answer")
+        let onDisk = try JSONDecoder().decode(GuestLedger.self, from: Data(contentsOf: ledgerFile))
+        XCTAssertEqual(onDisk.unasked?.map(\.text), ["Your tracker is ready."])
+    }
+
     // MARK: - Compaction
 
     /// `/compact` is not a turn: the ledger on disk is the same bytes after it, nothing reaches
