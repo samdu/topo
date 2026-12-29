@@ -44,6 +44,7 @@
 		0976D124684A18961E33D414 /* ModelHousekeeping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8754F62EDF1AAB55C1C79A7C /* ModelHousekeeping.swift */; };
 		09BD621E7B89DB2092ECE3A1 /* ActivityButtonTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BD18533ACE195576DA6A421 /* ActivityButtonTests.swift */; };
 		09D03775629325E5961A91C5 /* TopoControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90EBB1BE1833BA552EC766A5 /* TopoControls.swift */; };
+		0A03B7403D26D1F4D07CE07C /* ThingCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FC6D3C8094D49DA0A8ED754 /* ThingCamera.swift */; };
 		0A67EE7A352872D7F853A84C /* Markdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FC9FFAAA4BD7ABBD9C126D5 /* Markdown.swift */; };
 		0AF9852A27FEE33A14C3615E /* RedactedTyping.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFF5FD1DDB45922916E4E049 /* RedactedTyping.swift */; };
 		0B6117BD52D7105F53FF67C5 /* TopoCloudKitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC6C5AB2616C520BFBDA88D2 /* TopoCloudKitTests.swift */; };
@@ -636,6 +637,7 @@
 		AD4F9E8277006852F3904EED /* TranscriptView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D888582E5FD9BE0365C2CB2B /* TranscriptView.swift */; };
 		AD600224E44E19C6A28F3F14 /* InputEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AAF67A847EC5EFE19ED4A86 /* InputEngine.swift */; };
 		AD9E6CF1B98606CCE69DADAD /* DebugRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E7E379AAFA416610DDB0D94 /* DebugRun.swift */; };
+		ADAE1A5B3B3977218182AE84 /* ThingCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FC6D3C8094D49DA0A8ED754 /* ThingCamera.swift */; };
 		ADECDDCBA226E9262EE67313 /* TurnPushTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E657338C47DD5C2996280F04 /* TurnPushTests.swift */; };
 		AE9F04E40A3D14A888B3CD36 /* GuestConcurrencyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DFEE87C83140B72FFF19B07 /* GuestConcurrencyTests.swift */; };
 		AEDBC2E2814F7E6370987732 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C7C2958D09B9089742987F04 /* PrivacyInfo.xcprivacy */; };
@@ -654,6 +656,7 @@
 		B15EA92763AE1DC3A0B80DA0 /* Tuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2692590D1320E8D8078ECB31 /* Tuning.swift */; };
 		B16823C950B580D616761BB3 /* purple-elephants.wav in Resources */ = {isa = PBXBuildFile; fileRef = D9BDDB4560950858CA3F4314 /* purple-elephants.wav */; };
 		B19EE86A1617D62050D9A220 /* VaultHomeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E624F2EA4D0E819F8FE0215 /* VaultHomeTests.swift */; };
+		B1E1B292F84A90610233AEFB /* ThingCameraTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D8F681FE10B2769E7AD83FD /* ThingCameraTests.swift */; };
 		B27B5C44BB575F56CB6B726C /* SlotPoll.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01543222899F958B1DCE9D2B /* SlotPoll.swift */; };
 		B2D2110E1C8448A134A7EB18 /* ReplyWordsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E69B0388B87CE831F4A1713 /* ReplyWordsTests.swift */; };
 		B31C1CCDA08AB7D27679B8D4 /* TurnTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1152955B609CEF64E63E91D /* TurnTimeline.swift */; };
@@ -674,6 +677,7 @@
 		B6D3FC3FD33A20C4A5EB3000 /* Fixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DDAC8EACAE809E951210532 /* Fixture.swift */; };
 		B6EB863461AE1EBFC5045887 /* TopoHubApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 654D33CC62A8C821EACD662C /* TopoHubApp.swift */; };
 		B726E5CF08D5C371DF03508F /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5D9DE746B7D268AD71B7A2 /* Theme.swift */; };
+		B73C45BDF2080BE8CF55C50E /* ThingCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FC6D3C8094D49DA0A8ED754 /* ThingCamera.swift */; };
 		B839DC2559DE51402EA939CE /* TopoShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 763F7701774B073308C078FE /* TopoShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B85F465A6134FCAAB2335DBF /* AcknowledgementsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F04F34134797AF495560EC43 /* AcknowledgementsTests.swift */; };
 		B8DD0500CC65FA3290AE2758 /* KeeperSoundsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EFB3A55ECF2E11770887D4D /* KeeperSoundsTests.swift */; };
@@ -1331,6 +1335,7 @@
 		7DAF4F582AA9DEC3750965B0 /* HubPush.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubPush.swift; sourceTree = "<group>"; };
 		7DF1F487D22E6037A5F25CF5 /* WorkingSounds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkingSounds.swift; sourceTree = "<group>"; };
 		7F8E7A9C85F0395AEB61379F /* MascotDriverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MascotDriverTests.swift; sourceTree = "<group>"; };
+		7FC6D3C8094D49DA0A8ED754 /* ThingCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThingCamera.swift; sourceTree = "<group>"; };
 		806C5B7DBD88E2CC3F7E98BE /* TopoWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = TopoWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		80D8ACCA9AB1382E8130057F /* TurnPush.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnPush.swift; sourceTree = "<group>"; };
 		8108B3927AEA30E13C582080 /* WidgetStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetStoreTests.swift; sourceTree = "<group>"; };
@@ -1396,6 +1401,7 @@
 		9C4CE4B0D0C15774A8A60784 /* GuestSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestSessionTests.swift; sourceTree = "<group>"; };
 		9C955455A14DE2782BF21F17 /* GuestSleepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestSleepTests.swift; sourceTree = "<group>"; };
 		9C9A782EE9118805036640C7 /* ReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplayTests.swift; sourceTree = "<group>"; };
+		9D8F681FE10B2769E7AD83FD /* ThingCameraTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThingCameraTests.swift; sourceTree = "<group>"; };
 		9E1559ACE3C45245A9A17244 /* TopoWidgetUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopoWidgetUITests.swift; sourceTree = "<group>"; };
 		9E270E681606D89AAEA041E6 /* VaultDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultDownloads.swift; sourceTree = "<group>"; };
 		9E624F2EA4D0E819F8FE0215 /* VaultHomeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultHomeTests.swift; sourceTree = "<group>"; };
@@ -2108,6 +2114,7 @@
 				CF519B4570159A5CED371583 /* Speakable.swift */,
 				18A1A7F63DF3D04E332620C0 /* Speaker.swift */,
 				4A024E2C00FDCBB157974F1D /* ThingAgents.swift */,
+				7FC6D3C8094D49DA0A8ED754 /* ThingCamera.swift */,
 				441A23DEEFFB8A37329E00AB /* ThingConnections.swift */,
 				79B8D1650DAA7E6B4846A025 /* ThingDetails.swift */,
 				1371C9BA97AC16EA2B18385A /* ThingFetch.swift */,
@@ -2397,6 +2404,7 @@
 				AD15A5AEE33677DF707FA651 /* SurfaceSyncTests.swift */,
 				8B7F8C14868F6151C38208F7 /* ThemeTests.swift */,
 				4D051AE8F79A57F8D314EB6F /* ThingAgentsTests.swift */,
+				9D8F681FE10B2769E7AD83FD /* ThingCameraTests.swift */,
 				1BF88F60F534448934A7CC1F /* ThingFetchTests.swift */,
 				2B8FA22897A320876EF4D594 /* ThingsTests.swift */,
 				5DE7A29E3291CEC2355F49CB /* ThreadSamplerTests.swift */,
@@ -3505,6 +3513,7 @@
 				615E59F985CDA51D5372AD55 /* SurfaceStore.swift in Sources */,
 				3437864E6AD2F3E01FA3D8B7 /* Theme.swift in Sources */,
 				35151350F9A242D7A5E4B621 /* ThingAgents.swift in Sources */,
+				B73C45BDF2080BE8CF55C50E /* ThingCamera.swift in Sources */,
 				22EF0C41DD64736E8E184ED5 /* ThingConnections.swift in Sources */,
 				844DEE37D51D2221E485206C /* ThingDetails.swift in Sources */,
 				E2BA099BF96493D030D468F0 /* ThingFetch.swift in Sources */,
@@ -3760,6 +3769,7 @@
 				510B82888095A483E442BA47 /* TVRootView.swift in Sources */,
 				50B378B1C1B86503B32F9583 /* Theme.swift in Sources */,
 				3A5D4FF87F2E1C8593E0D6C3 /* ThingAgents.swift in Sources */,
+				0A03B7403D26D1F4D07CE07C /* ThingCamera.swift in Sources */,
 				EDBE019B004E30F7D19D5FA1 /* ThingConnections.swift in Sources */,
 				572EAF4AB72AD7FFADA633D0 /* ThingDetails.swift in Sources */,
 				5CF6232EC4AA46D40DAA0DDB /* ThingFetch.swift in Sources */,
@@ -3935,6 +3945,7 @@
 				58F4A446C15FEFC415A6A93E /* SurfaceSyncTests.swift in Sources */,
 				F6F5EA00208CF8B3ECEBEBD1 /* ThemeTests.swift in Sources */,
 				F54F4DF4EE2C0D59C52ED17E /* ThingAgentsTests.swift in Sources */,
+				B1E1B292F84A90610233AEFB /* ThingCameraTests.swift in Sources */,
 				6D929473563F499F8773FF72 /* ThingFetchTests.swift in Sources */,
 				EEA27B3D68BE93CDFBDB8E31 /* ThingsTests.swift in Sources */,
 				14491A8B7D4D53EE590E7B59 /* ThreadSamplerTests.swift in Sources */,
@@ -4153,6 +4164,7 @@
 				90196FA3DBC09D571DC00283 /* SurfaceSync.swift in Sources */,
 				FEE6786314BBF06C3CF8A7B8 /* Theme.swift in Sources */,
 				663435017AE05F7AB16964F0 /* ThingAgents.swift in Sources */,
+				ADAE1A5B3B3977218182AE84 /* ThingCamera.swift in Sources */,
 				0CACF1336E777FEE73E34BDE /* ThingConnections.swift in Sources */,
 				CAB8049546F8573C7289AC47 /* ThingDetails.swift in Sources */,
 				291363C50AFB3E0D3D00B07A /* ThingFetch.swift in Sources */,
