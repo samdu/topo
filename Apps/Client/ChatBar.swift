@@ -79,8 +79,8 @@ enum ChatBar {
         }
     }
 
-    /// The model slider on its glass, which comes down from under the bar's leading edge, where
-    /// its control is, over the top of what the bar is over.
+    /// The model slider on its glass, which comes down from under the top of the chat's
+    /// leading edge, over what is there, wherever its control is.
     struct Drop: View {
         var models: [Model]
         var chosen: String
@@ -290,10 +290,12 @@ struct ChatControls {
 final class ChatStrip {
     static let shared = ChatStrip()
     var controls: ChatControls?
+
+    init(login: LoginLife = .shared) { login.onEnd { [weak self] in self?.controls = nil } }
 }
 
 extension ToolbarContent {
-    /// In the strip at the side of an open Duo, where there is one, and in the bar elsewhere. The
+    /// In the strip at the side of a Duo, closed or open on its side, and in the bar elsewhere. The
     /// system puts an item that is an image there by itself, and one with a view of its own only if asked.
     @ToolbarContentBuilder func inSideStrip() -> some ToolbarContent {
         if #available(iOS 27.1, *) { axisBehavior(.verticalPreferred) } else { self }

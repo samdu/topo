@@ -383,8 +383,8 @@ struct ChatView: View {
             guard inTheLog else { return }
             row.clearIfLanded(in: harness)
         }
-        // The Things have no field of the chat's in view, so nothing there would lower its keyboard.
         .onChange(of: [String(readAloud), harness.name(of: chosenModel), String(modelsOpen)], initial: true) { ChatStrip.shared.controls = controls }
+        // The Things have no field of the chat's in view, so nothing there would lower its keyboard.
         .onChange(of: chatIsShown) { _, shown in if !shown { row.typing = false } }
         // The keyboard coming up ends a hands-free session: a person who has started typing is
         // not still talking. What was heard stays in the draft, to be finished by hand.
@@ -439,7 +439,7 @@ struct ChatView: View {
                      openSettings: { showSettings = true }, openDiagnostics: { showDiagnostics = true })
     }
 
-    /// The mute and the model, at the bar's leading edge, each an item of its own (`ChatBar`), so
+    /// The mute and the model, at the bar's leading edge or in the side strip, each an item of its own (`ChatBar`), so
     /// neither shares the other's glass. The model's control opens the slider and shuts it.
     /// Muting ends what is being read and what was waited for, as Stop does; a reply that lands
     /// muted is read by nobody (`SpokenReply`).
@@ -482,8 +482,8 @@ struct ChatView: View {
         }
     }
 
-    /// The model slider on its glass, which comes down from under the bar's leading edge, where
-    /// its control is, while that has it open, over the top of the transcript. A stop sets the
+    /// The model slider on its glass, which comes down from the top of the chat's
+    /// leading edge while its control has it open, over the top of the transcript. A stop sets the
     /// harness's model, which is the setting.
     @ViewBuilder private var modelSlider: some View {
         if modelsOpen {
