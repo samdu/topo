@@ -297,6 +297,21 @@ final class NextTurnTests: XCTestCase {
         XCTAssertEqual(queued.after.map(\.nonce), [second], "the turn behind the row's is drawn nowhere")
     }
 
+    /// What is said in the chat goes to the log with the Thing open then, a widget's words without.
+    func testTheThingOpenAsItIsSaidGoesWithIt() async throws {
+        let database = InMemoryRecordDatabase(), harness = harness(database, defaults: makeDefaults(), transport: ScriptedTransport())
+        await harness.refresh()
+        let thing = try XCTUnwrap(OpenThing(slug: "packing", title: "Packing"))
+        harness.openThing = { thing }
+        harness.willSend("look at this")
+        harness.willSend("from a widget", nonce: "cue")
+        harness.openThing = { nil }
+        await harness.retry()
+        let said = try await log(database).filter { $0.role == .person }
+        XCTAssertEqual(said.first?.text, SpokenMark.typed("look at this", open: thing))
+        XCTAssertFalse(said.contains { $0.text.contains("widget") && SpokenMark.open(in: $0.text) != nil })
+    }
+
     // MARK: -
 
     private func send(_ row: NextTurn, via harness: Harness) async {

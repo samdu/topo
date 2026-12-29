@@ -2,5 +2,8 @@
   "text": "[Said aloud]\n\nwhere are my keys?",
   "words": "where are my keys?",
   "typedText": "\\[Said aloud]\n\nnot said",
-  "typedWords": "[Said aloud]\n\nnot said"
+  "typedWords": "[Said aloud]\n\nnot said",
+  "openText": "[Open: things/packing, Packing, for Rome]\n\nlook at this",
+  "openSpokenText": "[Said aloud]\n\n[Open: things/packing, Packing, for Rome]\n\nlook at this",
+  "openWords": "look at this"
 }

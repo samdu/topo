@@ -169,6 +169,10 @@ struct TopoApp: App {
             RemoteCallRunner.shared.watch(while: { harness?.hubAtWork ?? false })
         }
         // A limb's turn that names a file shared or attached here carries it for the hub's mind.
+        harness.openThing = {
+            guard let slug = ThingsDesk.shared.open, let thing = memory.things.first(where: { $0.slug == slug }) else { return nil }
+            return OpenThing(slug: slug, title: thing.title)
+        }
         harness.attachmentData = { ShareInbox.fileData(nonce: $0.nonce, name: $0.name) }
         harness.nudge = { lease, mark, frames in
             guard let endpoint = lease.endpoint, let (_, port) = HubNudge.hostAndPort(endpoint) else { return false }
