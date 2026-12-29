@@ -18,8 +18,8 @@
 #      --suites and --lane override the choice, for a head whose `test` job names a status this
 #      choice left out (the two read different diffs once main has moved under the branch).
 #      --suites also takes `launch`, the app opened once, which no path selects, `all` leaves
-#      out and `test` never asks for: publish-topo.sh --prototype reads its status. A run that
-#      names it goes ahead of the others in the line (step 2).
+#      out and `test` never asks for: publish-topo.sh --prototype reads its status. A run of
+#      it, alone or with `topo_unit`, goes ahead of the others in the line (step 2).
 #      With `topo_ui` and its microphone part chosen it asks whether this shell holds the microphone grant the audio
 #      lane needs, and exits 2 at once when it does not, as a shell started over ssh never
 #      does, unless this Mac is kept out (step 3): such a run is started in a session of its own
@@ -392,10 +392,10 @@ if [ "$hold" = no ]; then
       done
       ;;
   esac
-  # A run that names `launch` is a prototype's, for somebody waiting to try it, and goes ahead of
-  # every run that is not: its place is its arrival in seconds, which sorts before any in
+  # A run of `launch`, alone or with topo_unit, is a prototype's, for somebody waiting to try it,
+  # and goes ahead of every run that is not: its place is its arrival in seconds, which sorts before any in
   # microseconds, for every copy of this script that reads the line. No running suite is stopped.
-  case " ${chosen[*]-} " in *" launch "*) arrived=$((10#$arrived / 1000000)) ;; esac
+  case "${chosen[*]-}" in launch | "launch topo_unit" | "topo_unit launch") arrived=$((10#$arrived / 1000000)) ;; esac
   [ -z "$lane_arg" ] || lane="$lane_arg"
   # The full lane, or topo_ui named by hand, runs the part: --suites runs what it names whole.
   [ "$lane" = fast ] || mic=yes
@@ -810,7 +810,7 @@ run_on() {
 
 # The line for a slot: a ticket a run, in $cache/queue, named for the microsecond the run
 # began ($arrived) and its pid, of one width each, so the names' order under LC_ALL=C is the
-# order the runs began in for every reader, but that one naming `launch` comes first. It holds the pid, when that began and who it is,
+# order the runs began in for every reader, but that a prototype's (`launch`, alone or with topo_unit) comes first. It holds the pid, when that began and who it is,
 # and a validation's has a fourth line: the names of the suites it still has to run here
 # ($wants). A run's ticket has one name for the run's life, and the file is there only while
 # the run is waiting to run a suite here, for a slot or for a suite's name: it is out while a

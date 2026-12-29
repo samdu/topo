@@ -2146,6 +2146,13 @@ until_true has_ticket "$a" || fail "launch in the line: the run before it has no
 l=$!
 until_true has_ticket "$l" || fail "launch in the line: it has no ticket: $(cat "$work/line/l.out")"
 is "launch in the line: before the run that came first" "$(tickets)" "$(ticket_of "$l") $(ticket_of "$a") "
+# With any other suite beside it, it is a run like the rest.
+: > "$work/line/m.hold"
+(cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_SUITES=held FAKE_RECORD="$work/line/m" FAKE_HOLD="$work/line/m.hold" LOCK_POLL=1 scripts/validate-and-push.sh --suites "launch others" > "$work/line/m.out" 2>&1) &
+m=$!
+until_true has_ticket "$m" || fail "launch with others: it has no ticket: $(cat "$work/line/m.out")"
+is "launch with others in the line: behind the run that came first" "$(tickets)" "$(ticket_of "$l") $(ticket_of "$a") $(ticket_of "$m") "
+kill -TERM "$m"; wait "$m" 2>/dev/null
 [ ! -s "$work/line/l.hold" ] && ok "launch in the line: the suite running goes on" || fail "launch in the line: it ran beside the suite that had the checkout"
 release "$work/line/first.hold"
 until_true reached "$work/line/l.hold" || fail "launch in the line: it never had the checkout: $(cat "$work/line/l.out")"
