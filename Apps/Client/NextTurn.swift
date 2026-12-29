@@ -135,6 +135,7 @@ final class NextTurn {
     /// the log's turns.
     func behind(in harness: Harness) -> [Turn] {
         let replies = harness.replies
+        guard !replies.isEmpty else { return [] }
         return harness.turns.filter { $0.role == .person && replies[$0.nonce] != nil }.enumerated().map { place, person in
             UnsavedReply.turn(replies[person.nonce] ?? "", place: -1 - place)
         }
